@@ -1,6 +1,7 @@
 import random
 import asyncio
 import logging
+import time
 from datetime import datetime, timedelta, timezone
 from typing import Callable, Dict, Any, List, Optional
 import httpx
@@ -107,6 +108,9 @@ class RoutineWorker:
         self._daily_interaction_limit_hit: Dict[str, set] = {}
         self._interaction_pool_cache: tuple = (0.0, [])
         self._last_menyala_check_ts: float = 0.0
+        self._cycle_lock = asyncio.Lock()
+        self._podogrev_sent_day_msk: Optional[str] = None
+        self._next_business_collect_ts: float = 0.0
 
     async def _jitter(self) -> None:
         if self.enable_jitter:
@@ -143,6 +147,9 @@ class RoutineWorker:
             config = await get_or_create_config(self.account_id, self.db_engine)
         if config is not None and (not is_worker_active(config) or not getattr(config, "auto_podogrev_send", False)):
             return {"success": False, "sent": 0, "skipped": True}
+        msk_today = datetime.now(MSK_TZ).strftime("%Y-%m-%d")
+        if self._podogrev_sent_day_msk == msk_today:
+            return {"success": True, "sent": 0, "skipped": True, "reason": "already_sent_today"}
         try:
             friends_res = await self.api.get_podogrev_friends(page=1, page_size=50)
             friends_list = (
@@ -156,11 +163,22 @@ class RoutineWorker:
                 if isinstance(f, dict) and (f.get("userId") or f.get("id"))
             ]
             if not uids_to_send:
+                self._podogrev_sent_day_msk = msk_today
                 return {"success": True, "sent": 0}
             send_res = await self.api.send_podogrev(uids_to_send, send_to_all=True, gift_type=1)
+            self._podogrev_sent_day_msk = msk_today
             await self._log_action("send_podogrev", "/api/podogrev/send", 200, True, send_res)
             logger.info(f"Отправлены бесплатные подогревы друзьям ({len(uids_to_send)} чел.)")
             return {"success": True, "sent": len(uids_to_send), "result": send_res}
+        except httpx.HTTPStatusError as err:
+            err_text = err.response.text or ""
+            if err.response.status_code == 400 and "уже отправлен" in err_text.lower():
+                self._podogrev_sent_day_msk = msk_today
+                logger.info("Подогревы друзьям уже отправлены сегодня — кэшируем до 00:00 МСК.")
+                return {"success": True, "sent": 0, "skipped": True, "reason": "already_sent_today"}
+            logger.error(f"Ошибка при отправке подогревов друзьям: {err}")
+            await self._log_action("send_podogrev", "/api/podogrev/send", err.response.status_code, False, {"error": err_text})
+            return {"success": False, "sent": 0, "error": str(err)}
         except Exception as e:
             logger.error(f"Ошибка при отправке подогревов друзьям: {e}")
             await self._log_action("send_podogrev", "/api/podogrev/send", 500, False, {"error": str(e)})
@@ -547,6 +565,10 @@ class RoutineWorker:
 
     async def run_cycle(self) -> Dict[str, Any]:
         """Выполняет один полный цикл рутинных задач."""
+        async with self._cycle_lock:
+            return await self._run_cycle_locked()
+
+    async def _run_cycle_locked(self) -> Dict[str, Any]:
         if server_health_monitor.is_maintenance:
             if server_health_monitor.should_log_worker_skip():
                 logger.debug("Игровые сервера на техработах — RoutineWorker на паузе.")
@@ -643,7 +665,7 @@ class RoutineWorker:
         await self._jitter()
 
         # 3. Проверка и сбор прибыли с бизнесов
-        if getattr(config, "auto_business", False):
+        if getattr(config, "auto_business", False) and time.time() >= self._next_business_collect_ts:
             try:
                 biz_data = await self.api.get_businesses()
                 player_biz = biz_data.get("playerBusinesses", [])
@@ -677,6 +699,7 @@ class RoutineWorker:
                     try:
                         biz_res = await self.api.collect_business_rewards()
                         results["business_collected"] = True
+                        self._next_business_collect_ts = time.time() + settings.BUSINESS_COLLECT_MIN_MINUTES * 60.0
                         if self.on_business_reschedule is not None:
                             try:
                                 self.on_business_reschedule(settings.BUSINESS_COLLECT_MIN_MINUTES * 60.0 + 1.0)
@@ -693,15 +716,33 @@ class RoutineWorker:
                     except httpx.HTTPStatusError as err:
                         err_text = err.response.text
                         status_code = err.response.status_code
-                        logger.warning(f"Сервер отклонил сбор прибыли с бизнесов (HTTP {status_code}): {err_text}")
-                        results["errors"].append(f"collect_business (HTTP {status_code}): {err_text}")
-                        await self._log_action(
-                            "collect_business",
-                            "/api/player/business/collect",
-                            status_code,
-                            False,
-                            {"error": err_text},
-                        )
+                        parsed_wait = None
+                        if status_code == 400:
+                            try:
+                                err_json = err.response.json()
+                                tl = err_json.get("timeLeft") if isinstance(err_json, dict) else None
+                                if isinstance(tl, dict):
+                                    parsed_wait = max(60.0, int(tl.get("hours") or 0) * 3600 + int(tl.get("minutes") or 0) * 60 + 5.0)
+                            except Exception:
+                                pass
+                        if parsed_wait is not None:
+                            self._next_business_collect_ts = time.time() + parsed_wait
+                            if self.on_business_reschedule is not None:
+                                try:
+                                    self.on_business_reschedule(parsed_wait)
+                                except Exception:
+                                    pass
+                            logger.info(f"Бизнесы еще не накопили прибыль (сервер timeLeft -> ждём {parsed_wait:.0f}с).")
+                        else:
+                            logger.warning(f"Сервер отклонил сбор прибыли с бизнесов (HTTP {status_code}): {err_text}")
+                            results["errors"].append(f"collect_business (HTTP {status_code}): {err_text}")
+                            await self._log_action(
+                                "collect_business",
+                                "/api/player/business/collect",
+                                status_code,
+                                False,
+                                {"error": err_text},
+                            )
             except Exception as e:
                 logger.error(f"Ошибка при проверке бизнесов: {e}")
                 results["errors"].append(f"get_businesses: {str(e)}")

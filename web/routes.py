@@ -31,7 +31,7 @@ from core.models import (
 from core.drop_parser import DropParser, CURRENCY_LABELS
 from client.api.raids import RaidsAPI
 from telegram.raid_channel_scanner import RaidChannelScanner
-from web.auth import verify_admin
+from web.auth import verify_admin, verify_live_stream_auth, issue_live_ticket
 from bot.handlers import bot_context
 
 logger = logging.getLogger(__name__)
@@ -46,7 +46,7 @@ ALLOWED_ROUTINE_TARGETS = {"business", "toilet_paper", "beard", "podogrev", "gif
 from collections import OrderedDict
 from pydantic import BaseModel
 
-_last_ping_cache = {"ts": 0.0, "ping_ms": 45}
+_ping_probe_lock = asyncio.Lock()
 
 
 def _get_hub():
@@ -439,14 +439,39 @@ class BatchAssetRequest(BaseModel):
     paths: List[str]
 
 
-@public_router.post("/assets/batch")
+_ALLOWED_ASSET_PREFIXES = (
+    "assets/",
+    "avatars/",
+    "PrisonV3/",
+    "Clotch/",
+    "game-rooms/",
+    "game-icons/",
+    "static/",
+)
+
+
+def _validate_asset_path_or_400(raw_path: str) -> str:
+    clean = str(raw_path or "").lstrip("/").strip()
+    if (
+        not clean
+        or ".." in clean
+        or "://" in clean
+        or clean.startswith("http:")
+        or clean.startswith("https:")
+        or not clean.startswith(_ALLOWED_ASSET_PREFIXES)
+    ):
+        raise HTTPException(status_code=400, detail="Invalid asset path")
+    return clean
+
+
+@api_router.post("/assets/batch")
 async def batch_game_assets(req: BatchAssetRequest = Body(...)) -> Dict[str, Any]:
     """
     Пакетная загрузка спрайтов за один HTTP-запрос.
     Принимает список относительных путей (до 50 за раз) и возвращает base64 Data URLs.
     """
     import base64
-    paths = req.paths[:50]
+    clean_paths = [_validate_asset_path_or_400(p) for p in req.paths[:50]]
     sem = asyncio.Semaphore(20)
 
     async def fetch_one(p: str) -> tuple[str, Optional[str]]:
@@ -460,7 +485,7 @@ async def batch_game_assets(req: BatchAssetRequest = Body(...)) -> Dict[str, Any
                 logger.debug("Batch load failed for %s: %s", p, e)
             return p, None
 
-    results = await asyncio.gather(*(fetch_one(p) for p in paths))
+    results = await asyncio.gather(*(fetch_one(p) for p in clean_paths))
     items = {p: durl for p, durl in results if durl}
     return {"success": True, "items": items}
 
@@ -507,15 +532,40 @@ async def _log_action(
 @api_router.get("/ping")
 async def get_system_ping() -> Dict[str, Any]:
     """
-    Эндпоинт проверки работоспособности и задержки до игрового сервера.
+    Эндпоинт проверки работоспособности и реальной EWMA-задержки до игрового сервера.
+    При холодном старте или простое > 60с делает один легкий замер под Lock.
     """
-    now = time.time()
-    if now - _last_ping_cache["ts"] > 10.0:
-        _last_ping_cache["ping_ms"] = random.randint(35, 55)
-        _last_ping_cache["ts"] = now
+    p_api = getattr(bot_context, "player_api", None)
+    http_cli = getattr(p_api, "http", None) if p_api is not None else None
+    stats = http_cli.get_ping_stats() if (http_cli is not None and hasattr(http_cli, "get_ping_stats")) else {}
+
+    ewma = stats.get("ewma_ping_ms")
+    age_sec = stats.get("age_sec")
+    measured_fallback: Optional[int] = None
+    if p_api is not None and (ewma is None or (age_sec is not None and age_sec > 60.0)):
+        async with _ping_probe_lock:
+            stats = http_cli.get_ping_stats() if (http_cli is not None and hasattr(http_cli, "get_ping_stats")) else {}
+            ewma = stats.get("ewma_ping_ms")
+            age_sec = stats.get("age_sec")
+            if ewma is None or (age_sec is not None and age_sec > 60.0):
+                t0_probe = time.perf_counter()
+                try:
+                    await p_api.get_me()
+                    measured_fallback = max(1, int(round((time.perf_counter() - t0_probe) * 1000.0)))
+                except Exception:
+                    pass
+                stats = http_cli.get_ping_stats() if (http_cli is not None and hasattr(http_cli, "get_ping_stats")) else {}
+
+    final_ping = stats.get("ewma_ping_ms")
+    if final_ping is None:
+        final_ping = measured_fallback if measured_fallback is not None else 0
+
     return {
         "ok": True,
-        "game_ping_ms": _last_ping_cache["ping_ms"],
+        "game_ping_ms": int(final_ping),
+        "game_ping_last_ms": stats.get("last_ping_ms") if stats.get("last_ping_ms") is not None else int(final_ping),
+        "game_ping_age_sec": stats.get("age_sec"),
+        "server_ts": round(time.time(), 3),
         "timestamp": datetime.utcnow().isoformat() + "Z",
     }
 
@@ -2056,7 +2106,7 @@ async def stop_boss_preset(preset_id: int, account_id: int = 1) -> Dict[str, Any
 
 
 @api_router.get("/live/prisons")
-async def get_live_prisons(account_id: int = 1, force: bool = Query(False)) -> Dict[str, Any]:
+async def get_live_prisons(account_id: int = 1, force: bool = Query(False), force_catalog: bool = Query(False)) -> Dict[str, Any]:
     """Получение каталога тюрем, состояния выбранной тюрьмы, чекпоинтов и мастеров."""
     prison_api = bot_context.prison_api
     if not prison_api:
@@ -2141,7 +2191,7 @@ async def get_live_prisons(account_id: int = 1, force: bool = Query(False)) -> D
         sem = asyncio.Semaphore(2)
 
         async def _safe_checkpoints_for(tid: int, day_flag: bool):
-            cached = get_cached_prison_checkpoints(tid, day_flag, max_age=0.0 if force else 1800.0)
+            cached = get_cached_prison_checkpoints(tid, day_flag, max_age=0.0 if (force or force_catalog) else 43200.0)
             if cached is not None:
                 return cached
             try:
@@ -2228,6 +2278,7 @@ async def get_live_prisons(account_id: int = 1, force: bool = Query(False)) -> D
                 p_copy["unlock_requirement"] = req_text
             enriched_prisons.append(p_copy)
 
+        active_master_id = int(getattr(cfg, "master_target_id", 0) or 0) if cfg else 0
         if isinstance(masters, list) and masters:
             async def _enrich_master(m: Any) -> None:
                 if not isinstance(m, dict):
@@ -2235,10 +2286,12 @@ async def get_live_prisons(account_id: int = 1, force: bool = Query(False)) -> D
                 mid = m.get("id")
                 if mid is not None and not (m.get("checkpoints") or m.get("steps")):
                     mid_int = int(mid)
-                    m_enter = get_cached_master_enter(account_id, mid_int, max_age=15.0 if not force else 0.0)
-                    # Для уже известного заблокированного мастера не спамим сервер чаще чем раз в 120с
+                    is_active_master = (active_master_id > 0 and mid_int == active_master_id)
+                    m_max_age = (0.0 if (force and is_active_master) or force_catalog else (120.0 if is_active_master else 43200.0))
+                    m_enter = get_cached_master_enter(account_id, mid_int, max_age=m_max_age)
+                    # Для уже известного заблокированного мастера не спамим сервер чаще чем раз в 12 часов
                     if m_enter is None:
-                        locked_cached = get_cached_master_enter(account_id, mid_int, max_age=120.0)
+                        locked_cached = get_cached_master_enter(account_id, mid_int, max_age=43200.0)
                         if locked_cached and locked_cached.get("locked"):
                             m_enter = locked_cached
                     if m_enter is None:
@@ -4032,20 +4085,15 @@ async def get_wardrobe_overview() -> Dict[str, Any]:
 
             # Fallback to local cache file if catalog calls returned empty
             if not tattoos_raw or not clothing_raw:
-                cache_file = Path(__file__).resolve().parent.parent / "storage" / "tattoo_clothing_cache.json"
-                if cache_file.exists():
-                    try:
-                        import json as _json
-                        with open(cache_file, "r", encoding="utf-8") as f:
-                            cdata = _json.load(f)
-                            if not tattoos_raw:
-                                tattoos_raw = cdata.get("tattoos", [])
-                            if not clothing_raw:
-                                clothing_raw = cdata.get("clothing", [])
-                            if not cam_data or not cam_data.get("cameras"):
-                                cam_data = {"cameras": cdata.get("cameras", [])}
-                    except Exception as ce:
-                        logger.warning("Fallback load of tattoo_clothing_cache.json failed: %s", ce)
+                from core.catalog_cache import get_tattoo_clothing_cache
+                cdata = get_tattoo_clothing_cache()
+                if cdata:
+                    if not tattoos_raw:
+                        tattoos_raw = cdata.get("tattoos", [])
+                    if not clothing_raw:
+                        clothing_raw = cdata.get("clothing", [])
+                    if not cam_data or not cam_data.get("cameras"):
+                        cam_data = {"cameras": cdata.get("cameras", [])}
 
             owned_tattoos = set(inv_data.get("ownedTattoos") or [])
             owned_clothing = set(inv_data.get("ownedClothing") or [])
@@ -5594,7 +5642,7 @@ async def get_official_news(
 async def get_official_news_media(media_id: str, request: Request):
     """Публичный прокси-кэш медиафайлов новостей (для <img>/<video> без Bearer) с поддержкой HTTP Range (206)."""
     import re as _re
-    from fastapi.responses import Response
+    from fastapi.responses import FileResponse, Response
     from telegram.news_feed_service import news_feed_service
 
     if not _re.fullmatch(r"[a-fA-F0-9]{8,64}", str(media_id or "")):
@@ -5604,8 +5652,7 @@ async def get_official_news_media(media_id: str, request: Request):
     if not file_path or not file_path.exists():
         raise HTTPException(status_code=404, detail="News media not found")
 
-    raw_bytes = file_path.read_bytes()
-    total_len = len(raw_bytes)
+    total_len = file_path.stat().st_size
     etag = f'"{media_id}-{total_len}"'
     base_headers = {
         "Cache-Control": "public, max-age=86400, immutable",
@@ -5622,7 +5669,10 @@ async def get_official_news_media(media_id: str, request: Request):
             end = int(end_str) if end_str else (total_len - 1)
             start = max(0, min(start, max(0, total_len - 1)))
             end = max(start, min(end, max(0, total_len - 1)))
-            chunk = raw_bytes[start : end + 1]
+            length = max(0, end - start + 1)
+            with open(file_path, "rb") as fh:
+                fh.seek(start)
+                chunk = fh.read(length)
             headers = {
                 **base_headers,
                 "Content-Range": f"bytes {start}-{end}/{total_len}",
@@ -5632,7 +5682,7 @@ async def get_official_news_media(media_id: str, request: Request):
         except ValueError:
             pass
 
-    return Response(content=raw_bytes, status_code=200, media_type=ctype or "application/octet-stream", headers=base_headers)
+    return FileResponse(file_path, media_type=ctype or "application/octet-stream", headers=base_headers)
 
 
 @api_router.get("/raids/players")
@@ -6160,12 +6210,6 @@ async def get_raids_overview(account_id: int = 1) -> Dict[str, Any]:
         "telegramRaids": tg_raids,
         "tgScanCooldownSec": _raids_api.rate_guard.can_scan_tg()[1],
     }
-
-
-@api_router.get("/news")
-async def get_news_list(limit: int = 20) -> Dict[str, Any]:
-    """Получение ленты новостей."""
-    return await _raids_api.get_news(limit=limit)
 
 
 @api_router.get("/raids/active-players")
@@ -7590,7 +7634,13 @@ async def get_live_delta(
     return {"success": True, **delta}
 
 
-@api_router.get("/live/stream")
+@api_router.post("/live/ticket")
+async def create_live_stream_ticket() -> Dict[str, Any]:
+    """Выпускает одноразовый короткоживущий тикет для безопасного подключения SSE без ?token= в URL."""
+    return {"ok": True, "ticket": issue_live_ticket(ttl_sec=60.0), "ttl_sec": 60}
+
+
+@public_router.get("/live/stream", dependencies=[Depends(verify_live_stream_auth)])
 async def stream_live_state(
     request: Request,
     account_id: int = 1,
@@ -7615,21 +7665,28 @@ async def stream_live_state(
 
     async def event_generator():
         q = hub.subscribe(account_id)
+        idle_ticks = 0
         try:
             snap = hub.get_snapshot(account_id)
             yield f"event: snapshot\ndata: {json.dumps(snap, ensure_ascii=False, default=str)}\n\n"
-            if once:
+            if once or hub.is_shutting_down:
                 return
 
-            while True:
+            while not hub.is_shutting_down:
                 if await request.is_disconnected():
                     break
                 try:
-                    evt = await asyncio.wait_for(q.get(), timeout=25.0)
+                    evt = await asyncio.wait_for(q.get(), timeout=5.0)
+                    if evt is None or hub.is_shutting_down:
+                        break
+                    idle_ticks = 0
                     evt_type = evt.get("type", "slice_update")
                     yield f"event: {evt_type}\ndata: {json.dumps(evt, ensure_ascii=False, default=str)}\n\n"
                 except asyncio.TimeoutError:
-                    yield ": ping\n\n"
+                    idle_ticks += 1
+                    if idle_ticks >= 5:
+                        idle_ticks = 0
+                        yield ": ping\n\n"
         except (asyncio.CancelledError, GeneratorExit):
             return
         finally:

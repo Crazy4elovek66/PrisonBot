@@ -615,23 +615,19 @@ class PlayerAPI:
         ):
             return
 
-        if CACHE_FILE_PATH.exists():
-            try:
-                with open(CACHE_FILE_PATH, "r", encoding="utf-8") as f:
-                    data = json.load(f)
-                    if isinstance(data, dict):
-                        now = time.time()
-                        if self._tattoos_cache is None:
-                            self._tattoos_cache = data.get("tattoos", [])
-                            self._tattoos_cache_time = now
-                        if self._clothing_cache is None:
-                            self._clothing_cache = data.get("clothing", [])
-                            self._clothing_cache_time = now
-                        if self._cameras_cache is None:
-                            self._cameras_cache = data.get("cameras", [])
-                            self._cameras_cache_time = now
-            except Exception as e:
-                logger.error("Error reading tattoo/clothing cache file: %s", e)
+        from core.catalog_cache import get_tattoo_clothing_cache
+        data = get_tattoo_clothing_cache(CACHE_FILE_PATH)
+        if isinstance(data, dict) and data:
+            now = time.time()
+            if self._tattoos_cache is None:
+                self._tattoos_cache = data.get("tattoos", [])
+                self._tattoos_cache_time = now
+            if self._clothing_cache is None:
+                self._clothing_cache = data.get("clothing", [])
+                self._clothing_cache_time = now
+            if self._cameras_cache is None:
+                self._cameras_cache = data.get("cameras", [])
+                self._cameras_cache_time = now
 
         if self._tattoos_cache is None:
             self._tattoos_cache = []

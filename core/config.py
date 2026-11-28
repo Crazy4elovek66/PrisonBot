@@ -67,6 +67,8 @@ class Settings(BaseSettings):
     WEB_PORT: int = 8080
     WEBAPP_PUBLIC_URL: str = ""
     WEB_ADMIN_TOKEN: str = "prison_local_admin"
+    DEBUG: bool = False
+    CORS_ORIGINS: str = ""
 
     # Asset Cache & Nginx X-Accel-Redirect
     ASSET_CACHE_DIR: str = "storage/asset_cache"

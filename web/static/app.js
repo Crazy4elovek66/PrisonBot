@@ -4,7 +4,7 @@
  */
 
 const API_BASE = "/api/v1";
-const ASSET_VERSION = "20261127_16";
+const ASSET_VERSION = "20261128_01";
 
 function escapeHtml(str) {
   if (str === null || str === undefined) return "";
@@ -14,6 +14,45 @@ function escapeHtml(str) {
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;")
     .replace(/'/g, "&#39;");
+}
+
+function sanitizeNewsHtml(rawHtml) {
+  if (!rawHtml) return "";
+  const tpl = document.createElement("template");
+  tpl.innerHTML = String(rawHtml);
+  const allowedTags = new Set(["B", "STRONG", "I", "EM", "U", "S", "CODE", "PRE", "BLOCKQUOTE", "BR", "P", "A"]);
+  const walk = (node) => {
+    for (const child of Array.from(node.childNodes)) {
+      if (child.nodeType === 1) {
+        if (!allowedTags.has(child.tagName)) {
+          const text = document.createTextNode(child.textContent || "");
+          node.replaceChild(text, child);
+          continue;
+        }
+        for (const attr of Array.from(child.attributes)) {
+          const aname = attr.name.toLowerCase();
+          if (child.tagName === "A" && aname === "href") {
+            const hrefVal = (attr.value || "").trim();
+            if (!/^(https?:\/\/|tg:\/\/)/i.test(hrefVal)) {
+              child.removeAttribute("href");
+            } else {
+              child.setAttribute("target", "_blank");
+              child.setAttribute("rel", "noopener noreferrer");
+            }
+          } else if (child.tagName === "A" && (aname === "target" || aname === "rel")) {
+            continue;
+          } else {
+            child.removeAttribute(attr.name);
+          }
+        }
+        walk(child);
+      } else if (child.nodeType !== 3) {
+        node.removeChild(child);
+      }
+    }
+  };
+  walk(tpl.content);
+  return tpl.innerHTML;
 }
 
 // Original Game Assets Icons Map
@@ -225,7 +264,7 @@ if (tg) {
 
 function getAuthHeaders() {
   const headers = { "Content-Type": "application/json" };
-  const adminToken = localStorage.getItem("prison_admin_token") || localStorage.getItem("admin_token") || "1488";
+  const adminToken = localStorage.getItem("prison_admin_token") || localStorage.getItem("admin_token") || "";
   if (adminToken) {
     headers["X-Admin-Token"] = adminToken;
   }
@@ -281,13 +320,14 @@ async function apiFetch(endpoint, options = {}) {
   }
 }
 
-function updatePing(ms) {
+function updatePing(ms, tooltipText = "") {
   const el = document.getElementById("hud-ping");
   if (el) {
     el.textContent = `${ms} мс`;
+    if (tooltipText) el.title = tooltipText;
     if (ms < 150) {
       el.style.color = "#34d399";
-    } else if (ms < 400) {
+    } else if (ms < 350) {
       el.style.color = "#fbbf24";
     } else {
       el.style.color = "#f87171";
@@ -316,10 +356,14 @@ async function measurePing() {
       signal: _pingAbort.signal,
     });
     if (res.ok) {
-      const rtt = Math.round(performance.now() - t0);
+      const uiRtt = Math.round(performance.now() - t0);
       const data = await res.json();
       if (data && data.ok) {
-        updatePing(rtt);
+        const gamePing = Number(data.game_ping_ms);
+        const hasGamePing = Number.isFinite(gamePing) && gamePing > 0;
+        const displayMs = hasGamePing ? Math.round(gamePing) : uiRtt;
+        const tooltip = `Игра (VPS -> Сервер): ${hasGamePing ? Math.round(gamePing) + " мс" : "н/д"} | Интерфейс (Браузер <-> VPS): ${uiRtt} мс`;
+        updatePing(displayMs, tooltip);
       }
     }
   } catch (e) {
@@ -2402,8 +2446,8 @@ function buildNotificationCard(n) {
   card.innerHTML = `
         <div style="display: flex; justify-content: space-between; align-items: flex-start;">
           <div>
-            <div style="font-weight: 700; font-size: 13px; color: #fff;">${n.title || 'Событие'}</div>
-            ${n.subtitle ? `<div class="notif-subtitle" style="font-size: 11px; color: var(--muted-foreground); white-space: pre-line;">${n.subtitle}</div>` : ''}
+            <div style="font-weight: 700; font-size: 13px; color: #fff;">${escapeHtml(n.title || 'Событие')}</div>
+            ${n.subtitle ? `<div class="notif-subtitle" style="font-size: 11px; color: var(--muted-foreground); white-space: pre-line;">${escapeHtml(n.subtitle)}</div>` : ''}
           </div>
           <span style="font-size: 10px; color: var(--muted-foreground);">${timeStr}</span>
         </div>
@@ -3991,7 +4035,7 @@ const _auditSortSel = document.getElementById("audit-sort-select");
 if (_auditSortSel && currentAuditSort) _auditSortSel.value = currentAuditSort;
 _auditSortSel?.addEventListener("change", (e) => {
   currentAuditSort = e.target.value || "damage_7d";
-  try { localStorage.setItem("prisonbot_audit_sort", currentAuditSort); } catch (_) {}
+  try { localStorage.setItem("prisonbot_audit_sort", currentAuditSort); } catch (_) { }
   if (liveSlices.data.friends_stats) renderFriendsAuditData(liveSlices.data.friends_stats);
 });
 
@@ -4062,11 +4106,11 @@ document.getElementById("btn-preview-cleanup")?.addEventListener("click", async 
       <div style="font-weight: 600; margin-bottom: 4px; color: var(--foreground);">
         Кандидатов на удаление: ${data.totalEligible} (лимит сегодня: ${data.removedLast24h} / ${data.dailyLimit}, доступно к удалению: ${data.remainingDailyLimit})
       </div>
-      ${cands.slice(0, 5).map(c => `<div>• ${c.nickname} (ID ${c.userId}) — неактивен ${c.daysInactive} дн., урон: 0</div>`).join("")}
+      ${cands.slice(0, 5).map(c => `<div>• ${escapeHtml(c.nickname)} (ID ${escapeHtml(c.userId)}) — неактивен ${escapeHtml(c.daysInactive)} дн., урон: 0</div>`).join("")}
       ${cands.length > 5 ? `<div style="font-style: italic;">... и еще ${cands.length - 5} друзей</div>` : ''}
     `;
   } catch (e) {
-    infoEl.innerHTML = `<span style="color: var(--destructive);">Ошибка предпросмотра: ${e.message}</span>`;
+    infoEl.innerHTML = `<span style="color: var(--destructive);">Ошибка предпросмотра: ${escapeHtml(e.message)}</span>`;
   }
 });
 
@@ -5030,7 +5074,7 @@ async function batchLoadAssets(urls) {
     try {
       const resp = await fetch(`${API_BASE}/assets/batch`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { ...getAuthHeaders(), "Content-Type": "application/json" },
         body: JSON.stringify({ paths: uncached.slice(0, 50) }),
       });
       if (resp.ok) {
@@ -6992,16 +7036,29 @@ const liveSyncClient = (() => {
     }
   }
 
-  function buildStreamUrl() {
-    const adminToken = localStorage.getItem("prison_admin_token") || localStorage.getItem("admin_token") || "1488";
+  async function buildStreamUrl() {
+    try {
+      const resp = await fetch(`${API_BASE}/live/ticket`, {
+        method: "POST",
+        headers: getAuthHeaders(),
+      });
+      if (resp.ok) {
+        const data = await resp.json();
+        if (data && data.ticket) {
+          return `${API_BASE}/live/stream?ticket=${encodeURIComponent(data.ticket)}`;
+        }
+      }
+    } catch (e) {
+      console.debug("SSE ticket request failed:", e);
+    }
     const tgInitData = tg?.initData;
-    const params = new URLSearchParams();
-    if (adminToken) params.set("token", adminToken);
-    else if (tgInitData) params.set("init_data", tgInitData);
-    return `${API_BASE}/live/stream?${params.toString()}`;
+    if (tgInitData) {
+      return `${API_BASE}/live/stream?init_data=${encodeURIComponent(tgInitData)}`;
+    }
+    return null;
   }
 
-  function connect() {
+  async function connect() {
     if (evtSource) {
       try { evtSource.close(); } catch (e) { }
       evtSource = null;
@@ -7012,7 +7069,12 @@ const liveSyncClient = (() => {
     }
 
     try {
-      evtSource = new EventSource(buildStreamUrl());
+      const streamUrl = await buildStreamUrl();
+      if (!streamUrl) {
+        startDeltaFallback();
+        return;
+      }
+      evtSource = new EventSource(streamUrl);
 
       evtSource.addEventListener("snapshot", e => {
         const wasReconnect = retryDelayMs > 2000;
@@ -9209,7 +9271,7 @@ function renderNewsPostCard(p) {
 
   card.innerHTML = `
     ${mediaHtml}
-    <div class="news-post-body">${p.html || escapeHtml(p.text || "")}</div>
+    <div class="news-post-body">${p.html ? (typeof sanitizeNewsHtml === "function" ? sanitizeNewsHtml(p.html) : p.html) : escapeHtml(p.text || "")}</div>
     <div class="news-post-footer">
       <div style="display: flex; gap: 10px; align-items: center;">
         <span>${escapeHtml(dateStr)}</span>
@@ -10180,7 +10242,7 @@ function renderRadarPlayers(players, container) {
       const badgesRow = row.querySelector(".radar-player-name-row");
       if (badgesRow) {
         const nextBadges = `
-          <span style="font-weight: 700; color: #fff;">${p.nickname || 'Арестант'}</span>
+          <span style="font-weight: 700; color: #fff;">${escapeHtml(p.nickname || 'Арестант')}</span>
           <span style="font-size: 10px; background: rgba(255,255,255,0.08); padding: 1px 5px; border-radius: 4px;">${d.levelDisplay}</span>
           ${d.scoreBadge}${d.srcBadge}${d.dmgDeltaBadge}${d.activeBadge}${d.guildBadge}
         `;
@@ -10236,9 +10298,10 @@ function renderRadarPlayers(players, container) {
 
     const d = _buildRadarRowData(p, idx);
     const initial = (p.nickname || "А")[0].toUpperCase();
-    const avatarHtml = (p.photoUrl || p.avatarUrl)
-      ? `<img src="${p.photoUrl || p.avatarUrl}" alt="Аватар" loading="lazy" decoding="async" onerror="this.onerror=null;this.parentElement.textContent='${initial}'">`
-      : initial;
+    const rawAvatar = p.photoUrl || p.avatarUrl || "";
+    const avatarHtml = rawAvatar
+      ? `<img src="${escapeHtml(rawAvatar)}" alt="Аватар" loading="lazy" decoding="async" onerror="this.style.display='none';if(this.nextElementSibling)this.nextElementSibling.style.display='inline';"><span style="display:none;">${escapeHtml(initial)}</span>`
+      : escapeHtml(initial);
 
     row.innerHTML = `
       <div class="radar-player-left">
@@ -10246,7 +10309,7 @@ function renderRadarPlayers(players, container) {
         <div class="radar-player-avatar">${avatarHtml}</div>
         <div class="radar-player-info">
           <div class="radar-player-name-row" style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
-            <span style="font-weight: 700; color: #fff;">${p.nickname || 'Арестант'}</span>
+            <span style="font-weight: 700; color: #fff;">${escapeHtml(p.nickname || 'Арестант')}</span>
             <span style="font-size: 10px; background: rgba(255,255,255,0.08); padding: 1px 5px; border-radius: 4px;">${d.levelDisplay}</span>
             ${d.scoreBadge}${d.srcBadge}${d.dmgDeltaBadge}${d.activeBadge}${d.guildBadge}
           </div>
@@ -10457,7 +10520,7 @@ async function parseRaidText() {
       } else if (p.friendStatus === "sent") {
         actionBtn = '<button class="btn btn-sm btn-friend-sent" disabled>✓ Заявка</button>';
       } else {
-        actionBtn = `<button class="btn btn-primary btn-sm btn-add-friend" data-user-id="${p.userId}" data-nickname="${p.nickname || ''}">+ В друзья</button>`;
+        actionBtn = `<button class="btn btn-primary btn-sm btn-add-friend" data-user-id="${escapeHtml(p.userId)}" data-nickname="${escapeHtml(p.nickname || '')}">+ В друзья</button>`;
       }
 
       const dmgStr = p.declaredDamageText || (p.claimedDamage ? formatNum(p.claimedDamage) : (p.declaredDamage ? formatNum(p.declaredDamage) : "-"));
@@ -10465,7 +10528,7 @@ async function parseRaidText() {
       partHtml += `
         <div class="raid-participant-item">
           <div style="display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1;">
-            <div style="font-size: 12px; font-weight: 600; color: #fff;">${p.nickname || 'Участник'}</div>
+            <div style="font-size: 12px; font-weight: 600; color: #fff;">${escapeHtml(p.nickname || 'Участник')}</div>
             <div style="font-size: 10px; color: var(--muted-foreground); font-family: monospace;">${p.userId}</div>
             <div style="font-size: 11px; color: #fbbf24; font-weight: 700;">💥 ${dmgStr}</div>
           </div>
@@ -10567,7 +10630,7 @@ async function parseRaidText() {
       } else if (p.friendStatus === "sent") {
         actionBtn = '<button class="btn btn-sm btn-friend-sent" disabled>✓ Заявка</button>';
       } else {
-        actionBtn = `<button class="btn btn-primary btn-sm btn-add-friend" data-user-id="${p.userId}" data-nickname="${p.nickname || ''}">+ В друзья</button>`;
+        actionBtn = `<button class="btn btn-primary btn-sm btn-add-friend" data-user-id="${escapeHtml(p.userId)}" data-nickname="${escapeHtml(p.nickname || '')}">+ В друзья</button>`;
       }
 
       const dmgStr = p.declaredDamageText || (p.claimedDamage ? formatNum(p.claimedDamage) : (p.declaredDamage ? formatNum(p.declaredDamage) : "-"));
@@ -10575,7 +10638,7 @@ async function parseRaidText() {
       partHtml += `
         <div class="raid-participant-item">
           <div style="display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1;">
-            <div style="font-size: 12px; font-weight: 600; color: #fff;">${p.nickname || 'Участник'}</div>
+            <div style="font-size: 12px; font-weight: 600; color: #fff;">${escapeHtml(p.nickname || 'Участник')}</div>
             <div style="font-size: 10px; color: var(--muted-foreground); font-family: monospace;">${p.userId}</div>
             <div style="font-size: 11px; color: #fbbf24; font-weight: 700;">💥 ${dmgStr}</div>
           </div>

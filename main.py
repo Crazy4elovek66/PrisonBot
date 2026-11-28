@@ -100,16 +100,19 @@ async def run_bot(once_mode: bool = False) -> None:
 
     notifier = TelegramNotifier(bot=bot, admin_id=settings.ADMIN_TG_ID)
 
+    db_engine = get_engine()
     routine_worker = RoutineWorker(
         account_id=account.id,
         player_api=player_api,
         notifier=notifier,
+        db_engine=db_engine,
         social_api=social_api,
     )
     boss_worker = BossWorker(
         account_id=account.id,
         boss_api=boss_api,
         notifier=notifier,
+        db_engine=db_engine,
         prison_api=prison_api,
         player_api=player_api,
         state_hub=state_hub,
@@ -119,12 +122,14 @@ async def run_bot(once_mode: bool = False) -> None:
         prison_api=prison_api,
         player_api=player_api,
         notifier=notifier,
+        db_engine=db_engine,
         state_hub=state_hub,
     )
     social_worker = SocialWorker(
         account_id=account.id,
         social_api=social_api,
         notifier=notifier,
+        db_engine=db_engine,
     )
     from client.api.raids import RaidsAPI
     friend_outreach_worker = FriendOutreachWorker(
@@ -301,6 +306,7 @@ async def run_bot(once_mode: bool = False) -> None:
         port=settings.WEB_PORT,
         log_level="warning",
         loop="asyncio",
+        timeout_graceful_shutdown=5,
     )
     web_server = uvicorn.Server(web_config)
     web_server_task = asyncio.create_task(web_server.serve())
@@ -362,15 +368,28 @@ async def run_bot(once_mode: bool = False) -> None:
         pass
     finally:
         logger.info("Остановка планировщика, веб-сервера и закрытие соединений...")
+        state_hub.begin_shutdown()
+        if startup_workers_task and not startup_workers_task.done():
+            startup_workers_task.cancel()
+            try:
+                await startup_workers_task
+            except (asyncio.CancelledError, Exception):
+                pass
         if polling_task:
             polling_task.cancel()
             try:
                 await polling_task
             except (asyncio.CancelledError, Exception):
                 pass
+        ctrl = getattr(scheduler, "controller", None)
+        if ctrl is not None and hasattr(ctrl, "shutdown"):
+            try:
+                ctrl.shutdown()
+            except Exception:
+                pass
         web_server.should_exit = True
         try:
-            await web_server_task
+            await asyncio.wait_for(web_server_task, timeout=7.0)
         except Exception:
             pass
         await server_health_monitor.stop_watchdog()
@@ -378,6 +397,10 @@ async def run_bot(once_mode: bool = False) -> None:
         await http_client.aclose()
         if bot:
             await bot.session.close()
+        try:
+            await get_engine().dispose()
+        except Exception:
+            pass
         logger.info("PrisonBot штатно остановлен.")
 
 

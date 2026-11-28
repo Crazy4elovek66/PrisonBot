@@ -173,8 +173,9 @@ def create_app() -> FastAPI:
     app = FastAPI(
         title="PrisonBot Web Dashboard",
         version="2.0.0",
-        docs_url="/docs",
+        docs_url="/docs" if settings.DEBUG else None,
         redoc_url=None,
+        openapi_url="/openapi.json" if settings.DEBUG else None,
         lifespan=lifespan,
     )
 
@@ -188,7 +189,13 @@ def create_app() -> FastAPI:
             return response
 
         req_path = request.url.path
-        if "/vendor/" in req_path or req_path.startswith("/static/assets/"):
+        if (
+            "/vendor/" in req_path
+            or req_path.startswith("/static/assets/")
+            or req_path.endswith("/api/v1/ping")
+            or req_path.endswith("/api/v1/server-health")
+            or req_path.endswith("/live/stream")
+        ):
             return response
 
         ctype = (response.headers.get("content-type") or "").lower()
@@ -235,9 +242,19 @@ def create_app() -> FastAPI:
         return response
 
     # CORS
+    allowed_origins = [
+        "https://zvezdoed.space",
+        "http://127.0.0.1:8085",
+        "http://localhost:8085",
+    ]
+    if settings.CORS_ORIGINS:
+        for o in settings.CORS_ORIGINS.split(","):
+            o_clean = o.strip().rstrip("/")
+            if o_clean and o_clean not in allowed_origins:
+                allowed_origins.append(o_clean)
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=["*"],
+        allow_origins=allowed_origins,
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
@@ -257,7 +274,7 @@ def create_app() -> FastAPI:
 
     # Direct fallback for /assets/... requests from browser (local static assets first, then game CDN proxy)
     @app.get("/assets/{rest_path:path}")
-    async def root_assets_proxy(rest_path: str):
+    async def root_assets_proxy(request: Request, rest_path: str):
         from fastapi.responses import FileResponse
         try:
             candidate = (local_assets_root / rest_path).resolve()
@@ -265,7 +282,7 @@ def create_app() -> FastAPI:
                 return FileResponse(candidate, headers={"Cache-Control": "public, max-age=86400"})
         except Exception:
             pass
-        return await proxy_game_asset(path=f"assets/{rest_path}")
+        return await proxy_game_asset(request=request, path=f"assets/{rest_path}")
 
     @app.get("/favicon.ico")
     async def serve_favicon():

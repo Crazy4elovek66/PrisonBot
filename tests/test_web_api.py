@@ -1860,7 +1860,7 @@ async def test_batch_assets_endpoint_and_lru_cache(web_setup):
             "assets/PrisonV3/RoomCameraUrl/54/1.png",
         ]
     }
-    res = await client.post("/api/v1/assets/batch", json=batch_payload)
+    res = await client.post("/api/v1/assets/batch", json=batch_payload, headers={"X-Admin-Token": "test_admin_token"})
     assert res.status_code == 200
     b_data = res.json()
     assert b_data["success"] is True

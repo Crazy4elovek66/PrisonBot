@@ -155,6 +155,27 @@ class LiveStateHub:
         self._domain_fetchers: Dict[str, Callable[[int], Awaitable[Any]]] = {}
         self._wakeup_callbacks: List[Callable[[str, Optional[datetime]], Any]] = []
         self._state_revision: Dict[int, int] = {}
+        self._shutting_down: bool = False
+
+    @property
+    def is_shutting_down(self) -> bool:
+        return self._shutting_down
+
+    def begin_shutdown(self) -> None:
+        """Сигнализирует всем активным SSE-подписчикам о немедленном завершении работы."""
+        self._shutting_down = True
+        for acc_subs in list(self._subscribers.values()):
+            for q in list(acc_subs):
+                try:
+                    q.put_nowait(None)
+                except asyncio.QueueFull:
+                    try:
+                        q.get_nowait()
+                        q.put_nowait(None)
+                    except Exception:
+                        pass
+                except Exception:
+                    pass
 
     def clear(self, account_id: Optional[int] = None) -> None:
         """Очищает кэш срезов (используется при сбросе состояния в тестах или смене аккаунта)."""

@@ -73,13 +73,9 @@ def _load_wardrobe_bonus_catalog() -> Dict[str, Dict[Any, Tuple[int, Dict[str, i
         "clothing_by_id": {},
         "clothing_by_url": {},
     }
-    if not cache_path.exists():
-        return empty
-    try:
-        with open(cache_path, "r", encoding="utf-8") as fh:
-            data = json.load(fh)
-    except Exception as exc:
-        logger.debug(f"Не удалось прочитать каталог tattoo_clothing_cache.json: {exc}")
+    from core.catalog_cache import get_tattoo_clothing_cache
+    data = get_tattoo_clothing_cache(cache_path)
+    if not data:
         return empty
 
     def _index_items(items: List[Dict[str, Any]]) -> Tuple[Dict[int, Tuple[int, Dict[str, int]]], Dict[str, Tuple[int, Dict[str, int]]]]:

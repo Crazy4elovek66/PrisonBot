@@ -195,8 +195,10 @@ def _migrate_notifications(connection) -> None:
         connection.execute(text("CREATE INDEX IF NOT EXISTS ix_notifications_event_key ON notifications (event_key);"))
     if "meta_json" not in existing_cols:
         connection.execute(text("ALTER TABLE notifications ADD COLUMN meta_json JSON DEFAULT '{}' NOT NULL;"))
-    connection.execute(text("CREATE INDEX IF NOT EXISTS idx_notifications_created_at ON notifications (created_at);"))
-    connection.execute(text("CREATE INDEX IF NOT EXISTS idx_notifications_is_read ON notifications (is_read);"))
+    connection.execute(text("DROP INDEX IF EXISTS idx_notifications_created_at;"))
+    connection.execute(text("DROP INDEX IF EXISTS idx_notifications_is_read;"))
+    connection.execute(text("CREATE INDEX IF NOT EXISTS ix_notifications_created_at ON notifications (created_at);"))
+    connection.execute(text("CREATE INDEX IF NOT EXISTS ix_notifications_is_read ON notifications (is_read);"))
 
 
 def _migrate_tracked_candidates(connection) -> None:
@@ -332,6 +334,9 @@ async def init_db(engine: Optional[AsyncEngine] = None) -> None:
         ):
             if extra_col not in existing_snapshot_cols:
                 await conn.execute(text(f"ALTER TABLE daily_resource_snapshots ADD COLUMN {extra_col} INTEGER DEFAULT NULL"))
+        await conn.execute(text("CREATE INDEX IF NOT EXISTS idx_player_snapshots_acc_created ON player_snapshots (account_id, created_at);"))
+        await conn.execute(text("CREATE INDEX IF NOT EXISTS idx_action_logs_acc_created ON action_logs (account_id, created_at);"))
+        await conn.execute(text("CREATE INDEX IF NOT EXISTS idx_tracked_candidates_acc_obshak_seen ON tracked_candidates (account_id, obshak_type, last_seen_at);"))
         await conn.execute(
             text(
                 """
@@ -516,6 +521,50 @@ async def prune_old_notifications(engine: Optional[AsyncEngine] = None, days: in
         )
         await session.commit()
         return int(res.rowcount or 0)
+
+
+async def prune_old_records(
+    engine: Optional[AsyncEngine] = None,
+    snapshot_days: int = 7,
+    action_log_days: int = 14,
+    batch_size: int = 1000,
+) -> Dict[str, int]:
+    """Удаляет устаревшие записи player_snapshots и action_logs пачками без блокировки event loop."""
+    from datetime import datetime, timedelta
+    from sqlalchemy import delete, select
+    from core.models import ActionLog, PlayerSnapshot
+
+    snap_cutoff = datetime.utcnow() - timedelta(days=max(1, int(snapshot_days)))
+    log_cutoff = datetime.utcnow() - timedelta(days=max(1, int(action_log_days)))
+    deleted_snaps = 0
+    deleted_logs = 0
+
+    for model_cls, cutoff, counter_key in (
+        (PlayerSnapshot, snap_cutoff, "snapshots"),
+        (ActionLog, log_cutoff, "action_logs"),
+    ):
+        while True:
+            async with get_session(engine) as session:
+                ids = (
+                    await session.execute(
+                        select(model_cls.id)
+                        .where(model_cls.created_at < cutoff)
+                        .limit(batch_size)
+                    )
+                ).scalars().all()
+                if not ids:
+                    break
+                res = await session.execute(delete(model_cls).where(model_cls.id.in_(ids)))
+                await session.commit()
+                cnt = int(res.rowcount or len(ids))
+                if counter_key == "snapshots":
+                    deleted_snaps += cnt
+                else:
+                    deleted_logs += cnt
+                if len(ids) < batch_size:
+                    break
+
+    return {"snapshots": deleted_snaps, "action_logs": deleted_logs}
 
 
 _DAILY_RESOURCE_KEYS = ("cigarettes", "sugar", "rubles", "paper", "soap", "stew")

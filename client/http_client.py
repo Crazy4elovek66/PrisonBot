@@ -1,5 +1,6 @@
 import asyncio
 import email.utils
+import importlib.util
 import logging
 import time
 from typing import Optional, Dict, Any
@@ -74,11 +75,38 @@ class GameHttpClient:
         self.health_monitor: Optional[ServerHealthMonitor] = (
             health_monitor if health_monitor is not None else server_health_monitor
         )
+        self._sem = asyncio.Semaphore(5)
+        self.rate_limit_until_ts: float = 0.0
+        self._consecutive_429: int = 0
+        self._ewma_ping_ms: Optional[float] = None
+        self._last_ping_ms: Optional[float] = None
+        self._last_ping_ts: float = 0.0
+
+    def get_ping_stats(self) -> Dict[str, Any]:
+        """Возвращает реальную статистику задержки до игрового сервера (EWMA + последний замер)."""
+        now = time.time()
+        return {
+            "ewma_ping_ms": int(round(self._ewma_ping_ms)) if self._ewma_ping_ms is not None else None,
+            "last_ping_ms": int(round(self._last_ping_ms)) if self._last_ping_ms is not None else None,
+            "last_ping_ts": self._last_ping_ts,
+            "age_sec": round(max(0.0, now - self._last_ping_ts), 1) if self._last_ping_ts > 0 else None,
+        }
+
+    def _record_ping_sample(self, rtt_ms: float) -> None:
+        val = max(1.0, float(rtt_ms))
+        self._last_ping_ms = val
+        self._last_ping_ts = time.time()
+        if self._ewma_ping_ms is None:
+            self._ewma_ping_ms = val
+        else:
+            self._ewma_ping_ms = self._ewma_ping_ms * 0.7 + val * 0.3
 
     async def _get_client(self) -> httpx.AsyncClient:
         if self._client is None or self._client.is_closed:
+            use_http2 = importlib.util.find_spec("h2") is not None
             self._client = httpx.AsyncClient(
                 base_url=self.base_url,
+                http2=use_http2,
                 headers=settings.default_headers,
                 limits=httpx.Limits(
                     max_keepalive_connections=10,
@@ -130,14 +158,25 @@ class GameHttpClient:
         backoff = 1.0
 
         while True:
+            now_rl = time.time()
+            if now_rl < self.rate_limit_until_ts and not bypass_maintenance_gate:
+                wait_rl = min(self.rate_limit_until_ts - now_rl, 10.0)
+                if wait_rl > 0:
+                    await asyncio.sleep(wait_rl)
+
             try:
                 attempt += 1
-                response = await client.request(
-                    method=method,
-                    url=url,
-                    headers=req_headers,
-                    **kwargs,
-                )
+                t0 = time.perf_counter()
+                async with self._sem:
+                    response = await client.request(
+                        method=method,
+                        url=url,
+                        headers=req_headers,
+                        **kwargs,
+                    )
+                rtt_ms = (time.perf_counter() - t0) * 1000.0
+                if response.status_code < 500:
+                    self._record_ping_sample(rtt_ms)
                 update_game_server_clock(response.headers.get("Date"))
 
                 # Обработка 401 Unauthorized (истек токен во время запроса)
@@ -146,15 +185,42 @@ class GameHttpClient:
                     new_token = await self.auth_provider.refresh_or_relogin(force=True)
                     req_headers["Authorization"] = f"Bearer {new_token}"
                     # Повторяем запрос с новым токеном
-                    response = await client.request(
-                        method=method,
-                        url=url,
-                        headers=req_headers,
-                        **kwargs,
-                    )
+                    t0_retry = time.perf_counter()
+                    async with self._sem:
+                        response = await client.request(
+                            method=method,
+                            url=url,
+                            headers=req_headers,
+                            **kwargs,
+                        )
+                    if response.status_code < 500:
+                        self._record_ping_sample((time.perf_counter() - t0_retry) * 1000.0)
                     if 400 <= response.status_code < 500 and response.status_code != 401:
                         logger.warning(f"API {response.status_code} на {url}: {response.text}")
                     return response
+
+                # Глобальный 429 Too Many Requests backoff
+                if response.status_code == 429:
+                    self._consecutive_429 += 1
+                    retry_after_raw = response.headers.get("Retry-After")
+                    wait_429 = 0.0
+                    if retry_after_raw:
+                        try:
+                            wait_429 = float(retry_after_raw.strip())
+                        except ValueError:
+                            wait_429 = 0.0
+                    if wait_429 <= 0.0:
+                        wait_429 = min(30.0, 3.0 * (2 ** min(self._consecutive_429 - 1, 3)))
+                    wait_429 = max(1.0, min(wait_429, 30.0))
+                    self.rate_limit_until_ts = max(self.rate_limit_until_ts, time.time() + wait_429)
+                    logger.warning(f"API 429 на {url} (пауза {wait_429:.1f}с): {response.text}")
+                    if method.upper() == "GET" and attempt <= min(max_retries, 2):
+                        await asyncio.sleep(min(wait_429, 10.0))
+                        continue
+                    return response
+
+                if response.status_code < 500:
+                    self._consecutive_429 = 0
 
                 # Логирование 4xx ошибок клиента
                 if 400 <= response.status_code < 500:

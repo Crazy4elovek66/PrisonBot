@@ -69,12 +69,12 @@ class DropParser:
             return
         cls._cosmetic_cache_loaded = True
         try:
-            import json
             from pathlib import Path
+            from core.catalog_cache import get_tattoo_clothing_cache
             cache_path = Path(__file__).resolve().parent.parent / "storage" / "tattoo_clothing_cache.json"
-            if not cache_path.exists():
+            data = get_tattoo_clothing_cache(cache_path)
+            if not data:
                 return
-            data = json.loads(cache_path.read_text(encoding="utf-8"))
             for t in data.get("tattoos") or []:
                 if isinstance(t, dict) and t.get("id") is not None:
                     try:
@@ -778,11 +778,11 @@ class DropParser:
             return
         cls._collection_catalog_loaded = True
         try:
-            import json
             from pathlib import Path
+            from core.catalog_cache import get_collections_catalog
             p = Path(path) if path else (Path(__file__).resolve().parent.parent / "storage" / "collections_catalog.json")
-            if p.exists():
-                data = json.loads(p.read_text(encoding="utf-8"))
+            data = get_collections_catalog(p)
+            if data:
                 cls.update_collection_cache(data)
         except Exception as e:
             logger.debug("Не удалось загрузить каталог коллекций %s: %s", path, e)

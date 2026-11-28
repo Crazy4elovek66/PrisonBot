@@ -37,14 +37,9 @@ def decline_ru(count: int, forms: List[str]) -> str:
 
 
 def _load_bosses_catalog() -> List[Dict[str, Any]]:
-    """Загружает полный эталонный каталог 58 боссов игры из storage/bosses_catalog.json."""
-    if CATALOG_PATH.exists():
-        try:
-            with open(CATALOG_PATH, "r", encoding="utf-8") as f:
-                return json.load(f)
-        except Exception as e:
-            logger.warning("Ошибка чтения bosses_catalog.json: %s", e)
-    return []
+    """Загружает полный эталонный каталог 58 боссов игры из storage/bosses_catalog.json (через единый RAM-кэш)."""
+    from core.catalog_cache import get_bosses_catalog
+    return get_bosses_catalog(CATALOG_PATH)
 
 
 FALLBACK_BOSSES = _load_bosses_catalog()

@@ -37,6 +37,8 @@ def test_deploy_workflow_uses_secrets_and_no_hardcoded_credentials():
     assert "${{ secrets.VPS_HOST }}" in raw
     assert "${{ secrets.VPS_USER }}" in raw
     assert "${{ secrets.VPS_SSH_KEY }}" in raw
+    assert "backup(" in raw
+    assert "PREV_SHA" in raw
 
     forbidden = [
         "178.17.60.16",
@@ -59,6 +61,8 @@ def test_gitignore_protects_secrets_and_db():
         ".env",
         ".env_server",
         "github_setup_keys.txt",
+        "new_admin_token.txt",
+        "repomix-output*.xml",
         "*.db",
         "*.session",
     }

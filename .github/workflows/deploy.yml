@@ -69,9 +69,18 @@ jobs:
             cd /opt/prisonbot
             mkdir -p /opt/prisonbot/backups
             if [ -f /opt/prisonbot/storage/prison_bot.db ]; then
-              cp /opt/prisonbot/storage/prison_bot.db "/opt/prisonbot/backups/prison_bot_$(date +%Y%m%d_%H%M%S).db"
+              /opt/prisonbot/venv/bin/python -c "import sqlite3, time; src=sqlite3.connect('/opt/prisonbot/storage/prison_bot.db', timeout=10.0); dst=sqlite3.connect(f'/opt/prisonbot/backups/prison_bot_{time.strftime(\"%Y%m%d_%H%M%S\")}.db'); src.backup(dst); dst.close(); src.close()"
               ls -1t /opt/prisonbot/backups/prison_bot_*.db | tail -n +6 | xargs -r rm -f
             fi
+            PREV_SHA="$(git rev-parse HEAD)"
+            rollback() {
+              echo "Deploy failed! Rolling back to $PREV_SHA..."
+              git reset --hard "$PREV_SHA" || true
+              systemctl restart prisonbot.service || true
+              journalctl -u prisonbot.service -n 40 --no-pager || true
+              exit 1
+            }
+            trap rollback ERR
             git fetch origin main
             git reset --hard origin/main
             /opt/prisonbot/venv/bin/pip install -q -r requirements.txt
@@ -85,8 +94,8 @@ jobs:
               sleep 2
             done
             if [ "$ok" -ne 1 ]; then
-              echo "Health check failed! Last 40 lines of journalctl:"
-              journalctl -u prisonbot.service -n 40 --no-pager
-              exit 1
+              echo "Health check failed!"
+              rollback
             fi
+            trap - ERR
             echo "Deploy and health check OK!"

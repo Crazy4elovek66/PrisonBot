@@ -53,8 +53,12 @@ storage/*.session*
 *.sqlite3
 .env
 github_setup_keys.txt
+new_admin_token.txt
+audit_report.md
 repomix-output*.xml
 *.log
+desktop.ini
+web/static/assets/icons/bot_logo.png
 
 # Raw dumps & reverse-engineering artifacts
 raw_dump/

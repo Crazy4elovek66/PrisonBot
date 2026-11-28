@@ -1,10 +1,38 @@
 import hmac
 import hashlib
 import json
+import secrets
+import time
 import urllib.parse
-from typing import Optional
+from typing import Dict, Optional
 from fastapi import Header, HTTPException, Query, status
 from core.config import settings
+
+_LIVE_TICKETS: Dict[str, float] = {}
+
+
+def issue_live_ticket(ttl_sec: float = 60.0) -> str:
+    """Выпускает одноразовый короткоживущий тикет для SSE /api/v1/live/stream (без утечки токена в URL)."""
+    now = time.monotonic()
+    expired = [k for k, exp in _LIVE_TICKETS.items() if exp < now]
+    for k in expired:
+        _LIVE_TICKETS.pop(k, None)
+    if len(_LIVE_TICKETS) > 1000:
+        _LIVE_TICKETS.clear()
+    ticket = secrets.token_urlsafe(24)
+    _LIVE_TICKETS[ticket] = now + max(5.0, float(ttl_sec))
+    return ticket
+
+
+def consume_live_ticket(ticket: Optional[str]) -> bool:
+    if not ticket:
+        return False
+    now = time.monotonic()
+    expired = [k for k, exp in _LIVE_TICKETS.items() if exp < now]
+    for k in expired:
+        _LIVE_TICKETS.pop(k, None)
+    exp = _LIVE_TICKETS.pop(ticket, None)
+    return exp is not None and exp >= now
 
 
 def validate_telegram_init_data(init_data: str, bot_token: str, admin_id: int) -> bool:
@@ -85,4 +113,27 @@ async def verify_admin(
     raise HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
         detail="Unauthorized: Authentication required (X-Telegram-Init-Data or X-Admin-Token)",
+    )
+
+
+async def verify_live_stream_auth(
+    ticket: Optional[str] = Query(None, alias="ticket"),
+    x_telegram_init_data: Optional[str] = Header(None, alias="X-Telegram-Init-Data"),
+    x_admin_token: Optional[str] = Header(None, alias="X-Admin-Token"),
+    query_init_data: Optional[str] = Query(None, alias="init_data"),
+    query_admin_token: Optional[str] = Query(None, alias="token"),
+) -> bool:
+    """Авторизация для SSE /live/stream: одноразовый ?ticket=... или стандартный verify_admin."""
+    if ticket is not None:
+        if consume_live_ticket(ticket):
+            return True
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Unauthorized: Invalid or expired SSE ticket",
+        )
+    return await verify_admin(
+        x_telegram_init_data=x_telegram_init_data,
+        x_admin_token=x_admin_token,
+        query_init_data=query_init_data,
+        query_admin_token=query_admin_token,
     )

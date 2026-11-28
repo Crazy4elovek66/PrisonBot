@@ -1037,6 +1037,13 @@ class BossWorker:
                     False,
                     {"weapon": weapon_name, "error": err_text},
                 )
+                if status_code == 429:
+                    break
+                if status_code == 400:
+                    low_err = (err_text or "").lower()
+                    if any(m in low_err for m in ("завершен", "повержен", "не найден", "not found", "no active")):
+                        break
+                    self.melee_ready_at[weapon_name] = datetime.now(timezone.utc).timestamp() + 60.0
             except Exception as e:
                 logger.error(f"Ошибка при авто-ударе {weapon_name}: {e}")
                 results["errors"].append(f"hit_{weapon_name}: {str(e)}")

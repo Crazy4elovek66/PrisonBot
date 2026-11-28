@@ -418,16 +418,36 @@ class SchedulerController:
         )
 
     async def refresh_tier2(self) -> None:
-        """Tier 2 (90-120с): тюрьмы, друзья, входящие заявки и боевая статистика друзей."""
+        """Tier 2 (90-120с): тюрьмы, друзья, входящие заявки и боевая статистика друзей (последовательно, без залпа 429)."""
         if self.health_monitor and self.health_monitor.is_maintenance:
             return
-        await asyncio.gather(
-            self.refresh_slice("prisons", force=True),
-            self.refresh_slice("friends", force=True),
-            self.refresh_slice("friend_requests", force=True),
-            self.refresh_slice("friends_stats", force=True),
-            return_exceptions=True,
-        )
+        for slice_name, force_flag in (
+            ("prisons", False),
+            ("friends", False),
+            ("friend_requests", False),
+            ("friends_stats", False),
+        ):
+            if self.health_monitor and self.health_monitor.is_maintenance:
+                return
+            await self.refresh_slice(slice_name, force=force_flag)
+            await asyncio.sleep(0.35)
+
+    def shutdown(self) -> None:
+        """Отменяет все фоновые задачи контроллера при мягкой остановке процесса."""
+        tasks = [
+            self._battle_watcher_task,
+            self._immediate_boss_task,
+            self._immediate_prison_task,
+            self._immediate_routine_task,
+            self._immediate_social_req_task,
+            self._melee_timer_task,
+            self._business_timer_task,
+            self._katala_timer_task,
+            *self._wakeup_tasks.values(),
+        ]
+        for t in tasks:
+            if t is not None and not t.done():
+                t.cancel()
 
     async def refresh_tier3(self) -> None:
         """Tier 3 (5-6м): радар активных дамагеров, рутина (месячные + баулы), коллекции."""
@@ -682,12 +702,18 @@ def create_scheduler(
     )
 
     if getattr(routine_worker, "db_engine", None) is not None:
-        from core.database import prune_old_notifications
+        from core.database import prune_old_notifications, prune_old_records
         async def _prune_notifs_job() -> None:
             try:
                 await prune_old_notifications(routine_worker.db_engine, days=settings.NOTIFICATIONS_RETENTION_DAYS)
             except Exception as pe:
                 logger.debug("Ошибка плановой очистки уведомлений: %s", pe)
+
+        async def _prune_db_records_job() -> None:
+            try:
+                await prune_old_records(routine_worker.db_engine, snapshot_days=7, action_log_days=14)
+            except Exception as de:
+                logger.debug("Ошибка плановой очистки БД: %s", de)
 
         scheduler.add_job(
             _prune_notifs_job,
@@ -695,6 +721,15 @@ def create_scheduler(
             hours=1,
             id=f"prune_notifications_{acc_id}",
             name=f"Prune Notifications > {settings.NOTIFICATIONS_RETENTION_DAYS}d for account {acc_id}",
+            replace_existing=True,
+            max_instances=1,
+        )
+        scheduler.add_job(
+            _prune_db_records_job,
+            trigger="interval",
+            hours=24,
+            id=f"prune_db_records_{acc_id}",
+            name=f"Prune Old Snapshots/ActionLogs for account {acc_id}",
             replace_existing=True,
             max_instances=1,
         )

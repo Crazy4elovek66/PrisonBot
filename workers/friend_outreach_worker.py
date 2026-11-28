@@ -17,9 +17,10 @@ from core.database import (
     is_worker_active,
     normalize_outreach_criteria,
     normalize_outreach_source,
-    record_outreach_history,
+    record_outreach_history, get_engine,
 )
 from core.models import FriendStats, TrackedCandidate
+from core.server_health import server_health_monitor
 
 logger = logging.getLogger(__name__)
 
@@ -291,6 +292,8 @@ class FriendOutreachWorker:
         from core.models import BotConfig
         from sqlalchemy import select
 
+        if server_health_monitor.is_maintenance:
+            return {"status": "skipped", "reason": "maintenance", "checked": 0, "updated": 0, "with_obshak": 0}
         if not self.player_api:
             return {"status": "no_player_api", "checked": 0, "updated": 0, "with_obshak": 0}
 
@@ -430,6 +433,8 @@ class FriendOutreachWorker:
 
     async def run_cycle(self, manual: bool = False) -> Dict[str, Any]:
         """Запускает один цикл безопасной авто-рассылки заявок в друзья."""
+        if not manual and server_health_monitor.is_maintenance:
+            return {"status": "skipped", "reason": "maintenance", **self.get_telemetry()}
         async with self._lock:
             now_ts = get_game_now_ts()
             self.last_run_ts = now_ts

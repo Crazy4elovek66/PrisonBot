@@ -419,6 +419,7 @@ async def test_social_worker_safe_auto_outreach(social_setup):
     mock_api = MagicMock(spec=SocialAPI)
     mock_api.get_friends_list = AsyncMock(return_value=[])
     mock_api.send_friend_request = AsyncMock(return_value={"success": True, "message": "Заявка отправлена"})
+    mock_api.get_monthly_state = AsyncMock(return_value={})
 
     worker = SocialWorker(
         account_id=acc_id,
@@ -559,6 +560,7 @@ async def test_social_worker_reconcile_sent_friend_requests(social_setup):
         await session.commit()
 
     mock_api = MagicMock(spec=SocialAPI)
+    mock_api.get_monthly_state = AsyncMock(return_value={})
     mock_api.get_all_friend_profiles = AsyncMock(return_value=[
         {
             "userId": 1001,
@@ -700,6 +702,7 @@ async def test_social_worker_never_calls_send_gift(social_setup):
     engine, acc_id = social_setup
 
     mock_api = MagicMock(spec=SocialAPI)
+    mock_api.get_monthly_state = AsyncMock(return_value={})
     mock_api.get_gifts_inbox = AsyncMock(return_value={"gifts": [{"id": "g1", "fromUserId": 111}]})
     mock_api.claim_gift = AsyncMock(return_value={"success": True})
     mock_api.send_gift = AsyncMock(return_value={"success": True})

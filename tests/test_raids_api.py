@@ -321,6 +321,7 @@ async def test_outreach_rate_guard_and_circuit_breaker():
     guard.record_friends_limit_reached()
     assert guard.is_circuit_open() is True
     assert "лимит друзей" in guard._circuit_reason
+    await test_engine.dispose()
 
 
 @pytest.mark.asyncio
