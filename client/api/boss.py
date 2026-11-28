@@ -325,30 +325,9 @@ class BossAPI:
                 elif acc.get("available") is True:
                     is_locked = False
 
-            # Б. Проверка требований по тюрьмам из каталога (только при наличии live-данных тюрем)
-            req_p_id = boss.get("requiredPrisonId")
-            if req_p_id:
-                shift = boss.get("requiredShift", "day")
-                req_runs = int(boss.get("requiredRuns") or 0)
-                p_name = boss.get("requiredPrisonName") or f"тюрьме {req_p_id}"
-                has_prison_data = int(req_p_id) in prisons_map
-                p_stat = prisons_map.get(int(req_p_id), {})
-                cur_runs = int(p_stat.get("dayRuns" if shift == "day" else "nightRuns", 0)) if has_prison_data else (req_runs if already_defeated else 0)
-                if has_prison_data or already_defeated:
-                    progress_text = f"{cur_runs} из {req_runs}"
-                    unlock_progress = {"current": cur_runs, "required": req_runs}
-                    requirements.append({
-                        "type": "prison_runs",
-                        "label": f"{'Дневные ходки' if shift == 'day' else 'Ночные бунты'} в {p_name}",
-                        "current": cur_runs,
-                        "required": req_runs,
-                        "completed": cur_runs >= req_runs or already_defeated,
-                    })
-                if has_prison_data and not is_locked and not already_defeated and cur_runs < req_runs:
-                    s_need = decline_ru(req_runs, NEED_DAY if shift == "day" else NEED_NIGHT)
-                    s_runs = decline_ru(req_runs, RUNS_DAY if shift == "day" else RUNS_NIGHT)
-                    unlock_reason = f"{s_need} {req_runs} {s_runs} в {p_name}, пройдено {cur_runs} ({progress_text})"
-                    is_locked = True
+            # Б. Локальные требования по тюрьмам (requiredPrisonId) из каталога устарели:
+            # сервер открыл боссов напрямую через /api/boss/list (access=null), поэтому
+            # ориентируемся только на серверный объект access (блок А).
 
             # В. Проверка требования победы над предыдущим боссом
             req_boss_id = boss.get("requiredBossId")
@@ -554,5 +533,32 @@ class BossAPI:
         """Покупка оружия у барыги."""
         payload = {"weaponType": weapon_type, "count": count}
         resp = await self.http.post("/api/boss/weapon/buy", json=payload)
+        resp.raise_for_status()
+        return resp.json()
+
+    # Строгий белый список боссов, для которых разрешена покупка ключей:
+    # Кат. 1 (Беспредельщики) до Лютого включительно (рубли) и Кат. 2 (Надзиратели) до Беса включительно (бумага).
+    BUYABLE_BOSS_KEYS_SPEC: Dict[int, Dict[str, Any]] = {
+        2: {"bossId": 2, "name": "Сизый", "categoryId": 1, "currency": "rubles", "price": 3},
+        3: {"bossId": 3, "name": "Махно", "categoryId": 1, "currency": "rubles", "price": 6},
+        4: {"bossId": 4, "name": "Лютый", "categoryId": 1, "currency": "rubles", "price": 18},
+        10: {"bossId": 10, "name": "Циклоп", "categoryId": 2, "currency": "paper", "price": 3},
+        11: {"bossId": 11, "name": "Раиса", "categoryId": 2, "currency": "paper", "price": 6},
+        12: {"bossId": 12, "name": "Бес", "categoryId": 2, "currency": "paper", "price": 18},
+    }
+
+    @classmethod
+    def get_buyable_key_spec(cls, boss_id: int) -> Optional[Dict[str, Any]]:
+        try:
+            return cls.BUYABLE_BOSS_KEYS_SPEC.get(int(boss_id))
+        except (TypeError, ValueError):
+            return None
+
+    async def buy_key(self, boss_id: int) -> Dict[str, Any]:
+        """Покупка 1 ключа босса (POST /api/boss/buy-keys) строго в рамках разрешённого белого списка."""
+        bid = int(boss_id)
+        if bid not in self.BUYABLE_BOSS_KEYS_SPEC:
+            raise ValueError(f"Покупка ключей для босса ID={bid} запрещена (вне белого списка до Лютого/Беса)")
+        resp = await self.http.post("/api/boss/buy-keys", json={"bossId": bid})
         resp.raise_for_status()
         return resp.json()

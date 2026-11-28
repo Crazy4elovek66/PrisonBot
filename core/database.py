@@ -142,6 +142,10 @@ def _migrate_bot_configs(connection) -> None:
         ("auto_zaruby_enabled", "BOOLEAN DEFAULT 0 NOT NULL"),
         ("auto_zaruby_tier", "VARCHAR(32) DEFAULT 'pacan' NOT NULL"),
         ("outreach_criteria", "JSON DEFAULT '{}' NOT NULL"),
+        ("boss_auto_buy_keys", "BOOLEAN DEFAULT 0 NOT NULL"),
+        ("boss_auto_buy_keys_ids", "TEXT DEFAULT '[]' NOT NULL"),
+        ("boss_auto_buy_min_rubles", "INTEGER DEFAULT 0 NOT NULL"),
+        ("boss_auto_buy_min_paper", "INTEGER DEFAULT 0 NOT NULL"),
     ]
 
     for col_name, col_type in col_defs:

@@ -5687,3 +5687,99 @@ html[data-active-sec="settings"] .section-pane:not(#sec-settings) {
   color: #fcd34d;
   border: 1px solid rgba(245, 158, 11, 0.25);
 }
+
+.boss-auto-buy-keys-box {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.boss-auto-buy-keys-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.boss-auto-buy-keys-body {
+  margin-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.boss-buy-group-title {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted-foreground);
+  margin-bottom: 5px;
+}
+
+.boss-buy-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.boss-buy-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 8px;
+  border-radius: 8px;
+  font-size: 11px;
+  background: var(--secondary);
+  border: 1px solid var(--border);
+  cursor: pointer;
+  user-select: none;
+  transition: border-color 0.15s, background 0.15s;
+}
+
+.boss-buy-chip.active {
+  border-color: var(--primary);
+  background: rgba(59, 130, 246, 0.14);
+}
+
+.boss-buy-chip input {
+  margin: 0;
+  accent-color: var(--primary);
+}
+
+.boss-buy-chip small {
+  color: var(--muted-foreground);
+  font-size: 10px;
+}
+
+.boss-buy-reserves {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.boss-buy-reserve-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--muted-foreground);
+}
+
+.boss-buy-reserve-field span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.boss-buy-reserve-field input {
+  width: 100%;
+  padding: 5px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--secondary);
+  color: var(--foreground);
+  font-size: 12px;
+}

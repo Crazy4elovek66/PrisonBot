@@ -1,4 +1,5 @@
 import asyncio
+import copy
 import json
 import logging
 import time
@@ -43,11 +44,28 @@ class PlayerAPI:
         self._stashgear_cache_time: float = 0.0
         self._collections_cache: Dict[int, tuple[float, Dict[str, Any]]] = {}
         self._init_inflight: Optional[asyncio.Task] = None
+        self._init_cache_data: Optional[Dict[str, Any]] = None
+        self._init_cache_ts: float = 0.0
 
-    async def init_player(self) -> Dict[str, Any]:
-        """Инициализация состояния игрока и получение балансов (single-flight)."""
+    def invalidate_init_cache(self) -> None:
+        """Сбрасывает кратковременный TTL-кэш /api/player/init после мутирующих действий."""
+        self._init_cache_data = None
+        self._init_cache_ts = 0.0
+
+    async def init_player(self, force: bool = False, ttl_sec: float = 6.0) -> Dict[str, Any]:
+        """Инициализация состояния игрока и получение балансов (single-flight + TTL-кэш)."""
+        now = time.monotonic()
+        if (
+            not force
+            and ttl_sec > 0
+            and self._init_cache_data is not None
+            and (now - self._init_cache_ts) < ttl_sec
+        ):
+            return copy.deepcopy(self._init_cache_data)
+
         if self._init_inflight is not None and not self._init_inflight.done():
-            return await self._init_inflight
+            data = await self._init_inflight
+            return copy.deepcopy(data)
 
         async def _do_init() -> Dict[str, Any]:
             resp = await self.http.post("/api/player/init", json={})
@@ -57,7 +75,11 @@ class PlayerAPI:
         task = asyncio.create_task(_do_init())
         self._init_inflight = task
         try:
-            return await task
+            data = await task
+            if isinstance(data, dict):
+                self._init_cache_data = copy.deepcopy(data)
+                self._init_cache_ts = time.monotonic()
+            return copy.deepcopy(data)
         finally:
             if self._init_inflight is task:
                 self._init_inflight = None
@@ -72,12 +94,14 @@ class PlayerAPI:
         """Проверка и бритье бороды."""
         resp = await self.http.post("/api/beard/update", json={})
         resp.raise_for_status()
+        self.invalidate_init_cache()
         return resp.json()
 
     async def claim_toilet_paper(self) -> Dict[str, Any]:
         """Сбор ежедневной туалетной бумаги."""
         resp = await self.http.post("/api/daily/toilet-paper", json={})
         resp.raise_for_status()
+        self.invalidate_init_cache()
         return resp.json()
 
     async def get_businesses(self) -> Dict[str, Any]:
@@ -90,6 +114,7 @@ class PlayerAPI:
         """Сбор накопленной прибыли со всех бизнесов."""
         resp = await self.http.post("/api/player/business/collect", json={})
         resp.raise_for_status()
+        self.invalidate_init_cache()
         return resp.json()
 
     async def get_podogrev_status(
@@ -112,6 +137,7 @@ class PlayerAPI:
         """Сбор всех доступных подогревов от друзей."""
         resp = await self.http.post("/api/podogrev/collect/all", json={})
         resp.raise_for_status()
+        self.invalidate_init_cache()
         return resp.json()
 
     async def upgrade_business(self, business_id: int, prison_id: int) -> Dict[str, Any]:
@@ -119,6 +145,7 @@ class PlayerAPI:
         url = f"/api/player/business/upgrade?businessId={business_id}&prisonId={prison_id}"
         resp = await self.http.post(url, json={})
         resp.raise_for_status()
+        self.invalidate_init_cache()
         return resp.json()
 
     async def get_talents_status(self) -> Dict[str, Any]:
@@ -232,6 +259,7 @@ class PlayerAPI:
 
         resp = await self.http.post(endpoint, json={})
         resp.raise_for_status()
+        self.invalidate_init_cache()
         return resp.json()
 
     async def roll_paper(self) -> Dict[str, Any]:
@@ -242,6 +270,7 @@ class PlayerAPI:
         """Ежедневное действие: «Щипануть туалетку» у барыги (POST /api/daily/toilet-paper)."""
         resp = await self.http.post("/api/daily/toilet-paper", json={})
         resp.raise_for_status()
+        self.invalidate_init_cache()
         return resp.json()
 
     async def get_podogrev_friends(self, page: int = 1, page_size: int = 50) -> Dict[str, Any]:

@@ -4,7 +4,7 @@
  */
 
 const API_BASE = "/api/v1";
-const ASSET_VERSION = "20261128_01";
+const ASSET_VERSION = "20261128_02";
 
 function escapeHtml(str) {
   if (str === null || str === undefined) return "";
@@ -61,6 +61,8 @@ const GAME_ICONS = {
   soap: `/static/assets/icons/soap.webp?v=${ASSET_VERSION}`,
   sugar: `/static/assets/icons/sugar.webp?v=${ASSET_VERSION}`,
   cigarettes: `/static/assets/icons/cigarettes.webp?v=${ASSET_VERSION}`,
+  sprats: `/static/assets/icons/sprats.webp?v=${ASSET_VERSION}`,
+  stew: `/static/assets/icons/stew.webp?v=${ASSET_VERSION}`,
   paper: "/static/assets/icons/paper.webp?v=2",
   knife: "/static/assets/icons/knife.webp",
   poison: "/static/assets/icons/poison.webp",
@@ -175,6 +177,12 @@ const RESOURCE_ICON_MAP = {
   toiletpaper: { src: "/static/assets/icons/paper.webp", label: "Туалетная бумага" },
   toilet_paper: { src: "/static/assets/icons/paper.webp", label: "Туалетная бумага" },
   soap: { src: `/static/assets/icons/soap.webp?v=${ASSET_VERSION}`, label: "Мыло" },
+  sprats: { src: `/static/assets/icons/sprats.webp?v=${ASSET_VERSION}`, label: "Шпроты" },
+  shproty: { src: `/static/assets/icons/sprats.webp?v=${ASSET_VERSION}`, label: "Шпроты" },
+  stew: { src: `/static/assets/icons/stew.webp?v=${ASSET_VERSION}`, label: "Тушенка" },
+  condensed_milk: { src: null, label: "Сгущёнка" },
+  hides: { src: null, label: "Нычки" },
+  armband_5: { src: null, label: "Повязки" },
   energy: { src: "/static/assets/icons/energy.webp", label: "Энергия" },
   biceps: { src: "/static/assets/icons/biceps.webp?v=2", label: "Бицепс" },
   talents: { src: "/static/assets/icons/talents.webp?v=2", label: "Таланты" },
@@ -1067,7 +1075,7 @@ function updateConfigUI(cfg) {
     "auto_poker_enabled", "auto_fartovy_enabled", "auto_zaruby_enabled",
     "auto_biceps", "auto_spit_balanda", "auto_throw_yeast",
     "auto_boss_enabled", "auto_boss_hits", "auto_boss_summon", "boss_auto_melee",
-    "boss_allow_paid_weapons", "auto_prison", "auto_masters", "auto_gifts",
+    "boss_allow_paid_weapons", "boss_auto_buy_keys", "auto_prison", "auto_masters", "auto_gifts",
     "auto_friends", "auto_events", "friend_accept_all", "friend_auto_decline_below",
     "auto_kolsik"
   ];
@@ -1080,6 +1088,9 @@ function updateConfigUI(cfg) {
 
   // Sync Boss Queue UI
   updateBossQueueUI(cfg.boss_targets || []);
+
+  // Sync Boss Auto-Buy Keys UI
+  syncBossAutoBuyKeysUI(cfg);
 
   // Sync Kolsik Currency
   if (cfg.kolsik_currency) {
@@ -4194,7 +4205,7 @@ const autoConfigKeys = [
   "auto_poker_enabled", "auto_fartovy_enabled", "auto_zaruby_enabled",
   "auto_biceps", "auto_spit_balanda", "auto_throw_yeast",
   "auto_boss_enabled", "auto_boss_hits", "auto_boss_summon", "boss_auto_melee",
-  "boss_allow_paid_weapons", "auto_prison", "auto_masters", "auto_gifts",
+  "boss_allow_paid_weapons", "boss_auto_buy_keys", "auto_prison", "auto_masters", "auto_gifts",
   "auto_friends", "auto_events", "friend_accept_all", "friend_auto_decline_below",
   "auto_kolsik"
 ];
@@ -4254,6 +4265,75 @@ document.querySelectorAll('input[name="kolsik_currency"]').forEach(radio => {
       refreshState();
     } catch (e) {
       showToast(`Ошибка сохранения валюты: ${e.message}`, "error");
+    }
+  });
+});
+
+function syncBossAutoBuyKeysUI(cfg) {
+  if (!cfg) return;
+  const rawIds = cfg.boss_auto_buy_keys_ids;
+  let idSet = new Set();
+  if (Array.isArray(rawIds)) {
+    idSet = new Set(rawIds.map(x => Number(x)));
+  } else if (typeof rawIds === "string") {
+    try {
+      const parsed = JSON.parse(rawIds);
+      if (Array.isArray(parsed)) idSet = new Set(parsed.map(x => Number(x)));
+    } catch (_) {}
+  }
+  document.querySelectorAll(".boss-buy-key-cb").forEach(cb => {
+    const val = Number(cb.value);
+    cb.checked = idSet.has(val);
+    cb.closest(".boss-buy-chip")?.classList.toggle("active", cb.checked);
+  });
+  const minRubEl = document.getElementById("cfg-boss_auto_buy_min_rubles");
+  if (minRubEl && cfg.boss_auto_buy_min_rubles !== undefined) {
+    minRubEl.value = String(Math.max(0, Number(cfg.boss_auto_buy_min_rubles) || 0));
+  }
+  const minPapEl = document.getElementById("cfg-boss_auto_buy_min_paper");
+  if (minPapEl && cfg.boss_auto_buy_min_paper !== undefined) {
+    minPapEl.value = String(Math.max(0, Number(cfg.boss_auto_buy_min_paper) || 0));
+  }
+}
+
+document.querySelectorAll(".boss-buy-key-cb").forEach(cb => {
+  cb.addEventListener("change", async () => {
+    const selectedIds = [];
+    document.querySelectorAll(".boss-buy-key-cb:checked").forEach(el => {
+      const v = Number(el.value);
+      if (!Number.isNaN(v)) selectedIds.push(v);
+    });
+    cb.closest(".boss-buy-chip")?.classList.toggle("active", cb.checked);
+    try {
+      await apiFetch("/config", {
+        method: "PATCH",
+        body: JSON.stringify({ boss_auto_buy_keys_ids: selectedIds }),
+      });
+      showToast("Список автодокупа ключей сохранён", "info");
+      refreshState();
+    } catch (e) {
+      cb.checked = !cb.checked;
+      cb.closest(".boss-buy-chip")?.classList.toggle("active", cb.checked);
+      showToast(`Ошибка сохранения автодокупа: ${e.message}`, "error");
+    }
+  });
+});
+
+["boss_auto_buy_min_rubles", "boss_auto_buy_min_paper"].forEach(field => {
+  const el = document.getElementById(`cfg-${field}`);
+  if (!el) return;
+  el.addEventListener("change", async () => {
+    const val = Math.max(0, parseInt(el.value || "0", 10) || 0);
+    el.value = String(val);
+    try {
+      await apiFetch("/config", {
+        method: "PATCH",
+        body: JSON.stringify({ [field]: val }),
+      });
+      showToast("Несгораемый остаток сохранён", "info");
+      refreshState();
+    } catch (e) {
+      showToast(`Ошибка сохранения остатка: ${e.message}`, "error");
     }
   });
 });
@@ -7584,6 +7664,8 @@ function renderBossDropHtml(b, mode) {
     sugar: `/static/assets/icons/sugar.webp?v=${ASSET_VERSION}`,
     keys: "/static/assets/icons/keys.webp",
     rubles: `/static/assets/icons/rubles.webp?v=${ASSET_VERSION}`,
+    sprats: `/static/assets/icons/sprats.webp?v=${ASSET_VERSION}`,
+    stew: `/static/assets/icons/stew.webp?v=${ASSET_VERSION}`,
     toiletPaper: "/static/assets/icons/paper.webp",
     paper: "/static/assets/icons/paper.webp?v=2",
     soap: `/static/assets/icons/soap.webp?v=${ASSET_VERSION}`,
@@ -7594,10 +7676,21 @@ function renderBossDropHtml(b, mode) {
     currenciesHtml = `
       <div class="boss-drop-currencies">
         ${currencies.map(c => {
-      const icon = resolveAppAssetUrl(curIcons[c.currency] || "/static/assets/icons/rubles.webp");
+      const rawCur = String(c.currency || "").trim();
+      const normCur = rawCur.toLowerCase();
+      const iconPath = curIcons[rawCur] || curIcons[normCur] || resolveResourceMeta(rawCur, c.label || rawCur).src;
+      const labelText = escapeHtml(c.label || resolveResourceMeta(rawCur, rawCur).label || rawCur);
+      if (!iconPath) {
+        return `
+            <span class="loot-currency" title="${labelText}">
+              ${labelText} +${formatNum(c.amount)}
+            </span>
+          `;
+      }
+      const icon = resolveAppAssetUrl(iconPath);
       return `
-            <span class="loot-currency" title="${c.label || c.currency}">
-              <img src="${icon}" alt="${c.label || c.currency}" onerror="this.style.display='none'">
+            <span class="loot-currency" title="${labelText}">
+              <img src="${icon}" alt="${labelText}" onerror="this.style.display='none'">
               +${formatNum(c.amount)}
             </span>
           `;

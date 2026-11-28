@@ -631,8 +631,32 @@ async def get_state(account_id: int = 1, force: bool = Query(False)) -> Dict[str
 
     from core.database import normalize_boss_targets
 
+    def _parse_buy_keys_ids(raw_v: Any) -> List[int]:
+        from client.api.boss import BossAPI
+        allowed = set(BossAPI.BUYABLE_BOSS_KEYS_SPEC.keys())
+        arr = []
+        if isinstance(raw_v, str):
+            try:
+                parsed = json.loads(raw_v)
+                if isinstance(parsed, list):
+                    arr = parsed
+            except Exception:
+                arr = []
+        elif isinstance(raw_v, list):
+            arr = raw_v
+        out: List[int] = []
+        for x in arr:
+            try:
+                ix = int(x)
+                if ix in allowed and ix not in out:
+                    out.append(ix)
+            except (TypeError, ValueError):
+                pass
+        return out
+
     cfg_data = {c.name: getattr(cfg, c.name) for c in BotConfig.__table__.columns}
     cfg_data["boss_targets"] = normalize_boss_targets(cfg.boss_targets or [])
+    cfg_data["boss_auto_buy_keys_ids"] = _parse_buy_keys_ids(getattr(cfg, "boss_auto_buy_keys_ids", "[]"))
     cfg_data["config_updated_at"] = cfg.updated_at.isoformat() if getattr(cfg, "updated_at", None) else None
     cfg_data["auto_boss_enabled"] = bool(
         getattr(cfg, "auto_boss_enabled", False) or cfg.auto_boss_hits or cfg.auto_boss_summon
@@ -729,6 +753,13 @@ async def get_bot_config(account_id: int = 1) -> Dict[str, Any]:
     cfg = await get_or_create_config(account_id, engine)
     cfg_dict = {c.name: getattr(cfg, c.name) for c in BotConfig.__table__.columns}
     cfg_dict["boss_targets"] = normalize_boss_targets(cfg.boss_targets or [])
+    from client.api.boss import BossAPI as _BossAPI
+    _raw_bk = getattr(cfg, "boss_auto_buy_keys_ids", "[]")
+    try:
+        _parsed_bk = json.loads(_raw_bk) if isinstance(_raw_bk, str) else (_raw_bk or [])
+    except Exception:
+        _parsed_bk = []
+    cfg_dict["boss_auto_buy_keys_ids"] = [int(x) for x in _parsed_bk if str(x).isdigit() and int(x) in _BossAPI.BUYABLE_BOSS_KEYS_SPEC]
     cfg_dict["config_updated_at"] = cfg.updated_at.isoformat() if getattr(cfg, "updated_at", None) else None
     return {"success": True, "config": cfg_dict}
 
@@ -742,6 +773,7 @@ async def update_config(payload: Dict[str, Any] = Body(...), account_id: int = 1
         "is_paused", "sleep_mode_enabled", "sleep_start_hour", "sleep_end_hour",
         "auto_toilet_paper", "auto_business", "auto_beard", "auto_podogrev",
         "auto_boss_enabled", "auto_boss_hits", "auto_boss_summon", "boss_auto_melee", "boss_allow_paid_weapons", "boss_targets",
+        "boss_auto_buy_keys", "boss_auto_buy_keys_ids", "boss_auto_buy_min_rubles", "boss_auto_buy_min_paper",
         "auto_prison", "prison_target_id", "prison_prefer_night", "prison_min_energy",
         "auto_masters", "master_target_id", "auto_gifts", "auto_friends", "auto_events",
         "friend_accept_all", "friend_min_level", "friend_min_authority", "friend_min_biceps",
@@ -765,6 +797,37 @@ async def update_config(payload: Dict[str, Any] = Body(...), account_id: int = 1
             raise HTTPException(status_code=400, detail="boss_targets must be a list")
         from core.database import normalize_boss_targets
         updates["boss_targets"] = normalize_boss_targets(updates["boss_targets"])
+
+    if "boss_auto_buy_keys" in updates:
+        updates["boss_auto_buy_keys"] = bool(updates["boss_auto_buy_keys"])
+
+    if "boss_auto_buy_keys_ids" in updates:
+        from client.api.boss import BossAPI as _BossAPI
+        raw_ids = updates["boss_auto_buy_keys_ids"]
+        if isinstance(raw_ids, str):
+            try:
+                raw_ids = json.loads(raw_ids)
+            except Exception:
+                raise HTTPException(status_code=400, detail="boss_auto_buy_keys_ids must be a list")
+        if not isinstance(raw_ids, list):
+            raise HTTPException(status_code=400, detail="boss_auto_buy_keys_ids must be a list")
+        clean_ids: List[int] = []
+        for x in raw_ids:
+            try:
+                ix = int(x)
+            except (TypeError, ValueError):
+                continue
+            if ix in _BossAPI.BUYABLE_BOSS_KEYS_SPEC and ix not in clean_ids:
+                clean_ids.append(ix)
+        updates["boss_auto_buy_keys_ids"] = json.dumps(clean_ids)
+
+    for _res_field in ("boss_auto_buy_min_rubles", "boss_auto_buy_min_paper"):
+        if _res_field in updates:
+            try:
+                val_r = int(updates[_res_field])
+            except (ValueError, TypeError):
+                raise HTTPException(status_code=400, detail=f"{_res_field} must be an integer")
+            updates[_res_field] = max(0, val_r)
 
     if "auto_boss_enabled" in updates:
         is_enb = bool(updates["auto_boss_enabled"])
@@ -887,6 +950,13 @@ async def update_config(payload: Dict[str, Any] = Body(...), account_id: int = 1
         await session.refresh(cfg)
         cfg_dict = {k: getattr(cfg, k) for k in allowed_fields}
         cfg_dict["boss_targets"] = normalize_boss_targets(cfg_dict.get("boss_targets") or [])
+        from client.api.boss import BossAPI as _BossAPI
+        _raw_bk2 = cfg_dict.get("boss_auto_buy_keys_ids") or "[]"
+        try:
+            _parsed_bk2 = json.loads(_raw_bk2) if isinstance(_raw_bk2, str) else (_raw_bk2 or [])
+        except Exception:
+            _parsed_bk2 = []
+        cfg_dict["boss_auto_buy_keys_ids"] = [int(x) for x in _parsed_bk2 if str(x).isdigit() and int(x) in _BossAPI.BUYABLE_BOSS_KEYS_SPEC]
         cfg_dict["config_updated_at"] = cfg.updated_at.isoformat() if cfg.updated_at else None
         if disabled_conflict_target:
             cfg_dict["disabled_conflict_target"] = disabled_conflict_target
@@ -904,6 +974,8 @@ async def update_config(payload: Dict[str, Any] = Body(...), account_id: int = 1
     boss_cfg_keys = {
         "boss_targets", "auto_boss_enabled", "auto_boss_hits",
         "auto_boss_summon", "boss_auto_melee", "boss_allow_paid_weapons",
+        "boss_auto_buy_keys", "boss_auto_buy_keys_ids",
+        "boss_auto_buy_min_rubles", "boss_auto_buy_min_paper",
     }
     if any(k in updates for k in boss_cfg_keys):
         hub.notify_mutation(account_id, "boss_config_updated", extra_domains=["boss"])
@@ -2436,6 +2508,46 @@ async def drain_prison_energy_endpoint(
 # ============================================================================
 # ACTION ENDPOINTS (РУЧНЫЕ ИГРОВЫЕ ДЕЙСТВИЯ)
 # ============================================================================
+
+@api_router.post("/actions/boss/buy-key")
+async def action_boss_buy_key(payload: Dict[str, Any] = Body(...), account_id: int = 1) -> Dict[str, Any]:
+    """Ручная покупка 1 ключа босса (строго по белому списку до Лютого/Беса)."""
+    boss_api = bot_context.boss_api
+    if not boss_api:
+        raise HTTPException(status_code=503, detail="BossAPI not available")
+    raw_id = payload.get("bossId") if isinstance(payload, dict) else None
+    try:
+        boss_id = int(raw_id)
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="bossId is required")
+
+    from client.api.boss import BossAPI as _BossAPI
+    spec = _BossAPI.get_buyable_key_spec(boss_id)
+    if not spec:
+        raise HTTPException(status_code=400, detail="Покупка ключей для этого босса запрещена")
+
+    try:
+        res = await boss_api.buy_key(boss_id)
+        if bot_context.player_api and hasattr(bot_context.player_api, "invalidate_init_cache"):
+            bot_context.player_api.invalidate_init_cache()
+        await _log_action(account_id, "buy_boss_key", "/api/boss/buy-keys", 200, True, {
+            "boss_id": boss_id,
+            "boss_name": spec["name"],
+            "currency": spec["currency"],
+            "price": spec["price"],
+        })
+        _flight_cache.invalidate("boss", "state")
+        _schedule_hub_refresh(account_id, "boss")
+        if bot_context.player_api is not None:
+            _schedule_hub_refresh(account_id, "profile")
+        return {"success": True, "bossId": boss_id, "spec": spec, "data": res}
+    except Exception as e:
+        await _log_action(account_id, "buy_boss_key", "/api/boss/buy-keys", 400, False, {
+            "boss_id": boss_id,
+            "error": str(e),
+        })
+        raise HTTPException(status_code=502, detail=f"Ошибка покупки ключа: {e}")
+
 
 @api_router.post("/actions/boss/hit")
 async def action_boss_hit(payload: Dict[str, Any] = Body(...), account_id: int = 1) -> Dict[str, Any]:

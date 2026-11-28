@@ -3034,12 +3034,12 @@ async def test_kresty_day_2_unlocks_lyutyy_for_catalog_and_boss_worker():
     assert res_unlocked[0]["isLocked"] is False
     assert res_unlocked[0]["canAttack"] is True
 
-    # Кейс 2: Обратный кейс (День 1 -> Лютый закрыт, 1 из 2)
+    # Кейс 2: Даже при День 1 -> Лютый открыт (локальные requiredPrisonId больше не блокируют боссов)
     prison_api.get_prison_state.return_value = {"dayRuns": 1, "nightRuns": 0}
     enriched_1 = await fetch_enriched_prisons_list(prison_api)
-    res_locked = BossAPI.evaluate_bosses_availability([dict(lyutyy)], bootstrap=boot, prisons_data=enriched_1)
-    assert res_locked[0]["isLocked"] is True
-    assert "1 из 2" in (res_locked[0].get("unlockReason") or "")
+    res_unlocked_day1 = BossAPI.evaluate_bosses_availability([dict(lyutyy)], bootstrap=boot, prisons_data=enriched_1)
+    assert res_unlocked_day1[0]["isLocked"] is False
+    assert res_unlocked_day1[0]["canAttack"] is True
 
     # Кейс 3: BossWorker._fetch_prisons_safe после prison_completed (dirty=True)
     prison_api.get_prison_state.return_value = {"dayRuns": 2, "nightRuns": 0}
@@ -3263,18 +3263,21 @@ async def test_boss_availability_all_categories_and_no_false_lock_when_defeated(
     assert by_id1[4]["dailyWins"] == 3
     assert by_id1[4]["availability"]["is_unlocked"] is True
 
-    # Кейс 2: prisons_data с 0 ночных бунтов в Красной Пресне -> Циклоп (10) и Раиса (11) закрыты с требованиями
+    # Кейс 2: prisons_data с 0 ночных бунтов -> Циклоп (10) и Раиса (11) НЕ блокируются локальным requiredPrisonId
     prisons_0 = [
         {"id": 2, "name": "Красная Пресня", "dayRuns": 2, "nightRuns": 0},
         {"id": 3, "name": "Софийка", "dayRuns": 0, "nightRuns": 2},
     ]
     res2 = BossAPI.evaluate_bosses_availability([dict(b) for b in catalog], bootstrap=boot, prisons_data=prisons_0)
     by_id2 = {b["id"]: b for b in res2}
-    assert by_id2[10]["isLocked"] is True
-    assert "0 из 2" in (by_id2[10].get("unlockReason") or "")
-    assert by_id2[10]["availability"]["requirements"][0]["type"] == "prison_runs"
-    assert by_id2[11]["isLocked"] is True
-    assert "0 из 2" in (by_id2[11].get("unlockReason") or "")
+    assert by_id2[10]["isLocked"] is False
+    assert by_id2[10]["canAttack"] is True
+    assert by_id2[11]["isLocked"] is False
+    # Серверная блокировка через access.available=False по-прежнему уважается
+    locked_cyclop = dict(next(b for b in catalog if b["id"] == 10))
+    locked_cyclop["access"] = {"available": False, "unavailableReason": "boss_not_open"}
+    res_srv_lock = BossAPI.evaluate_bosses_availability([locked_cyclop], bootstrap=boot, prisons_data=prisons_0)
+    assert res_srv_lock[0]["isLocked"] is True
     # Отбой (Рецидивисты) имеет структурированное требование ключей
     assert any(r["type"] == "keys" for r in by_id2[33]["availability"]["requirements"])
 
@@ -3328,3 +3331,170 @@ async def test_adaptive_battle_poll_interval_and_watcher_tick():
     boss_api.get_bootstrap.return_value = {"state": "reward", "session": {"bossId": 1, "currentHp": 0}}
     tick_done = await bw.watch_active_battle_tick()
     assert tick_done["needs_action"] is True
+
+
+@pytest.mark.asyncio
+async def test_player_init_ttl_cache_and_invalidation():
+    from client.api.player import PlayerAPI
+
+    calls = 0
+
+    def handler(request: httpx.Request):
+        nonlocal calls
+        calls += 1
+        return httpx.Response(200, json={"currencies": {"rubles": 100 * calls, "paper": 50}})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url="https://test.local") as client:
+        api = PlayerAPI(http_client=client)
+        d1 = await api.init_player(ttl_sec=6.0)
+        d2 = await api.init_player(ttl_sec=6.0)
+        assert calls == 1
+        assert d1["currencies"]["rubles"] == 100
+        assert d2["currencies"]["rubles"] == 100
+
+        api.invalidate_init_cache()
+        d3 = await api.init_player(ttl_sec=6.0)
+        assert calls == 2
+        assert d3["currencies"]["rubles"] == 200
+
+        d4 = await api.init_player(force=True, ttl_sec=6.0)
+        assert calls == 3
+        assert d4["currencies"]["rubles"] == 300
+
+
+@pytest.mark.asyncio
+async def test_boss_auto_buy_keys_whitelist_and_reserve(boss_setup):
+    from unittest.mock import AsyncMock
+    from client.api.player import PlayerAPI
+
+    engine, acc_id = boss_setup
+
+    # Белый список запрещает покупку для боссов > Лютого / > Беса / Кат. 3
+    api_guard = BossAPI(http_client=AsyncMock())
+    for forbidden_id in (1, 5, 6, 9, 13, 58):
+        with pytest.raises(ValueError):
+            await api_guard.buy_key(forbidden_id)
+
+    buy_calls = []
+    summon_calls = []
+    rubles_balance = {"val": 20}
+
+    def handler(request: httpx.Request):
+        import json as _json
+        if request.url.path == "/api/player/init":
+            return httpx.Response(200, json={"currencies": {"rubles": rubles_balance["val"], "paper": 30}})
+        if request.url.path == "/api/boss/buy-keys":
+            body = _json.loads(request.content)
+            buy_calls.append(body["bossId"])
+            rubles_balance["val"] -= 3
+            return httpx.Response(200, json={"success": True})
+        if request.url.path == "/api/boss/start-attack":
+            summon_calls.append(_json.loads(request.content))
+            return httpx.Response(200, json={"success": True})
+        if request.url.path == "/api/boss/bootstrap":
+            return httpx.Response(200, json={
+                "state": "active" if summon_calls else "idle",
+                "session": {"sessionId": "s3", "bossId": 3, "currentHp": 100, "maxHp": 100} if summon_calls else None,
+                "playerStats": {"keys": {"2": 1 + len(buy_calls)}, "wins": {}, "dailyWins": {}},
+            })
+        if request.url.path.startswith("/api/boss/list"):
+            return httpx.Response(200, json={"bosses": []})
+        if request.url.path == "/api/boss/weapons":
+            return httpx.Response(200, json={"equippedSlots": []})
+        return httpx.Response(200, json={})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url="https://test.local") as client:
+        auth_provider = AuthProvider(account_id=acc_id, http_client=client, db_engine=engine)
+        http_client = GameHttpClient(auth_provider=auth_provider, custom_client=client)
+        p_api = PlayerAPI(http_client=http_client)
+        b_api = BossAPI(http_client=http_client)
+        bw = BossWorker(account_id=acc_id, boss_api=b_api, player_api=p_api, db_engine=engine, enable_jitter=False)
+
+        async with get_session(engine) as session:
+            cfg = (await session.execute(select(BotConfig).where(BotConfig.account_id == acc_id))).scalar_one()
+            cfg.auto_boss_enabled = True
+            cfg.auto_boss_summon = True
+            cfg.boss_auto_buy_keys = True
+            cfg.boss_auto_buy_keys_ids = "[2]"
+            cfg.boss_auto_buy_min_rubles = 15  # 20 - 2*3 = 14 < 15 -> не должен покупать!
+            cfg.boss_targets = [{"bossId": 3, "mode": "pacansky", "limit": 7, "enabled": True}]
+            await session.commit()
+
+        boot = {"state": "idle", "playerStats": {"keys": {"2": 1}, "wins": {}, "dailyWins": {}}}
+        ok1, _, _ = await bw._try_summon_next_boss(boot, cfg, None, None, [], {"summoned_bosses": []})
+        assert ok1 is False
+        assert buy_calls == []
+
+        # Понижаем резерв до 14 -> 20 - 6 = 14 >= 14 -> покупает 2 ключа Сизого (id=2) и призывает Махно (id=3)
+        async with get_session(engine) as session:
+            cfg = (await session.execute(select(BotConfig).where(BotConfig.account_id == acc_id))).scalar_one()
+            cfg.boss_auto_buy_min_rubles = 14
+            await session.commit()
+
+        ok2, _, _ = await bw._try_summon_next_boss(boot, cfg, None, None, [], {"summoned_bosses": []})
+        assert ok2 is True
+        assert buy_calls == [2, 2]
+        assert len(summon_calls) == 1
+        assert summon_calls[0]["bossId"] == 3
+
+
+@pytest.mark.asyncio
+async def test_boss_auto_buy_keys_cat2_paper_and_daily_limit(boss_setup):
+    from client.api.player import PlayerAPI
+
+    engine, acc_id = boss_setup
+    buy_calls = []
+    summon_calls = []
+
+    def handler(request: httpx.Request):
+        import json as _json
+        if request.url.path == "/api/player/init":
+            return httpx.Response(200, json={"currencies": {"rubles": 0, "paper": 10}})
+        if request.url.path == "/api/boss/buy-keys":
+            buy_calls.append(_json.loads(request.content)["bossId"])
+            return httpx.Response(200, json={"success": True})
+        if request.url.path == "/api/boss/start-attack":
+            summon_calls.append(_json.loads(request.content))
+            return httpx.Response(200, json={"success": True})
+        if request.url.path == "/api/boss/bootstrap":
+            return httpx.Response(200, json={
+                "state": "active" if summon_calls else "idle",
+                "session": {"sessionId": "s11", "bossId": 11, "currentHp": 100, "maxHp": 100} if summon_calls else None,
+                "playerStats": {"keys": {"10": len(buy_calls)}, "wins": {}, "dailyWins": {}},
+            })
+        if request.url.path.startswith("/api/boss/list"):
+            return httpx.Response(200, json={"bosses": []})
+        return httpx.Response(200, json={})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url="https://test.local") as client:
+        auth_provider = AuthProvider(account_id=acc_id, http_client=client, db_engine=engine)
+        http_client = GameHttpClient(auth_provider=auth_provider, custom_client=client)
+        bw = BossWorker(
+            account_id=acc_id,
+            boss_api=BossAPI(http_client=http_client),
+            player_api=PlayerAPI(http_client=http_client),
+            db_engine=engine,
+            enable_jitter=False,
+        )
+        async with get_session(engine) as session:
+            cfg = (await session.execute(select(BotConfig).where(BotConfig.account_id == acc_id))).scalar_one()
+            cfg.auto_boss_enabled = True
+            cfg.auto_boss_summon = True
+            cfg.boss_auto_buy_keys = True
+            cfg.boss_auto_buy_keys_ids = "[10]"
+            cfg.boss_auto_buy_min_paper = 5
+            cfg.boss_targets = [{"bossId": 11, "mode": "pacansky", "limit": 7, "enabled": True}]
+            await session.commit()
+
+        # При 7/7 победах ключи не покупаются
+        boot_limit = {"state": "idle", "playerStats": {"keys": {"10": 0}, "wins": {"11": 7}, "dailyWins": {"11": 7}}}
+        ok_lim, _, _ = await bw._try_summon_next_boss(boot_limit, cfg, None, None, [], {"summoned_bosses": []})
+        assert ok_lim is False
+        assert buy_calls == []
+
+        # При 0/7 победах покупает 1 ключ Циклопа (id=10, 3 бумаги, остаток 7 >= 5) и призывает Раису (id=11)
+        boot_ok = {"state": "idle", "playerStats": {"keys": {"10": 0}, "wins": {}, "dailyWins": {}}}
+        ok_go, _, _ = await bw._try_summon_next_boss(boot_ok, cfg, None, None, [], {"summoned_bosses": []})
+        assert ok_go is True
+        assert buy_calls == [10]
+        assert summon_calls[0]["bossId"] == 11

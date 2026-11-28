@@ -2358,33 +2358,9 @@ async def test_boss_58_availability_locks_and_reasons(web_setup):
     assert brick["isLocked"] is False
     assert brick["canAttack"] is True
 
-    # Лютый (4)
-    lyutiy = bosses[4]
-    assert lyutiy["isLocked"] is True
-    assert lyutiy["canAttack"] is False
-    assert "2 дневные ходки в Кресты" in lyutiy["unlockReason"]
-    assert lyutiy["progressText"] == "0 из 2"
-
-    # Шайба (5)
-    shayba = bosses[5]
-    assert shayba["isLocked"] is True
-    assert shayba["canAttack"] is False
-    assert "3 дневные ходки в В.Централ" in shayba["unlockReason"]
-    assert shayba["progressText"] == "0 из 3"
-
-    # Бурят (6)
-    buryat = bosses[6]
-    assert buryat["isLocked"] is True
-    assert buryat["canAttack"] is False
-    assert "3 дневные ходки в Угольки" in buryat["unlockReason"]
-    assert buryat["progressText"] == "0 из 3"
-
-    # Дядя Миша (7)
-    misha = bosses[7]
-    assert misha["isLocked"] is True
-    assert misha["canAttack"] is False
-    assert "6 ночных бунтов в Матросская Тишина" in misha["unlockReason"]
-    assert misha["progressText"] == "0 из 6"
+    # Лютый (4), Шайба (5), Бурят (6), Дядя Миша (7) не блокируются локальным requiredPrisonId даже при 0 ходках
+    for bid in (4, 5, 6, 7):
+        assert bosses[bid]["isLocked"] is False
 
 
 @pytest.mark.asyncio

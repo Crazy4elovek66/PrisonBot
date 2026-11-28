@@ -248,3 +248,40 @@ def test_parse_boss_claim_resolves_tattoo_clothing_room_and_tg_lines():
     assert "Гладиатор" in lines_text
     assert "Тапки" in lines_text
     assert "Уютная" in lines_text
+
+
+def test_sprats_not_converted_to_rubles():
+    payload = {
+        "rewards": {
+            "globalReward": {
+                "authority": 500,
+                "keys": 1,
+                "currencies": [
+                    {"type": "cigarettes", "amount": 10000},
+                    {"type": "Sprats", "amount": 2},
+                ],
+            }
+        }
+    }
+    parsed = DropParser.parse_boss_claim(payload, boss_name="Бурят", mode="pacansky")
+    by_cur = {r["currency"]: r for r in parsed["rewards"]}
+    assert "sprats" in by_cur
+    assert by_cur["sprats"]["label"] == "Шпроты"
+    assert by_cur["sprats"]["amount"] == 2
+    assert "rubles" not in by_cur
+    lines_text = "\n".join(DropParser.format_boss_rewards_lines(parsed))
+    assert "Шпроты: +2" in lines_text
+    assert "Рубли" not in lines_text
+
+
+def test_unknown_currency_preserved_not_rubles():
+    payload = {
+        "rewards": {
+            "currencies": {"mystery_token": 7},
+        }
+    }
+    parsed = DropParser.parse_boss_claim(payload, boss_name="Тест", mode="pacansky")
+    by_cur = {r["currency"]: r for r in parsed["rewards"]}
+    assert "mystery_token" in by_cur
+    assert by_cur["mystery_token"]["amount"] == 7
+    assert "rubles" not in by_cur

@@ -1,3 +1,4 @@
+import json
 import random
 import asyncio
 import logging
@@ -1819,6 +1820,161 @@ class BossWorker:
 
         return "victory" if (last_hp is not None and int(last_hp) <= 0) else "defeat"
 
+    @staticmethod
+    def _parse_auto_buy_keys_ids(raw_val: Any) -> Set[int]:
+        """Парсит список ID боссов для автодокупа ключей, фильтруя по белому списку."""
+        from client.api.boss import BossAPI
+        allowed = set(BossAPI.BUYABLE_BOSS_KEYS_SPEC.keys())
+        items: List[Any] = []
+        if isinstance(raw_val, str):
+            try:
+                parsed = json.loads(raw_val)
+                if isinstance(parsed, list):
+                    items = parsed
+            except Exception:
+                items = []
+        elif isinstance(raw_val, (list, tuple, set)):
+            items = list(raw_val)
+        result: Set[int] = set()
+        for x in items:
+            try:
+                ix = int(x)
+                if ix in allowed:
+                    result.add(ix)
+            except (TypeError, ValueError):
+                pass
+        return result
+
+    async def _maybe_auto_buy_keys_for_boss(
+        self,
+        config: Any,
+        b_meta: Dict[str, Any],
+        bootstrap: Dict[str, Any],
+    ) -> bool:
+        """
+        При включённом boss_auto_buy_keys докупает недостающие ключи для призыва босса
+        строго по белому списку (до Лютого за рубли, до Беса за бумагу) с учётом резерва.
+        """
+        if not bool(getattr(config, "boss_auto_buy_keys", False)):
+            return False
+
+        missing_keys = int(b_meta.get("missingKeysCount") or 0)
+        req_key_boss_id = b_meta.get("requiredKeyBossId")
+        if missing_keys <= 0 or not req_key_boss_id:
+            return False
+
+        try:
+            key_boss_id = int(req_key_boss_id)
+        except (TypeError, ValueError):
+            return False
+
+        selected_ids = self._parse_auto_buy_keys_ids(getattr(config, "boss_auto_buy_keys_ids", "[]"))
+        if key_boss_id not in selected_ids:
+            return False
+
+        spec = BossAPI.get_buyable_key_spec(key_boss_id)
+        if not spec:
+            return False
+
+        currency = spec["currency"]
+        price = int(spec["price"])
+        total_cost = missing_keys * price
+        min_reserve = max(
+            0,
+            int(
+                getattr(
+                    config,
+                    "boss_auto_buy_min_rubles" if currency == "rubles" else "boss_auto_buy_min_paper",
+                    0,
+                )
+                or 0
+            ),
+        )
+
+        cur_balance: Optional[int] = None
+        if self.player_api and hasattr(self.player_api, "init_player"):
+            try:
+                init_data = await self.player_api.init_player()
+                if isinstance(init_data, dict):
+                    cur_map = init_data.get("currencies") or {}
+                    if currency in cur_map:
+                        cur_balance = int(cur_map.get(currency) or 0)
+            except Exception as e:
+                logger.debug(f"Автодокуп ключей: ошибка чтения баланса через init_player: {e}")
+
+        if cur_balance is None:
+            boot_cur = bootstrap.get("currencies") or (bootstrap.get("player") or {}).get("currencies") or {}
+            if currency in boot_cur:
+                cur_balance = int(boot_cur.get(currency) or 0)
+
+        if cur_balance is None or (cur_balance - total_cost) < min_reserve:
+            logger.info(
+                f"Автодокуп ключей (босс ID={key_boss_id} {spec['name']}): пропуск — недостаточно {currency} "
+                f"(баланс={cur_balance}, нужно={total_cost}, резерв={min_reserve})."
+            )
+            return False
+
+        bought = 0
+        for _ in range(missing_keys):
+            try:
+                res = await self.api.buy_key(key_boss_id)
+                if isinstance(res, dict) and res.get("success") is False:
+                    await self._log_action(
+                        "buy_boss_key",
+                        "/api/boss/buy-keys",
+                        400,
+                        False,
+                        {"boss_id": key_boss_id, "boss_name": spec["name"], "error": res.get("message") or "success=false"},
+                    )
+                    break
+                bought += 1
+                await self._log_action(
+                    "buy_boss_key",
+                    "/api/boss/buy-keys",
+                    200,
+                    True,
+                    {
+                        "boss_id": key_boss_id,
+                        "boss_name": spec["name"],
+                        "currency": currency,
+                        "price": price,
+                        "target_boss_id": b_meta.get("id"),
+                    },
+                )
+            except httpx.HTTPStatusError as http_err:
+                status_code = http_err.response.status_code if http_err.response is not None else 400
+                await self._log_action(
+                    "buy_boss_key",
+                    "/api/boss/buy-keys",
+                    status_code,
+                    False,
+                    {"boss_id": key_boss_id, "boss_name": spec["name"], "error": str(http_err)},
+                )
+                break
+            except Exception as err:
+                await self._log_action(
+                    "buy_boss_key",
+                    "/api/boss/buy-keys",
+                    400,
+                    False,
+                    {"boss_id": key_boss_id, "boss_name": spec["name"], "error": str(err)},
+                )
+                break
+
+        if bought > 0:
+            if self.player_api and hasattr(self.player_api, "invalidate_init_cache"):
+                self.player_api.invalidate_init_cache()
+            b_meta["missingKeysCount"] = max(0, missing_keys - bought)
+            if b_meta["missingKeysCount"] == 0:
+                b_meta["canAttack"] = True
+                b_meta["attackBlockReason"] = None
+                for m_obj in (b_meta.get("modesAccess") or {}).values():
+                    if isinstance(m_obj, dict) and m_obj.get("available"):
+                        m_obj["canAttack"] = True
+                        m_obj["reason"] = None
+
+        return bought == missing_keys
+
     async def _try_summon_next_boss(
         self,
         bootstrap: Dict[str, Any],
@@ -1847,6 +2003,12 @@ class BossWorker:
                 is_locked = b_meta.get("isLocked", False)
                 can_attack_boss = b_meta.get("canAttack", True)
                 can_attack_mode = mode_access.get("canAttack", can_attack_boss)
+
+                if not is_locked and int(b_meta.get("cooldownSeconds") or 0) == 0 and int(b_meta.get("dailyWins") or 0) < int(b_meta.get("dailyLimit") or 7):
+                    if int(b_meta.get("missingKeysCount") or 0) > 0:
+                        await self._maybe_auto_buy_keys_for_boss(config, b_meta, bootstrap)
+                        can_attack_boss = b_meta.get("canAttack", True)
+                        can_attack_mode = mode_access.get("canAttack", can_attack_boss)
 
                 block_reason = None
                 if is_locked:
@@ -1978,6 +2140,9 @@ class BossWorker:
                         f"({daily_wins}/{b_limit})."
                     )
                     continue
+
+                if int(b_meta.get("cooldownSeconds") or 0) == 0 and int(b_meta.get("missingKeysCount") or 0) > 0:
+                    await self._maybe_auto_buy_keys_for_boss(config, b_meta, bootstrap)
 
                 mode_access = (b_meta.get("modesAccess") or {}).get(b_mode, {})
                 if not b_meta.get("canAttack", True) or (mode_access and not mode_access.get("canAttack", True)):

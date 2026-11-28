@@ -126,6 +126,10 @@ class BotConfig(Base):
     boss_auto_melee = Column(Boolean, default=False, nullable=False)
     boss_allow_paid_weapons = Column(Boolean, default=False, nullable=False)
     boss_targets = Column(JSON, default=list, nullable=False)
+    boss_auto_buy_keys = Column(Boolean, default=False, nullable=False)
+    boss_auto_buy_keys_ids = Column(Text, default="[]", nullable=False)
+    boss_auto_buy_min_rubles = Column(Integer, default=0, nullable=False)
+    boss_auto_buy_min_paper = Column(Integer, default=0, nullable=False)
 
     # Prisons & Masters
     auto_prison = Column(Boolean, default=False, nullable=False)

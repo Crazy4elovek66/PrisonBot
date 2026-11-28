@@ -29,6 +29,10 @@ CURRENCY_LABELS = {
     "chips": "Фишки",
     "votes": "Голоса",
     "stew": "Тушенка",
+    "sprats": "Шпроты",
+    "condensed_milk": "Сгущёнка",
+    "hides": "Нычки",
+    "armband_5": "Повязки",
 }
 
 MODE_TITLES = {
@@ -278,6 +282,16 @@ class DropParser:
             return "chips"
         if k in ("votes", "vote"):
             return "votes"
+        if k in ("stew", "tushenka"):
+            return "stew"
+        if k in ("sprats", "sprat", "shproty"):
+            return "sprats"
+        if k in ("condensed_milk", "milk", "sgushenka"):
+            return "condensed_milk"
+        if k in ("hides", "hide", "nyachki"):
+            return "hides"
+        if k in ("armband_5", "armband"):
+            return "armband_5"
         return None
 
     @staticmethod
@@ -307,6 +321,9 @@ class DropParser:
             "poison": "☠️",
             "knife": "🔪",
             "gunshot": "🔫",
+            "sprats": "🐟",
+            "stew": "🥫",
+            "condensed_milk": "🥛",
         }
         lines: List[str] = []
         for rw in parsed.get("rewards") or []:
@@ -482,7 +499,8 @@ class DropParser:
                 cur_block = container.get(block_name)
                 if isinstance(cur_block, dict):
                     for k, v in cur_block.items():
-                        c_key = cls._normalize_currency(str(k))
+                        raw_k = str(k or "").strip()
+                        c_key = cls._normalize_currency(raw_k) or (raw_k.lower() if raw_k else None)
                         if c_key:
                             _add_reward_amt(c_key, v)
                 elif isinstance(cur_block, list):
@@ -490,13 +508,15 @@ class DropParser:
                         if isinstance(item, dict):
                             t = item.get("type") or item.get("currency") or item.get("key") or item.get("name")
                             amt = item.get("amount") or item.get("value") or item.get("count") or item.get("quantity") or 0
-                            c_key = cls._normalize_currency(str(t))
+                            raw_t = str(t or "").strip()
+                            c_key = cls._normalize_currency(raw_t) or (raw_t.lower() if raw_t else None)
                             if c_key:
                                 _add_reward_amt(c_key, amt)
             for k in (
                 "authority", "cigarettes", "rubles", "sugar", "toiletPaper", "paper",
                 "soap", "keys", "respect", "energy", "talents", "talentPoints",
-                "poison", "knife", "gunshot", "experience", "exp", "signet", "signets", "chips", "votes",
+                "poison", "knife", "gunshot", "experience", "exp", "signet", "signets",
+                "chips", "votes", "sprats", "Sprats", "stew", "condensed_milk",
             ):
                 val = container.get(k)
                 if val is not None and not isinstance(val, (bool, dict, list)):
