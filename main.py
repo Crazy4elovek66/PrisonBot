@@ -195,6 +195,7 @@ async def run_bot(once_mode: bool = False) -> None:
 
     # Обновление глобального контекста для Telegram-бота и WebApp
     bot_context.db_engine = get_engine()
+    bot_context.notifier = notifier
     bot_context.scheduler = scheduler
     bot_context.scheduler_controller = getattr(scheduler, "controller", None)
     bot_context.state_hub = state_hub

@@ -1,3 +1,4 @@
+import html
 import json
 import random
 import asyncio
@@ -17,6 +18,80 @@ from bot.notifier import TelegramNotifier
 from core.drop_parser import DropParser
 
 logger = logging.getLogger(__name__)
+
+
+def format_boss_outcome_telegram_message(
+    victories: List[Dict[str, Any]],
+    defeats: List[Dict[str, Any]],
+    default_hits: int = 0,
+) -> str:
+    """Формирует HTML-безопасное сообщение Telegram об итогах побед и поражений."""
+    lines: List[str] = []
+    for vic in victories or []:
+        m_str = DropParser.format_boss_mode(vic.get("mode"))
+        raw_boss = str(vic.get("boss_name") or "Босс")
+        title_str = html.escape(f"{raw_boss} ({m_str})" if m_str else raw_boss, quote=False)
+        lines.append(f"👊 <b>Победа над боссом: {title_str}</b>")
+        reward_summary = DropParser.format_boss_rewards_inline(vic)
+        safe_rewards = html.escape(reward_summary or "нет данных от сервера", quote=False)
+        lines.append(f"🔥 Награды: {safe_rewards}")
+        v_drops = vic.get("drops") or []
+        cloth_drops = [
+            html.escape(str(d.get("title") or d.get("name") or ""), quote=False).replace("—", "-")
+            for d in v_drops
+            if str(d.get("kind") or "").lower() in ("clothing", "clothing_set", "complect")
+        ]
+        tattoo_drops = [
+            html.escape(str(d.get("title") or d.get("name") or ""), quote=False).replace("—", "-")
+            for d in v_drops
+            if str(d.get("kind") or "").lower() in ("tattoo", "tattoo_set")
+        ]
+        room_drops = [
+            html.escape(str(d.get("title") or d.get("name") or ""), quote=False).replace("—", "-")
+            for d in v_drops
+            if str(d.get("kind") or "").lower() in ("room", "camera")
+        ]
+        gear_drops = [
+            html.escape(str(d.get("title") or d.get("name") or ""), quote=False).replace("—", "-")
+            for d in v_drops
+            if str(d.get("kind") or "").lower() == "stashed_gear"
+        ]
+        if cloth_drops:
+            lines.append(f"👕 Шмот комплекта: {', '.join(x for x in cloth_drops if x)}")
+        if tattoo_drops:
+            lines.append(f"🧩 Наколки: {', '.join(x for x in tattoo_drops if x)}")
+        if room_drops:
+            lines.append(f"🏠 Хата: {', '.join(x for x in room_drops if x)}")
+        if gear_drops:
+            lines.append(f"🎒 Заныканный шмот: {', '.join(x for x in gear_drops if x)}")
+        dur_fmt = html.escape(str(vic.get("duration_formatted") or "00:00:00"), quote=False)
+        lines.append(f"⏱️ Бой продлился: {dur_fmt}")
+
+    for df in defeats or []:
+        m_str = DropParser.format_boss_mode(df.get("mode"))
+        raw_boss = str(df.get("boss_name") or "Босс")
+        title_str = html.escape(f"{raw_boss} ({m_str})" if m_str else raw_boss, quote=False)
+        lines.append(f"💀 <b>Поражение от босса: {title_str}</b>")
+        reason = html.escape(str(df.get("reason") or "Время боя вышло, босс не повержен"), quote=False)
+        lines.append(f"⏱ {reason}")
+        d_rem = df.get("remaining_hp")
+        d_max = df.get("max_hp")
+        if df.get("hp_known") and d_rem and d_max and int(d_rem) > 0 and int(d_max) > 1:
+            pct_str = DropParser.format_hp_percent(int(d_rem), int(d_max))
+            lines.append(
+                f"❤️ Осталось HP: <b>{DropParser.format_space_num(int(d_rem))} / "
+                f"{DropParser.format_space_num(int(d_max))} ({html.escape(pct_str, quote=False)})</b>"
+            )
+        elif d_max and int(d_max) > 1:
+            lines.append(f"❤️ Осталось HP: <b>нет данных</b> (из {DropParser.format_space_num(int(d_max))})")
+        else:
+            lines.append("❤️ Осталось HP: <b>нет данных</b>")
+        if df.get("personal_damage") and int(df["personal_damage"]) > 0:
+            lines.append(f"⚔️ Личный урон: <b>{DropParser.format_space_num(int(df['personal_damage']))}</b>")
+        hits_cnt = df.get("melee_hits") if df.get("melee_hits") is not None else default_hits
+        lines.append(f"⚔️ Нанесено рукопашных ударов: <b>{hits_cnt}</b>")
+
+    return "\n".join(lines)
 
 MELEE_CONFIG = {
     "punchChest": {
@@ -2541,50 +2616,13 @@ class BossWorker:
                 victories = results.get("victories") or []
                 defeats = results.get("defeats") or []
                 if victories or defeats:
-                    lines: List[str] = []
-                    for vic in victories:
-                        m_str = DropParser.format_boss_mode(vic.get("mode"))
-                        title_str = f"{vic['boss_name']} ({m_str})" if m_str else str(vic["boss_name"])
-                        lines.append(f"👊 <b>Победа над боссом: {title_str}</b>")
-                        reward_summary = DropParser.format_boss_rewards_inline(vic)
-                        lines.append(f"🔥 Награды: {reward_summary or 'нет данных от сервера'}")
-                        v_drops = vic.get("drops") or []
-                        cloth_drops = [d.get("title") or d.get("name") for d in v_drops if str(d.get("kind") or "").lower() in ("clothing", "clothing_set", "complect")]
-                        tattoo_drops = [d.get("title") or d.get("name") for d in v_drops if str(d.get("kind") or "").lower() in ("tattoo", "tattoo_set")]
-                        room_drops = [d.get("title") or d.get("name") for d in v_drops if str(d.get("kind") or "").lower() in ("room", "camera")]
-                        gear_drops = [d.get("title") or d.get("name") for d in v_drops if str(d.get("kind") or "").lower() == "stashed_gear"]
-                        if cloth_drops:
-                            lines.append(f"👕 Шмот комплекта: {', '.join(str(x) for x in cloth_drops)}")
-                        if tattoo_drops:
-                            lines.append(f"🧩 Наколки: {', '.join(str(x) for x in tattoo_drops)}")
-                        if room_drops:
-                            lines.append(f"🏠 Хата: {', '.join(str(x) for x in room_drops)}")
-                        if gear_drops:
-                            lines.append(f"🎒 Заныканный шмот: {', '.join(str(x) for x in gear_drops)}")
-                        dur_fmt = vic.get("duration_formatted") or "00:00:00"
-                        lines.append(f"⏱️ Бой продлился: {dur_fmt}")
-                    for df in defeats:
-                        m_str = DropParser.format_boss_mode(df.get("mode"))
-                        title_str = f"{df['boss_name']} ({m_str})" if m_str else str(df["boss_name"])
-                        lines.append(f"💀 <b>Поражение от босса: {title_str}</b>")
-                        lines.append(f"⏱ {df.get('reason') or 'Время боя вышло, босс не повержен'}")
-                        d_rem = df.get("remaining_hp")
-                        d_max = df.get("max_hp")
-                        if df.get("hp_known") and d_rem and d_max and int(d_rem) > 0 and int(d_max) > 1:
-                            pct_str = DropParser.format_hp_percent(int(d_rem), int(d_max))
-                            lines.append(
-                                f"❤️ Осталось HP: <b>{DropParser.format_space_num(int(d_rem))} / "
-                                f"{DropParser.format_space_num(int(d_max))} ({pct_str})</b>"
-                            )
-                        elif d_max and int(d_max) > 1:
-                            lines.append(f"❤️ Осталось HP: <b>нет данных</b> (из {DropParser.format_space_num(int(d_max))})")
-                        else:
-                            lines.append("❤️ Осталось HP: <b>нет данных</b>")
-                        if df.get("personal_damage") and int(df["personal_damage"]) > 0:
-                            lines.append(f"⚔️ Личный урон: <b>{DropParser.format_space_num(int(df['personal_damage']))}</b>")
-                        hits_cnt = df.get("melee_hits") if df.get("melee_hits") is not None else len(results["hits_performed"])
-                        lines.append(f"⚔️ Нанесено рукопашных ударов: <b>{hits_cnt}</b>")
-                    await self.notifier.notify("\n".join(lines))
+                    tg_msg = format_boss_outcome_telegram_message(
+                        victories,
+                        defeats,
+                        default_hits=len(results["hits_performed"]),
+                    )
+                    if tg_msg:
+                        await self.notifier.notify(tg_msg)
 
             logger.info(f"=== [Аккаунт {self.account_id}] Цикл проверки боссов завершен ===")
             return results

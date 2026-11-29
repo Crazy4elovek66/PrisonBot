@@ -1128,6 +1128,12 @@ async def get_notifications(
             dt_val = dt_val.replace(tzinfo=_tz.utc)
         return dt_val.astimezone(MSK_TZ).isoformat()
 
+    from core.drop_parser import DropParser
+    live_inv = _last_live_player_data.get(account_id) or {}
+    owned_cl = {int(x) for x in (live_inv.get("ownedClothing") or []) if str(x).isdigit()} or None
+    owned_tt = {int(x) for x in (live_inv.get("ownedTattoos") or []) if str(x).isdigit()} or None
+    owned_cm = {int(x) for x in (live_inv.get("ownedCameras") or []) if str(x).isdigit()} or None
+
     result = [
         {
             "id": n.id,
@@ -1135,7 +1141,12 @@ async def get_notifications(
             "title": n.title,
             "subtitle": n.subtitle,
             "rewards": n.rewards or [],
-            "drops": n.drops or [],
+            "drops": DropParser.enrich_drops(
+                n.drops or [],
+                owned_clothing=owned_cl,
+                owned_tattoos=owned_tt,
+                owned_cameras=owned_cm,
+            ),
             "meta_json": getattr(n, "meta_json", None) or {},
             "is_read": n.is_read,
             "created_at": _to_msk_iso(n.created_at),
@@ -2791,6 +2802,37 @@ async def action_boss_claim(payload: Optional[Dict[str, Any]] = Body(None), acco
         engine = bot_context.db_engine
         if engine:
             await DropParser.save_notification(account_id, parsed, engine)
+        # Отправляем Telegram-уведомление о победе при ручном сборе (с дедупликацией)
+        try:
+            notifier = getattr(bot_context, "notifier", None) or (
+                getattr(bot_context.boss_worker, "notifier", None)
+                if getattr(bot_context, "boss_worker", None) is not None
+                else None
+            )
+            if notifier is not None and isinstance(parsed, dict) and (
+                parsed.get("outcome") == "victory" or "Победа над боссом" in str(parsed.get("title") or "")
+            ):
+                from workers.boss_worker import format_boss_outcome_telegram_message
+                meta_p = parsed.get("meta_json") or {}
+                ev_key = str(parsed.get("event_key") or f"boss_claim_{claim_id or meta_p.get('session_id') or ''}")
+                boss_w = getattr(bot_context, "boss_worker", None)
+                notified_keys = getattr(boss_w, "_notified_victory_keys", None) if boss_w is not None else None
+                already_sent = isinstance(notified_keys, set) and ev_key in notified_keys
+                if not already_sent:
+                    if isinstance(notified_keys, set) and ev_key:
+                        notified_keys.add(ev_key)
+                    vic_item = {
+                        "boss_name": meta_p.get("boss_name") or boss_name or "Босс",
+                        "mode": meta_p.get("mode") or mode,
+                        "rewards": parsed.get("rewards") or [],
+                        "drops": parsed.get("drops") or [],
+                        "duration_formatted": meta_p.get("duration_formatted") or "00:00:00",
+                    }
+                    tg_msg = format_boss_outcome_telegram_message([vic_item], [])
+                    if tg_msg:
+                        await notifier.notify(tg_msg)
+        except Exception as tg_err:
+            logger.warning("Ошибка отправки Telegram-уведомления при ручном сборе босса: %s", tg_err)
         _get_hub().notify_mutation(account_id, "boss_claimed", extra_domains=["boss", "profile", "notifications", "wardrobe"])
         await _log_action(account_id, "manual_boss_claim", "/api/boss/claim", 200, True, {
             "result": res, "parsed": parsed

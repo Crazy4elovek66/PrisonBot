@@ -4,7 +4,7 @@
  */
 
 const API_BASE = "/api/v1";
-const ASSET_VERSION = "20261129_02";
+const ASSET_VERSION = "20261129_03";
 
 function escapeHtml(str) {
   if (str === null || str === undefined) return "";
@@ -2548,22 +2548,34 @@ function buildNotificationCard(n) {
 
   let dropsHtml = "";
   const clickableDrops = [];
+  const infoDrops = [];
   if (rawDrops.length > 0) {
     dropsHtml = `
           <div style="display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px;">
             ${rawDrops.map((d, idx) => {
       const dropKind = String(d.kind || d.type || "").toLowerCase();
       const isRare = ["tattoo", "tattoo_set", "clothing", "clothing_set", "complect", "room", "camera"].includes(dropKind);
-      const isCosmetic = ["tattoo", "tattoo_set", "clothing", "clothing_set", "complect"].includes(dropKind)
-        && Boolean(d.itemId || d.setId);
+      const hasPreviewTarget = Boolean(d.itemId || d.id || d.clothingId || d.tattooId || d.cameraId || d.setId);
+      const isCosmetic = isRare && hasPreviewTarget;
+      const isStashedGear = dropKind === "stashed_gear";
       if (isCosmetic) {
         clickableDrops.push({ idx, drop: d });
+      } else if (isStashedGear) {
+        infoDrops.push({ idx, drop: d });
       }
       const iconHtml = getDropIconHtml(d);
+      const rawTitle = String(d.title || d.name || "Дроп").replace(/\s*—\s*/g, " - ");
+      const rawSub = d.subtitle ? String(d.subtitle) : "";
+      const normTitle = normalizeSetName ? normalizeSetName(rawTitle) : rawTitle.toLowerCase();
+      const normSub = normalizeSetName ? normalizeSetName(rawSub) : rawSub.toLowerCase();
+      const showSub = rawSub && normSub && normSub !== normTitle && !normTitle.endsWith(normSub);
+      const pillTooltip = isCosmetic
+        ? "Нажмите, чтобы примерить выпавший предмет"
+        : (isStashedGear ? "Заныканный шмот (используется в нычке)" : "");
       return `
-                <span class="drop-pill ${isRare ? 'drop-pill-rare ' : ''}${isCosmetic ? 'drop-pill-clickable' : ''}" ${isCosmetic ? `data-drop-idx="${idx}" title="Нажмите для примерки"` : ''}>
-                  <span style="display:inline-flex;align-items:center;gap:4px;">${iconHtml} ${escapeHtml(d.title || d.name || 'Дроп')}</span>
-                  ${d.subtitle ? `<span style="font-size: 9px; opacity: 0.85;">(${escapeHtml(d.subtitle)})</span>` : ''}
+                <span class="drop-pill ${isRare ? 'drop-pill-rare ' : ''}${isCosmetic ? 'drop-pill-clickable' : ''}" ${(isCosmetic || isStashedGear) ? `data-drop-idx="${idx}" title="${escapeHtml(pillTooltip)}"` : ''}>
+                  <span style="display:inline-flex;align-items:center;gap:4px;">${iconHtml} ${escapeHtml(rawTitle)}</span>
+                  ${showSub ? `<span style="font-size: 9px; opacity: 0.85;">(${escapeHtml(rawSub)})</span>` : ''}
                 </span>
               `;
     }).join("")}
@@ -2590,15 +2602,18 @@ function buildNotificationCard(n) {
   clickableDrops.forEach(({ idx, drop }) => {
     const pillEl = card.querySelector(`.drop-pill-clickable[data-drop-idx="${idx}"]`);
     pillEl?.addEventListener("click", () => {
-      openItemPreviewModal({
-        type: drop.type || drop.kind || "tattoo",
-        itemId: drop.itemId || drop.id || null,
-        setId: drop.setId || null,
-        name: drop.name || drop.title || "",
-        imageUrl: drop.imageUrl || drop.previewUrl || "",
-        zone: drop.zone || 1,
-      });
+      openNotificationDropPreview(drop);
     });
+  });
+
+  infoDrops.forEach(({ idx, drop }) => {
+    const pillEl = card.querySelector(`.drop-pill[data-drop-idx="${idx}"]`);
+    if (pillEl) {
+      pillEl.style.cursor = "pointer";
+      pillEl.addEventListener("click", () => {
+        showToast(`${drop.title || drop.name || "Заныканный шмот"} — используется в заначке`, "info");
+      });
+    }
   });
 
   return card;
@@ -6455,7 +6470,7 @@ function openFittingRoom(previewData = null) {
     if (previewData.type === "item") {
       const itm = previewData.item || {};
       const z = Number(itm.zone || 1);
-      if (z >= 23 || itm.side === "back") {
+      if (z >= 23 || itm.side === "back" || itm.isBackZone) {
         hasBack = true;
       } else {
         hasFront = true;
@@ -6464,7 +6479,7 @@ function openFittingRoom(previewData = null) {
       const parts = previewData.set?.parts || [];
       parts.forEach(p => {
         const z = Number(p.zone || 1);
-        if (z >= 23 || p.side === "back") {
+        if (z >= 23 || p.side === "back" || p.isBackZone) {
           hasBack = true;
         } else {
           hasFront = true;
@@ -6475,7 +6490,7 @@ function openFittingRoom(previewData = null) {
       if (itm.previewParts && Array.isArray(itm.previewParts) && itm.previewParts.length > 0) {
         itm.previewParts.forEach(p => {
           const z = Number(p.zone || 1);
-          if (z >= 23 || p.side === "back") {
+          if (z >= 23 || p.side === "back" || p.isBackZone) {
             hasBack = true;
           } else {
             hasFront = true;
@@ -6483,7 +6498,7 @@ function openFittingRoom(previewData = null) {
         });
       } else {
         const z = Number(itm.zone || 1);
-        if (z >= 23 || itm.side === "back") {
+        if (z >= 23 || itm.side === "back" || itm.isBackZone) {
           hasBack = true;
         } else {
           hasFront = true;
@@ -6492,10 +6507,10 @@ function openFittingRoom(previewData = null) {
     }
   }
 
-  if (!canRotateFittingPreview(previewData)) {
-    fittingViewSide = "front";
-  } else if (hasBack && !hasFront) {
+  if (hasBack && !hasFront) {
     fittingViewSide = "back";
+  } else if (!canRotateFittingPreview(previewData)) {
+    fittingViewSide = "front";
   } else {
     fittingViewSide = "front";
   }
@@ -6507,21 +6522,53 @@ function openFittingRoom(previewData = null) {
   const badgeEl = document.getElementById("fitting-item-badge");
   const descEl = document.getElementById("fitting-item-desc");
   const applyBtn = document.getElementById("btn-apply-fitting");
+  const toggleSetBtn = document.getElementById("btn-toggle-fitting-set");
+  if (toggleSetBtn) {
+    toggleSetBtn.style.display = "none";
+  }
 
   if (previewData) {
     if (previewData.type === "item") {
-      badgeEl.textContent = `Примерка: ${previewData.item.name}`;
-      const bonusHtml = formatFittingBonusesHtml(previewData.item.bonuses);
-      descEl.innerHTML = `Зона: ${previewData.item.zone} ${bonusHtml ? `| ${bonusHtml}` : `| ${previewData.item.description || 'Часть сета'}`}`;
+      const itm = previewData.item || {};
+      const isSingleDrop = previewData.mode === "single_drop";
+      const parentSet = previewData.parentSet || null;
+      const dropMeta = previewData.dropMeta || {};
+      const bonusHtml = formatFittingBonusesHtml(itm.bonuses || (parentSet ? (parentSet.maxBonus || parentSet.bonuses) : null));
+      if (isSingleDrop) {
+        const isTattooKind = String(previewData.kind || "").includes("tattoo");
+        const prefix = isTattooKind ? "Выпавшая наколка" : "Выпавшая вещь";
+        const setLabel = parentSet?.setName || dropMeta.setName || "";
+        const partLabel = dropMeta.zoneLabel || itm.name || `Зона ${itm.zone || 1}`;
+        const cleanTitle = setLabel && (!itm.name || normalizeSetName(itm.name) === normalizeSetName(setLabel))
+          ? `${setLabel} - ${partLabel}`
+          : (setLabel && !String(itm.name || "").toLowerCase().includes(setLabel.toLowerCase()) ? `${setLabel} - ${itm.name}` : (itm.name || partLabel));
+        badgeEl.textContent = `${prefix}: ${cleanTitle}`;
+        if (parentSet) {
+          const ownedCount = (parentSet.parts || []).filter(p => p.owned).length;
+          const totalCount = parentSet.totalParts || (parentSet.parts || []).length;
+          descEl.innerHTML = `Собрано: ${ownedCount}/${totalCount}${bonusHtml ? ` | ${bonusHtml}` : ''}`;
+          if (toggleSetBtn) {
+            toggleSetBtn.style.display = "block";
+            toggleSetBtn.textContent = `Весь комплект (${ownedCount}/${totalCount})`;
+          }
+        } else {
+          descEl.innerHTML = `Зона: ${partLabel}${bonusHtml ? ` | ${bonusHtml}` : ''}`;
+        }
+      } else {
+        badgeEl.textContent = `Примерка: ${itm.name}`;
+        descEl.innerHTML = `Зона: ${itm.zone} ${bonusHtml ? `| ${bonusHtml}` : `| ${itm.description || 'Часть сета'}`}`;
+      }
       if (applyBtn) {
         applyBtn.disabled = false;
-        if (previewData.item.owned) {
+        if (itm.owned || isSingleDrop) {
           applyBtn.style.display = "block";
-          applyBtn.textContent = "Надеть в игре";
-        } else if (previewData.item.price && Number(previewData.item.price) > 0) {
+          applyBtn.textContent = isSingleDrop
+            ? (String(previewData.kind || "").includes("tattoo") ? "Надеть наколку в игре" : "Надеть эту вещь в игре")
+            : "Надеть в игре";
+        } else if (itm.price && Number(itm.price) > 0) {
           applyBtn.style.display = "block";
-          const curRu = formatShopCurrencyRu(previewData.item.currency, previewData.item.price);
-          applyBtn.textContent = `Купить в игре (${formatNum(previewData.item.price)}${curRu ? ' ' + curRu : ''})`;
+          const curRu = formatShopCurrencyRu(itm.currency, itm.price);
+          applyBtn.textContent = `Купить в игре (${formatNum(itm.price)}${curRu ? ' ' + curRu : ''})`;
         } else {
           applyBtn.style.display = "none";
         }
@@ -6532,6 +6579,10 @@ function openFittingRoom(previewData = null) {
       const ownedCount = (previewData.set.parts || []).filter(p => p.owned).length;
       const totalCount = previewData.set.totalParts || (previewData.set.parts || []).length;
       descEl.innerHTML = `Всего частей: ${totalCount} | Собрано: ${ownedCount}${bonusHtml ? ` | ${bonusHtml}` : ''}`;
+      if (toggleSetBtn && previewData.singleDropContext) {
+        toggleSetBtn.style.display = "block";
+        toggleSetBtn.textContent = "Только выпавшая вещь";
+      }
       if (applyBtn) {
         applyBtn.style.display = "block";
         if (ownedCount === 0) {
@@ -6545,15 +6596,16 @@ function openFittingRoom(previewData = null) {
         }
       }
     } else if (previewData.type === "camera") {
-      badgeEl.textContent = `Примерка хаты: ${previewData.camera.name}`;
+      const isSingleDrop = previewData.mode === "single_drop";
+      badgeEl.textContent = `${isSingleDrop ? 'Выпавшая хата' : 'Примерка хаты'}: ${previewData.camera.name}`;
       const bonusHtml = formatFittingBonusesHtml(previewData.camera.bonuses);
       const curCamRu = formatShopCurrencyRu(previewData.camera.currency, previewData.camera.price);
-      const statusTxt = previewData.camera.owned ? "В наличии" : `Цена: ${formatNum(previewData.camera.price)}${curCamRu ? ' ' + curCamRu : ''}`;
+      const statusTxt = (previewData.camera.owned || isSingleDrop) ? "В наличии" : `Цена: ${formatNum(previewData.camera.price)}${curCamRu ? ' ' + curCamRu : ''}`;
       descEl.innerHTML = `${statusTxt}${bonusHtml ? ` | ${bonusHtml}` : ''}`;
       if (applyBtn) {
         applyBtn.disabled = false;
         applyBtn.style.display = "block";
-        applyBtn.textContent = previewData.camera.owned ? "Выбрать хату" : "Купить хату";
+        applyBtn.textContent = (previewData.camera.owned || isSingleDrop) ? "Выбрать хату" : "Купить хату";
       }
     } else if (previewData.type === "loot") {
       const itm = previewData.item;
@@ -6593,8 +6645,47 @@ function closeFittingRoom() {
  * Единый метод открытия модального окна Примерочной с предпросмотром вещи/сета/хаты.
  * Используется и в разделе "Тату и Шмот", и при клике на дроп в Уведомлениях.
  */
+function openNotificationDropPreview(drop = {}) {
+  if (!drop || typeof drop !== "object") return Promise.resolve();
+  return openItemPreviewModal({
+    mode: "single_drop",
+    type: drop.type || drop.kind || "tattoo",
+    kind: drop.kind || drop.type || "",
+    itemId: drop.itemId ?? drop.id ?? drop.clothingId ?? drop.tattooId ?? drop.cameraId ?? null,
+    clothingId: drop.clothingId ?? null,
+    tattooId: drop.tattooId ?? null,
+    cameraId: drop.cameraId ?? drop.roomId ?? null,
+    setId: drop.setId || drop.setName || drop.set_name || null,
+    setName: drop.setName || drop.set_name || "",
+    name: drop.name || drop.title || "",
+    imageUrl: drop.imageUrl || drop.previewUrl || "",
+    imageBackUrl: drop.imageBackUrl || "",
+    zone: drop.zone ?? null,
+    zoneLabel: drop.zoneLabel || "",
+    isBackZone: drop.isBackZone ?? null,
+  });
+}
+window.openNotificationDropPreview = openNotificationDropPreview;
+
 async function openItemPreviewModal(opts = {}) {
-  const { type = "tattoo", itemId = null, setId = null, name = "", imageUrl = "", kind = "", zone = 1, set = null } = opts || {};
+  const {
+    mode = "auto",
+    type = "tattoo",
+    itemId = null,
+    clothingId = null,
+    tattooId = null,
+    cameraId = null,
+    setId = null,
+    setName = "",
+    name = "",
+    imageUrl = "",
+    imageBackUrl = "",
+    kind = "",
+    zone = 1,
+    zoneLabel = "",
+    isBackZone = null,
+    set = null,
+  } = opts || {};
   if (!wardrobeData) {
     try {
       const ov = await apiFetch("/wardrobe/overview");
@@ -6607,13 +6698,24 @@ async function openItemPreviewModal(opts = {}) {
     }
   }
 
+  const resolvedId = itemId ?? clothingId ?? tattooId ?? cameraId ?? null;
   const normType = String(type || kind || "").toLowerCase();
+  const isSingleDrop = mode === "single_drop";
+
   if (normType === "room" || normType === "camera") {
     const cams = wardrobeData?.cameras || [];
-    const matchedCam = cams.find(c => (itemId != null && String(c.id) === String(itemId)) || (name && c.name === name));
+    const matchedCam = cams.find(c => (resolvedId != null && String(c.id) === String(resolvedId)) || (name && c.name === name));
     openFittingRoom({
       type: "camera",
-      camera: matchedCam || { id: itemId || 1, name: name || "Камера", imageUrl: proxyAssetUrl(imageUrl), owned: false, price: 0, currency: "" },
+      mode: isSingleDrop ? "single_drop" : "auto",
+      camera: matchedCam || {
+        id: resolvedId || 1,
+        name: name || "Камера",
+        imageUrl: proxyAssetUrl(imageUrl),
+        owned: isSingleDrop,
+        price: 0,
+        currency: "",
+      },
     });
     return;
   }
@@ -6628,12 +6730,12 @@ async function openItemPreviewModal(opts = {}) {
     ...(wardrobeData?.sets?.blind_kolsik?.clothing || []),
   ];
 
-  // Try matching by set object or setId / setName first
-  if (set && Array.isArray(set.parts)) {
+  // Explicit full-set preview (only when NOT in single_drop mode and no specific itemId unless mode==="set")
+  if (set && Array.isArray(set.parts) && !isSingleDrop) {
     openFittingRoom({ type: "set", set, kind: subKind });
     return;
   }
-  if (setId || (!itemId && name)) {
+  if (!isSingleDrop && resolvedId == null && (setId || name)) {
     const normTarget = normalizeSetName(name || String(setId || ""));
     const matchedSet = allSets.find(s =>
       (setId != null && (String(s.id) === String(setId) || String(s.setName) === String(setId)))
@@ -6648,16 +6750,18 @@ async function openItemPreviewModal(opts = {}) {
     }
   }
 
-  // Try matching individual part across sets
+  // Match individual part across sets (always prioritized when resolvedId is present or in single_drop mode)
   let matchedPart = null;
+  let matchedParentSet = null;
   let matchedKind = subKind;
   for (const s of allSets) {
     const found = (s.parts || []).find(p =>
-      (itemId != null && String(p.id) === String(itemId))
-      || (name && String(p.name || "").toLowerCase() === String(name).toLowerCase())
+      (resolvedId != null && String(p.id) === String(resolvedId))
+      || (resolvedId == null && name && String(p.name || "").toLowerCase() === String(name).toLowerCase())
     );
     if (found) {
       matchedPart = found;
+      matchedParentSet = s;
       matchedKind = ((wardrobeData?.sets?.regular?.clothing || []).includes(s) || (wardrobeData?.sets?.blind_kolsik?.clothing || []).includes(s))
         ? "clothing"
         : "tattoos";
@@ -6666,7 +6770,41 @@ async function openItemPreviewModal(opts = {}) {
   }
 
   if (matchedPart) {
-    openFittingRoom({ type: "item", item: matchedPart, kind: matchedKind });
+    openFittingRoom({
+      type: "item",
+      mode: isSingleDrop ? "single_drop" : "auto",
+      item: isSingleDrop ? { ...matchedPart, owned: true } : matchedPart,
+      kind: matchedKind,
+      parentSet: matchedParentSet,
+      dropMeta: { setName: setName || setId || matchedParentSet?.setName || "", zoneLabel },
+    });
+    return;
+  }
+
+  if (isSingleDrop) {
+    const numZone = Number(zone) || 1;
+    const isBack = isBackZone != null ? Boolean(isBackZone) : (subKind === "tattoos" && numZone >= 23);
+    const fallbackSet = (setId || setName)
+      ? allSets.find(s => normalizeSetName(s.setName) === normalizeSetName(setName || String(setId || ""))) || null
+      : null;
+    openFittingRoom({
+      type: "item",
+      mode: "single_drop",
+      kind: subKind,
+      parentSet: fallbackSet,
+      dropMeta: { setName: setName || setId || "", zoneLabel },
+      item: {
+        id: resolvedId,
+        name: name || zoneLabel || "Предмет",
+        zone: numZone,
+        side: isBack ? "back" : "front",
+        isBackZone: isBack,
+        imageUrl: proxyAssetUrl(imageUrl),
+        rawImageUrl: imageUrl,
+        imageBackUrl: proxyAssetUrl(imageBackUrl),
+        owned: true,
+      },
+    });
     return;
   }
 
@@ -6674,7 +6812,7 @@ async function openItemPreviewModal(opts = {}) {
   openFittingRoom({
     type: "loot",
     item: {
-      id: itemId,
+      id: resolvedId,
       name: name || "Предмет",
       kind: normType.includes("cloth") ? (normType.includes("set") ? "clothing_set" : "clothing") : (normType.includes("set") ? "tattoo_set" : "tattoo"),
       zone: Number(zone) || 1,
@@ -6884,6 +7022,19 @@ document.getElementById("modal-fitting-room")?.addEventListener("click", (e) => 
 });
 document.getElementById("btn-reset-fitting")?.addEventListener("click", () => {
   openFittingRoom(null);
+});
+document.getElementById("btn-toggle-fitting-set")?.addEventListener("click", () => {
+  if (!fittingRoomPreview) return;
+  if (fittingRoomPreview.type === "item" && fittingRoomPreview.parentSet) {
+    openFittingRoom({
+      type: "set",
+      set: fittingRoomPreview.parentSet,
+      kind: fittingRoomPreview.kind,
+      singleDropContext: fittingRoomPreview,
+    });
+  } else if (fittingRoomPreview.type === "set" && fittingRoomPreview.singleDropContext) {
+    openFittingRoom(fittingRoomPreview.singleDropContext);
+  }
 });
 document.getElementById("btn-apply-fitting")?.addEventListener("click", async (ev) => {
   if (!fittingRoomPreview) return;

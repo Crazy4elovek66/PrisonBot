@@ -143,3 +143,61 @@ async def test_status_formatting_and_pause_resume(bot_test_setup):
     logs_text = await build_logs_text(ctx)
     assert "prison_work" in logs_text
     assert "200" in logs_text
+
+
+@pytest.mark.asyncio
+async def test_telegram_notifier_html_fallback_and_retry():
+    """TelegramNotifier переключается на plain-text при TelegramBadRequest и повторяет при TimeoutError."""
+    from unittest.mock import AsyncMock, patch
+    from bot.notifier import TelegramNotifier
+
+    class TelegramBadRequest(Exception):
+        pass
+
+    # 1. HTML BadRequest -> plain-text fallback
+    bot_bad = MagicMock()
+    bot_bad.send_message = AsyncMock(
+        side_effect=[TelegramBadRequest("can't parse entities"), None]
+    )
+    notifier_bad = TelegramNotifier(bot=bot_bad, admin_id=123456)
+    ok_bad = await notifier_bad.notify("<b>Победа</b> над боссом <Пресс>")
+    assert ok_bad is True
+    assert bot_bad.send_message.await_count == 2
+    assert bot_bad.send_message.await_args_list[0].kwargs["parse_mode"] == "HTML"
+    second_kwargs = bot_bad.send_message.await_args_list[1].kwargs
+    assert "parse_mode" not in second_kwargs
+    assert second_kwargs["text"] == "Победа над боссом <Пресс>"
+
+    # 2. TimeoutError -> retry -> success
+    bot_retry = MagicMock()
+    bot_retry.send_message = AsyncMock(side_effect=[TimeoutError("timed out"), None])
+    notifier_retry = TelegramNotifier(bot=bot_retry, admin_id=123456)
+    with patch("bot.notifier.asyncio.sleep", new=AsyncMock()):
+        ok_retry = await notifier_retry.notify("<b>Тест</b>")
+    assert ok_retry is True
+    assert bot_retry.send_message.await_count == 2
+
+
+def test_format_boss_outcome_telegram_message_escapes_html():
+    from workers.boss_worker import format_boss_outcome_telegram_message
+
+    msg = format_boss_outcome_telegram_message(
+        victories=[
+            {
+                "boss_name": "Пресс <Elite>",
+                "mode": "pacansky",
+                "rewards": [{"currency": "sugar", "label": "Сахар", "amount": 3000}],
+                "drops": [
+                    {"kind": "clothing", "title": 'Комплект "Вышибала": Рука / Кисть'},
+                    {"kind": "stashed_gear", "title": "Заныканный шмот: Паяльник & Ключ"},
+                ],
+                "duration_formatted": "00:22:33",
+            }
+        ],
+        defeats=[],
+    )
+    assert "<b>Победа над боссом: Пресс &lt;Elite&gt; (Пацанский)</b>" in msg
+    assert "👕 Шмот комплекта: Комплект \"Вышибала\": Рука / Кисть" in msg
+    assert "🎒 Заныканный шмот: Заныканный шмот: Паяльник &amp; Ключ" in msg
+    assert "⏱️ Бой продлился: 00:22:33" in msg
+    assert "—" not in msg

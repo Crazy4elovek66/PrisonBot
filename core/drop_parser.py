@@ -1,9 +1,47 @@
 import logging
-from typing import Dict, Any, List, Optional
+import re
+from typing import Dict, Any, List, Optional, Set
 from core.database import get_session
 from core.models import Notification
 
 logger = logging.getLogger(__name__)
+
+CLOTHING_ZONE_LABELS: Dict[int, str] = {
+    1: "Головной убор",
+    2: "Лицо / Маска",
+    3: "Аксессуар",
+    4: "Верх / Куртка",
+    5: "Штаны",
+    6: "Рука / Кисть",
+    7: "Обувь",
+    8: "На плечо / Спутник",
+}
+
+TATTOO_ZONE_LABELS: Dict[int, str] = {
+    **{z: f"Тело (зона {z})" for z in range(1, 23)},
+    **{z: f"Спина (зона {z})" for z in range(23, 43)},
+}
+
+
+def resolve_zone_label(kind: str, zone: Any) -> str:
+    """Возвращает человекочитаемое название зоны одежды (1..8) или наколки (1..42)."""
+    try:
+        z = int(zone)
+    except (TypeError, ValueError):
+        return ""
+    k = str(kind or "").lower()
+    if k in ("clothing", "clothing_set", "complect", "cloth", "wear"):
+        return CLOTHING_ZONE_LABELS.get(z, f"Зона {z}")
+    if k in ("tattoo", "tattoo_set"):
+        return TATTOO_ZONE_LABELS.get(z, f"Спина (зона {z})" if z >= 23 else f"Тело (зона {z})")
+    return f"Зона {z}"
+
+
+def _normalize_set_token(value: Any) -> str:
+    raw = str(value or "").lower()
+    raw = re.sub(r"\bкомплект\b", "", raw)
+    raw = re.sub(r"[\s\"'«»\-—:.,!?()]+", "", raw)
+    return raw.strip()
 
 CURRENCY_LABELS = {
     "authority": "Авторитет",
@@ -65,6 +103,8 @@ class DropParser:
     _tattoo_by_id: Dict[int, Dict[str, Any]] = {}
     _clothing_by_id: Dict[int, Dict[str, Any]] = {}
     _camera_by_id: Dict[int, Dict[str, Any]] = {}
+    _clothing_set_ids: Dict[str, List[int]] = {}
+    _tattoo_set_ids: Dict[str, List[int]] = {}
 
     @classmethod
     def load_cosmetic_catalog(cls) -> None:
@@ -82,13 +122,21 @@ class DropParser:
             for t in data.get("tattoos") or []:
                 if isinstance(t, dict) and t.get("id") is not None:
                     try:
-                        cls._tattoo_by_id[int(t["id"])] = t
+                        tid = int(t["id"])
+                        cls._tattoo_by_id[tid] = t
+                        sname = str(t.get("setName") or "").strip()
+                        if sname:
+                            cls._tattoo_set_ids.setdefault(sname, []).append(tid)
                     except (TypeError, ValueError):
                         pass
             for c in data.get("clothing") or []:
                 if isinstance(c, dict) and c.get("id") is not None:
                     try:
-                        cls._clothing_by_id[int(c["id"])] = c
+                        cid = int(c["id"])
+                        cls._clothing_by_id[cid] = c
+                        sname = str(c.get("setName") or "").strip()
+                        if sname:
+                            cls._clothing_set_ids.setdefault(sname, []).append(cid)
                     except (TypeError, ValueError):
                         pass
             for cam in data.get("cameras") or []:
@@ -135,34 +183,64 @@ class DropParser:
 
         if kind == "tattoo":
             meta = cls._tattoo_by_id.get(item_id) if item_id is not None else None
-            name = obj.get("name") or obj.get("tattoo") or obj.get("item") or (meta.get("name") if meta else None)
+            zone = obj.get("zone") if obj.get("zone") is not None else (meta.get("zone") if meta else None)
+            try:
+                zone_int = int(zone) if zone is not None else None
+            except (TypeError, ValueError):
+                zone_int = None
+            is_back_zone = bool(zone_int is not None and zone_int >= 23)
+            zone_label = resolve_zone_label("tattoo", zone_int)
+            raw_name = obj.get("name") or obj.get("tattoo") or obj.get("item") or (meta.get("name") if meta else None)
             set_name = obj.get("setName") or obj.get("set") or obj.get("title") or (meta.get("setName") if meta else None)
+            set_ids = cls._tattoo_set_ids.get(str(set_name or "").strip(), []) if set_name else []
+            set_total = obj.get("total") or (len(set_ids) if set_ids else None)
+            set_owned = obj.get("owned")
+
+            is_tautology = bool(
+                set_name
+                and raw_name
+                and _normalize_set_token(raw_name) == _normalize_set_token(set_name)
+            )
+            display_part = zone_label if (not raw_name or is_tautology) and zone_label else raw_name
+
             if obj.get("owned") is not None and obj.get("total") is not None and obj.get("title"):
                 raw_title = str(obj["title"])
                 title = raw_title if raw_title.startswith("Комплект") else f'Комплект "{raw_title}"'
-                item_label = name or "Элемент сета"
+                item_label = display_part or "Элемент сета"
                 subtitle = f"{item_label} ({obj['owned']}/{obj['total']} сета)"
                 name = item_label
-            elif not name and set_name:
+            elif set_name and display_part:
+                title = f"{set_name}: {display_part}"
+                subtitle = f"Наколка {set_owned}/{set_total}" if (set_owned is not None and set_total) else (f"Часть комплекта ({set_total} шт.)" if set_total else "Наколка")
+                name = display_part
+            elif set_name:
                 title = f"Наколка из «{set_name}»"
                 name = set_name
-                subtitle = set_name
-            elif name:
-                title = f"Наколка: {name}" if not str(name).lower().startswith("наколка") else str(name)
-                subtitle = set_name or "Наколка"
+                subtitle = f"Часть комплекта ({set_total} шт.)" if set_total else "Наколка"
+            elif display_part:
+                title = f"Наколка: {display_part}" if not str(display_part).lower().startswith("наколка") else str(display_part)
+                name = display_part
+                subtitle = zone_label or "Наколка"
             else:
                 name = f"Татуировка #{item_id}" if item_id is not None else "Татуировка"
                 title = f"Наколка: {name}"
-                subtitle = set_name or "Наколка"
+                subtitle = zone_label or "Наколка"
+
             img = obj.get("imageUrl") or obj.get("previewUrl") or (meta.get("cardPreviewUrl") or meta.get("imageUrl") if meta else "") or ""
             return {
                 "kind": "tattoo",
                 "type": "tattoo",
                 "id": item_id,
                 "itemId": item_id,
+                "tattooId": item_id,
+                "zone": zone_int,
+                "zoneLabel": zone_label,
+                "isBackZone": is_back_zone,
                 "set_name": set_name,
                 "setName": set_name,
                 "setId": obj.get("setId") or set_name,
+                "setTotalCount": set_total,
+                "setOwnedCount": set_owned,
                 "name": name,
                 "title": title,
                 "subtitle": subtitle,
@@ -173,27 +251,63 @@ class DropParser:
 
         if kind == "clothing":
             meta = cls._clothing_by_id.get(item_id) if item_id is not None else None
-            name = obj.get("name") or obj.get("title") or (meta.get("name") if meta else None) or (f"Шмотка #{item_id}" if item_id is not None else "Шмот")
+            zone = obj.get("zone") if obj.get("zone") is not None else (meta.get("zone") if meta else None)
+            try:
+                zone_int = int(zone) if zone is not None else None
+            except (TypeError, ValueError):
+                zone_int = None
+            zone_label = resolve_zone_label("clothing", zone_int)
+            raw_name = obj.get("name") or obj.get("title") or (meta.get("name") if meta else None)
             set_name = obj.get("setName") or obj.get("set") or (meta.get("setName") if meta else None)
-            if set_name and str(set_name).lower() not in str(name).lower():
-                title = f"{set_name} — {name}"
+            set_ids = cls._clothing_set_ids.get(str(set_name or "").strip(), []) if set_name else []
+            set_total = obj.get("total") or (len(set_ids) if set_ids else None)
+            set_owned = obj.get("owned")
+
+            is_tautology = bool(
+                set_name
+                and raw_name
+                and _normalize_set_token(raw_name) == _normalize_set_token(set_name)
+            )
+            display_part = zone_label if (not raw_name or is_tautology) and zone_label else (
+                raw_name or (f"Шмотка #{item_id}" if item_id is not None else "Шмот")
+            )
+            if set_name and _normalize_set_token(set_name) not in _normalize_set_token(display_part):
+                title = f"{set_name}: {display_part}"
+            elif set_name:
+                title = f"{set_name}: {zone_label}" if zone_label else str(set_name)
             else:
-                title = f"Шмот: {name}" if not str(name).lower().startswith("шмот") else str(name)
+                title = f"Шмот: {display_part}" if not str(display_part).lower().startswith("шмот") else str(display_part)
+
+            if set_owned is not None and set_total:
+                subtitle = f"Шмот {set_owned}/{set_total}"
+            elif set_total:
+                subtitle = f"Часть комплекта ({set_total} шт.)"
+            else:
+                subtitle = zone_label or "Шмот"
+
             img = obj.get("imageUrl") or obj.get("previewUrl") or (meta.get("cardPreviewUrl") or meta.get("imageUrl") if meta else "") or ""
+            img_back = obj.get("imageBackUrl") or (meta.get("imageBackUrl") if meta else "") or ""
             return {
                 "kind": "clothing",
                 "type": "clothing",
                 "id": item_id,
                 "itemId": item_id,
+                "clothingId": item_id,
+                "zone": zone_int,
+                "zoneLabel": zone_label,
+                "isBackZone": False,
                 "set_name": set_name,
                 "setName": set_name,
                 "setId": obj.get("setId") or set_name,
-                "name": name,
+                "setTotalCount": set_total,
+                "setOwnedCount": set_owned,
+                "name": display_part,
                 "title": title,
-                "subtitle": set_name or "Шмот",
+                "subtitle": subtitle,
                 "count": 1,
                 "icon": "/prison/assets/icons/complect.webp",
                 "imageUrl": img,
+                "imageBackUrl": img_back,
             }
 
         meta = cls._camera_by_id.get(item_id) if item_id is not None else None
@@ -208,13 +322,80 @@ class DropParser:
             "type": "room",
             "id": item_id,
             "itemId": item_id,
+            "cameraId": item_id,
+            "roomId": item_id,
             "name": name,
             "title": title,
-            "subtitle": "Камера",
+            "subtitle": "Хата",
             "count": 1,
             "icon": "/prison/assets/icons/room_reward.webp",
             "imageUrl": img,
+            "bundleUrl": (meta.get("bundleUrl") if meta else "") or "",
         }
+
+    @classmethod
+    def enrich_drop(
+        cls,
+        drop: Dict[str, Any],
+        owned_clothing: Optional[Set[int]] = None,
+        owned_tattoos: Optional[Set[int]] = None,
+        owned_cameras: Optional[Set[int]] = None,
+    ) -> Dict[str, Any]:
+        """Обогащает существующий drop-объект (включая старые записи из БД) метаданными зон и убирает тавтологии."""
+        if not isinstance(drop, dict):
+            return drop
+        cls.load_cosmetic_catalog()
+        kind = str(drop.get("kind") or drop.get("type") or "").lower()
+        if kind not in ("clothing", "clothing_set", "complect", "tattoo", "tattoo_set", "room", "camera"):
+            return drop
+
+        rebuilt = cls._build_cosmetic_drop(drop, kind)
+        if not rebuilt:
+            return drop
+
+        merged = {**drop, **rebuilt}
+        sname = str(merged.get("setName") or merged.get("set_name") or "").strip()
+        if merged.get("kind") == "clothing" and sname:
+            set_ids = cls._clothing_set_ids.get(sname, [])
+            if set_ids:
+                merged["setTotalCount"] = len(set_ids)
+                if owned_clothing is not None:
+                    owned_cnt = sum(1 for cid in set_ids if cid in owned_clothing)
+                    merged["setOwnedCount"] = owned_cnt
+                    merged["subtitle"] = f"Шмот {owned_cnt}/{len(set_ids)}"
+        elif merged.get("kind") == "tattoo" and sname:
+            set_ids = cls._tattoo_set_ids.get(sname, [])
+            if set_ids:
+                merged["setTotalCount"] = len(set_ids)
+                if owned_tattoos is not None:
+                    owned_cnt = sum(1 for tid in set_ids if tid in owned_tattoos)
+                    merged["setOwnedCount"] = owned_cnt
+                    merged["subtitle"] = f"Наколка {owned_cnt}/{len(set_ids)}"
+        elif merged.get("kind") == "room":
+            cam_id = merged.get("cameraId") or merged.get("itemId")
+            if owned_cameras is not None and cam_id is not None:
+                merged["isOwned"] = int(cam_id) in owned_cameras
+        return merged
+
+    @classmethod
+    def enrich_drops(
+        cls,
+        drops: Any,
+        owned_clothing: Optional[Set[int]] = None,
+        owned_tattoos: Optional[Set[int]] = None,
+        owned_cameras: Optional[Set[int]] = None,
+    ) -> List[Dict[str, Any]]:
+        if not isinstance(drops, list):
+            return []
+        return [
+            cls.enrich_drop(
+                d,
+                owned_clothing=owned_clothing,
+                owned_tattoos=owned_tattoos,
+                owned_cameras=owned_cameras,
+            )
+            for d in drops
+        ]
 
     @classmethod
     def merge_inventory_diff_drops(

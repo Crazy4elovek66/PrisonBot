@@ -315,3 +315,72 @@ def test_parse_boss_claim_nested_reward_list_and_diff_dedup():
     assert len([d for d in parsed["drops"] if d.get("itemId") == 68]) == 1
     assert any(d.get("itemId") == 67 and d.get("kind") == "clothing" for d in parsed["drops"])
     assert any(d.get("itemId") == 15 and d.get("kind") == "room" for d in parsed["drops"])
+
+
+def test_vyshibala_anti_tautology_and_enrich_drops():
+    payload = {
+        "success": True,
+        "status": "claimed",
+        "rewards": {
+            "mode": "pacansky",
+            "title": "Пресс",
+            "bossId": 25,
+            "result": "victory",
+            "reward": [
+                {
+                    "type": "clothing",
+                    "clothingId": 294,
+                    "previewUrl": "assets/Clotch/BrushAnim/31/prev_brash31.webp",
+                }
+            ],
+        },
+    }
+    parsed = DropParser.parse_boss_claim(payload, boss_name="Пресс", mode="pacansky")
+    cloth = [d for d in parsed["drops"] if d.get("kind") == "clothing"][0]
+    assert cloth["clothingId"] == 294
+    assert cloth["zone"] == 6
+    assert cloth["zoneLabel"] == "Рука / Кисть"
+    assert cloth["setTotalCount"] == 4
+    assert "Вышибала" in cloth["title"]
+    assert "Рука / Кисть" in cloth["title"]
+    assert "Вышибала — Вышибала" not in cloth["title"]
+    assert "—" not in cloth["title"]
+
+    # Обогащение старой записи из БД с тавтологией
+    legacy_drop = {
+        "kind": "clothing",
+        "type": "clothing",
+        "id": 294,
+        "itemId": 294,
+        "set_name": 'Комплект "Вышибала"',
+        "setName": 'Комплект "Вышибала"',
+        "setId": 'Комплект "Вышибала"',
+        "name": "Вышибала",
+        "title": 'Комплект "Вышибала" — Вышибала',
+        "subtitle": 'Комплект "Вышибала"',
+    }
+    enriched = DropParser.enrich_drops([legacy_drop], owned_clothing={294})[0]
+    assert enriched["title"] == 'Комплект "Вышибала": Рука / Кисть'
+    assert enriched["subtitle"] == "Шмот 1/4"
+    assert enriched["setOwnedCount"] == 1
+    assert enriched["setTotalCount"] == 4
+    assert enriched["zone"] == 6
+
+
+def test_back_tattoo_is_back_zone_and_camera_drop():
+    DropParser.load_cosmetic_catalog()
+    back_tattoo = next(
+        t for t in DropParser._tattoo_by_id.values() if int(t.get("zone") or 0) >= 23
+    )
+    enriched_tt = DropParser.enrich_drop(
+        {"kind": "tattoo", "id": back_tattoo["id"], "itemId": back_tattoo["id"]},
+        owned_tattoos={int(back_tattoo["id"])},
+    )
+    assert enriched_tt["tattooId"] == int(back_tattoo["id"])
+    assert enriched_tt["isBackZone"] is True
+    assert "Спина" in enriched_tt["zoneLabel"]
+
+    cam = DropParser.enrich_drop({"kind": "room", "id": 15, "itemId": 15}, owned_cameras={15})
+    assert cam["kind"] == "room"
+    assert cam["cameraId"] == 15
+    assert cam["isOwned"] is True
