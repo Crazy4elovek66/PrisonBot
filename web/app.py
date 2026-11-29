@@ -325,15 +325,19 @@ def create_app() -> FastAPI:
             return HTMLResponse("Not found", status_code=404)
         content = index_file.read_text(encoding="utf-8")
         styles_file = static_dir / "styles.css"
+        theme_cc_file = static_dir / "theme_concrete_copper.css"
         app_file = static_dir / "app.js"
         mtimes = [index_file.stat().st_mtime]
         if styles_file.exists():
             mtimes.append(styles_file.stat().st_mtime)
+        if theme_cc_file.exists():
+            mtimes.append(theme_cc_file.stat().st_mtime)
         if app_file.exists():
             mtimes.append(app_file.stat().st_mtime)
         v_tag = str(int(max(mtimes)))
 
         content = re.sub(r'styles\.css(?:\?v=[^"\'\s>]+)?', f'styles.css?v={v_tag}', content)
+        content = re.sub(r'theme_concrete_copper\.css(?:\?v=[^"\'\s>]+)?', f'theme_concrete_copper.css?v={v_tag}', content)
         content = re.sub(r'app\.js(?:\?v=[^"\'\s>]+)?', f'app.js?v={v_tag}', content)
         return HTMLResponse(content=content, headers={"Cache-Control": "no-cache, must-revalidate"})
 
