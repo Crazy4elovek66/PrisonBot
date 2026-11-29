@@ -178,11 +178,17 @@ async def run_bot(once_mode: bool = False) -> None:
         await prison_worker.run_cycle()
         await social_worker.run_cycle()
         await friend_outreach_worker.run_cycle()
+        await status_guard_worker.run_cycle()
         await http_client.aclose()
         if bot:
             await bot.session.close()
         logger.info("Одиночный прогон завершен.")
         return
+
+    from core.database import get_or_create_config
+    from core.module_registry import module_registry
+    cfg_boot = await get_or_create_config(account.id, get_engine())
+    sg_boot_interval = max(1, min(1440, int(getattr(cfg_boot, "status_guard_interval_minutes", 10) or 10)))
 
     # Запуск планировщика
     scheduler = create_scheduler(
@@ -199,6 +205,7 @@ async def run_bot(once_mode: bool = False) -> None:
         boss_interval_minutes=settings.BOSS_INTERVAL_MINUTES,
         prison_interval_minutes=settings.PRISON_INTERVAL_MINUTES,
         social_interval_minutes=settings.SOCIAL_INTERVAL_MINUTES,
+        status_guard_interval_minutes=sg_boot_interval,
     )
 
     # Обновление глобального контекста для Telegram-бота и WebApp
@@ -224,6 +231,7 @@ async def run_bot(once_mode: bool = False) -> None:
     bot_context.fartovy_worker = fartovy_worker
     bot_context.zaruby_worker = zaruby_worker
     bot_context.status_guard_worker = status_guard_worker
+    bot_context.module_registry = module_registry
     bot_context.server_health = server_health_monitor
 
     async def _probe_game_server():

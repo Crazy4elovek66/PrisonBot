@@ -1,0 +1,850 @@
+import asyncio
+import hmac
+import logging
+import re
+import time
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Optional
+
+from fastapi import APIRouter, Body, Depends, HTTPException, Request, Response, status
+from pydantic import BaseModel
+from sqlalchemy import select, update
+
+from bot.handlers import bot_context
+from core.config import settings
+from core.database import (
+    get_engine,
+    get_game_guard_state,
+    get_katala_guard_state,
+    get_or_create_config,
+    get_session,
+    is_module_admin_enabled,
+    is_night_mode_active,
+    log_admin_action,
+    reset_game_guard,
+    reset_katala_rubles_guard,
+)
+from core.models import ActionLog, AdminAuditLog, BotConfig
+from core.module_registry import module_registry
+from core.version import get_version_info
+from web.auth import (
+    ADMIN_SESSION_COOKIE_NAME,
+    ADMIN_SESSION_TTL_SEC,
+    admin_login_rate_limiter,
+    create_admin_session_cookie,
+    get_admin_actor,
+    get_client_ip,
+    require_admin,
+)
+
+logger = logging.getLogger(__name__)
+
+admin_auth_router = APIRouter(prefix="/api/v1/admin/auth", tags=["admin-auth"])
+admin_router = APIRouter(
+    prefix="/api/v1/admin",
+    tags=["admin"],
+    dependencies=[Depends(require_admin)],
+)
+
+
+class AdminLoginPayload(BaseModel):
+    token: str = ""
+
+
+class MasterSwitchPayload(BaseModel):
+    paused: bool
+
+
+class ModuleTogglePayload(BaseModel):
+    enabled: bool
+
+
+class ModuleIntervalPayload(BaseModel):
+    intervalMinutes: Optional[int] = None
+    interval_minutes: Optional[int] = None
+
+
+class StatusGuardUpdatePayload(BaseModel):
+    enabled: Optional[bool] = None
+    text: Optional[str] = None
+    interval_minutes: Optional[int] = None
+    intervalMinutes: Optional[int] = None
+
+
+class StatusGuardApplyPayload(BaseModel):
+    text: Optional[str] = None
+
+
+def _get_engine():
+    return getattr(bot_context, "db_engine", None) or get_engine()
+
+
+def _clean_status_guard_text(raw: str) -> str:
+    return re.sub(r"<.*?>", "", str(raw or "")).replace("\r", " ").replace("\n", " ").strip()
+
+
+def _serialize_status_guard(cfg: BotConfig) -> Dict[str, Any]:
+    from client.api.player import MAX_STATUS_MESSAGE_LENGTH
+
+    last_enforced = getattr(cfg, "status_guard_last_enforced_at", None)
+    return {
+        "enabled": bool(getattr(cfg, "status_guard_enabled", False)),
+        "text": str(getattr(cfg, "status_guard_text", "") or ""),
+        "intervalMinutes": int(getattr(cfg, "status_guard_interval_minutes", 10) or 10),
+        "lastObserved": str(getattr(cfg, "status_guard_last_observed", "") or ""),
+        "lastEnforcedAt": last_enforced.isoformat() if last_enforced else None,
+        "maxLength": MAX_STATUS_MESSAGE_LENGTH,
+    }
+
+
+def _invalidate_web_cache() -> None:
+    try:
+        from web.routes import _flight_cache
+        _flight_cache.invalidate("state", "config")
+    except Exception:
+        pass
+
+
+def _notify_hub(account_id: int, reason: str, domains: Optional[List[str]] = None) -> None:
+    try:
+        from core.state_hub import state_hub
+        hub = getattr(bot_context, "state_hub", None) or state_hub
+        if hasattr(hub, "notify_mutation"):
+            hub.notify_mutation(account_id, reason, extra_domains=domains or ["state"])
+    except Exception:
+        pass
+
+
+async def _collect_guards_snapshot(account_id: int, engine: Any) -> List[Dict[str, Any]]:
+    guards: List[Dict[str, Any]] = []
+
+    # 1. Server health monitor
+    shm = getattr(bot_context, "server_health", None)
+    if shm is None:
+        try:
+            from core.server_health import server_health_monitor
+            shm = server_health_monitor
+        except Exception:
+            shm = None
+    is_maint = bool(shm and getattr(shm, "is_maintenance", False))
+    err_streak = int(getattr(shm, "_consecutive_failures", 0) or 0) if shm else 0
+    maint_reason = str(getattr(shm, "maintenance_reason", "") or "") if shm else ""
+    guards.append({
+        "key": "server_health",
+        "title": "Игровой сервер",
+        "status": "tripped" if is_maint else "ok",
+        "reason": maint_reason if is_maint else "Соединение с игровым сервером в норме",
+        "details": {"maintenance": is_maint, "consecutive_failures": err_streak},
+        "can_reset": is_maint,
+    })
+
+    # 2. Katala guard
+    k_state = await get_katala_guard_state(account_id, engine)
+    k_tripped = bool(k_state.get("rubles_guard_tripped"))
+    guards.append({
+        "key": "katala_guard",
+        "title": "Защита Каталы (рубли)",
+        "status": "tripped" if k_tripped else "ok",
+        "reason": str(k_state.get("guard_reason") or "Защита активна") if k_tripped else "Лимит не срабатывал",
+        "details": {
+            "last_free_day_msk": k_state.get("last_free_day_msk"),
+            "tripped_at": k_state.get("tripped_at"),
+        },
+        "can_reset": k_tripped,
+    })
+
+    # 3. Game guards (poker, fartovy, wheel)
+    game_titles = {
+        "poker": "Покер (GameGuard)",
+        "fartovy": "Фартовый (GameGuard)",
+        "wheel": "Колесо (GameGuard)",
+    }
+    for g_key, g_title in game_titles.items():
+        gs = await get_game_guard_state(account_id, g_key, engine)
+        g_tripped = bool(gs.get("guard_tripped"))
+        guards.append({
+            "key": f"game_guard_{g_key}",
+            "title": g_title,
+            "status": "tripped" if g_tripped else "ok",
+            "reason": str(gs.get("guard_reason") or "Защита сработала") if g_tripped else "Сбоев нет",
+            "details": {"tripped_at": gs.get("tripped_at")},
+            "can_reset": g_tripped,
+        })
+
+    # 4. Boss buy blocklist
+    cfg = await get_or_create_config(account_id, engine)
+    raw_bl = getattr(cfg, "boss_buy_blocklist", None) or {}
+    if not isinstance(raw_bl, dict):
+        raw_bl = {}
+    bl_count = len(raw_bl)
+    guards.append({
+        "key": "boss_buy_blocklist",
+        "title": "Блок-лист докупки ключей",
+        "status": "tripped" if bl_count > 0 else "ok",
+        "reason": f"Заблокировано боссов: {bl_count}" if bl_count > 0 else "Блок-лист пуст",
+        "details": {"blocked_bosses": raw_bl},
+        "can_reset": bl_count > 0,
+    })
+
+    # 5. StatusGuard cooldown
+    sg_worker = getattr(bot_context, "status_guard_worker", None)
+    sg_cd_until = float(getattr(sg_worker, "_cooldown_until", 0.0) or 0.0) if sg_worker else 0.0
+    sg_rem = max(0, int(round(sg_cd_until - time.monotonic())))
+    guards.append({
+        "key": "status_guard_cooldown",
+        "title": "Кулдаун StatusGuard",
+        "status": "cooldown" if sg_rem > 0 else "ok",
+        "reason": f"Пауза после ошибки: {sg_rem} сек." if sg_rem > 0 else "Кулдаун не активен",
+        "details": {"remaining_sec": sg_rem},
+        "can_reset": sg_rem > 0,
+    })
+
+    # 6. Friend outreach guard
+    fo_worker = getattr(bot_context, "friend_outreach_worker", None)
+    fo_cd_until = float(getattr(fo_worker, "_cooldown_until", 0.0) or 0.0) if fo_worker else 0.0
+    fo_rem = max(0, int(round(fo_cd_until - time.monotonic())))
+    guards.append({
+        "key": "friend_outreach_guard",
+        "title": "Ограничитель рассылки друзей",
+        "status": "cooldown" if fo_rem > 0 else "ok",
+        "reason": f"Активен кулдаун: {fo_rem} сек." if fo_rem > 0 else "Ограничений нет",
+        "details": {"remaining_sec": fo_rem},
+        "can_reset": fo_rem > 0,
+    })
+
+    return guards
+
+
+# ============================================================================
+# AUTH ENDPOINTS (/api/v1/admin/auth/*)
+# ============================================================================
+
+@admin_auth_router.post("/login")
+async def admin_login(payload: AdminLoginPayload, request: Request, response: Response) -> Dict[str, Any]:
+    ip = get_client_ip(request)
+    allowed, retry_after = admin_login_rate_limiter.check_allowed(ip)
+    if not allowed:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=f"Слишком много неудачных попыток входа. Повторите через {retry_after} сек.",
+            headers={"Retry-After": str(retry_after)},
+        )
+
+    expected = str(settings.WEB_ADMIN_TOKEN or "").strip()
+    provided = str(payload.token or "").strip()
+    if not expected or not provided or not hmac.compare_digest(provided, expected):
+        still_ok, ra = admin_login_rate_limiter.record_failure(ip)
+        if not still_ok:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail=f"Слишком много неудачных попыток входа. Повторите через {ra} сек.",
+                headers={"Retry-After": str(ra)},
+            )
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Неверный ключ администратора",
+        )
+
+    admin_login_rate_limiter.reset(ip)
+    cookie_val = create_admin_session_cookie(ADMIN_SESSION_TTL_SEC)
+    is_https = (
+        request.url.scheme == "https"
+        or request.headers.get("x-forwarded-proto", "").lower() == "https"
+    )
+    response.set_cookie(
+        key=ADMIN_SESSION_COOKIE_NAME,
+        value=cookie_val,
+        max_age=ADMIN_SESSION_TTL_SEC,
+        path="/",
+        httponly=True,
+        samesite="strict",
+        secure=is_https,
+    )
+    try:
+        await log_admin_action(_get_engine(), 1, "cookie_admin", "login", target="admin_session", ip_address=ip)
+    except Exception as exc:
+        logger.debug("Audit log login failed: %s", exc)
+    return {"success": True, "authenticated": True, "actor": "cookie_admin"}
+
+
+@admin_auth_router.post("/logout")
+async def admin_logout(request: Request, response: Response) -> Dict[str, Any]:
+    actor = await get_admin_actor(request=request)
+    ip = get_client_ip(request)
+    response.delete_cookie(key=ADMIN_SESSION_COOKIE_NAME, path="/")
+    if actor:
+        try:
+            await log_admin_action(_get_engine(), 1, actor, "logout", target="admin_session", ip_address=ip)
+        except Exception as exc:
+            logger.debug("Audit log logout failed: %s", exc)
+    return {"success": True}
+
+
+@admin_auth_router.get("/me")
+async def admin_me(request: Request) -> Dict[str, Any]:
+    actor = await get_admin_actor(
+        request=request,
+        x_telegram_init_data=request.headers.get("X-Telegram-Init-Data"),
+        x_admin_token=request.headers.get("X-Admin-Token"),
+        query_init_data=request.query_params.get("init_data"),
+        query_admin_token=request.query_params.get("token"),
+    )
+    if not actor:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Unauthorized: Admin session required",
+        )
+    return {"success": True, "authenticated": True, "actor": actor}
+
+
+# ============================================================================
+# OVERVIEW & MASTER SWITCH
+# ============================================================================
+
+@admin_router.get("/overview")
+async def get_admin_overview(account_id: int = 1) -> Dict[str, Any]:
+    engine = _get_engine()
+    cfg = await get_or_create_config(account_id, engine)
+    scheduler = getattr(bot_context, "scheduler", None)
+    controller = getattr(bot_context, "scheduler_controller", None)
+    shm = getattr(bot_context, "server_health", None)
+    workers_map = {
+        "routine": getattr(bot_context, "routine_worker", None),
+        "boss": getattr(bot_context, "boss_worker", None),
+        "prison": getattr(bot_context, "prison_worker", None),
+        "social": getattr(bot_context, "social_worker", None),
+        "friend_outreach": getattr(bot_context, "friend_outreach_worker", None),
+        "poker": getattr(bot_context, "poker_worker", None),
+        "fartovy": getattr(bot_context, "fartovy_worker", None),
+        "zaruby": getattr(bot_context, "zaruby_worker", None),
+        "status_guard": getattr(bot_context, "status_guard_worker", None),
+    }
+    modules = await module_registry.get_modules_snapshot(
+        account_id=account_id,
+        db_engine=engine,
+        scheduler=scheduler,
+        controller=controller,
+        health_monitor=shm,
+        workers_map=workers_map,
+    )
+    guards = await _collect_guards_snapshot(account_id, engine)
+    counts = {
+        "total": len(modules),
+        "running": sum(1 for m in modules if m["state"] == "running"),
+        "disabled_by_admin": sum(1 for m in modules if m["state"] == "disabled_by_admin"),
+        "error": sum(1 for m in modules if m["state"] == "error"),
+        "tripped_guards": sum(1 for g in guards if g["status"] != "ok"),
+    }
+    return {
+        "success": True,
+        "is_paused": bool(getattr(cfg, "is_paused", False)),
+        "night_mode_active": is_night_mode_active(cfg),
+        "maintenance": bool(shm and getattr(shm, "is_maintenance", False)),
+        "app_version": get_version_info(),
+        "module_counts": counts,
+        "modules": modules,
+        "guards": guards,
+        "status_guard": _serialize_status_guard(cfg),
+    }
+
+
+@admin_router.post("/master-switch")
+async def post_master_switch(
+    payload: MasterSwitchPayload,
+    request: Request,
+    account_id: int = 1,
+) -> Dict[str, Any]:
+    engine = _get_engine()
+    cfg = await get_or_create_config(account_id, engine)
+    before = {"is_paused": bool(cfg.is_paused)}
+    want_paused = bool(payload.paused)
+
+    async with get_session(engine) as session:
+        await session.execute(
+            update(BotConfig)
+            .where(BotConfig.account_id == account_id)
+            .values(is_paused=want_paused)
+        )
+
+    if not want_paused:
+        ctrl = getattr(bot_context, "scheduler_controller", None)
+        if ctrl is not None:
+            for m_name in ("trigger_routine_now", "trigger_boss_now", "trigger_prison_now"):
+                fn = getattr(ctrl, m_name, None)
+                if callable(fn):
+                    try:
+                        fn()
+                    except Exception:
+                        pass
+            if getattr(cfg, "status_guard_enabled", False) and hasattr(ctrl, "trigger_status_guard_now"):
+                try:
+                    ctrl.trigger_status_guard_now()
+                except Exception:
+                    pass
+
+    actor = await get_admin_actor(request=request) or "admin"
+    await log_admin_action(
+        engine,
+        account_id,
+        actor,
+        "master_switch",
+        target="bot_config.is_paused",
+        before=before,
+        after={"is_paused": want_paused},
+        ip_address=get_client_ip(request),
+    )
+    _invalidate_web_cache()
+    _notify_hub(account_id, "config_updated", ["state"])
+    return {"success": True, "is_paused": want_paused}
+
+
+# ============================================================================
+# MODULE REGISTRY ENDPOINTS (/api/v1/admin/modules/*)
+# ============================================================================
+
+@admin_router.post("/modules/{module_key}/toggle")
+async def toggle_admin_module(
+    module_key: str,
+    payload: ModuleTogglePayload,
+    request: Request,
+    account_id: int = 1,
+) -> Dict[str, Any]:
+    defn = module_registry.get_definition(module_key)
+    if not defn:
+        raise HTTPException(status_code=404, detail=f"Неизвестный модуль: {module_key}")
+
+    engine = _get_engine()
+    cfg = await get_or_create_config(account_id, engine)
+    raw_disabled = list(getattr(cfg, "admin_disabled_modules", None) or [])
+    norm_set = [str(x).strip().lower() for x in raw_disabled if x]
+    before_enabled = is_module_admin_enabled(cfg, defn.key)
+    want_enabled = bool(payload.enabled)
+
+    if want_enabled:
+        next_disabled = [k for k in norm_set if k != defn.key]
+    else:
+        next_disabled = norm_set if defn.key in norm_set else norm_set + [defn.key]
+
+    updates: Dict[str, Any] = {"admin_disabled_modules": next_disabled}
+    if defn.key == "status_guard":
+        updates["status_guard_enabled"] = want_enabled
+
+    async with get_session(engine) as session:
+        await session.execute(
+            update(BotConfig)
+            .where(BotConfig.account_id == account_id)
+            .values(**updates)
+        )
+
+    actor = await get_admin_actor(request=request) or "admin"
+    await log_admin_action(
+        engine,
+        account_id,
+        actor,
+        "module_toggle",
+        target=defn.key,
+        before={"admin_enabled": before_enabled},
+        after={"admin_enabled": want_enabled},
+        ip_address=get_client_ip(request),
+    )
+    _invalidate_web_cache()
+    _notify_hub(account_id, "config_updated", ["state"])
+    return {"success": True, "key": defn.key, "admin_enabled": want_enabled}
+
+
+@admin_router.post("/modules/{module_key}/run")
+async def run_admin_module_now(
+    module_key: str,
+    request: Request,
+    account_id: int = 1,
+) -> Dict[str, Any]:
+    defn = module_registry.get_definition(module_key)
+    if not defn:
+        raise HTTPException(status_code=404, detail=f"Неизвестный модуль: {module_key}")
+
+    rt = module_registry.get_runtime(defn.key)
+    if rt.get("is_running"):
+        raise HTTPException(status_code=409, detail=f"Модуль '{defn.name}' уже выполняется")
+
+    worker = getattr(bot_context, defn.worker_attr, None) if defn.worker_attr else None
+    if worker is None:
+        raise HTTPException(status_code=503, detail=f"Воркер '{defn.key}' недоступен в текущем процессе")
+
+    engine = _get_engine()
+    asyncio.create_task(
+        module_registry.run_managed(
+            defn.key,
+            worker.run_cycle,
+            account_id=account_id,
+            db_engine=engine,
+            force=True,
+        )
+    )
+
+    actor = await get_admin_actor(request=request) or "admin"
+    await log_admin_action(
+        engine,
+        account_id,
+        actor,
+        "module_run",
+        target=defn.key,
+        after={"triggered": True},
+        ip_address=get_client_ip(request),
+    )
+    return {"success": True, "key": defn.key, "started": True}
+
+
+@admin_router.patch("/modules/{module_key}/interval")
+async def update_admin_module_interval(
+    module_key: str,
+    payload: ModuleIntervalPayload,
+    request: Request,
+    account_id: int = 1,
+) -> Dict[str, Any]:
+    defn = module_registry.get_definition(module_key)
+    if not defn:
+        raise HTTPException(status_code=404, detail=f"Неизвестный модуль: {module_key}")
+    if not defn.interval_configurable:
+        raise HTTPException(status_code=400, detail=f"Модуль '{defn.key}' не поддерживает смену интервала")
+
+    raw_iv = payload.intervalMinutes if payload.intervalMinutes is not None else payload.interval_minutes
+    try:
+        iv = int(raw_iv)
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=422, detail="Интервал должен быть целым числом от 1 до 1440")
+    if iv < 1 or iv > 1440:
+        raise HTTPException(status_code=422, detail="Интервал должен быть от 1 до 1440 минут")
+
+    engine = _get_engine()
+    ctrl = getattr(bot_context, "scheduler_controller", None)
+    if ctrl is not None and hasattr(ctrl, "reschedule_module_interval"):
+        ctrl.reschedule_module_interval(defn.key, iv)
+
+    if defn.key == "status_guard":
+        async with get_session(engine) as session:
+            await session.execute(
+                update(BotConfig)
+                .where(BotConfig.account_id == account_id)
+                .values(status_guard_interval_minutes=iv)
+            )
+
+    actor = await get_admin_actor(request=request) or "admin"
+    await log_admin_action(
+        engine,
+        account_id,
+        actor,
+        "module_interval",
+        target=defn.key,
+        after={"intervalMinutes": iv},
+        ip_address=get_client_ip(request),
+    )
+    return {"success": True, "key": defn.key, "intervalMinutes": iv}
+
+
+# ============================================================================
+# CIRCUIT BREAKERS (/api/v1/admin/guards*)
+# ============================================================================
+
+@admin_router.get("/guards")
+async def get_admin_guards(account_id: int = 1) -> Dict[str, Any]:
+    engine = _get_engine()
+    guards = await _collect_guards_snapshot(account_id, engine)
+    return {"success": True, "guards": guards}
+
+
+@admin_router.post("/guards/{guard_key}/reset")
+async def reset_admin_guard(
+    guard_key: str,
+    request: Request,
+    account_id: int = 1,
+) -> Dict[str, Any]:
+    engine = _get_engine()
+    key = str(guard_key or "").strip().lower()
+
+    if key == "server_health":
+        shm = getattr(bot_context, "server_health", None)
+        if shm is None:
+            from core.server_health import server_health_monitor
+            shm = server_health_monitor
+        if hasattr(shm, "record_success"):
+            shm.record_success()
+        else:
+            shm.is_maintenance = False
+    elif key == "katala_guard":
+        await reset_katala_rubles_guard(account_id, engine)
+    elif key.startswith("game_guard_"):
+        g_name = key.replace("game_guard_", "", 1)
+        if g_name not in ("poker", "fartovy", "wheel"):
+            raise HTTPException(status_code=404, detail=f"Неизвестный предохранитель: {guard_key}")
+        await reset_game_guard(account_id, g_name, engine)
+    elif key == "boss_buy_blocklist":
+        async with get_session(engine) as session:
+            await session.execute(
+                update(BotConfig)
+                .where(BotConfig.account_id == account_id)
+                .values(boss_buy_blocklist={})
+            )
+    elif key == "status_guard_cooldown":
+        sg_worker = getattr(bot_context, "status_guard_worker", None)
+        if sg_worker is not None:
+            sg_worker._cooldown_until = 0.0
+    elif key == "friend_outreach_guard":
+        fo_worker = getattr(bot_context, "friend_outreach_worker", None)
+        if fo_worker is not None:
+            fo_worker._cooldown_until = 0.0
+    else:
+        raise HTTPException(status_code=404, detail=f"Неизвестный предохранитель: {guard_key}")
+
+    actor = await get_admin_actor(request=request) or "admin"
+    await log_admin_action(
+        engine,
+        account_id,
+        actor,
+        "guard_reset",
+        target=key,
+        after={"status": "ok"},
+        ip_address=get_client_ip(request),
+    )
+    _invalidate_web_cache()
+    guards = await _collect_guards_snapshot(account_id, engine)
+    return {"success": True, "key": key, "guards": guards}
+
+
+# ============================================================================
+# AUDIT LOG (/api/v1/admin/audit)
+# ============================================================================
+
+@admin_router.get("/audit")
+async def get_admin_audit_logs(account_id: int = 1, limit: int = 50) -> Dict[str, Any]:
+    engine = _get_engine()
+    safe_limit = max(1, min(200, int(limit or 50)))
+    async with get_session(engine) as session:
+        stmt = (
+            select(AdminAuditLog)
+            .where(AdminAuditLog.account_id == account_id)
+            .order_by(AdminAuditLog.created_at.desc(), AdminAuditLog.id.desc())
+            .limit(safe_limit)
+        )
+        rows = (await session.execute(stmt)).scalars().all()
+    items = []
+    for row in rows:
+        dt = row.created_at
+        if dt is not None and dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        items.append({
+            "id": row.id,
+            "actor": row.actor,
+            "action": row.action,
+            "target": row.target,
+            "before": row.before_json,
+            "after": row.after_json,
+            "ip_address": row.ip_address,
+            "created_at": dt.isoformat() if dt else None,
+        })
+    return {"success": True, "logs": items}
+
+
+# ============================================================================
+# STATUS GUARD ENDPOINTS (/api/v1/admin/status-guard*)
+# ============================================================================
+
+@admin_router.get("/status-guard")
+async def get_admin_status_guard(account_id: int = 1) -> Dict[str, Any]:
+    """Возвращает настройки и состояние авто-контроля мысли персонажа (только админ)."""
+    cfg = await get_or_create_config(account_id, _get_engine())
+    return {"success": True, **_serialize_status_guard(cfg)}
+
+
+@admin_router.patch("/status-guard")
+async def update_admin_status_guard(
+    payload: StatusGuardUpdatePayload,
+    request: Request,
+    account_id: int = 1,
+) -> Dict[str, Any]:
+    """Обновляет настройки авто-контроля мысли персонажа (только админ)."""
+    from client.api.player import MAX_STATUS_MESSAGE_LENGTH
+
+    engine = _get_engine()
+    prev_cfg = await get_or_create_config(account_id, engine)
+    before = _serialize_status_guard(prev_cfg)
+    updates: Dict[str, Any] = {}
+
+    if payload.enabled is not None:
+        updates["status_guard_enabled"] = bool(payload.enabled)
+
+    if payload.text is not None:
+        cleaned = _clean_status_guard_text(payload.text)
+        if len(cleaned) > MAX_STATUS_MESSAGE_LENGTH:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"Текст мысли не должен превышать {MAX_STATUS_MESSAGE_LENGTH} символов (сейчас {len(cleaned)})",
+            )
+        updates["status_guard_text"] = cleaned
+
+    raw_interval = payload.interval_minutes if payload.interval_minutes is not None else payload.intervalMinutes
+    if raw_interval is not None:
+        try:
+            iv = int(raw_interval)
+        except (TypeError, ValueError):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Интервал должен быть целым числом от 1 до 1440 минут",
+            )
+        if iv < 1 or iv > 1440:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Интервал должен быть от 1 до 1440 минут",
+            )
+        updates["status_guard_interval_minutes"] = iv
+
+    if updates:
+        async with get_session(engine) as session:
+            await session.execute(
+                update(BotConfig)
+                .where(BotConfig.account_id == account_id)
+                .values(**updates)
+            )
+
+    cfg = await get_or_create_config(account_id, engine)
+    ctrl = getattr(bot_context, "scheduler_controller", None)
+    if ctrl is not None and "status_guard_interval_minutes" in updates and hasattr(ctrl, "reschedule_status_guard"):
+        ctrl.reschedule_status_guard(cfg.status_guard_interval_minutes)
+
+    should_trigger = (
+        updates.get("status_guard_enabled") is True
+        or ("status_guard_text" in updates and bool(getattr(cfg, "status_guard_enabled", False)))
+    )
+    if should_trigger and ctrl is not None and hasattr(ctrl, "trigger_status_guard_now"):
+        ctrl.trigger_status_guard_now()
+
+    actor = await get_admin_actor(request=request) or "admin"
+    await log_admin_action(
+        engine,
+        account_id,
+        actor,
+        "status_guard_update",
+        target="status_guard",
+        before=before,
+        after=_serialize_status_guard(cfg),
+        ip_address=get_client_ip(request),
+    )
+    _invalidate_web_cache()
+    return {"success": True, **_serialize_status_guard(cfg)}
+
+
+@admin_router.post("/status-guard/sync")
+async def sync_admin_status_guard(request: Request, account_id: int = 1) -> Dict[str, Any]:
+    """Считывает актуальную мысль персонажа из игры (только админ)."""
+    engine = _get_engine()
+    await get_or_create_config(account_id, engine)
+
+    worker = getattr(bot_context, "status_guard_worker", None)
+    player_api = getattr(bot_context, "player_api", None)
+
+    if worker is not None:
+        observed = await worker.sync_from_game()
+    elif player_api is not None:
+        observed = str(await player_api.get_status_message(force=True) or "")
+        async with get_session(engine) as session:
+            await session.execute(
+                update(BotConfig)
+                .where(BotConfig.account_id == account_id)
+                .values(status_guard_last_observed=observed[:128])
+            )
+    else:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="PlayerAPI недоступен")
+
+    cfg = await get_or_create_config(account_id, engine)
+    actor = await get_admin_actor(request=request) or "admin"
+    await log_admin_action(
+        engine,
+        account_id,
+        actor,
+        "status_guard_sync",
+        target="status_guard",
+        after={"observed": observed[:128]},
+        ip_address=get_client_ip(request),
+    )
+    return {"success": True, "observed": observed, **_serialize_status_guard(cfg)}
+
+
+@admin_router.post("/status-guard/apply")
+async def apply_admin_status_guard(
+    request: Request,
+    payload: Optional[StatusGuardApplyPayload] = Body(default=None),
+    account_id: int = 1,
+) -> Dict[str, Any]:
+    """Принудительно применяет целевую мысль персонажа в игре прямо сейчас (только админ)."""
+    from client.api.player import MAX_STATUS_MESSAGE_LENGTH
+
+    engine = _get_engine()
+    cfg = await get_or_create_config(account_id, engine)
+
+    if payload is not None and payload.text is not None:
+        target = _clean_status_guard_text(payload.text)
+        if len(target) > MAX_STATUS_MESSAGE_LENGTH:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"Текст мысли не должен превышать {MAX_STATUS_MESSAGE_LENGTH} символов",
+            )
+        async with get_session(engine) as session:
+            await session.execute(
+                update(BotConfig)
+                .where(BotConfig.account_id == account_id)
+                .values(status_guard_text=target)
+            )
+    else:
+        target = str(getattr(cfg, "status_guard_text", "") or "").strip()
+
+    if not target:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Укажите текст мысли персонажа",
+        )
+
+    player_api = getattr(bot_context, "player_api", None)
+    if player_api is None:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="PlayerAPI недоступен")
+
+    res = await player_api.update_status_message(target)
+    if isinstance(res, dict) and res.get("success") is False:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=res.get("message") or "Игровой сервер отклонил обновление статуса",
+        )
+
+    applied_text = str(res.get("statusMessage") if isinstance(res, dict) and res.get("statusMessage") is not None else target)
+    now_dt = datetime.utcnow()
+    async with get_session(engine) as session:
+        await session.execute(
+            update(BotConfig)
+            .where(BotConfig.account_id == account_id)
+            .values(
+                status_guard_last_observed=applied_text[:128],
+                status_guard_last_enforced_at=now_dt,
+            )
+        )
+        session.add(
+            ActionLog(
+                account_id=account_id,
+                action_type="status_guard_enforce",
+                endpoint="/api/player/set-status",
+                status_code=200,
+                success=True,
+                details={"target": target, "applied": applied_text, "manual": True},
+            )
+        )
+
+    _notify_hub(account_id, "player_updated", ["player", "state"])
+    cfg = await get_or_create_config(account_id, engine)
+    actor = await get_admin_actor(request=request) or "admin"
+    await log_admin_action(
+        engine,
+        account_id,
+        actor,
+        "status_guard_apply",
+        target="status_guard",
+        after={"applied": applied_text[:128]},
+        ip_address=get_client_ip(request),
+    )
+    return {"success": True, "applied": applied_text, **_serialize_status_guard(cfg)}

@@ -153,6 +153,7 @@ def _migrate_bot_configs(connection) -> None:
         ("status_guard_interval_minutes", "INTEGER DEFAULT 10 NOT NULL"),
         ("status_guard_last_observed", "VARCHAR(128) DEFAULT '' NOT NULL"),
         ("status_guard_last_enforced_at", "DATETIME"),
+        ("admin_disabled_modules", "TEXT DEFAULT '[]' NOT NULL"),
     ]
 
     for col_name, col_type in col_defs:
@@ -483,6 +484,51 @@ def normalize_boss_targets(raw_targets: Any) -> List[Dict[str, Any]]:
 def is_worker_active(config) -> bool:
     """Проверка глобальной активности воркера (без учета ночного режима боссов)."""
     return not bool(getattr(config, "is_paused", False))
+
+
+def is_module_admin_enabled(cfg: Any, module_key: str) -> bool:
+    """Возвращает False, если модуль принудительно отключен администратором."""
+    if not cfg or not module_key:
+        return True
+    raw = getattr(cfg, "admin_disabled_modules", None)
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except Exception:
+            raw = []
+    if not isinstance(raw, (list, tuple, set)):
+        return True
+    key_norm = str(module_key).strip().lower()
+    return key_norm not in {str(x).strip().lower() for x in raw if x}
+
+
+async def log_admin_action(
+    engine: Optional[AsyncEngine],
+    account_id: int,
+    actor: str,
+    action: str,
+    target: Optional[str] = None,
+    before: Any = None,
+    after: Any = None,
+    ip_address: Optional[str] = None,
+):
+    """Записывает действие администратора в таблицу admin_audit_logs."""
+    from core.models import AdminAuditLog
+
+    entry = AdminAuditLog(
+        account_id=int(account_id or 1),
+        actor=str(actor or "admin")[:64],
+        action=str(action or "unknown")[:64],
+        target=str(target)[:128] if target is not None else None,
+        before_json=before,
+        after_json=after,
+        ip_address=str(ip_address)[:64] if ip_address else None,
+    )
+    async with get_session(engine) as session:
+        session.add(entry)
+        await session.commit()
+        await session.refresh(entry)
+    return entry
 
 
 def is_night_mode_active(config, now_utc=None) -> bool:

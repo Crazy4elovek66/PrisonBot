@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="ru" data-theme="concrete-copper">
+
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>PrisonBot Control Plane - Админ-панель</title>
+  <link rel="icon" type="image/svg+xml" href="__ADMIN_PREFIX__/static/assets/icons/favicon.svg">
+  <link rel="stylesheet" href="__ADMIN_PREFIX__/static/admin/admin.css">
+</head>
+
+<body>
+  <!-- Экран входа -->
+  <main id="admin-login-view" class="admin-login-wrap" style="display: none;">
+    <section class="admin-login-card">
+      <div class="admin-login-head">
+        <svg class="ui-svg-icon admin-brand-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+          <path d="m9 12 2 2 4-4"/>
+        </svg>
+        <div>
+          <h1 class="admin-login-title">PrisonBot Control Plane</h1>
+          <p class="admin-login-sub">Изолированная панель управления</p>
+        </div>
+      </div>
+      <form id="admin-login-form" class="admin-login-form">
+        <label class="admin-field-label" for="admin-login-token">Ключ администратора</label>
+        <input id="admin-login-token" type="password" class="admin-input" placeholder="Введите WEB_ADMIN_TOKEN" autocomplete="current-password" required>
+        <div id="admin-login-error" class="admin-alert-error" style="display: none;"></div>
+        <button id="btn-admin-login" type="submit" class="admin-btn admin-btn-primary">
+          <svg class="ui-svg-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+          <span>Войти в панель</span>
+        </button>
+      </form>
+    </section>
+  </main>
+
+  <!-- Основная панель управления -->
+  <div id="admin-app-view" class="admin-shell" style="display: none;">
+    <header class="admin-topbar">
+      <div class="admin-topbar-left">
+        <svg class="ui-svg-icon admin-brand-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+        </svg>
+        <span class="admin-brand-title">PrisonBot Control Plane</span>
+        <span id="admin-version-badge" class="admin-pill">v3.x</span>
+        <span id="admin-conn-badge" class="admin-pill admin-pill-ok">Связь OK</span>
+      </div>
+      <div class="admin-topbar-actions">
+        <button id="btn-master-switch" type="button" class="admin-btn admin-btn-danger">
+          <svg class="ui-svg-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" x2="12" y1="2" y2="12"/></svg>
+          <span id="master-switch-label">Остановить все</span>
+        </button>
+        <button id="btn-admin-refresh" type="button" class="admin-btn admin-btn-secondary" title="Обновить данные" aria-label="Обновить данные">
+          <svg class="ui-svg-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
+          <span>Обновить</span>
+        </button>
+        <button id="btn-admin-logout" type="button" class="admin-btn admin-btn-secondary" title="Выйти" aria-label="Выйти">
+          <svg class="ui-svg-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" x2="9" y1="12" y2="12"/></svg>
+          <span>Выйти</span>
+        </button>
+      </div>
+    </header>
+
+    <div id="admin-offline-banner" class="admin-offline-banner" style="display: none;">
+      <svg class="ui-svg-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg>
+      <span>Нет связи с сервером. Управление временно заблокировано до восстановления ответа.</span>
+    </div>
+
+    <nav class="admin-tabs" role="tablist">
+      <button type="button" class="admin-tab active" data-tab="modules">Модули (<span id="tab-cnt-modules">9</span>)</button>
+      <button type="button" class="admin-tab" data-tab="guards">Предохранители (<span id="tab-cnt-guards">0</span>)</button>
+      <button type="button" class="admin-tab" data-tab="status-guard">Мысль персонажа</button>
+      <button type="button" class="admin-tab" data-tab="audit">Журнал аудита</button>
+    </nav>
+
+    <main class="admin-main">
+      <!-- Вкладка: Модули -->
+      <section id="tab-modules" class="admin-pane active">
+        <div id="admin-modules-grid" class="admin-modules-grid"></div>
+      </section>
+
+      <!-- Вкладка: Предохранители -->
+      <section id="tab-guards" class="admin-pane">
+        <div id="admin-guards-grid" class="admin-guards-grid"></div>
+      </section>
+
+      <!-- Вкладка: Мысль персонажа (StatusGuard) -->
+      <section id="tab-status-guard" class="admin-pane">
+        <div class="admin-card" id="admin-status-guard-card">
+          <div class="admin-card-head">
+            <div>
+              <h2 class="admin-card-title">Мысль персонажа (StatusGuard)</h2>
+              <p class="admin-card-sub">Мониторинг и автоматическое восстановление статуса в игре</p>
+            </div>
+            <label class="admin-switch">
+              <input type="checkbox" id="cfg-status_guard_enabled">
+              <span class="admin-switch-slider"></span>
+            </label>
+          </div>
+          <div class="admin-sg-body">
+            <div class="admin-sg-row">
+              <label class="admin-field-label" for="cfg-status_guard_text">Целевой текст мысли (<span id="status-guard-char-count">0 / 55</span>)</label>
+              <button id="btn-sync-status-guard" type="button" class="admin-btn admin-btn-secondary admin-btn-sm">Считать из игры</button>
+            </div>
+            <input id="cfg-status_guard_text" type="text" maxlength="55" class="admin-input" placeholder="Введите мысль персонажа (до 55 символов)">
+            <div class="admin-sg-meta-grid">
+              <div>
+                <label class="admin-field-label" for="cfg-status_guard_interval_minutes">Интервал проверки (мин)</label>
+                <input id="cfg-status_guard_interval_minutes" type="number" min="1" max="1440" value="10" class="admin-input">
+              </div>
+              <div>
+                <div class="admin-field-label">В игре сейчас</div>
+                <div id="status-guard-last-observed" class="admin-readonly-box">-</div>
+              </div>
+              <div>
+                <div class="admin-field-label">Последнее восстановление</div>
+                <div id="status-guard-last-enforced" class="admin-readonly-box">-</div>
+              </div>
+            </div>
+            <div class="admin-sg-actions">
+              <button id="btn-save-status-guard" type="button" class="admin-btn admin-btn-primary">Сохранить настройки</button>
+              <button id="btn-apply-status-guard" type="button" class="admin-btn admin-btn-secondary">Применить сейчас</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Вкладка: Журнал аудита -->
+      <section id="tab-audit" class="admin-pane">
+        <div class="admin-card">
+          <div class="admin-card-head">
+            <div>
+              <h2 class="admin-card-title">Журнал аудита</h2>
+              <p class="admin-card-sub">Последние 50 действий администратора</p>
+            </div>
+          </div>
+          <div class="admin-table-wrap">
+            <table class="admin-table">
+              <thead>
+                <tr>
+                  <th>Время (МСК)</th>
+                  <th>Актор</th>
+                  <th>Действие</th>
+                  <th>Цель</th>
+                  <th>Детали</th>
+                </tr>
+              </thead>
+              <tbody id="admin-audit-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Модальное окно подтверждения -->
+  <div id="admin-confirm-modal" class="admin-modal-overlay" style="display: none;">
+    <div class="admin-modal-card">
+      <h3 id="admin-confirm-title" class="admin-modal-title">Подтверждение</h3>
+      <p id="admin-confirm-text" class="admin-modal-text"></p>
+      <div class="admin-modal-actions">
+        <button id="btn-confirm-cancel" type="button" class="admin-btn admin-btn-secondary">Отмена</button>
+        <button id="btn-confirm-ok" type="button" class="admin-btn admin-btn-danger">Подтвердить</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="admin-toast-container" class="admin-toast-container"></div>
+  <script src="__ADMIN_PREFIX__/static/admin/admin.js"></script>
+</body>
+
+</html>

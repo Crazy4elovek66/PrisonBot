@@ -481,6 +481,7 @@ class SchedulerController:
             self._immediate_prison_task,
             self._immediate_routine_task,
             self._immediate_social_req_task,
+            self._immediate_status_guard_task,
             self._melee_timer_task,
             self._business_timer_task,
             self._katala_timer_task,
@@ -489,6 +490,25 @@ class SchedulerController:
         for t in tasks:
             if t is not None and not t.done():
                 t.cancel()
+
+    def reschedule_module_interval(self, module_key: str, interval_minutes: int) -> bool:
+        """Динамически перенастраивает интервал запуска модуля в APScheduler."""
+        if not self.scheduler:
+            return False
+        from core.module_registry import module_registry
+        defn = module_registry.get_definition(module_key)
+        if not defn or not defn.interval_configurable:
+            return False
+        safe_minutes = max(1, min(1440, int(interval_minutes or defn.default_interval_minutes)))
+        job_id = defn.job_id_tpl.format(acc_id=self.account_id)
+        try:
+            job = self.scheduler.get_job(job_id)
+            if job is not None:
+                self.scheduler.reschedule_job(job_id, trigger="interval", minutes=safe_minutes)
+                return True
+        except Exception as exc:
+            logger.debug("reschedule_module_interval(%s, %s) failed: %s", module_key, safe_minutes, exc)
+        return False
 
     async def refresh_tier3(self) -> None:
         """Tier 3 (5-6м): радар активных дамагеров, рутина (месячные + баулы), коллекции."""
@@ -524,8 +544,10 @@ def create_scheduler(
     boss_interval_minutes: Optional[int] = None,
     prison_interval_minutes: Optional[int] = None,
     social_interval_minutes: Optional[int] = None,
+    status_guard_interval_minutes: int = 10,
 ) -> AsyncIOScheduler:
     """Создает и настраивает AsyncIOScheduler + SchedulerController для воркеров и фонового LiveStateHub."""
+    from core.module_registry import module_registry
     scheduler = AsyncIOScheduler()
     acc_id = routine_worker.account_id
     controller = SchedulerController(
@@ -541,6 +563,7 @@ def create_scheduler(
     controller.zaruby_worker = zaruby_worker
     controller.friend_outreach_worker = friend_outreach_worker
     controller.status_guard_worker = status_guard_worker
+    controller.module_registry = module_registry
     try:
         from core.state_hub import state_hub
         state_hub.register_wakeup_callback(controller.schedule_wakeup)
@@ -550,7 +573,7 @@ def create_scheduler(
     if poker_worker is not None:
         poker_worker.on_wakeup_schedule = controller.schedule_wakeup
         scheduler.add_job(
-            poker_worker.run_cycle,
+            module_registry.wrap_job("poker", poker_worker.run_cycle, account_id=acc_id),
             trigger="interval",
             minutes=4,
             id=f"poker_worker_{acc_id}",
@@ -560,7 +583,7 @@ def create_scheduler(
     if fartovy_worker is not None:
         fartovy_worker.on_wakeup_schedule = controller.schedule_wakeup
         scheduler.add_job(
-            fartovy_worker.run_cycle,
+            module_registry.wrap_job("fartovy", fartovy_worker.run_cycle, account_id=acc_id),
             trigger="interval",
             minutes=4,
             id=f"fartovy_worker_{acc_id}",
@@ -570,7 +593,7 @@ def create_scheduler(
     if zaruby_worker is not None:
         zaruby_worker.on_wakeup_schedule = controller.schedule_wakeup
         scheduler.add_job(
-            zaruby_worker.run_cycle,
+            module_registry.wrap_job("zaruby", zaruby_worker.run_cycle, account_id=acc_id),
             trigger="interval",
             minutes=4,
             id=f"zaruby_worker_{acc_id}",
@@ -578,10 +601,11 @@ def create_scheduler(
             max_instances=1,
         )
     if status_guard_worker is not None:
+        sg_interval = max(1, min(1440, int(status_guard_interval_minutes or 10)))
         scheduler.add_job(
-            status_guard_worker.run_cycle,
+            module_registry.wrap_job("status_guard", status_guard_worker.run_cycle, account_id=acc_id),
             trigger="interval",
-            minutes=10,
+            minutes=sg_interval,
             id=f"status_guard_worker_{acc_id}",
             name=f"Status Guard Worker for account {acc_id}",
             replace_existing=True,
@@ -591,7 +615,7 @@ def create_scheduler(
     r_interval = routine_interval_minutes or settings.ROUTINE_INTERVAL_MINUTES
     routine_worker.on_business_reschedule = controller.reschedule_business_in
     scheduler.add_job(
-        routine_worker.run_cycle,
+        module_registry.wrap_job("routine", routine_worker.run_cycle, account_id=acc_id),
         trigger="interval",
         minutes=r_interval,
         id=f"routine_worker_{acc_id}",
@@ -638,7 +662,7 @@ def create_scheduler(
         boss_worker.on_melee_reschedule = controller.reschedule_boss_melee_in
         boss_sec = SchedulerController.BOSS_IDLE_INTERVAL_SEC
         scheduler.add_job(
-            boss_worker.run_cycle,
+            module_registry.wrap_job("boss", boss_worker.run_cycle, account_id=acc_id),
             trigger="interval",
             seconds=boss_sec,
             id=f"boss_worker_{acc_id}",
@@ -663,7 +687,7 @@ def create_scheduler(
         prison_worker.on_reschedule = controller.reschedule_prison_in
         p_interval = prison_interval_minutes or settings.PRISON_INTERVAL_MINUTES
         scheduler.add_job(
-            prison_worker.run_cycle,
+            module_registry.wrap_job("prison", prison_worker.run_cycle, account_id=acc_id),
             trigger="interval",
             minutes=p_interval,
             id=f"prison_worker_{acc_id}",
@@ -676,7 +700,7 @@ def create_scheduler(
     if social_worker:
         s_interval = social_interval_minutes or settings.SOCIAL_INTERVAL_MINUTES
         scheduler.add_job(
-            social_worker.run_cycle,
+            module_registry.wrap_job("social", social_worker.run_cycle, account_id=acc_id),
             trigger="interval",
             minutes=s_interval,
             id=f"social_worker_{acc_id}",
@@ -702,7 +726,7 @@ def create_scheduler(
 
     if friend_outreach_worker is not None:
         scheduler.add_job(
-            friend_outreach_worker.run_cycle,
+            module_registry.wrap_job("friend_outreach", friend_outreach_worker.run_cycle, account_id=acc_id),
             trigger="interval",
             seconds=300,
             next_run_time=datetime.now(timezone.utc) + timedelta(seconds=10),

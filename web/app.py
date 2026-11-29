@@ -14,6 +14,7 @@ from core.config import settings
 from core.database import init_db, get_engine, prune_old_notifications
 from core.state_hub import state_hub
 from web.routes import api_router, public_router, proxy_game_asset, close_asset_client
+from web.admin_routes import admin_auth_router, admin_router
 
 logger = logging.getLogger(__name__)
 
@@ -266,6 +267,8 @@ def create_app() -> FastAPI:
     # REST API
     app.include_router(public_router)
     app.include_router(api_router)
+    app.include_router(admin_auth_router)
+    app.include_router(admin_router)
 
     # Static files directory
     static_dir = Path(__file__).resolve().parent / "static"
@@ -340,6 +343,32 @@ def create_app() -> FastAPI:
         content = re.sub(r'theme_concrete_copper\.css(?:\?v=[^"\'\s>]+)?', f'theme_concrete_copper.css?v={v_tag}', content)
         content = re.sub(r'app\.js(?:\?v=[^"\'\s>]+)?', f'app.js?v={v_tag}', content)
         return HTMLResponse(content=content, headers={"Cache-Control": "no-cache, must-revalidate"})
+
+    @app.get("/admin", response_class=HTMLResponse)
+    @app.get("/admin/", response_class=HTMLResponse)
+    async def serve_admin_index(request: Request):
+        admin_index = static_dir / "admin" / "index.html"
+        if not admin_index.exists():
+            return HTMLResponse("Admin panel not found", status_code=404)
+        content = admin_index.read_text(encoding="utf-8")
+        admin_css = static_dir / "admin" / "admin.css"
+        admin_js = static_dir / "admin" / "admin.js"
+        mtimes = [admin_index.stat().st_mtime]
+        if admin_css.exists():
+            mtimes.append(admin_css.stat().st_mtime)
+        if admin_js.exists():
+            mtimes.append(admin_js.stat().st_mtime)
+        v_tag = str(int(max(mtimes)))
+        fwd_prefix = str(request.headers.get("x-forwarded-prefix", "") or "").rstrip("/")
+        if not fwd_prefix:
+            raw_path = str(request.url.path or "")
+            idx = raw_path.find("/admin")
+            if idx > 0:
+                fwd_prefix = raw_path[:idx].rstrip("/")
+        content = content.replace("__ADMIN_PREFIX__", fwd_prefix)
+        content = re.sub(r'admin\.css(?:\?v=[^"\'\s>]+)?', f'admin.css?v={v_tag}', content)
+        content = re.sub(r'admin\.js(?:\?v=[^"\'\s>]+)?', f'admin.js?v={v_tag}', content)
+        return HTMLResponse(content=content, headers={"Cache-Control": "no-store"})
 
     app.mount("/static", StaticFiles(directory=str(static_dir)), name="static_assets")
     app.mount("/", StaticFiles(directory=str(static_dir), html=True), name="static_root")

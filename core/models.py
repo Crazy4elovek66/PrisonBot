@@ -191,6 +191,9 @@ class BotConfig(Base):
     status_guard_last_observed = Column(String(128), default="", nullable=False)
     status_guard_last_enforced_at = Column(DateTime, nullable=True)
 
+    # Admin Control Plane
+    admin_disabled_modules = Column(JSON, default=list, nullable=False)
+
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
 
     account = relationship("Account", back_populates="config")
@@ -497,4 +500,19 @@ class IncomingFriendRequest(Base):
     __table_args__ = (
         UniqueConstraint("account_id", "user_id", name="uq_incoming_friend_account_user"),
     )
+
+
+class AdminAuditLog(Base):
+    """Журнал аудита действий администратора в панели управления /admin."""
+    __tablename__ = "admin_audit_logs"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    account_id = Column(Integer, ForeignKey("accounts.id", ondelete="CASCADE"), nullable=False, index=True, default=1)
+    actor = Column(String(64), nullable=False)
+    action = Column(String(64), nullable=False, index=True)
+    target = Column(String(128), nullable=True)
+    before_json = Column(JSON, nullable=True)
+    after_json = Column(JSON, nullable=True)
+    ip_address = Column(String(64), nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow, index=True, nullable=False)
 

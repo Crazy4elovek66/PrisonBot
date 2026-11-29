@@ -1,0 +1,286 @@
+import asyncio
+import hashlib
+import hmac
+import json
+import re
+import urllib.parse
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from unittest.mock import AsyncMock, MagicMock
+
+import httpx
+import pytest
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import create_async_engine
+
+from bot.handlers import bot_context
+from core.config import settings
+from core.database import (
+    get_or_create_config,
+    get_session,
+    init_db,
+    trip_katala_rubles_guard,
+)
+from core.models import Account, AdminAuditLog, BotConfig
+from core.module_registry import ModuleRegistry
+from core.scheduler import SchedulerController, create_scheduler
+from web.app import app
+from web.auth import admin_login_rate_limiter
+from workers.status_guard_worker import StatusGuardWorker
+
+
+def _build_tg_init_data(bot_token: str, user_id: int) -> str:
+    params = {
+        "auth_date": "1795820000",
+        "query_id": "AAEAAAE",
+        "user": json.dumps({"id": user_id, "first_name": "Test"}),
+    }
+    data_check_string = "\n".join(f"{k}={v}" for k, v in sorted(params.items()))
+    secret_key = hmac.new(b"WebAppData", bot_token.encode("utf-8"), hashlib.sha256).digest()
+    params["hash"] = hmac.new(secret_key, data_check_string.encode("utf-8"), hashlib.sha256).hexdigest()
+    return urllib.parse.urlencode(params)
+
+
+@pytest.mark.asyncio
+async def test_admin_auth_cookie_logout_bruteforce_and_acl(tmp_path, monkeypatch):
+    db_path = tmp_path / "admin_auth.db"
+    engine = create_async_engine(f"sqlite+aiosqlite:///{db_path}")
+    await init_db(engine)
+    async with get_session(engine) as session:
+        session.add(Account(id=1, phone="+79990000021", nickname="admin_tester"))
+
+    monkeypatch.setattr(settings, "WEB_ADMIN_TOKEN", "super_secret_admin_123")
+    monkeypatch.setattr(settings, "TG_BOT_TOKEN", "123456:TEST_BOT_TOKEN")
+    monkeypatch.setattr(settings, "ADMIN_TG_ID", 777000)
+    admin_login_rate_limiter.clear_all()
+
+    orig_engine = bot_context.db_engine
+    bot_context.db_engine = engine
+    try:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            # 1. GET /admin & /admin/
+            for route in ("/admin", "/admin/"):
+                r = await client.get(route)
+                assert r.status_code == 200
+                assert "text/html" in r.headers.get("content-type", "")
+                assert r.headers.get("cache-control") == "no-store"
+                assert "PrisonBot Control Plane" in r.text
+
+            # 2. Login with valid token -> HttpOnly SameSite=Strict cookie
+            r_login = await client.post("/api/v1/admin/auth/login", json={"token": "super_secret_admin_123"})
+            assert r_login.status_code == 200
+            set_cookie = r_login.headers.get("set-cookie", "")
+            assert "prisonbot_admin_session=" in set_cookie
+            assert "HttpOnly" in set_cookie or "httponly" in set_cookie.lower()
+            assert "samesite=strict" in set_cookie.lower()
+
+            # 3. /auth/me & /overview work strictly by cookie (no X-Admin-Token)
+            r_me = await client.get("/api/v1/admin/auth/me")
+            assert r_me.status_code == 200
+            assert r_me.json()["actor"] == "cookie_admin"
+
+            r_ov = await client.get("/api/v1/admin/overview")
+            assert r_ov.status_code == 200
+            assert len(r_ov.json()["modules"]) == 9
+
+            # 4. Logout clears cookie -> subsequent /overview returns 403
+            r_out = await client.post("/api/v1/admin/auth/logout")
+            assert r_out.status_code == 200
+            r_ov_after = await client.get("/api/v1/admin/overview")
+            assert r_ov_after.status_code == 403
+
+            # 5. Non-admin Telegram initData gets 403
+            foreign_init = _build_tg_init_data("123456:TEST_BOT_TOKEN", user_id=999999)
+            r_foreign = await client.get("/api/v1/admin/overview", headers={"X-Telegram-Init-Data": foreign_init})
+            assert r_foreign.status_code == 403
+
+            # 6. Brute-force protection: 5 wrong attempts -> 6th returns 429
+            admin_login_rate_limiter.clear_all()
+            for idx in range(5):
+                r_bad = await client.post(
+                    "/api/v1/admin/auth/login",
+                    json={"token": f"wrong_{idx}"},
+                    headers={"X-Forwarded-For": "203.0.113.55"},
+                )
+                assert r_bad.status_code in (401, 429)
+            r_6th = await client.post(
+                "/api/v1/admin/auth/login",
+                json={"token": "wrong_6"},
+                headers={"X-Forwarded-For": "203.0.113.55"},
+            )
+            assert r_6th.status_code == 429
+            assert int(r_6th.headers.get("retry-after", "0")) > 0
+    finally:
+        admin_login_rate_limiter.clear_all()
+        bot_context.db_engine = orig_engine
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_module_registry_master_switch_guards_and_audit(tmp_path, monkeypatch):
+    db_path = tmp_path / "admin_ops.db"
+    engine = create_async_engine(f"sqlite+aiosqlite:///{db_path}")
+    await init_db(engine)
+    async with get_session(engine) as session:
+        session.add(Account(id=1, phone="+79990000022", nickname="ops_tester"))
+        session.add(BotConfig(account_id=1, auto_business=True, boss_buy_blocklist={"1": "limit"}))
+    await trip_katala_rubles_guard(1, "Test katala guard", engine)
+
+    monkeypatch.setattr(settings, "WEB_ADMIN_TOKEN", "ops_token")
+    orig_engine = bot_context.db_engine
+    orig_sg = getattr(bot_context, "status_guard_worker", None)
+    bot_context.db_engine = engine
+    mock_sg = MagicMock()
+    mock_sg._cooldown_until = 10**12
+    bot_context.status_guard_worker = mock_sg
+
+    try:
+        headers = {"X-Admin-Token": "ops_token"}
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            # 1. Overview has all 9 modules
+            r_ov = await client.get("/api/v1/admin/overview", headers=headers)
+            assert r_ov.status_code == 200
+            keys = {m["key"] for m in r_ov.json()["modules"]}
+            assert keys == {
+                "routine", "boss", "prison", "social", "friend_outreach",
+                "poker", "fartovy", "zaruby", "status_guard",
+            }
+
+            # 2. Toggle routine off -> preserves auto_business, skips ModuleRegistry.run_managed
+            r_tog = await client.post("/api/v1/admin/modules/routine/toggle", json={"enabled": False}, headers=headers)
+            assert r_tog.status_code == 200
+            assert r_tog.json()["admin_enabled"] is False
+
+            cfg = await get_or_create_config(1, engine)
+            assert cfg.auto_business is True
+            assert "routine" in (cfg.admin_disabled_modules or [])
+
+            reg = ModuleRegistry()
+            called = False
+
+            async def _dummy_job():
+                nonlocal called
+                called = True
+                return {"status": "ok"}
+
+            res_skip = await reg.run_managed("routine", _dummy_job, account_id=1, db_engine=engine)
+            assert called is False
+            assert res_skip == {"status": "skipped", "reason": "disabled_by_admin"}
+
+            # 3. Master switch
+            r_ms = await client.post("/api/v1/admin/master-switch", json={"paused": True}, headers=headers)
+            assert r_ms.status_code == 200
+            assert r_ms.json()["is_paused"] is True
+
+            # 4. Guards snapshot & reset
+            r_g = await client.get("/api/v1/admin/guards", headers=headers)
+            assert r_g.status_code == 200
+            guards = {g["key"]: g for g in r_g.json()["guards"]}
+            assert guards["katala_guard"]["status"] == "tripped"
+            assert guards["boss_buy_blocklist"]["status"] == "tripped"
+            assert guards["status_guard_cooldown"]["status"] == "cooldown"
+
+            r_rst = await client.post("/api/v1/admin/guards/katala_guard/reset", headers=headers)
+            assert r_rst.status_code == 200
+            guards_after = {g["key"]: g for g in r_rst.json()["guards"]}
+            assert guards_after["katala_guard"]["status"] == "ok"
+
+            # 5. Audit log contains actions
+            r_aud = await client.get("/api/v1/admin/audit?limit=50", headers=headers)
+            assert r_aud.status_code == 200
+            actions = [a["action"] for a in r_aud.json()["logs"]]
+            assert "module_toggle" in actions
+            assert "master_switch" in actions
+            assert "guard_reset" in actions
+    finally:
+        bot_context.db_engine = orig_engine
+        bot_context.status_guard_worker = orig_sg
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_status_guard_fixes_night_interval_trigger_and_shutdown(tmp_path, monkeypatch):
+    db_path = tmp_path / "sg_fixes.db"
+    engine = create_async_engine(f"sqlite+aiosqlite:///{db_path}")
+    await init_db(engine)
+    msk_now = datetime.now(timezone(timedelta(hours=3)))
+    start_h = msk_now.hour
+    end_h = (msk_now.hour + 2) % 24
+    async with get_session(engine) as session:
+        session.add(Account(id=1, phone="+79990000023", nickname="sg_fix"))
+        session.add(BotConfig(
+            account_id=1,
+            status_guard_enabled=True,
+            status_guard_text="Тест",
+            status_guard_interval_minutes=25,
+            sleep_mode_enabled=True,
+            sleep_start_hour=start_h,
+            sleep_end_hour=end_h,
+        ))
+
+    player_api = MagicMock()
+    player_api.get_status_message = AsyncMock(return_value="Старое")
+    sg_worker = StatusGuardWorker(account_id=1, player_api=player_api, db_engine=engine)
+
+    # 1. Night mode skips run_cycle
+    res = await sg_worker.run_cycle(force=False)
+    assert res == {"status": "skipped", "reason": "night_mode"}
+
+    # 2. create_scheduler uses status_guard_interval_minutes=25 (not 10)
+    rw = MagicMock()
+    rw.account_id = 1
+    scheduler = create_scheduler(
+        routine_worker=rw,
+        status_guard_worker=sg_worker,
+        status_guard_interval_minutes=25,
+    )
+    job = scheduler.get_job("status_guard_worker_1")
+    assert job is not None
+    assert int(job.trigger.interval.total_seconds() // 60) == 25
+
+    # 3. SchedulerController.shutdown cancels _immediate_status_guard_task
+    ctrl: SchedulerController = scheduler.controller
+    dummy_task = asyncio.create_task(asyncio.sleep(10))
+    ctrl._immediate_status_guard_task = dummy_task
+    ctrl.shutdown()
+    await asyncio.sleep(0)
+    assert dummy_task.cancelled()
+
+    # 4. PATCH /api/v1/admin/status-guard triggers trigger_status_guard_now on enabled=True
+    monkeypatch.setattr(settings, "WEB_ADMIN_TOKEN", "sg_tok")
+    orig_engine = bot_context.db_engine
+    orig_ctrl = getattr(bot_context, "scheduler_controller", None)
+    bot_context.db_engine = engine
+    mock_ctrl = MagicMock()
+    mock_ctrl.trigger_status_guard_now = MagicMock()
+    mock_ctrl.reschedule_status_guard = MagicMock()
+    bot_context.scheduler_controller = mock_ctrl
+    try:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            r = await client.patch(
+                "/api/v1/admin/status-guard",
+                json={"enabled": True, "text": "Новая мысль"},
+                headers={"X-Admin-Token": "sg_tok"},
+            )
+            assert r.status_code == 200
+            mock_ctrl.trigger_status_guard_now.assert_called_once()
+    finally:
+        bot_context.db_engine = orig_engine
+        bot_context.scheduler_controller = orig_ctrl
+        await engine.dispose()
+
+
+def test_admin_static_zero_emoji_and_sw_exclusion():
+    emoji_re = re.compile(r"[\U0001F300-\U0001FAFF\u2600-\u27BF\u23F0-\u23FF\u2B50\u25B6]")
+    for fpath in (
+        Path("web/static/admin/index.html"),
+        Path("web/static/admin/admin.js"),
+        Path("web/static/app.js"),
+    ):
+        txt = fpath.read_text(encoding="utf-8")
+        assert not emoji_re.findall(txt), f"Найдены emoji в {fpath}: {emoji_re.findall(txt)}"
+    sw = Path("web/static/sw.js").read_text(encoding="utf-8")
+    assert "/admin" in sw and "/api/v1/admin/" in sw

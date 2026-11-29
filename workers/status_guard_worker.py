@@ -6,7 +6,7 @@ from typing import Any, Dict, Optional
 from sqlalchemy import update
 
 from client.api.player import MAX_STATUS_MESSAGE_LENGTH
-from core.database import get_or_create_config, get_session
+from core.database import get_or_create_config, get_session, is_night_mode_active
 from core.models import ActionLog, BotConfig
 from core.server_health import GameMaintenanceError, server_health_monitor
 
@@ -74,6 +74,9 @@ class StatusGuardWorker:
         cfg = await get_or_create_config(self.account_id, self.db_engine)
         if not force and getattr(cfg, "is_paused", False):
             return {"status": "skipped", "reason": "paused"}
+
+        if not force and is_night_mode_active(cfg):
+            return {"status": "skipped", "reason": "night_mode"}
 
         if not force and not getattr(cfg, "status_guard_enabled", False):
             return {"status": "skipped", "reason": "disabled"}

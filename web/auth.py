@@ -1,14 +1,125 @@
+import base64
 import hmac
 import hashlib
 import json
 import secrets
 import time
 import urllib.parse
-from typing import Dict, Optional
-from fastapi import Header, HTTPException, Query, status
+from typing import Dict, List, Optional
+from fastapi import Header, HTTPException, Query, Request, status
 from core.config import settings
 
 _LIVE_TICKETS: Dict[str, float] = {}
+
+ADMIN_SESSION_COOKIE_NAME = "prisonbot_admin_session"
+ADMIN_SESSION_TTL_SEC = 7 * 86400
+
+
+class _AdminLoginRateLimiter:
+    """In-memory анти-брутфорс ограничитель попыток входа в /admin по IP."""
+
+    def __init__(self, max_attempts: int = 5, window_sec: float = 300.0) -> None:
+        self.max_attempts = max(1, int(max_attempts))
+        self.window_sec = max(10.0, float(window_sec))
+        self._failures: Dict[str, List[float]] = {}
+
+    def _prune(self, ip: str, now: float) -> List[float]:
+        cutoff = now - self.window_sec
+        items = [t for t in self._failures.get(ip, []) if t > cutoff]
+        if items:
+            self._failures[ip] = items
+        else:
+            self._failures.pop(ip, None)
+        return items
+
+    def check_allowed(self, ip: str) -> tuple[bool, int]:
+        now = time.monotonic()
+        items = self._prune(ip, now)
+        if len(items) >= self.max_attempts:
+            oldest = items[0]
+            retry_after = max(1, int(self.window_sec - (now - oldest)))
+            return False, retry_after
+        return True, 0
+
+    def record_failure(self, ip: str) -> tuple[bool, int]:
+        now = time.monotonic()
+        items = self._prune(ip, now)
+        items.append(now)
+        self._failures[ip] = items
+        if len(items) >= self.max_attempts:
+            oldest = items[0]
+            retry_after = max(1, int(self.window_sec - (now - oldest)))
+            return False, retry_after
+        return True, 0
+
+    def reset(self, ip: str) -> None:
+        self._failures.pop(ip, None)
+
+    def clear_all(self) -> None:
+        self._failures.clear()
+
+
+admin_login_rate_limiter = _AdminLoginRateLimiter(max_attempts=5, window_sec=300.0)
+
+
+def get_client_ip(request: Optional[Request]) -> str:
+    if request is None:
+        return "unknown"
+    xff = request.headers.get("x-forwarded-for", "")
+    if xff:
+        first = xff.split(",")[0].strip()
+        if first:
+            return first
+    if request.client and request.client.host:
+        return str(request.client.host)
+    return "unknown"
+
+
+def _admin_cookie_secret() -> bytes:
+    token = str(settings.WEB_ADMIN_TOKEN or "").strip()
+    return f"prisonbot-admin-cookie:{token}".encode("utf-8")
+
+
+def create_admin_session_cookie(ttl_sec: int = ADMIN_SESSION_TTL_SEC) -> str:
+    """Генерирует подписанную HMAC-SHA256 админ-сессию для HttpOnly cookie."""
+    token = str(settings.WEB_ADMIN_TOKEN or "").strip()
+    if not token:
+        raise ValueError("WEB_ADMIN_TOKEN is not configured")
+    now = int(time.time())
+    payload = {
+        "role": "admin",
+        "iat": now,
+        "exp": now + max(60, int(ttl_sec)),
+        "nonce": secrets.token_hex(8),
+    }
+    raw_json = json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8")
+    b64_payload = base64.urlsafe_b64encode(raw_json).decode("ascii").rstrip("=")
+    sig = hmac.new(_admin_cookie_secret(), b64_payload.encode("ascii"), hashlib.sha256).hexdigest()
+    return f"{b64_payload}.{sig}"
+
+
+def verify_admin_session_cookie(cookie_val: Optional[str]) -> Optional[Dict[str, object]]:
+    """Проверяет подпись и срок действия cookie prisonbot_admin_session."""
+    token = str(settings.WEB_ADMIN_TOKEN or "").strip()
+    if not token or not cookie_val or "." not in cookie_val:
+        return None
+    try:
+        b64_payload, received_sig = cookie_val.split(".", 1)
+        expected_sig = hmac.new(_admin_cookie_secret(), b64_payload.encode("ascii"), hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(expected_sig, received_sig):
+            return None
+        padded = b64_payload + "=" * ((4 - len(b64_payload) % 4) % 4)
+        payload = json.loads(base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8"))
+        if not isinstance(payload, dict):
+            return None
+        if payload.get("role") != "admin":
+            return None
+        exp = int(payload.get("exp") or 0)
+        if exp <= int(time.time()):
+            return None
+        return payload
+    except Exception:
+        return None
 
 
 def issue_live_ticket(ttl_sec: float = 60.0) -> str:
@@ -116,31 +227,62 @@ async def verify_admin(
     )
 
 
+async def get_admin_actor(
+    request: Request = None,
+    x_telegram_init_data: Optional[str] = Header(None, alias="X-Telegram-Init-Data"),
+    x_admin_token: Optional[str] = Header(None, alias="X-Admin-Token"),
+    query_init_data: Optional[str] = Query(None, alias="init_data"),
+    query_admin_token: Optional[str] = Query(None, alias="token"),
+) -> Optional[str]:
+    """
+    Возвращает идентификатор актора-администратора или None, если запрос не от админа:
+    1. Валидная HttpOnly cookie prisonbot_admin_session -> "cookie_admin"
+    2. Валидный X-Admin-Token / ?token= -> "token_admin"
+    3. Валидный X-Telegram-Init-Data при ADMIN_TG_ID > 0 -> f"tg_admin:{ADMIN_TG_ID}"
+    """
+    if request is not None:
+        cookie_val = request.cookies.get(ADMIN_SESSION_COOKIE_NAME)
+        if verify_admin_session_cookie(cookie_val):
+            return "cookie_admin"
+
+    tok_hdr = x_admin_token if isinstance(x_admin_token, str) else (request.headers.get("X-Admin-Token") if request is not None else None)
+    tok_qry = query_admin_token if isinstance(query_admin_token, str) else (request.query_params.get("token") if request is not None else None)
+    init_hdr = x_telegram_init_data if isinstance(x_telegram_init_data, str) else (request.headers.get("X-Telegram-Init-Data") if request is not None else None)
+    init_qry = query_init_data if isinstance(query_init_data, str) else (request.query_params.get("init_data") if request is not None else None)
+
+    effective_admin_token = tok_hdr or tok_qry
+    effective_init_data = init_hdr or init_qry
+
+    if effective_admin_token and settings.WEB_ADMIN_TOKEN and hmac.compare_digest(effective_admin_token, settings.WEB_ADMIN_TOKEN):
+        return "token_admin"
+
+    if effective_init_data and settings.ADMIN_TG_ID > 0:
+        if validate_telegram_init_data(effective_init_data, settings.TG_BOT_TOKEN, settings.ADMIN_TG_ID):
+            return f"tg_admin:{settings.ADMIN_TG_ID}"
+
+    return None
+
+
 async def is_admin_request(
+    request: Request = None,
     x_telegram_init_data: Optional[str] = Header(None, alias="X-Telegram-Init-Data"),
     x_admin_token: Optional[str] = Header(None, alias="X-Admin-Token"),
     query_init_data: Optional[str] = Query(None, alias="init_data"),
     query_admin_token: Optional[str] = Query(None, alias="token"),
 ) -> bool:
-    """
-    Определяет, обладает ли текущий запрос правами администратора:
-    - валидный WEB_ADMIN_TOKEN, ИЛИ
-    - валидный Telegram initData, где user.id == settings.ADMIN_TG_ID (> 0).
-    """
-    effective_admin_token = x_admin_token or query_admin_token
-    effective_init_data = x_telegram_init_data or query_init_data
-
-    if effective_admin_token and settings.WEB_ADMIN_TOKEN and hmac.compare_digest(effective_admin_token, settings.WEB_ADMIN_TOKEN):
-        return True
-
-    if effective_init_data and settings.ADMIN_TG_ID > 0:
-        if validate_telegram_init_data(effective_init_data, settings.TG_BOT_TOKEN, settings.ADMIN_TG_ID):
-            return True
-
-    return False
+    """Определяет, обладает ли текущий запрос правами администратора."""
+    actor = await get_admin_actor(
+        request=request,
+        x_telegram_init_data=x_telegram_init_data,
+        x_admin_token=x_admin_token,
+        query_init_data=query_init_data,
+        query_admin_token=query_admin_token,
+    )
+    return actor is not None
 
 
 async def require_admin(
+    request: Request = None,
     x_telegram_init_data: Optional[str] = Header(None, alias="X-Telegram-Init-Data"),
     x_admin_token: Optional[str] = Header(None, alias="X-Admin-Token"),
     query_init_data: Optional[str] = Query(None, alias="init_data"),
@@ -148,6 +290,7 @@ async def require_admin(
 ) -> bool:
     """FastAPI-зависимость строгой проверки админ-прав (возвращает 403 Forbidden для не-админов)."""
     if await is_admin_request(
+        request=request,
         x_telegram_init_data=x_telegram_init_data,
         x_admin_token=x_admin_token,
         query_init_data=query_init_data,

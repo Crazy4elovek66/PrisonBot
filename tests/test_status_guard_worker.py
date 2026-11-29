@@ -264,5 +264,7 @@ def test_ui_fixes_and_favicons():
     for cls in ("status-beacon", "is-active", "is-paused", "is-sleeping", "is-error"):
         assert cls in styles_css
 
-    # 6. Admin status guard card hidden by default
-    assert 'id="admin-status-guard-card" class="card" hidden' in index_html
+    # 6. Admin status guard card moved to isolated /admin SPA
+    admin_html = (static_dir / "admin" / "index.html").read_text(encoding="utf-8")
+    assert 'id="admin-status-guard-card"' in admin_html
+    assert 'id="admin-status-guard-card"' not in index_html
