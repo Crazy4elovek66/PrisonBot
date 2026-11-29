@@ -1,289 +1,174 @@
-# ТЕХНИЧЕСКОЕ ЗАДАНИЕ: УМНАЯ СИСТЕМА АВТОМАТИЧЕСКОГО ВЕРСИОНИРОВАНИЯ (SEMVER + GIT/DEPLOY), ПОЛНАЯ ПОДДЕРЖКА РЕЖИМА БОССОВ «В ОДНОГО» (`odin`) И ТОЧНЫЙ ПОРЕЖИМНЫЙ РАЗБОР НАГРАД/СЕТОК КОМПЛЕКТОВ ДЛЯ ВСЕХ 58 БОССОВ + ДЕПЛОЙ НА VPS
+# ТЕХНИЧЕСКОЕ ЗАДАНИЕ: ПОЛНОСТЬЮ АВТОНОМНОЕ АВТОПОВЫШЕНИЕ ВЕРСИЙ (SEMVER) ПРИ КАЖДОМ `GIT PUSH` ЧЕРЕЗ GITHUB ACTIONS И АННОТИРОВАННЫЕ GIT-ТЕГИ
 
-Ты выступаешь в роли Senior Principal Full-Stack, DevOps & Reverse-Engineering инженера (Python / AsyncIO / FastAPI / SQLite / Vanilla JS / CSS / Git / GitHub Actions / Chrome DevTools MCP / Linux systemd). Проект `PrisonBot` уже имеет рабочие независимые real-time воркеры, доменный `StateHub`, CI/CD пайплайн (`.github/workflows/deploy.yml`), локальные каталоги (`storage/bosses_catalog.json`, `storage/tattoo_clothing_cache.json`) и иконку `web/static/assets/icons/icon_Solo.png`[cite: 61, 62]. Твоя задача - реализовать 3 ключевых улучшения, опираясь **исключительно на реальные данные из живого игрового клиента «Тюряги»** (открыт в Telegram WebApp с `--remote-debugging-port=9222`, подключайся через MCP Chrome DevTools), `parsed_js/bundle.js` и референсного слепка `reference_archive/pro_prison_bot/` (ничего не придумывать от себя!):
-1) **Умная динамическая система маркировки версий (SemVer + Git/CI/Deploy)**: заменить зашитый текст `Автономный клиент v3.0` в шапке бокового меню на живой, автоматически обновляемый блок версии (`vMAJOR.MINOR.PATCH` + метаданные сборки и история изменений), который сам повышает крупную, среднюю или мелкую цифру в зависимости от масштаба изменений при коммите/деплое;
-2) **Полноценный режим боя «В одного» (`odin`) для всех поддерживающих его боссов**: добавить режим в UI (карточки боссов, меню выбора, активный бой, очередь автофарма), в Web API и в `BossWorker` (учет соло-механики - урон от друзей и собригадников не приходит, босс убивается в соло), со всеми точными наградами, иконкой `icon_Solo.png` и условиями допуска;
-3) **Точный порежимный разбор наград и разбивка комплектов/наколок/шмота/хат для всех 58 боссов**: устранить баг, при котором на боссе (например, у **Шайбы** с комплектом «Совет») в `Пацанском` и `Блатном` режимах отображается общее число вещей всего комплекта (`3` вещи в обоих режимах), тогда как в реальной игре комплект разбит по режимам (`Пацанский`: `0/1`, `Блатной`: `0/1` + `Хата Шанс`, `Авторитетный`: `0/34` наколок + `Хата Шанс`, `В одного`: `0/1` шмот + `0/1` доп. предмет)[cite: 60].
+Ты выступаешь в роли Senior DevOps & Full-Stack Python инженера (GitHub Actions / Git / SemVer / Python / FastAPI / Linux systemd). В проекте `PrisonBot` уже реализованы базовый файл `version.json` (`3.1.0`), модуль `core/version.py`, скрипт `scripts/bump_version.py`, эндпоинт `GET /api/v1/version`, динамический бейдж `#app-version-badge` с модалкой `#version-changelog-modal` в UI и пайплайн деплоя `.github/workflows/deploy.yml`.
 
-При выполнении задачи **строго запрещено ломать** существующие воркеры, fail-closed предохранители траты рублей/мыла (Катала, Покер, Фартовый, Колесо, Зарубы), точечный Ночной режим, `ServerHealthMonitor`, доменную синхронизацию `StateHub` или Примерочную. Все изменения покрыть автотестами (включая `node` runtime-тесты JS), обновить cache-busting и **обязательно задеплоить и верифицировать на VPS (`178.17.60.16`, `prisonbot.service`)** без какого-либо влияния на соседние Docker-контейнеры (`autoclip_service`, `crayfish_omni_hub`).
+Однако сейчас `.github/workflows/deploy.yml` вызывает только `scripts/bump_version.py --stamp-deploy`, из-за чего при последующих `git push` обновляются только `git_sha` и дата деплоя, а сама версия `vX.Y.Z` не растет автоматически.
+Твоя задача - доработать механизм версионирования и `.github/workflows/deploy.yml` так, чтобы при **каждом** `git push` в ветку `main` версия вычислялась и повышалась **полностью автономно** без напоминаний, с хранением истории релизов в **аннотированных Git-тегах** (`v3.1.0`, `v3.1.1`, `v3.2.0`, `v4.0.0`) - строго без автокоммитов обратно в `main` (чтобы локальный `git push` пользователя никогда не падал с `non-fast-forward`), без риска зацикливания CI и без конфликтов `git pull` на VPS. Также необходимо вычистить временные скрипты, оставшиеся в корне репозитория после предыдущей сессии, проверить `.gitignore` и покрыть всю логику автотестами (включая интеграционный тест на временном реальном git-репозитории). **НЕ выполнять `git push` самостоятельно** - подготовить репозиторий к чистому коммиту и пушу пользователем.
 
 ---
 
 ## 1. ЦЕЛЬ И БИЗНЕС-ТРЕБОВАНИЯ
 
-1. **Умная система автоматического версионирования (`vMAJOR.MINOR.PATCH`)**:
-   - Убрать захардкоженную строку `Автономный клиент v3.0` из бокового меню (`web/static/index.html`).
-   - Спроектировать и внедрить надежную систему семантического версионирования (SemVer), стартующую от текущей базы `3.0.0` (после внедрения этого апдейта версия должна стать `v3.1.0`):
-     - **MAJOR (`X.0.0`)** - крупные архитектурные переходы, смена поколения клиента или несовместимые изменения (`breaking` / `major` / `feat!:`);
-     - **MINOR (`X.Y.0`)** - новые модули, игровые режимы, воркеры, разделы интерфейса, новые эндпоинты (`feat:` / `minor` / добавление новых модулей в `workers/` или `client/api/`);
-     - **PATCH (`X.Y.Z`)** - багфиксы, правки парсеров, мелкие UI-доработки, рефакторинг, оптимизация (`fix:`, `perf:`, `style:`, `refactor:`, `chore:`, `patch`).
-   - **Динамическое обновление при каждом деплое/коммите**:
-     - единый машиночитаемый файл состояния версии `version.json` в корне проекта (хранит `version`, `major`, `minor`, `patch`, `commit_sha`, `commit_subject`, `deployed_at`, `build_number`, `history` последних 15 релизов с типом изменения и кратким описанием);
-     - скрипт `scripts/bump_version.py`, умеющий:
-       1) автоматически определять уровень bump (`major` / `minor` / `patch`) по истории Git-коммитов с момента последнего релиза (Conventional Commits + эвристика по измененным файлам/диффу, если префикс не указан), либо принимать явный флаг `--bump major|minor|patch --note "..."`;
-       2) синхронно обновлять `version.json`, записывать актуальный `commit_sha` и UTC-время сборки;
-       3) безопасно работать в CI/CD (`.github/workflows/deploy.yml`) и при локальном деплое на VPS (если есть новые коммиты с момента `last_commit_sha` - автоматически инкрементировать нужный разряд, обновлять метаданные и публиковать на VPS).
-   - **Динамический UI-блок версии**:
-     - в шапке бокового меню (`web/static/index.html`) заменить статическую надпись на аккуратный динамический бейдж-плашку (например: `Автономный клиент · v3.1.0` + индикатор сборки `#sha`), который подгружается из `GET /api/v1/version` (и из `GET /api/v1/state`);
-     - при клике на блок версии открывается компактная модалка/поповер **«О версии и обновлениях»**: текущая версия SemVer, хеш коммита, дата/время последнего деплоя, краткая памятка по схеме `MAJOR.MINOR.PATCH` и лента последних обновлений (Changelog) из `version.json`.
-
-2. **Полная поддержка режима «В одного» (`odin`) для всех боссов**:
-   - Через MCP Chrome DevTools (`--remote-debugging-port=9222`), `parsed_js/bundle.js` и `reference_archive/pro_prison_bot/` проверить точный серверный контракт режима `odin` для **всех 58 боссов**:
-     - какие именно боссы поддерживают режим `odin` (подтвердить полный список по живому API / `bundle.js`, не угадывать);
-     - точный множитель HP (проверить `baseHp * 1` vs индивидуальные значения из живого API), стоимость ключей, лимиты, требования разблокировки именно для режима `odin`;
-     - точный формат запроса старта боя (`POST /api/boss/start-attack` с `"mode": "odin"` или иным подтвержденным ключом/полем из живого клиента `9222`) и формат возвращаемого поля режима в `GET /api/boss/check-session` / `GET /api/boss/bootstrap`.
-   - **Отображение в UI (без emoji, с оригинальной иконкой `web/static/assets/icons/icon_Solo.png`)**:
-     - добавить кнопку/вкладку режима **«В одного»** рядом с `Пацанский`, `Блатной`, `Авторитетный` (и `Воровской`, если поддерживается) во всех местах выбора режима босса: карточки боссов, модалка меню боссов, настройка очереди автофарма, ручной призыв;
-     - при выборе режима «В одного» пересчитывать HP и показывать **строго награды за режим «В одного»** (валюты, части комплектов, наколки, шмот, хаты) и явную пометку: `Соло-бой: урон от друзей и бригады не засчитывается`;
-     - в карточке активного боя, если активен режим `odin`, отображать иконку `icon_Solo.png`, бейдж `В одного (Соло)` и не вводить пользователя в заблуждение блоком ожидания урона от друзей.
-   - **Логика `BossWorker` для режима `odin`**:
-     - поддержать `odin` в очереди автопризыва (`boss_queue`, `target_boss_mode`) и в `evaluate_bosses_availability`;
-     - при активном бое в режиме `odin` корректно бить босса в соло (рукопашными ударами и настроенным оружием), не тратить лишние запросы на сбор/ожидание урона друзей и корректно забирать награду (`claim`) с детальным уведомлением, указывающим режим `В одного`.
-
-3. **Исправление порежимных наград и разбивки комплектов/сетов/шмота/наколок для всех 58 боссов**:
-   - Решить проблему, зафиксированную на примере **Шайбы**[cite: 60]:
-     - в живой игре у Шайбы комплект разбит по режимам:
-       - **Пацанский**: `(0/1)` вещь комплекта (именно та 1 конкретная вещь, которая падает в Пацанском, а НЕ все `3` вещи комплекта);
-       - **Блатной**: `(0/1)` вещь комплекта (именно та 1 конкретная вещь, которая падает в Блатном) + `Хата (Шанс)`;
-       - **Авторитетный**: `(0/34)` наколок + `Хата (Шанс)`;
-       - **В одного**: `(0/1)` вещь комплекта (3-я вещь комплекта, которая падает ТОЛЬКО в режиме «В одного») + `(0/1)` доп. предмет/наколка[cite: 60].
-   - **Универсальное решение для ВСЕХ 58 боссов** (строго по реальным данным из `9222` + `bundle.js` + `reference_archive/pro_prison_bot`):
-     - выяснить точную структуру хранения дропа по режимам на сервере игры (эндпоинты `/api/boss/...`, таблицы дропа в `bundle.js` или справочники в `reference_archive/pro_prison_bot/`);
-     - для **каждого** босса и **каждого** его режима (`pacansky`, `blotnoy`, `avtoritetny`, `vorovskoy`, `odin`) привязать **конкретные ID предметов/вещей комплекта/наколок/хат**, которые реально выпадают именно в этом режиме;
-     - считать прогресс сбора **строго в рамках выбранного режима** (`modeOwnedCount / modeTotalCount`): например, у Шайбы `Пацанский -> (0/1)`, `Блатной -> (0/1)`, `В одного -> (0/1)`, а при наведении/раскрытии показывать название конкретной вещи этого режима, статус «Получено / Не получено» и (как справочную подпись) общий прогресс всего комплекта (`Всего в комплекте «Совет»: X/3`);
-     - корректно разделять `Хата (Шанс)` по режимам (показывать хату только в тех режимах, где она действительно падает в игре, с пометкой `Шанс` / `Получена`);
-     - корректно отображать базовую награду валютами (ключ, авторитет, папиросы, шмот) для каждого режима без дублей и перепутанных цифр.
+1. **Полная автономность версионирования на `git push` (Zero Manual Intervention)**:
+   - После настройки пользователю и будущим ИИ-агентам больше не нужно вручную менять `version.json` или вспоминать про запуск `bump_version.py`.
+   - При каждом `git push` в `main` GitHub Actions сам определяет масштаб изменений с последнего релиза и повышает нужный разряд SemVer:
+     - **MAJOR (`X.0.0`)** - если в коммитах с прошлого тега есть `BREAKING CHANGE`, `!:`, `[major]` или `major:`;
+     - **MINOR (`X.Y.0`)** - если есть `feat:`, `feature:`, `[minor]` ИЛИ добавлены новые функциональные модули (`workers/*.py`, `client/api/*.py`, `telegram/*.py`);
+     - **PATCH (`X.Y.Z`)** - для фиксов, рефакторинга, правок UI/парсеров/тестов/конфигов (`fix:`, `perf:`, `refactor:`, `style:`, `docs:`, `test:`, `chore:`, `[patch]` или любых точечных изменений без явного префикса).
+2. **Хранение версий в аннотированных Git-тегах (чистая ветка `main`)**:
+   - CI **НЕ делает** обратных коммитов в ветку `main` - вместо этого после успешного деплоя на VPS создается и пушится аннотированный Git-тег `vX.Y.Z` (в теле аннотации хранятся тип bump и краткое описание релиза).
+   - Это гарантирует:
+     - отсутствие конфликтов `non-fast-forward` при следующем локальном `git push` пользователя;
+     - невозможность зацикливания GitHub Actions (workflow срабатывает строго на `push` в ветку `main`, а не на теги);
+     - идемпотентность: повторный запуск workflow (Re-run) на том же коммите, на котором уже стоит тег `vX.Y.Z`, **не накручивает** версию заново.
+3. **Защита от конфликтов `git pull` на VPS (`storage/runtime_version.json`)**:
+   - Отслеживаемый в git файл `version.json` остается неизменяемым seed-файлом в репозитории (чтобы `git pull` на VPS никогда не падал с ошибкой `Your local changes to version.json would be overwritten by merge`).
+   - Во время CI-деплоя актуальные метаданные релиза (новая версия, `git_sha`, `deployed_at`, `last_bump_type`, `summary`, история последних 20 релизов из Git-тегов) записываются в gitignored-файл `storage/runtime_version.json`.
+   - `core/version.py` (`get_version_info()`) в приоритетном порядке читает `storage/runtime_version.json` (с кэшированием по `mtime`) и при его отсутствии (например, при локальном запуске) плавно откатывается на `version.json`.
+4. **Первый пуш без лишнего скачка версии**:
+   - Поскольку текущий код уже имеет базовую версию `3.1.0` в `version.json`, а тегов `v*.*.*` в репозитории еще нет:
+     - на **первом** пуше после этой настройки CI берет `3.1.0` как стартовую версию, генерирует `storage/runtime_version.json` для `3.1.0` и после успешного деплоя ставит базовый тег `v3.1.0`;
+     - на **втором и всех последующих** пушах CI видит тег `v3.1.0`, анализирует коммиты `v3.1.0..HEAD` и автоматически выдает `3.1.1`, `3.2.0` или `4.0.0`, деплоит и ставит следующий тег!
+5. **Подготовка чистого рабочего дерева к пушу пользователя**:
+   - Проверить корень проекта и удалить временные файлы от предыдущего запуска (`cdp_dump_bosses.py`, `vps_exec.py`, `vps_deploy_and_verify.py`, `update_bosses_catalog.py`, `live_bosses.json` и иные одноразовые `diag_*.py` / `verify_*.py`), не трогая `vps.py`, `vps_audit.md` и `.env_server`.
+   - Убедиться, что в `.gitignore` надежно исключены `storage/runtime_version.json`, `.env`, `.env_server`, `new_admin_token.txt`.
+   - **Не сломать** ни один существующий тест, воркер или функцию (все 338+ тестов должны оставаться зелеными).
 
 ---
 
 ## 2. КОНФИГУРАЦИЯ
 
-### Источники истины и инструменты реверс-инжиниринга
-- **Живое приложение «Тюряга» (Telegram WebApp)**: запущено с `--remote-debugging-port=9222` - подключайся через MCP Chrome DevTools для перехвата живых read-only ответов по боссам (включая Шайбу и все категории: Беспредельщики, Надзиратели, Рецидивисты), проверки порежимного дропа, контракта режима `odin` и оригинальных иконок режимов. **Строго read-only: не трать ключи, рубли, мыло или оружие!**
-- **Дампы клиента игры и каталоги**: `parsed_js/bundle.js`, `parsed_js/cdn.js`, `storage/bosses_catalog.json`, `storage/tattoo_clothing_cache.json`, `docs/boss_and_render_contracts.md`[cite: 61, 62].
-- **Референс-бот**: `reference_archive/pro_prison_bot/` (`API_CONTRACTS.md`, `screenshots/04_bosses.png`, `ui_dom/04_bosses.json`, `parsed_js/`, `api_snapshots/`)[cite: 61, 62].
-- **CI/CD и VPS**: `.github/workflows/deploy.yml`, `tests/test_ci_workflow.py`, VPS `178.17.60.16` (`/opt/prisonbot`, `prisonbot.service`, `127.0.0.1:8085`, `https://zvezdoed.space/prison/`)[cite: 61, 62].
-- **Соседние Docker-контейнеры (НЕ ТРОГАТЬ)**: `autoclip_service` (`8080`) и `crayfish_omni_hub` (`8081`).
-- **Секреты (НЕ КОММИТИТЬ И НЕ УТЕКАТЬ)**: не трогать и не включать в git/деплой `.env`, `.env_server`, `new_admin_token.txt`[cite: 61].
+### Файлы проекта под анализ и доработку
+- Конфигурация Git и CI/CD: `.gitignore`, `.github/workflows/deploy.yml`.
+- Ядро и CLI версионирования: `version.json`, `core/version.py`, `scripts/bump_version.py`.
+- Документация/правила: краткая секция в `docs/roadmap.md` (или `AGENTS.md`, если уже существует - проверить).
+- Автотесты: `tests/test_versioning.py`, `tests/test_ci_workflow.py`.
 
-### Файлы проекта под создание и доработку
-- Новые файлы версионирования: `version.json`, `core/version.py`, `scripts/bump_version.py`, `tests/test_versioning.py`.
-- CI/CD: `.github/workflows/deploy.yml`, `tests/test_ci_workflow.py`.
-- Боссы, каталоги и воркеры: `client/api/boss.py`, `core/catalog_cache.py`, `core/drop_parser.py`, `storage/bosses_catalog.json`, `workers/boss_worker.py`, `core/state_hub.py`.
-- Веб API и интерфейс: `web/routes.py`, `web/static/index.html`, `web/static/app.js`, `web/static/styles.css`, `web/static/sw.js`.
-- Тесты: `tests/test_versioning.py`, `tests/test_boss_worker.py`, `tests/test_web_api.py`, `tests/test_web_endpoints.py`, `tests/test_asset_cache.py`, `tests/test_improvements_v2.py`, `tests/test_ci_workflow.py`[cite: 61, 62].
+### Ограничения безопасности
+- **Не выполнять** `git commit` / `git push` и **не трогать** соседние Docker-контейнеры на VPS (`autoclip_service`, `crayfish_omni_hub`).
+- **Не коммитить** и не светить секреты из `.env`, `.env_server`, `new_admin_token.txt`.
 
 ---
 
 ## 3. ЛОГИКА / АРХИТЕКТУРА
 
-### 3.1. Живой реверс-инжиниринг режима `odin` и порежимного дропа всех 58 боссов (Шаг 1)
-- Подключиться к Telegram WebApp через MCP Chrome DevTools (`--remote-debugging-port=9222`) и параллельно проанализировать `parsed_js/bundle.js` + `reference_archive/pro_prison_bot/parsed_js/`:
-  1. Найти точный эндпоинт/модуль игры, который отдает структуру режимов боя для боссов (в частности, открыть в WebApp карточку **Шайбы** и еще 3-5 боссов из разных категорий - Беспредельщики, Надзиратели, Рецидивисты - в read-only режиме, без нажатия «Атаковать», и перехватить сетевой ответ / состояние стора в `window`).
-  2. Зафиксировать для всех 58 боссов:
-     - точный перечень доступных режимов (`battleModes`: `pacansky`, `blotnoy`, `avtoritetny`, `vorovskoy`, `odin`);
-     - точный контракт запуска режима «В одного» (`mode: "odin"` или иной параметр из `bundle.js`), множитель HP, требования ключей и лимиты;
-     - точную структуру привязки наград к каждому режиму: какие конкретно `clothingIds` (вещи комплектов), `tattooIds` (наколки), `cameraId` (хаты, + флаг шанса) и валюты привязаны к каждому из режимов (`pacansky`, `blotnoy`, `avtoritetny`, `vorovskoy`, `odin`).
-  3. Проверить оригинальные иконки режимов боя (короны `Пацанский`/`Блатной`/`Авторитетный` и череп `В одного` - `web/static/assets/icons/icon_Solo.png` уже есть в репозитории[cite: 62], при необходимости докачать оригинальные иконки корон/наград комплекта/тату/хаты в `web/static/assets/icons/` и не использовать Unicode-emoji).
-  4. Обновить `docs/boss_and_render_contracts.md` подтвержденными фактами по порежимному дропу и режиму `odin`.
+### 3.1. Приоритет чтения версии (`core/version.py`)
+- Добавить константу `RUNTIME_VERSION_FILE = PROJECT_ROOT / "storage" / "runtime_version.json"` рядом с `VERSION_FILE = PROJECT_ROOT / "version.json"`.
+- Обновить `get_version_info(version_path=None, runtime_path=None) -> dict`:
+  - если передан явный `version_path` (в unit-тестах) - читать его (100% обратная совместимость со старыми тестами);
+  - иначе проверять наличие и валидность `storage/runtime_version.json` -> если существует, читать его (кэшируя по `(path, mtime_ns)`);
+  - иначе читать `version.json`, и при его отсутствии возвращать fail-safe структуру `3.0.0`.
+- Убедиться, что `classify_bump_level(commit_messages, changed_files, added_files=None)` корректно работает как с обычным списком измененных файлов (обратная совместимость), так и со списком именно **добавленных** (`A`) файлов из `git diff --name-status` (чтобы правка существующего файла в `workers/` давала `patch`, а добавление нового файла в `workers/` или `client/api/` давало `minor`!).
 
-### 3.2. Умная система версионирования (`version.json`, `core/version.py`, `scripts/bump_version.py`, `.github/workflows/deploy.yml`)
-- **Схема `version.json` (Single Source of Truth в корне репозитория)**:
-  ```json
-  {
-    "version": "3.1.0",
-    "major": 3,
-    "minor": 1,
-    "patch": 0,
-    "build_number": 1,
-    "git_sha": "abcdef1",
-    "git_branch": "main",
-    "deployed_at": "2026-11-29T00:00:00Z",
-    "last_bump_type": "minor",
-    "summary": "Умное версионирование, режим боссов «В одного» (odin) и точный порежимный дроп комплектов",
-    "history": [
-      {
-        "version": "3.1.0",
-        "type": "minor",
-        "git_sha": "abcdef1",
-        "date": "2026-11-29T00:00:00Z",
-        "summary": "Умное версионирование, режим боссов «В одного» (odin) и точный порежимный дроп комплектов"
-      }
-    ]
-  }
-  ```
-- **Классификатор масштаба изменений (`core/version.py` + `scripts/bump_version.py`)**:
-  - Чистая тестируемая функция `classify_bump_level(commit_messages: list[str], changed_files: list[str]) -> str`:
-    1. **`major`**: в заголовке или теле коммита есть `BREAKING CHANGE`, `!:`, `[major]`, `major:`.
-    2. **`minor`**: есть префикс `feat:` / `feature:` / `[minor]` ИЛИ среди измененных файлов добавлены новые функциональные модули (`workers/*.py`, `client/api/*.py`, новые вкладки/крупные фичи при отсутствии явного `fix:`/`chore:`).
-    3. **`patch`**: `fix:`, `perf:`, `refactor:`, `style:`, `docs:`, `test:`, `chore:`, `[patch]` или любые точечные правки существующих файлов.
-    4. Если коммитов с момента `version.json["git_sha"]` нет (повторный редеплой того же коммита) - версию `X.Y.Z` **не накручивать впустую**, а обновлять только `deployed_at` (идемпотентность!).
-  - Функция `compute_next_version(current: dict, bump_level: str) -> tuple[int, int, int]`:
-    - `major` -> `(major + 1, 0, 0)`
-    - `minor` -> `(major, minor + 1, 0)`
-    - `patch` -> `(major, minor, patch + 1)`
-    - `none` -> `(major, minor, patch)`
-  - CLI `scripts/bump_version.py`:
-    - режим `--auto`: читает `git log <last_sha>..HEAD`, классифицирует масштаб, обновляет `version.json` (сохраняя до 20 последних записей в `history`), опционально с `--sync-assets` синхронизирует `ASSET_VERSION` в `index.html`/`app.js` и версию кэша в `sw.js`;
-    - режим `--bump major|minor|patch --summary "..."`: ручной/агентский bump с человекочитаемым описанием для истории версий;
-    - режим `--stamp-deploy`: проставляет актуальный `git_sha` и `deployed_at` на сервере при деплое без поломки SemVer.
-- **Интеграция с `.github/workflows/deploy.yml` и Web API**:
-  - В `.github/workflows/deploy.yml` добавить шаг актуализации метаданных деплоя (`python scripts/bump_version.py --auto --no-commit-bump` или обновление `deployed_at`/`git_sha` в артефакте деплоя на VPS, не ломая существующие шаги тестов и деплоя и не вызывая бесконечных циклов триггера workflow).
-  - В `core/version.py` реализовать `get_version_info() -> dict` с кэшированием по `mtime` файла `version.json` (fallback на `3.0.0`, если файл временно отсутствует - fail-safe).
-  - В `web/routes.py`:
-    - добавить эндпоинт `GET /api/v1/version` (с `Cache-Control: no-store`);
-    - добавить поле `app_version` (объект `{version, git_sha, deployed_at, last_bump_type, summary}`) в `GET /api/v1/state`.
+### 3.2. Режим CI-релиза по Git-тегам (`scripts/bump_version.py`)
+- Добавить режим `--ci-release` (с параметрами `--output storage/runtime_version.json`, `--github-output <path>`, `--repo-dir <path>`):
+  1. Считывает все SemVer-теги репозитория (`git tag --list "v*"`), парсит кортежи `(major, minor, patch)` через регулярное выражение `^v(\d+)\.(\d+)\.(\d+)$`, выбирает максимальный тег `latest_tag` (например, `v3.1.0`).
+  2. Считывает seed-версию из `version.json` (`3.1.0`).
+  3. **Сценарий A (тегов `v*.*.*` еще нет - первый запуск CI):**
+     - `new_version = seed_version` (`3.1.0`);
+     - `bump_type = seed.get("last_bump_type", "minor")`;
+     - `tag_needed = True`;
+     - `summary = seed.get("summary") or subject(HEAD)`.
+  4. **Сценарий B (`latest_tag` существует и указывает ровно на `HEAD`):**
+     - идемпотентный повторный деплой: `new_version = latest_tag_version`, `bump_type = "none"`, `tag_needed = False`;
+     - обновляется только `deployed_at` и `history`.
+  5. **Сценарий C (`latest_tag` существует и отличается от `HEAD`):**
+     - собирает коммиты в диапазоне `<latest_tag>..HEAD` (`git log <latest_tag>..HEAD --format=%B%x1e`) и статус измененных файлов (`git diff --name-status <latest_tag>..HEAD`);
+     - вычисляет `bump_type = classify_bump_level(...)`;
+     - берет базу `max(latest_tag_version, seed_version)`:
+       - если `seed_version > latest_tag_version` (кто-то вручную заранее поднял `version.json`) - использует `seed_version` без двойного скачка;
+       - иначе вызывает `compute_next_version(latest_tag_version, bump_type)`;
+     - формирует лаконичный `summary` из заголовка последнего коммита (или объединения до 3 осмысленных коммитов);
+     - выставляет `tag_needed = True`.
+  6. **Сборка живой истории релизов (`history`, до 20 записей):**
+     - читает метаданные последних 20 SemVer-тегов (`git for-each-ref --sort=-version:refname --format=... refs/tags/v*`): `version`, `git_sha`, `date` (ISO UTC), `type` (из метаданных аннотации или `patch`/`minor`/`major`), `summary`;
+     - если `tag_needed == True`, добавляет текущий релиз на вершину `history` (без дублирования версий);
+     - при отсутствии тегов берет базовую историю из `version.json`.
+  7. **Атомарная запись артефакта**:
+     - создает родительскую директорию (`storage/`), записывает JSON в `--output` (`storage/runtime_version.json`) с `version`, `major`, `minor`, `patch`, `build_number` (число релизов/коммитов), `git_sha`, `git_branch`, `deployed_at`, `last_bump_type`, `summary`, `history`;
+     - если передан `--github-output`, дописывает туда строки `version=...`, `tag=v...`, `bump_type=...`, `tag_needed=true|false`, `summary=...` (безопасно экранируя переносы строк).
 
-### 3.3. Полноценный режим «В одного» (`odin`) и точный порежимный дроп (`client/api/boss.py`, `core/catalog_cache.py`, `workers/boss_worker.py`, `web/routes.py`)
-- **Точная структура каталога боссов (`storage/bosses_catalog.json` + `client/api/boss.py`)**:
-  - Для каждого босса (1..58) и каждого его доступного режима (`pacansky`, `blotnoy`, `avtoritetny`, `vorovskoy`, `odin`) формировать/хранить точную структуру `modeRewards[mode]` (или `lootByMode[mode]`):
-    ```json
-    {
-      "hp": 500000,
-      "isSolo": true,
-      "currencies": [
-        {"currency": "keys", "label": "Ключ", "amount": 1},
-        {"currency": "authority", "label": "Авторитет", "amount": 200},
-        {"currency": "cigarettes", "label": "Папиросы", "amount": 5000}
-      ],
-      "items": [
-        {
-          "kind": "clothing_set_part",
-          "setId": 12,
-          "setName": "Комплект «Совет»",
-          "modeItemIds": [103],
-          "modeOwnedCount": 0,
-          "modeTotalCount": 1,
-          "setOwnedCount": 0,
-          "setTotalCount": 3,
-          "itemsDetail": [{"id": 103, "name": "...", "owned": false, "previewUrl": "..."}]
-        },
-        {
-          "kind": "tattoo_pool",
-          "modeItemIds": [501],
-          "modeOwnedCount": 0,
-          "modeTotalCount": 1,
-          "itemsDetail": [{"id": 501, "name": "...", "owned": false, "previewUrl": "..."}]
-        }
-      ],
-      "camera": {
-        "id": 5,
-        "name": "Хата «Шайба»",
-        "isChance": true,
-        "owned": false
-      }
-    }
-    ```
-  - **Ключевое правило расчета прогресса комплекта/наколок**:
-    - в каждом режиме `modeOwnedCount` и `modeTotalCount` вычисляются **СТРОГО по пересечению инвентаря игрока (`ownedClothingIds` / `ownedTattooIds`) с `modeItemIds` именно этого режима**!
-    - таким образом, у **Шайбы**:
-      - `pacansky` покажет `0/1` (1-я вещь комплекта «Совет»);
-      - `blotnoy` покажет `0/1` (2-я вещь комплекта «Совет») + `Хата (Шанс)`;
-      - `avtoritetny` покажет `0/34` наколок + `Хата (Шанс)`;
-      - `odin` покажет `0/1` (3-я вещь комплекта «Совет», эксклюзив режима «В одного») + `0/1` доп. наколка/вещь[cite: 60].
-    - Если игрок уже выбил 1-ю вещь в Пацанском, то в Пацанском станет `1/1` (зелёная галочка «Собрано в этом режиме»), а в Блатном и «В одного» честно останется `0/1`!
-    - Обеспечить обратную совместимость полей (`ownedCount`, `totalCount` в старых контрактах тестов/UI должны отражать точные `modeOwnedCount` / `modeTotalCount`, а `setOwnedCount` / `setTotalCount` передаваться дополнительными полями для подсказки).
-- **Поддержка режима `odin` в `BossWorker` и `web/routes.py`**:
-  - В `client/api/boss.py` (`evaluate_bosses_availability`, `start_attack`, маппинг режимов `BOSS_MODE_LABELS`):
-    - валидировать `"odin"` как полноправный режим боя наряду с `"pacansky"`, `"blotnoy"`, `"avtoritetny"`, `"vorovskoy"`;
-    - в `evaluate_bosses_availability` рассчитывать `modesAccess["odin"]` (с учетом реальных ограничений из `bundle.js`/`9222`: доступность босса, наличие режима у данного босса, ключи, лимит в день).
-  - В `workers/boss_worker.py`:
-    - разрешить автопризыв и автобой для боссов из очереди, которым задан режим `"odin"`;
-    - в цикле активного боя проверять `is_solo_mode = (active_mode == "odin")`:
-      - при `is_solo_mode == True` **не** запрашивать и не ждать урон друзей (в соло-режиме он не приходит), сразу выполнять доступные рукопашные удары и настроенную стратегию оружия;
-      - в уведомлениях о призыве и победе указывать режим `В одного (Соло)`.
-  - В `web/routes.py`:
-    - разрешить `"odin"` в ручном призыве `POST /api/v1/actions/boss/start` (или актуальный роут старта боя) и в сохранении конфигурации очереди боссов (`PATCH /api/v1/config`);
-    - в `GET /api/v1/catalogs` и `GET /api/v1/live/boss` отдавать `odin` в списке режимов босса, `modeRewards` с точными порежимными счетчиками и флаг `isSolo` для активного боя.
-
-### 3.4. Обновление UI и Cache-Busting (`web/static/index.html`, `web/static/app.js`, `web/static/styles.css`, `web/static/sw.js`)
-- **Динамический блок версии в шапке бокового меню**:
-  - Заменить хардкод `Автономный клиент v3.0` на `<button id="app-version-badge" class="sidebar-version-pill" ...>` с динамической подстановкой `Автономный клиент · v<X.Y.Z>` (и мини-меткой коммита в тултипе).
-  - Реализовать модалку/карточку истории версий `#version-changelog-modal` (открывается кликом по `#app-version-badge`): текущая версия, тип последнего обновления (`MAJOR` / `MINOR` / `PATCH`), хеш коммита, дата деплоя и список последних релизов.
-- **Режим «В одного» и точные порежимные награды в разделе «Боссы»**:
-  - На карточке каждого босса (в списке боссов, меню выбора и очереди автофарма), у которого в `battleModes` присутствует `odin`, рендерить кнопку режима **`В одного`** с оригинальной иконкой `/static/assets/icons/icon_Solo.png` (без emoji).
-  - При клике на любую кнопку режима (`Пацанский`, `Блатной`, `Авторитетный`, `В одного`) мгновенно обновлять:
-    - HP босса;
-    - плашку валютных наград;
-    - список предметов/комплектов/наколок/хат **строго для выбранного режима** с точным счетчиком `(modeOwnedCount/modeTotalCount)` (например, `(0/1)` для вещи комплекта, `(0/34)` для наколок, `Шанс` для хаты) и всплывающей/раскрываемой детализацией конкретных вещей режима + общим прогрессом комплекта (`Всего в комплекте: X/Y`);
-    - в режиме `В одного` показывать компактную подсказку `Соло: без урона друзей и бригады`.
-  - В карточке активного боя, если идет бой в режиме `odin`, показывать иконку `icon_Solo.png`, бейдж `В одного` и скрывать/деактивировать бессмысленный для соло блок сбора урона друзей.
-- **Синхронное обновление версий статики**:
-  - Поднять `ASSET_VERSION` в `web/static/index.html` и `web/static/app.js` на следующую версию выше текущей и синхронно поднять имя кэша в `web/static/sw.js` (и обновить соответствующие тесты версий).
-
-### 3.5. Уборка и обязательный деплой на VPS
-- Удалить любые временные скрипты агента в корне локального репозитория (`diag_*.py`, `deploy_*.py`, `verify_*.py`, `fix_*.py` - не трогая `vps.py`, `vps_audit.md` и не трогая `.env_server`).
-- Выполнить bump версии через `python scripts/bump_version.py --bump minor --summary "..."` (фиксируя `v3.1.0` с актуальным `git_sha` и `deployed_at`).
-- Загрузить все новые и измененные файлы (включая `version.json`, `core/version.py`, `scripts/bump_version.py`, обновленный `storage/bosses_catalog.json`, `client/api/boss.py`, `workers/boss_worker.py`, `web/routes.py`, статику) на VPS (`178.17.60.16`, `/opt/prisonbot`) и перезапустить `systemctl restart prisonbot.service`.
-- Выполнить живую read-only верификацию на VPS (**строго без траты ключей, рублей, мыла и оружия!**):
-  1. `systemctl is-active prisonbot.service` -> `active`, `127.0.0.1:8085` и `https://zvezdoed.space/prison/` -> HTTP `200`.
-  2. `GET /api/v1/version` и `GET /api/v1/state` -> возвращают динамическую версию `3.1.0`, `git_sha`, `deployed_at`, непустую `history`.
-  3. **Главный живой чек по боссам**: `GET /api/v1/catalogs` на живом VPS для **Шайбы** (`id=5`) и еще 2-3 боссов:
-     - присутствует режим `odin` (`В одного`) с корректным HP, доступом и наградами;
-     - у Шайбы комплект «Совет» **разделен по режимам**: `pacansky` -> `modeTotalCount == 1` (1-я вещь), `blotnoy` -> `modeTotalCount == 1` (2-я вещь) + `Хата (Шанс)`, `avtoritetny` -> `34` наколки + `Хата (Шанс)`, `odin` -> `modeTotalCount == 1` (3-я вещь комплекта) + `1` доп. предмет (сверить 1-в-1 с тем, что показал живой клиент в `9222`!).
-  4. Проверить `journalctl -u prisonbot.service -n 100 --no-pager` на отсутствие `Traceback`.
-  5. Подтвердить неизменность `StartedAt` и статуса `running` у соседних Docker-контейнеров `autoclip_service` и `crayfish_omni_hub` (0 рестартов).
+### 3.3. Обновление `.github/workflows/deploy.yml` и `.gitignore`
+- В `.gitignore` добавить `storage/runtime_version.json` и убедиться, что `.env`, `.env_server`, `new_admin_token.txt` также исключены.
+- Проанализировать текущий `.github/workflows/deploy.yml` и аккуратно встроить автономный цикл версионирования, сохранив всю существующую логику тестирования и деплоя:
+  1. Убедиться, что триггер `on.push` слушает строго ветку `main` (и НЕ слушает `tags`) - исключение бесконечного цикла CI.
+  2. Добавить на уровне workflow или deploy-джобы права:
+     ```yaml
+     permissions:
+       contents: write
+     ```
+  3. В шаге `actions/checkout` указать `fetch-depth: 0` (чтобы скрипт видел всю историю коммитов и все Git-теги `v*.*.*`).
+  4. **После успешного прогона тестов (и перед выгрузкой/перезапуском на VPS)**:
+     - выполнить на раннере:
+       ```bash
+       python scripts/bump_version.py --ci-release --output storage/runtime_version.json --github-output "$GITHUB_OUTPUT"
+       ```
+     - передать сгенерированный `storage/runtime_version.json` на VPS в `/opt/prisonbot/storage/runtime_version.json` (через `scp`/SSH stdin в существующий деплой-шаг; убрать старый `--stamp-deploy`, который изменял отслеживаемый `version.json` на VPS и мог мешать `git pull`!).
+     - при обновлении кода на VPS через `git pull` предварительно подстраховаться от грязного `version.json` на сервере (например, `git checkout -- version.json 2>/dev/null || true` перед `git pull`), чтобы миграция со старого `--stamp-deploy` прошла с 1-го раза без ошибки!
+  5. **После успешного рестарта `prisonbot.service` и проверки healthcheck (`GET /api/v1/version` вернул `200` и ожидаемую версию)**:
+     - шаг создания и пуша аннотированного Git-тега (выполняется строго при `steps.version.outputs.tag_needed == 'true'`):
+       ```bash
+       git config user.name "github-actions[bot]"
+       git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+       TAG="${{ steps.version.outputs.tag }}"
+       if ! git rev-parse "$TAG" >/dev/null 2>&1; then
+         git tag -a "$TAG" -m "Release $TAG (${{ steps.version.outputs.bump_type }}):${{ steps.version.outputs.summary }}"
+         git push origin "$TAG"
+       fi
+       ```
+  - Если тесты или деплой на VPS упали - шаг создания тега **не выполняется**, битая версия в историю тегов не попадает!
 
 ---
 
 ## 4. ТЕСТИРОВАНИЕ
 
-Создать `tests/test_versioning.py` и дополнить `tests/test_boss_worker.py`, `tests/test_web_api.py`, `tests/test_web_endpoints.py`, `tests/test_ci_workflow.py`, `tests/test_asset_cache.py`, `tests/test_improvements_v2.py`:
+Дополнить `tests/test_versioning.py` и `tests/test_ci_workflow.py`:
 
-1. **Умное версионирование (`tests/test_versioning.py`, `tests/test_ci_workflow.py`)**:
-   - Тесты `classify_bump_level`: `feat!:` / `BREAKING CHANGE` -> `major`; `feat:` / новый файл в `workers/` -> `minor`; `fix:` / `style:` / мелкая правка -> `patch`.
-   - Тесты `compute_next_version`: `3.0.0` + `patch` -> `3.0.1`; `3.0.4` + `minor` -> `3.1.0`; `3.1.4` + `major` -> `4.0.0`.
-   - Тест идемпотентности: повторный запуск `--auto` на том же `git_sha` не увеличивает `X.Y.Z`.
-   - Тест `GET /api/v1/version` и наличия `app_version` в `GET /api/v1/state`.
-   - Тест валидности обновленного `.github/workflows/deploy.yml`.
-2. **Режим «В одного» (`odin`) и порежимные награды (`tests/test_boss_worker.py`, `tests/test_web_api.py`)**:
-   - Тест на **Шайбе (`id=5`)**: проверка наличия режима `odin`, проверка, что `pacansky`, `blotnoy` и `odin` возвращают **разные** конкретные вещи комплекта с `modeTotalCount == 1` (а не `3` в каждом режиме!), проверка начисления `modeOwnedCount` при владении только 1-й вещью (`pacansky: 1/1`, `blotnoy: 0/1`, `odin: 0/1`, при `setOwnedCount: 1, setTotalCount: 3`).
-   - Тест инварианта по **всем 58 боссам** в `storage/bosses_catalog.json`: ни у одного босса в двух разных режимах с раздельным дропом не дублируется целиком общий `totalCount` комплекта поверх порежимных ID; для каждого босса с `odin` в `battleModes` присутствуют валидные `modesAccess["odin"]` и `modeRewards["odin"]`.
-   - Тест `BossWorker` с режимом `odin`: автопризыв с `mode="odin"`, пропуск шага сбора/ожидания урона друзей в соло-режиме, успешное нанесение ударов и `claim` награды с указанием режима `В одного`.
-3. **Фронтенд и Zero-Regression (`tests/test_web_endpoints.py` + `node` runtime-тест)**:
-   - Проверка отсутствия хардкода `Автономный клиент v3.0` в `web/static/index.html` и наличия `#app-version-badge` + `#version-changelog-modal`.
-   - Runtime-тест JS через `node`:
-     - рендер динамического бейджа версии и модалки Changelog из mock-ответа `/api/v1/version`;
-     - переключение режимов карточки босса Шайба (`pacansky` -> `blotnoy` -> `avtoritetny` -> `odin`) корректно меняет отображаемые награды (`0/1`, `0/1 + Хата`, `0/34 + Хата`, `0/1 + 0/1`) и отображает иконку `icon_Solo.png` без emoji.
-   - Полный прогон `node --check web/static/app.js`, `node --check web/static/sw.js` и всего `python -m pytest -q tests/` (ни один из существующих тестов не должен упасть!).
+1. **Интеграционные тесты реального Git-цикла (`tests/test_versioning.py`)**:
+   - На временном git-репозитории (`tmp_path`, `git init`) протестировать полный жизненный цикл `scripts/bump_version.py --ci-release`:
+     - **Первый запуск без тегов** (при `version.json = 3.1.0`) -> выдает `3.1.0`, `tag_needed=true`, `tag=v3.1.0`, создает `storage/runtime_version.json`.
+     - **Повторный запуск после создания тега `v3.1.0` на том же коммите** -> идемпотентность: `3.1.0`, `bump_type=none`, `tag_needed=false`.
+     - **Новый коммит `fix: поправил парсер дропа`** -> выдает `3.1.1`, `bump_type=patch`, `tag_needed=true`, `history` содержит `3.1.1` и `3.1.0`.
+     - **Новый коммит с добавлением нового файла `workers/new_feature_worker.py`** (даже без префикса `feat:`) -> выдает `3.2.0`, `bump_type=minor`, `tag_needed=true`.
+     - **Новый коммит `feat!: смена архитектуры` / `BREAKING CHANGE`** -> выдает `4.0.0`, `bump_type=major`, `tag_needed=true`.
+   - Тест приоритета `get_version_info()`: при наличии `storage/runtime_version.json` возвращается версия из него (а `version.json` в корне остается нетронутым), при отсутствии - fallback на `version.json`.
+   - Тест `classify_bump_level`: правка существующего файла в `workers/` без `feat:` дает `patch`, а добавление нового файла (`added_files`) в `workers/` дает `minor`.
+2. **Валидация CI-пайплайна (`tests/test_ci_workflow.py`)**:
+   - Проверить в `.github/workflows/deploy.yml`:
+     - наличие `permissions: contents: write`;
+     - наличие `fetch-depth: 0` у `actions/checkout`;
+     - отсутствие триггера на теги `v*` (защита от бесконечного цикла);
+     - наличие вызова `scripts/bump_version.py --ci-release`, доставки `storage/runtime_version.json` на VPS, страховки `git checkout -- version.json` перед `git pull` и шага `git tag -a ... && git push origin ...` строго после деплоя.
+3. **Полный регрессионный прогон**:
+   - `node --check web/static/app.js`, `node --check web/static/sw.js` и `python -m pytest -q tests/` - 0 падений по всем 338+ тестам.
 
 ---
 
 ## 5. ПОРЯДОК РЕАЛИЗАЦИИ ДЛЯ АГЕНТА
 
-- [ ] **Шаг 1. Baseline VPS + живой реверс-инжиниринг через `--remote-debugging-port=9222`, `bundle.js` и `reference_archive/pro_prison_bot/`**:
-  - Снять baseline `StartedAt` контейнеров `autoclip_service` и `crayfish_omni_hub` на VPS.
-  - Через MCP Chrome DevTools (`9222`), `parsed_js/bundle.js` и `reference_archive/pro_prison_bot/` снять **точные реальные контракты** режима `odin` («В одного») и точную порежимную карту дропа (конкретные `clothingIds`, `tattooIds`, `cameraId` + шанс, валюты) для **всех 58 боссов** (с обязательной сверкой по **Шайбе**).
-  - Проверить наличие оригинальных иконок режимов (`icon_Solo.png` и иконок наград), при необходимости выгрузить недостающие оригиналы из живого клиента в `web/static/assets/icons/`.
-- [ ] **Шаг 2. Реализация умной системы версионирования (`version.json`, `core/version.py`, `scripts/bump_version.py`, `.github/workflows/deploy.yml`)**:
-  - Реализовать классификатор SemVer (`major` / `minor` / `patch`), идемпотентный CLI `scripts/bump_version.py`, чтение `version.json` в `core/version.py`, интеграцию в `.github/workflows/deploy.yml` и эндпоинт `GET /api/v1/version` + поле `app_version` в `GET /api/v1/state`.
-- [ ] **Шаг 3. Обновление каталога боссов, порежимного расчета дропа и режима `odin` в бэкенде (`storage/bosses_catalog.json`, `client/api/boss.py`, `core/catalog_cache.py`, `workers/boss_worker.py`, `web/routes.py`)**:
-  - Обновить `storage/bosses_catalog.json` и логику обогащения в `client/api/boss.py` / `web/routes.py` реальными порежимными наградами всех 58 боссов (исправив дублирование `3` вещей у Шайбы и аналогичных боссов) и полноценным режимом `odin`.
-  - Поддержать режим `odin` в `BossWorker` (очередь автопризыва, соло-атака без ожидания урона друзей, уведомления с указанием режима `В одного`) и ручном старте боя в `web/routes.py`.
-- [ ] **Шаг 4. Обновление фронтенда и Cache-Busting (`web/static/index.html`, `web/static/app.js`, `web/static/styles.css`, `web/static/sw.js`)**:
-  - Заменить хардкод `Автономный клиент v3.0` на динамический бейдж версии `#app-version-badge` с модалкой истории обновлений `#version-changelog-modal`.
-  - Добавить кнопку режима `В одного` (`icon_Solo.png`) во все экраны выбора/автофарма/активного боя боссов и переключить рендер наград карточек боссов на точные порежимные счетчики `(modeOwnedCount/modeTotalCount)` с детализацией конкретных вещей режима и общего прогресса комплекта.
-  - Синхронно поднять `ASSET_VERSION` (`index.html`, `app.js`) и версию кэша SW (`sw.js`).
-- [ ] **Шаг 5. Автотесты (Zero Regression), обновление документации и уборка**:
-  - Создать `tests/test_versioning.py` и обновить `tests/test_boss_worker.py`, `tests/test_web_api.py`, `tests/test_web_endpoints.py`, `tests/test_ci_workflow.py`, `tests/test_asset_cache.py`, `tests/test_improvements_v2.py` (включая `node` runtime-тест JS).
-  - Обновить `docs/boss_and_render_contracts.md` подтвержденными контрактами `odin` и порежимного дропа.
-  - Прогнать `node --check web/static/app.js`, `node --check web/static/sw.js` и весь `python -m pytest -q tests/` (0 падений).
-  - Удалить любые временные скрипты агента в корне локального репозитория (не трогая `vps.py`, `vps_audit.md` и не трогая `.env_server`).
-- [ ] **Шаг 6. ОБЯЗАТЕЛЬНЫЙ ДЕПЛОЙ НА VPS И ЖИВАЯ ВЕРИФИКАЦИЯ**:
-  - Выполнить bump версии `v3.1.0` через `scripts/bump_version.py`, выгрузить все измененные и новые файлы на VPS (`178.17.60.16`, `/opt/prisonbot`), перезапустить `prisonbot.service`.
-  - Выполнить живую read-only проверку на VPS:
-    - `systemctl is-active prisonbot.service` -> `active`, `127.0.0.1:8085` и `https://zvezdoed.space/prison/` -> HTTP `200`;
-    - `GET /api/v1/version` и `GET /api/v1/state` отдают динамическую `3.1.0` с `git_sha` и историей;
-    - `GET /api/v1/catalogs` на живом аккаунте подтверждает наличие режима `odin` и точное разделение комплекта «Совет» у **Шайбы** (`Пацанский: 0/1`, `Блатной: 0/1 + Хата`, `Авторитетный: 0/34 + Хата`, `В одного: 0/1 + 0/1`);
-    - `journalctl -u prisonbot.service -n 100 --no-pager` без `Traceback`, `0` потраченных ключей/рублей/мыла/оружия и `0` рестартов у `autoclip_service` и `crayfish_omni_hub`.
-  - В итоговом отчете обязательно указать: (а) как работает умное версионирование и какая версия задеплоена на VPS, (б) какие точные контракты `odin` и порежимного дропа извлечены из `9222`/`bundle.js` (с примером по Шайбе и статистикой по всем 58 боссам), (в) результаты всех тестов и живой проверки на VPS.
+- [ ] **Шаг 1. Аудит текущих файлов версионирования, `.github/workflows/deploy.yml`, `.gitignore` и уборка корня репозитория**:
+  - Прочитать `core/version.py`, `scripts/bump_version.py`, `version.json`, `.github/workflows/deploy.yml`, `.gitignore`, `tests/test_versioning.py`, `tests/test_ci_workflow.py`.
+  - Удалить оставшиеся временные скрипты/дампы в корне репозитория (`cdp_dump_bosses.py`, `vps_exec.py`, `vps_deploy_and_verify.py`, `update_bosses_catalog.py`, `live_bosses.json` и т.п.), не трогая `vps.py`, `vps_audit.md`, `.env_server` и `new_admin_token.txt`.
+  - Убедиться, что `storage/runtime_version.json`, `.env`, `.env_server`, `new_admin_token.txt` добавлены в `.gitignore`.
+- [ ] **Шаг 2. Доработка `core/version.py` и `scripts/bump_version.py`**:
+  - Добавить поддержку приоритетного чтения `storage/runtime_version.json` (с кэшем по `mtime_ns` и fallback на `version.json`).
+  - Разделить в `classify_bump_level` измененные и добавленные файлы (`added_files`), чтобы правки существующих воркеров считались `patch`, а новые модули - `minor`.
+  - Реализовать режим `--ci-release` на базе аннотированных Git-тегов `vX.Y.Z` с идемпотентностью, автоматической сборкой `history` из тегов, записью `storage/runtime_version.json` и выводом параметров в `--github-output`.
+- [ ] **Шаг 3. Обновление `.github/workflows/deploy.yml`**:
+  - Настроить `permissions: contents: write`, `fetch-depth: 0`, строгий триггер на `main`.
+  - Подключить шаг `scripts/bump_version.py --ci-release --output storage/runtime_version.json --github-output "$GITHUB_OUTPUT"` после тестов, передачу `storage/runtime_version.json` на VPS, защиту от грязного `version.json` перед `git pull` (вместо старого `--stamp-deploy`), проверку `/api/v1/version` после рестарта и финальный шаг создания + пуша аннотированного тега `vX.Y.Z` строго после успешного деплоя.
+- [ ] **Шаг 4. Автотесты и финальная проверка чистоты `git status`**:
+  - Добавить интеграционные тесты Git-тегов в `tests/test_versioning.py` и проверки workflow в `tests/test_ci_workflow.py`.
+  - Прогнать `node --check` и весь `python -m pytest -q tests/` (подтвердить 0 падений).
   - Очистить локальные кэши `.pytest_cache` и `__pycache__`.
+  - Выполнить `git status --short` и убедиться, что в рабочем дереве нет временных файлов, дампов или секретов - репозиторий полностью готов к коммиту и пушу пользователем (сам агент `git push` НЕ делает!).
 
 ### Команды верификации
 
 ```bash
 node --check web/static/app.js
 node --check web/static/sw.js
-python -m pytest -v tests/test_versioning.py tests/test_ci_workflow.py tests/test_boss_worker.py tests/test_web_api.py tests/test_web_endpoints.py
+python -m pytest -v tests/test_versioning.py tests/test_ci_workflow.py
 python -m pytest -q tests/
+git status --short
 ```
