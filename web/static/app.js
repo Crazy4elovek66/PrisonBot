@@ -11716,4 +11716,321 @@ function _updateMenyalaTimerDom() {
     setTextIfChanged(timerEl, "—");
     timerEl.title = "";
   }
-...[truncated for diff preview]
+}
+
+function renderMenyalaState(data) {
+  if (!data || typeof data !== "object") return;
+  if (data.server_now_ts) syncServerClock(data.server_now_ts);
+  const st = data.state && typeof data.state.is_active !== "undefined" ? data.state : data;
+  _menyalaLastState = st;
+
+  const waitBox = document.getElementById("menyala-waiting-box");
+  const activeBox = document.getElementById("menyala-active-box");
+  const subEl = document.getElementById("menyala-subtitle");
+  const promosGrid = document.getElementById("menyala-promos-grid");
+  const exBox = document.getElementById("menyala-exchange-box");
+
+  _updateMenyalaTimerDom();
+
+  if (!st.is_active) {
+    if (subEl) setTextIfChanged(subEl, "Ожидание приезда (каждую пятницу)");
+    if (waitBox) {
+      waitBox.style.display = "block";
+      waitBox.innerHTML = `Фургон Менялы ещё в пути. До следующего приезда: <b style="color:#fbbf24;">${escapeHtml(_formatMenyalaCountdown(st.next_arrival_ts))}</b>`;
+    }
+    if (activeBox) activeBox.style.display = "none";
+    return;
+  }
+
+  if (subEl) setTextIfChanged(subEl, `Меняла в зоне (${st.variant === "Cigarettes" ? "папиросы" : "сахар"})`);
+  if (waitBox) waitBox.style.display = "none";
+  if (activeBox) activeBox.style.display = "block";
+
+  const promos = Array.isArray(st.promos) ? st.promos : [];
+  if (promosGrid) {
+    promosGrid.innerHTML = promos.map(p => {
+      const claimed = Boolean(p.claimed);
+      const isFree = Boolean(p.is_free || Number(p.price_rubles || 0) <= 0);
+      const priceHtml = isFree
+        ? `<span style="color:#4ade80;font-weight:700;">Бесплатно</span>`
+        : `<span style="display:inline-flex;align-items:center;gap:4px;font-weight:700;color:#fde68a;">${formatNum(p.price_rubles)} <img src="${resolveAppAssetUrl("/static/assets/icons/rubles.webp")}" class="game-icon-xs" alt="руб."></span>`;
+      const itemsHtml = (Array.isArray(p.items) ? p.items : []).map(it => {
+        const iconPath = String(it.icon || "assets/icons/stash.webp").replace(/^\/+/, "");
+        const iconUrl = resolveAppAssetUrl(`/static/${iconPath}`);
+        return `<span class="menyala-loot-chip" title="${escapeHtml(it.label || it.key || "")}"><img src="${iconUrl}" class="game-icon-xs" alt="">+${formatNum(it.amount)}</span>`;
+      }).join("");
+      const btnLabel = claimed ? "Получено" : (isFree ? "Забрать" : "Купить");
+      const btnCls = claimed ? "btn-secondary" : (isFree ? "btn-primary" : "btn-secondary");
+      return `
+        <div class="menyala-promo-card ${claimed ? "is-claimed" : ""}">
+          <div>
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:6px;">
+              <b style="font-size:12px;color:#fff;">${escapeHtml(p.title || p.id)}</b>
+              <span style="font-size:11px;">${priceHtml}</span>
+            </div>
+            <div class="menyala-promo-items">${itemsHtml}</div>
+          </div>
+          <button type="button" class="btn ${btnCls} btn-sm btn-menyala-promo" data-promo-id="${escapeHtml(p.id)}" data-price="${Number(p.price_rubles || 0)}" data-title="${escapeHtml(p.title || p.id)}" ${claimed ? "disabled" : ""}>${btnLabel}</button>
+        </div>
+      `;
+    }).join("");
+
+    promosGrid.querySelectorAll(".btn-menyala-promo").forEach(btn => {
+      btn.addEventListener("click", async () => {
+        const promoId = btn.getAttribute("data-promo-id");
+        const price = Number(btn.getAttribute("data-price") || 0);
+        const title = btn.getAttribute("data-title") || promoId;
+        if (price > 0 && typeof confirm === "function") {
+          if (!confirm(`Купить набор «${title}» за ${price} руб.?`)) return;
+        }
+        btn.disabled = true;
+        try {
+          const res = await apiFetch("/menyala/promo/claim", {
+            method: "POST",
+            body: JSON.stringify({ promo_id: promoId }),
+          });
+          showToast(`Набор «${title}» получен!`, "success");
+          if (res && res.state) renderMenyalaState(res.state);
+          else await loadMenyalaState();
+          refreshState();
+        } catch (err) {
+          showToast(`Ошибка Менялы: ${err.message}`, "error");
+          btn.disabled = false;
+        }
+      });
+    });
+  }
+
+  const exchanges = Array.isArray(st.exchanges) ? st.exchanges : [];
+  if (exBox) {
+    if (!exchanges.length) {
+      exBox.innerHTML = "";
+    } else {
+      const fromLabels = { sugar: "сахара", cigarettes: "папирос" };
+      const toLabels = { rubles: "Рубли", paper: "Бумага" };
+      const toIcons = { rubles: "rubles.webp", paper: "paper.webp" };
+      exBox.innerHTML = `
+        <div style="font-size:12px;font-weight:700;color:#fff;margin-bottom:8px;">Обмен (Меняла)</div>
+        <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+          <select id="menyala-exchange-select" class="btn btn-secondary btn-sm" style="padding:5px 8px;">
+            ${exchanges.map(ex => `<option value="${escapeHtml(ex.id)}" data-rate="${Number(ex.rate_from || 1)}" data-from="${escapeHtml(ex.from_resource)}">${escapeHtml(toLabels[ex.to_resource] || ex.to_resource)} (1 = ${formatNum(ex.rate_from)} ${escapeHtml(fromLabels[ex.from_resource] || ex.from_resource)})</option>`).join("")}
+          </select>
+          <input id="menyala-exchange-amount" type="number" min="1" value="1" class="btn btn-secondary btn-sm" style="width:76px;text-align:center;" />
+          <span id="menyala-exchange-cost" style="font-size:11px;color:var(--muted-foreground);"></span>
+          <button id="btn-menyala-exchange" type="button" class="btn btn-primary btn-sm">Обменять</button>
+        </div>
+      `;
+      const selEl = document.getElementById("menyala-exchange-select");
+      const amtEl = document.getElementById("menyala-exchange-amount");
+      const costEl = document.getElementById("menyala-exchange-cost");
+      const updateCost = () => {
+        const opt = selEl?.selectedOptions?.[0];
+        const rate = Number(opt?.getAttribute("data-rate") || 1);
+        const fromKey = opt?.getAttribute("data-from") || "sugar";
+        const amt = Math.max(1, parseInt(amtEl?.value || "1", 10) || 1);
+        if (costEl) costEl.textContent = `Цена: ${formatNum(amt * rate)} ${fromLabels[fromKey] || fromKey}`;
+      };
+      selEl?.addEventListener("change", updateCost);
+      amtEl?.addEventListener("input", updateCost);
+      updateCost();
+
+      document.getElementById("btn-menyala-exchange")?.addEventListener("click", async () => {
+        const exId = selEl?.value;
+        const amt = Math.max(1, parseInt(amtEl?.value || "1", 10) || 1);
+        try {
+          const res = await apiFetch("/menyala/exchange", {
+            method: "POST",
+            body: JSON.stringify({ exchange_id: exId, amount: amt }),
+          });
+          showToast("Обмен выполнен!", "success");
+          if (res && res.state) renderMenyalaState(res.state);
+          else await loadMenyalaState();
+          refreshState();
+        } catch (err) {
+          showToast(`Ошибка обмена: ${err.message}`, "error");
+        }
+      });
+    }
+  }
+}
+
+async function loadMenyalaState() {
+  try {
+    const data = await apiFetch("/menyala/state");
+    if (data && data.success) renderMenyalaState(data);
+  } catch (e) {
+    console.warn("loadMenyalaState error:", e);
+  }
+}
+
+document.getElementById("btn-refresh-menyala")?.addEventListener("click", loadMenyalaState);
+
+if (typeof module !== "undefined" && module.exports) {
+  module.exports = {
+    formatGreenMatchTimer,
+    renderHomeGameResources,
+    renderPokerState,
+    renderFartovyState,
+    renderWheelState,
+    renderZarubyState,
+    renderMenyalaState,
+    syncServerClock: typeof syncServerClock !== "undefined" ? syncServerClock : undefined,
+    getSyncedNowMs: typeof getSyncedNowMs !== "undefined" ? getSyncedNowMs : undefined,
+    getSyncedNowSec: typeof getSyncedNowSec !== "undefined" ? getSyncedNowSec : undefined,
+    formatCountdown: typeof formatCountdown !== "undefined" ? formatCountdown : undefined,
+    renderResourceDeltas: typeof renderResourceDeltas !== "undefined" ? renderResourceDeltas : undefined,
+    renderNewsPostCard: typeof renderNewsPostCard !== "undefined" ? renderNewsPostCard : undefined,
+    prependRealtimeNotification: typeof prependRealtimeNotification !== "undefined" ? prependRealtimeNotification : undefined,
+    liveSyncClient: typeof liveSyncClient !== "undefined" ? liveSyncClient : undefined,
+    renderRoutineGameBadges,
+    handleDomainRevisionsSync,
+  };
+}
+
+let _lastDomainRevisions = {};
+
+function handleDomainRevisionsSync(nextRevs) {
+  if (!nextRevs || typeof nextRevs !== "object") return { refreshed: [] };
+  const refreshed = [];
+  const changed = (dom) => {
+    const nxt = Number(nextRevs[dom] || 0);
+    const prev = Number(_lastDomainRevisions[dom] || 0);
+    return nxt > 0 && prev > 0 && nxt > prev;
+  };
+
+  if (changed("prisons") || changed("boss")) {
+    refreshed.push("boss", "prisons");
+    if (typeof loadBoss === "function") loadBoss();
+    if (typeof loadPrisons === "function") loadPrisons();
+    if (typeof loadCatalogs === "function") {
+      const bossModal = document.getElementById("modal-boss-menu");
+      if (activeSection === "bosses" || (bossModal && bossModal.style.display === "flex")) {
+        loadCatalogs();
+      }
+    }
+  }
+  if (changed("poker") && activeSection === "poker" && typeof loadPokerState === "function") {
+    refreshed.push("poker");
+    loadPokerState();
+  }
+  if (changed("fartovy") && activeSection === "fartovy" && typeof loadFartovyState === "function") {
+    refreshed.push("fartovy");
+    loadFartovyState();
+  }
+  if (changed("wheel") && activeSection === "wheel" && typeof loadWheelState === "function") {
+    refreshed.push("wheel");
+    loadWheelState();
+  }
+  if (changed("zaruby") && (activeSection === "zaruby" || activeSection === "routine") && typeof loadZarubyState === "function") {
+    refreshed.push("zaruby");
+    loadZarubyState();
+  }
+  if (changed("menyala") && typeof loadMenyalaState === "function") {
+    refreshed.push("menyala");
+    loadMenyalaState();
+  }
+  if (changed("social")) {
+    refreshed.push("social");
+    if (typeof loadFriendsSummary === "function") loadFriendsSummary({ force: true });
+    if (activeSection === "friends") {
+      if (typeof loadFriendRequests === "function") loadFriendRequests();
+      if (typeof loadFriendsAudit === "function") loadFriendsAudit();
+    }
+  }
+
+  _lastDomainRevisions = { ..._lastDomainRevisions, ...nextRevs };
+  return { refreshed };
+}
+
+
+// ============================================================================
+// UI THEME MANAGER ("Бетон и Медь" <-> "Сток")
+// ============================================================================
+const UI_THEME_STORAGE_KEY = "prisonbot_ui_theme";
+const UI_THEME_DEFAULT = "concrete-copper";
+
+function getUiTheme() {
+  try {
+    if (typeof localStorage !== "undefined") {
+      const saved = localStorage.getItem(UI_THEME_STORAGE_KEY);
+      if (saved === "stock" || saved === "concrete-copper") {
+        return saved;
+      }
+    }
+  } catch (e) {
+    // Ignore storage errors in restricted environments
+  }
+  const attr = typeof document !== "undefined" ? document.documentElement?.getAttribute?.("data-theme") : null;
+  return attr === "stock" || attr === "concrete-copper" ? attr : UI_THEME_DEFAULT;
+}
+
+function syncUiThemeControls(theme) {
+  const quickBtn = typeof document !== "undefined" ? document.getElementById("btn-theme-quick-toggle") : null;
+  if (quickBtn) {
+    quickBtn.textContent = theme === "stock" ? "Тема: Сток" : "Тема: Бетон и Медь";
+  }
+  if (typeof document?.querySelectorAll === "function") {
+    document.querySelectorAll(".theme-seg-btn[data-theme-choice]").forEach((btn) => {
+      const choice = btn.getAttribute("data-theme-choice");
+      btn.classList.toggle("active", choice === theme);
+      btn.setAttribute("aria-pressed", choice === theme ? "true" : "false");
+    });
+  }
+}
+
+function applyUiTheme(theme, persist = true) {
+  const resolved = theme === "stock" ? "stock" : "concrete-copper";
+  if (typeof document !== "undefined" && document.documentElement?.setAttribute) {
+    document.documentElement.setAttribute("data-theme", resolved);
+  }
+  if (persist) {
+    try {
+      if (typeof localStorage !== "undefined") {
+        localStorage.setItem(UI_THEME_STORAGE_KEY, resolved);
+      }
+    } catch (e) {
+      // Ignore storage errors
+    }
+  }
+  syncUiThemeControls(resolved);
+  return resolved;
+}
+
+function initUiThemeControls() {
+  const current = applyUiTheme(getUiTheme(), false);
+  const quickBtn = typeof document !== "undefined" ? document.getElementById("btn-theme-quick-toggle") : null;
+  if (quickBtn && !quickBtn.dataset?.themeBound) {
+    if (!quickBtn.dataset) quickBtn.dataset = {};
+    quickBtn.dataset.themeBound = "1";
+    quickBtn.addEventListener("click", () => {
+      const next = getUiTheme() === "stock" ? "concrete-copper" : "stock";
+      applyUiTheme(next, true);
+    });
+  }
+  if (typeof document?.querySelectorAll === "function") {
+    document.querySelectorAll(".theme-seg-btn[data-theme-choice]").forEach((btn) => {
+      if (btn.dataset?.themeBound) return;
+      if (!btn.dataset) btn.dataset = {};
+      btn.dataset.themeBound = "1";
+      btn.addEventListener("click", () => {
+        const choice = btn.getAttribute("data-theme-choice");
+        applyUiTheme(choice, true);
+      });
+    });
+  }
+  return current;
+}
+
+if (typeof window !== "undefined") {
+  window.getUiTheme = getUiTheme;
+  window.applyUiTheme = applyUiTheme;
+  window.initUiThemeControls = initUiThemeControls;
+}
+
+if (typeof document !== "undefined") {
+  if (document.readyState === "loading" && typeof document.addEventListener === "function") {
+    document.addEventListener("DOMContentLoaded", () => initUiThemeControls());
+  } else {
+    initUiThemeControls();
+  }
+}
