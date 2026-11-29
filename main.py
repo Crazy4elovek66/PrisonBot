@@ -8,6 +8,7 @@ from typing import Optional
 from sqlalchemy import select
 import uvicorn
 
+from core.admin_logs import install_admin_log_handler
 from core.config import settings
 from core.database import init_db, get_session, get_engine
 from core.models import Account, SessionData
@@ -66,6 +67,7 @@ async def ensure_default_account() -> Account:
 
 async def run_bot(once_mode: bool = False) -> None:
     """Основной жизненный цикл фонового сервиса."""
+    install_admin_log_handler()
     logger.info("Инициализация базы данных...")
     Path("storage").mkdir(parents=True, exist_ok=True)
     await init_db()
@@ -210,6 +212,7 @@ async def run_bot(once_mode: bool = False) -> None:
 
     # Обновление глобального контекста для Telegram-бота и WebApp
     bot_context.db_engine = get_engine()
+    bot_context.auth_provider = auth_provider
     bot_context.notifier = notifier
     bot_context.scheduler = scheduler
     bot_context.scheduler_controller = getattr(scheduler, "controller", None)

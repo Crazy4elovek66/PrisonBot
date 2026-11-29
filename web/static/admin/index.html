@@ -70,6 +70,9 @@
     <nav class="admin-tabs" role="tablist">
       <button type="button" class="admin-tab active" data-tab="modules">Модули (<span id="tab-cnt-modules">9</span>)</button>
       <button type="button" class="admin-tab" data-tab="guards">Предохранители (<span id="tab-cnt-guards">0</span>)</button>
+      <button type="button" class="admin-tab" data-tab="stats">Аналитика</button>
+      <button type="button" class="admin-tab" data-tab="system">Система и Сервис</button>
+      <button type="button" class="admin-tab" data-tab="logs">Логи (Live)</button>
       <button type="button" class="admin-tab" data-tab="status-guard">Мысль персонажа</button>
       <button type="button" class="admin-tab" data-tab="audit">Журнал аудита</button>
     </nav>
@@ -83,6 +86,120 @@
       <!-- Вкладка: Предохранители -->
       <section id="tab-guards" class="admin-pane">
         <div id="admin-guards-grid" class="admin-guards-grid"></div>
+      </section>
+
+      <!-- Вкладка: Аналитика -->
+      <section id="tab-stats" class="admin-pane">
+        <div class="admin-toolbar-row">
+          <div class="admin-seg-group">
+            <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm active" data-stats-range="24h">24 часа</button>
+            <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-stats-range="7d">7 дней</button>
+          </div>
+          <button id="btn-stats-refresh" type="button" class="admin-btn admin-btn-secondary admin-btn-sm">Обновить аналитику</button>
+        </div>
+
+        <div id="admin-stats-kpis" class="admin-kpi-grid"></div>
+
+        <div class="admin-charts-grid">
+          <div class="admin-card">
+            <div class="admin-card-head">
+              <div>
+                <h2 class="admin-card-title">Активность действий (ActionLog)</h2>
+                <p class="admin-card-sub">Успешные и ошибочные вызовы по периодам</p>
+              </div>
+            </div>
+            <div id="admin-actions-chart-box" class="admin-svg-chart-box"></div>
+          </div>
+
+          <div class="admin-card">
+            <div class="admin-card-head">
+              <div>
+                <h2 class="admin-card-title">Динамика ресурсов (PlayerSnapshot)</h2>
+                <p class="admin-card-sub">Изменение выбранного показателя за период</p>
+              </div>
+              <select id="admin-resource-metric" class="admin-input admin-select-sm">
+                <option value="authority">Авторитет</option>
+                <option value="cigarettes">Папиросы</option>
+                <option value="rubles">Рубли</option>
+                <option value="sugar">Сахар</option>
+                <option value="paper">Бумага</option>
+                <option value="soap">Мыло</option>
+              </select>
+            </div>
+            <div id="admin-resources-chart-box" class="admin-svg-chart-box"></div>
+          </div>
+        </div>
+
+        <div id="admin-resource-deltas" class="admin-kpi-grid" style="margin-top: 12px;"></div>
+
+        <div class="admin-card" style="margin-top: 12px;">
+          <div class="admin-card-head">
+            <h2 class="admin-card-title">Топ действий по типам</h2>
+          </div>
+          <div class="admin-table-wrap">
+            <table class="admin-table">
+              <thead>
+                <tr>
+                  <th>Действие</th>
+                  <th>Всего</th>
+                  <th>Успешно</th>
+                  <th>Ошибки</th>
+                  <th>Успех %</th>
+                  <th>Последний</th>
+                </tr>
+              </thead>
+              <tbody id="admin-stats-actions-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- Вкладка: Система и Сервис -->
+      <section id="tab-system" class="admin-pane">
+        <div class="admin-toolbar-row">
+          <span class="admin-card-sub">Автообновление каждые 20 сек.</span>
+          <button id="btn-telemetry-refresh" type="button" class="admin-btn admin-btn-secondary admin-btn-sm">Обновить телеметрию</button>
+        </div>
+        <div id="admin-telemetry-grid" class="admin-modules-grid"></div>
+        <div class="admin-card" style="margin-top: 12px;">
+          <div class="admin-card-head">
+            <div>
+              <h2 class="admin-card-title">Сервисные инструменты обслуживания</h2>
+              <p class="admin-card-sub">Каждое действие требует подтверждения и фиксируется в журнале аудита</p>
+            </div>
+          </div>
+          <div class="admin-maint-actions">
+            <button type="button" class="admin-btn admin-btn-secondary btn-maint-act" data-maint="prune-asset-cache" data-title="LRU-очистка кэша ассетов" data-desc="Удалить устаревшие файлы из дискового кэша сверх лимита?">LRU-очистка кэша ассетов</button>
+            <button type="button" class="admin-btn admin-btn-secondary btn-maint-act" data-maint="warmup-hub" data-title="Прогрев LiveStateHub" data-desc="Запустить принудительный фоновый прогрев всех срезов LiveStateHub?">Прогрев LiveStateHub</button>
+            <button type="button" class="admin-btn admin-btn-secondary btn-maint-act" data-maint="refresh-game-token" data-title="Обновление игрового токена" data-desc="Выполнить принудительную проверку и обновление игрового токена?">Обновить игровой токен</button>
+            <button type="button" class="admin-btn admin-btn-danger btn-maint-act" data-maint="prune-db" data-title="Очистка старых записей БД" data-desc="Удалить старые уведомления и устаревшие логи согласно политике хранения?">Очистить старые записи БД</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Вкладка: Логи (Live) -->
+      <section id="tab-logs" class="admin-pane">
+        <div class="admin-card">
+          <div class="admin-logs-toolbar">
+            <div class="admin-logs-filters">
+              <select id="admin-log-level" class="admin-input admin-select-sm">
+                <option value="ALL">ALL</option>
+                <option value="INFO">INFO</option>
+                <option value="WARNING">WARNING</option>
+                <option value="ERROR">ERROR</option>
+              </select>
+              <input id="admin-log-search" type="text" class="admin-input admin-input-sm" placeholder="Фильтр по тексту или модулю...">
+              <label class="admin-check-label"><input id="admin-log-autoscroll" type="checkbox" checked> Автоскролл</label>
+            </div>
+            <div class="admin-logs-actions">
+              <span id="admin-log-sse-status" class="admin-pill">Отключено</span>
+              <span id="admin-log-count" class="admin-pill">0 строк</span>
+              <button id="btn-log-clear" type="button" class="admin-btn admin-btn-secondary admin-btn-sm">Очистить</button>
+              <button id="btn-log-download" type="button" class="admin-btn admin-btn-primary admin-btn-sm">Скачать .txt</button>
+            </div>
+          </div>
+          <div id="admin-log-console" class="admin-log-console"></div>
+        </div>
       </section>
 
       <!-- Вкладка: Мысль персонажа (StatusGuard) -->

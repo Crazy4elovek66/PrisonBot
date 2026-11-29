@@ -9,6 +9,11 @@ function getAdminBasePrefix() {
 const ADMIN_BASE_PREFIX = getAdminBasePrefix();
 let _isOffline = false;
 let _overviewData = null;
+let _statsRange = "24h";
+let _lastStatsData = null;
+let _telemetryTimerId = null;
+let _logEventSource = null;
+let _logEntries = [];
 
 function esc(str) {
   return String(str ?? "")
@@ -336,7 +341,20 @@ function initAdminUi() {
       const target = tab.getAttribute("data-tab");
       document.querySelectorAll(".admin-tab").forEach((t) => t.classList.toggle("active", t === tab));
       document.querySelectorAll(".admin-pane").forEach((p) => p.classList.toggle("active", p.id === `tab-${target}`));
+
       if (target === "audit") loadAuditLogs();
+      if (target === "stats") loadAdminStats();
+      if (target === "system") {
+        loadAdminTelemetry();
+        startTelemetryTimer();
+      } else {
+        stopTelemetryTimer();
+      }
+      if (target === "logs") {
+        connectAdminLogStream();
+      } else {
+        disconnectAdminLogStream();
+      }
     });
   });
 
@@ -363,6 +381,8 @@ function initAdminUi() {
   });
 
   document.getElementById("btn-admin-logout")?.addEventListener("click", async () => {
+    disconnectAdminLogStream();
+    stopTelemetryTimer();
     try {
       await adminFetch("/auth/logout", { method: "POST" });
     } catch (e) {}
@@ -462,6 +482,61 @@ function initAdminUi() {
     }
   });
 
+  document.querySelectorAll("[data-stats-range]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      _statsRange = btn.getAttribute("data-stats-range") || "24h";
+      document.querySelectorAll("[data-stats-range]").forEach((b) => b.classList.toggle("active", b === btn));
+      loadAdminStats();
+    });
+  });
+  document.getElementById("btn-stats-refresh")?.addEventListener("click", loadAdminStats);
+  document.getElementById("admin-resource-metric")?.addEventListener("change", () => {
+    if (_lastStatsData) renderAdminStats(_lastStatsData);
+  });
+  document.getElementById("btn-telemetry-refresh")?.addEventListener("click", loadAdminTelemetry);
+
+  document.querySelectorAll(".btn-maint-act").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const act = btn.getAttribute("data-maint");
+      const title = btn.getAttribute("data-title") || "Подтверждение";
+      const desc = btn.getAttribute("data-desc") || "Выполнить операцию?";
+      const ok = await askConfirm(title, desc);
+      if (!ok) return;
+      btn.disabled = true;
+      try {
+        const res = await adminFetch(`/maintenance/${encodeURIComponent(act)}`, { method: "POST" });
+        showAdminToast(`Готово: ${act} (${JSON.stringify(res).slice(0, 80)})`);
+        await loadAdminTelemetry();
+      } catch (err) {
+        showAdminToast(err.message, "err");
+      } finally {
+        btn.disabled = false;
+      }
+    });
+  });
+
+  document.getElementById("admin-log-level")?.addEventListener("change", () => {
+    const logsPane = document.getElementById("tab-logs");
+    if (logsPane && logsPane.classList.contains("active")) {
+      connectAdminLogStream();
+    }
+  });
+  document.getElementById("admin-log-search")?.addEventListener("input", renderLogConsole);
+  document.getElementById("btn-log-clear")?.addEventListener("click", () => {
+    _logEntries = [];
+    renderLogConsole();
+  });
+  document.getElementById("btn-log-download")?.addEventListener("click", () => {
+    const lines = getFilteredLogEntries().map((e) => `[${e.ts}] [${e.level}] ${e.logger}: ${e.message}`);
+    const blob = new Blob([lines.join("\n")], { type: "text/plain;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `prisonbot-logs-${new Date().toISOString().slice(0, 19).replace(/:/g, "-")}.txt`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  });
+
   (async () => {
     try {
       await adminFetch("/auth/me");
@@ -471,6 +546,331 @@ function initAdminUi() {
       showLoginView();
     }
   })();
+}
+
+function renderActionsBarChartSvg(series) {
+  const rows = Array.isArray(series) ? series : [];
+  if (rows.length < 2) {
+    return `<div class="admin-chart-empty">Недостаточно данных за выбранный период</div>`;
+  }
+  const W = 560;
+  const H = 170;
+  const padL = 32;
+  const padR = 10;
+  const padT = 14;
+  const padB = 26;
+  const plotW = W - padL - padR;
+  const plotH = H - padT - padB;
+  const maxVal = Math.max(1, ...rows.map((r) => (r.ok || 0) + (r.errors || 0)));
+  const step = plotW / rows.length;
+  const barW = Math.max(4, Math.min(22, step * 0.65));
+
+  const bars = rows.map((r, i) => {
+    const okV = Number(r.ok || 0);
+    const errV = Number(r.errors || 0);
+    const okH = (okV / maxVal) * plotH;
+    const errH = (errV / maxVal) * plotH;
+    const x = padL + i * step + (step - barW) / 2;
+    const yOk = padT + plotH - okH - errH;
+    const yErr = padT + plotH - errH;
+    const showLbl = rows.length <= 8 || i % Math.ceil(rows.length / 6) === 0;
+    const lbl = showLbl
+      ? `<text x="${(x + barW / 2).toFixed(1)}" y="${H - 8}" text-anchor="middle" fill="#9c948b" font-size="9">${esc(r.label)}</text>`
+      : "";
+    return `
+      <g>
+        <title>${esc(r.label)}: успешно ${okV}, ошибок ${errV}</title>
+        ${okV > 0 ? `<rect x="${x.toFixed(1)}" y="${yOk.toFixed(1)}" width="${barW.toFixed(1)}" height="${okH.toFixed(1)}" rx="2" fill="#d28854"/>` : ""}
+        ${errV > 0 ? `<rect x="${x.toFixed(1)}" y="${yErr.toFixed(1)}" width="${barW.toFixed(1)}" height="${errH.toFixed(1)}" rx="2" fill="#f87171"/>` : ""}
+        ${lbl}
+      </g>
+    `;
+  }).join("");
+
+  return `
+    <svg viewBox="0 0 ${W} ${H}" role="img" aria-label="График активности">
+      <line x1="${padL}" y1="${padT + plotH}" x2="${W - padR}" y2="${padT + plotH}" stroke="#2f2b27" stroke-width="1"/>
+      <text x="${padL - 4}" y="${padT + 8}" text-anchor="end" fill="#9c948b" font-size="9">${maxVal}</text>
+      <text x="${padL - 4}" y="${padT + plotH}" text-anchor="end" fill="#9c948b" font-size="9">0</text>
+      ${bars}
+    </svg>
+  `;
+}
+
+function renderResourceAreaChartSvg(series, metricKey) {
+  const rows = Array.isArray(series) ? series : [];
+  if (rows.length < 2) {
+    return `<div class="admin-chart-empty">Недостаточно данных за выбранный период</div>`;
+  }
+  const vals = rows.map((r) => Number(r[metricKey] || 0));
+  const minV = Math.min(...vals);
+  const maxV = Math.max(...vals);
+  const span = Math.max(1, maxV - minV);
+  const W = 560;
+  const H = 170;
+  const padL = 46;
+  const padR = 12;
+  const padT = 14;
+  const padB = 24;
+  const plotW = W - padL - padR;
+  const plotH = H - padT - padB;
+
+  const pts = vals.map((v, i) => {
+    const x = padL + (i / (vals.length - 1)) * plotW;
+    const y = padT + plotH - ((v - minV) / span) * plotH;
+    return { x, y, v, ts: rows[i].ts };
+  });
+
+  const linePath = pts.map((p, i) => `${i === 0 ? "M" : "L"}${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" ");
+  const areaPath = `${linePath} L${pts[pts.length - 1].x.toFixed(1)},${(padT + plotH).toFixed(1)} L${pts[0].x.toFixed(1)},${(padT + plotH).toFixed(1)} Z`;
+  const dots = pts.map((p) => `<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="3" fill="#d28854"><title>${esc(fmtMsk(p.ts))}: ${p.v.toLocaleString("ru-RU")}</title></circle>`).join("");
+
+  return `
+    <svg viewBox="0 0 ${W} ${H}" role="img" aria-label="График ресурса">
+      <line x1="${padL}" y1="${padT + plotH}" x2="${W - padR}" y2="${padT + plotH}" stroke="#2f2b27" stroke-width="1"/>
+      <text x="${padL - 4}" y="${padT + 8}" text-anchor="end" fill="#9c948b" font-size="9">${maxV.toLocaleString("ru-RU")}</text>
+      <text x="${padL - 4}" y="${padT + plotH}" text-anchor="end" fill="#9c948b" font-size="9">${minV.toLocaleString("ru-RU")}</text>
+      <path d="${areaPath}" fill="rgba(210, 136, 84, 0.16)"/>
+      <path d="${linePath}" fill="none" stroke="#d28854" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+      ${dots}
+    </svg>
+  `;
+}
+
+function renderAdminStats(data) {
+  _lastStatsData = data;
+  const act = data.actions || {};
+  const hc = act.http_classes || {};
+  const kpiEl = document.getElementById("admin-stats-kpis");
+  if (kpiEl) {
+    kpiEl.innerHTML = `
+      <div class="admin-kpi-card"><div class="admin-kpi-label">Всего действий</div><div class="admin-kpi-val">${Number(act.total || 0).toLocaleString("ru-RU")}</div><div class="admin-kpi-sub">Успешно: ${act.success || 0}</div></div>
+      <div class="admin-kpi-card"><div class="admin-kpi-label">Успешность</div><div class="admin-kpi-val" style="color:var(--ok);">${act.success_rate_pct ?? 100}%</div><div class="admin-kpi-sub">Ошибок: ${act.failed || 0}</div></div>
+      <div class="admin-kpi-card"><div class="admin-kpi-label">Ошибки 429</div><div class="admin-kpi-val" style="color:var(--warn);">${hc["429"] || 0}</div><div class="admin-kpi-sub">4xx прочие: ${hc["4xx"] || 0}</div></div>
+      <div class="admin-kpi-card"><div class="admin-kpi-label">Ошибки 5xx</div><div class="admin-kpi-val" style="color:var(--danger);">${hc["5xx"] || 0}</div><div class="admin-kpi-sub">2xx: ${hc["2xx"] || 0}</div></div>
+    `;
+  }
+
+  const barBox = document.getElementById("admin-actions-chart-box");
+  if (barBox) barBox.innerHTML = renderActionsBarChartSvg(act.series || []);
+
+  const metric = document.getElementById("admin-resource-metric")?.value || "authority";
+  const resBox = document.getElementById("admin-resources-chart-box");
+  if (resBox) resBox.innerHTML = renderResourceAreaChartSvg((data.resources || {}).series || [], metric);
+
+  const deltas = (data.resources || {}).deltas || {};
+  const labels = {
+    authority: "Авторитет",
+    cigarettes: "Папиросы",
+    rubles: "Рубли",
+    sugar: "Сахар",
+    paper: "Бумага",
+    soap: "Мыло",
+  };
+  const deltasEl = document.getElementById("admin-resource-deltas");
+  if (deltasEl) {
+    deltasEl.innerHTML = Object.keys(labels).map((k) => {
+      const d = deltas[k] || { current: 0, delta: 0 };
+      const sign = d.delta > 0 ? "+" : "";
+      const clr = d.delta > 0 ? "var(--ok)" : (d.delta < 0 ? "var(--danger)" : "var(--muted)");
+      return `
+        <div class="admin-kpi-card">
+          <div class="admin-kpi-label">${labels[k]}</div>
+          <div class="admin-kpi-val">${Number(d.current || 0).toLocaleString("ru-RU")}</div>
+          <div class="admin-kpi-sub" style="color:${clr};">Дельта: ${sign}${Number(d.delta || 0).toLocaleString("ru-RU")}</div>
+        </div>
+      `;
+    }).join("");
+  }
+
+  const tbody = document.getElementById("admin-stats-actions-tbody");
+  if (tbody) {
+    tbody.innerHTML = (act.by_action || []).map((row) => `
+      <tr>
+        <td><b>${esc(row.action_type)}</b></td>
+        <td>${row.total}</td>
+        <td style="color:var(--ok);">${row.success}</td>
+        <td style="color:${row.failed > 0 ? "var(--danger)" : "var(--muted)"};">${row.failed}</td>
+        <td>${row.success_rate_pct}%</td>
+        <td>${esc(fmtMsk(row.last_at))}</td>
+      </tr>
+    `).join("") || `<tr><td colspan="6" style="color:var(--muted);">Нет записей за период</td></tr>`;
+  }
+}
+
+async function loadAdminStats() {
+  try {
+    const data = await adminFetch(`/stats?range=${encodeURIComponent(_statsRange)}`);
+    renderAdminStats(data);
+  } catch (err) {
+    showAdminToast(err.message, "err");
+  }
+}
+
+function fmtUptime(sec) {
+  const s = Math.max(0, Number(sec || 0));
+  const d = Math.floor(s / 86400);
+  const h = Math.floor((s % 86400) / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  return `${d > 0 ? `${d}д ` : ""}${h}ч ${m}м`;
+}
+
+function renderAdminTelemetry(data) {
+  const grid = document.getElementById("admin-telemetry-grid");
+  if (!grid || !data) return;
+  const proc = data.process || {};
+  const sys = data.system || {};
+  const db = data.database || {};
+  const tbl = db.tables || {};
+  const ac = data.asset_cache || {};
+  const conn = data.connections || {};
+  const loadStr = Array.isArray(sys.load_avg) ? sys.load_avg.join(" / ") : (sys.cpu_percent != null ? `${sys.cpu_percent}%` : "-");
+
+  grid.innerHTML = `
+    <div class="admin-card">
+      <h3 class="admin-card-title">Сервер и процесс</h3>
+      <div class="module-meta">
+        <div>Аптайм: <b>${esc(fmtUptime(proc.uptime_seconds))}</b></div>
+        <div>CPU / Load: <b>${esc(loadStr)}</b></div>
+        <div>RAM процесса: <b>${proc.rss_mb != null ? `${proc.rss_mb} МБ` : "-"}</b></div>
+        <div>RAM системы: <b>${sys.mem_used_mb != null ? `${sys.mem_used_mb}/${sys.mem_total_mb} МБ` : "-"}</b></div>
+        <div>Диск свободно: <b>${sys.disk_free_gb != null ? `${sys.disk_free_gb} ГБ` : "-"}</b></div>
+        <div>Диск занято: <b>${sys.disk_used_pct != null ? `${sys.disk_used_pct}%` : "-"}</b></div>
+      </div>
+    </div>
+    <div class="admin-card">
+      <h3 class="admin-card-title">База данных SQLite (${db.size_mb ?? 0} МБ)</h3>
+      <div class="module-meta">
+        <div>Уведомления: <b>${tbl.notifications ?? 0}</b></div>
+        <div>ActionLog: <b>${tbl.action_logs ?? 0}</b></div>
+        <div>Снимки: <b>${tbl.player_snapshots ?? 0}</b></div>
+        <div>Аудит: <b>${tbl.admin_audit_logs ?? 0}</b></div>
+        <div>Друзья: <b>${tbl.friend_stats ?? 0}</b></div>
+        <div>Кандидаты: <b>${tbl.tracked_candidates ?? 0}</b></div>
+      </div>
+    </div>
+    <div class="admin-card">
+      <h3 class="admin-card-title">Кэш ассетов и подключения</h3>
+      <div class="module-meta">
+        <div>Файлов в кэше: <b>${ac.files_count ?? 0}</b></div>
+        <div>Объем кэша: <b>${ac.size_mb ?? 0} / ${ac.limit_mb ?? 0} МБ</b></div>
+        <div>SSE LiveStateHub: <b>${conn.hub_sse_clients ?? 0}</b></div>
+        <div>SSE Логов: <b>${conn.admin_log_sse_clients ?? 0}</b></div>
+      </div>
+    </div>
+  `;
+}
+
+async function loadAdminTelemetry() {
+  try {
+    const data = await adminFetch("/telemetry");
+    renderAdminTelemetry(data);
+  } catch (err) {
+    showAdminToast(err.message, "err");
+  }
+}
+
+function startTelemetryTimer() {
+  stopTelemetryTimer();
+  _telemetryTimerId = setInterval(() => {
+    const sysPane = document.getElementById("tab-system");
+    if (sysPane && sysPane.classList.contains("active")) {
+      loadAdminTelemetry();
+    }
+  }, 20000);
+}
+
+function stopTelemetryTimer() {
+  if (_telemetryTimerId) {
+    clearInterval(_telemetryTimerId);
+    _telemetryTimerId = null;
+  }
+}
+
+function getFilteredLogEntries() {
+  const lvl = (document.getElementById("admin-log-level")?.value || "ALL").toUpperCase();
+  const q = (document.getElementById("admin-log-search")?.value || "").trim().toLowerCase();
+  return _logEntries.filter((e) => {
+    if (lvl !== "ALL" && e.level !== lvl) return false;
+    if (q) {
+      const hay = `${e.logger || ""} ${e.message || ""}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+}
+
+function renderLogConsole() {
+  const box = document.getElementById("admin-log-console");
+  const cnt = document.getElementById("admin-log-count");
+  const items = getFilteredLogEntries();
+  if (cnt) cnt.textContent = `${items.length} строк`;
+  if (!box) return;
+  box.textContent = "";
+  const frag = document.createDocumentFragment();
+  items.forEach((e) => {
+    const div = document.createElement("div");
+    div.className = `admin-log-line admin-log-${e.level || "INFO"}`;
+    div.textContent = `[${fmtMsk(e.ts)}] [${e.level}] ${e.logger}: ${e.message}`;
+    frag.appendChild(div);
+  });
+  box.appendChild(frag);
+  if (document.getElementById("admin-log-autoscroll")?.checked) {
+    box.scrollTop = box.scrollHeight;
+  }
+}
+
+function connectAdminLogStream() {
+  disconnectAdminLogStream();
+  const lvl = document.getElementById("admin-log-level")?.value || "ALL";
+  const statusEl = document.getElementById("admin-log-sse-status");
+  if (statusEl) {
+    statusEl.textContent = "Подключение...";
+    statusEl.className = "admin-pill";
+  }
+  const url = `${ADMIN_BASE_PREFIX}/api/v1/admin/logs/stream?level=${encodeURIComponent(lvl)}`;
+  const es = new EventSource(url, { withCredentials: true });
+  _logEventSource = es;
+
+  es.addEventListener("open", () => {
+    if (statusEl) {
+      statusEl.textContent = "Подключено";
+      statusEl.className = "admin-pill admin-pill-ok";
+    }
+  });
+  es.addEventListener("init", (ev) => {
+    try {
+      const data = JSON.parse(ev.data || "{}");
+      _logEntries = Array.isArray(data.logs) ? data.logs.slice(-500) : [];
+      renderLogConsole();
+    } catch (e) {}
+  });
+  es.addEventListener("log", (ev) => {
+    try {
+      const entry = JSON.parse(ev.data || "{}");
+      _logEntries.push(entry);
+      if (_logEntries.length > 500) _logEntries.shift();
+      renderLogConsole();
+    } catch (e) {}
+  });
+  es.onerror = () => {
+    if (statusEl) {
+      statusEl.textContent = "Переподключение...";
+      statusEl.className = "admin-pill admin-pill-err";
+    }
+  };
+}
+
+function disconnectAdminLogStream() {
+  if (_logEventSource) {
+    _logEventSource.close();
+    _logEventSource = null;
+  }
+  const statusEl = document.getElementById("admin-log-sse-status");
+  if (statusEl) {
+    statusEl.textContent = "Отключено";
+    statusEl.className = "admin-pill";
+  }
 }
 
 if (typeof document !== "undefined") {

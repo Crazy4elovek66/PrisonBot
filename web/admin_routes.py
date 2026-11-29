@@ -6,11 +6,14 @@ import time
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Request, Response, status
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Response, status
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from sqlalchemy import select, update
 
 from bot.handlers import bot_context
+from core.admin_logs import admin_log_buffer
+from core.admin_telemetry import collect_admin_stats, collect_system_telemetry
 from core.config import settings
 from core.database import (
     get_engine,
@@ -21,10 +24,12 @@ from core.database import (
     is_module_admin_enabled,
     is_night_mode_active,
     log_admin_action,
+    prune_old_notifications,
+    prune_old_records,
     reset_game_guard,
     reset_katala_rubles_guard,
 )
-from core.models import ActionLog, AdminAuditLog, BotConfig
+from core.models import ActionLog, AdminAuditLog, BotConfig, SessionData
 from core.module_registry import module_registry
 from core.version import get_version_info
 from web.auth import (
@@ -848,3 +853,223 @@ async def apply_admin_status_guard(
         ip_address=get_client_ip(request),
     )
     return {"success": True, "applied": applied_text, **_serialize_status_guard(cfg)}
+
+
+# ============================================================================
+# OBSERVABILITY: TELEMETRY, STATS, LIVE LOGS (SSE) & MAINTENANCE
+# ============================================================================
+
+@admin_router.get("/telemetry")
+async def get_admin_telemetry() -> Dict[str, Any]:
+    engine = _get_engine()
+    hub = getattr(bot_context, "state_hub", None)
+    if hub is None:
+        try:
+            from core.state_hub import state_hub
+            hub = state_hub
+        except Exception:
+            hub = None
+
+    acm = None
+    try:
+        from core.asset_cache import get_asset_cache_manager
+        acm = get_asset_cache_manager()
+    except Exception:
+        acm = None
+
+    shm = getattr(bot_context, "server_health", None)
+    if shm is None:
+        try:
+            from core.server_health import server_health_monitor
+            shm = server_health_monitor
+        except Exception:
+            shm = None
+
+    data = await collect_system_telemetry(
+        db_engine=engine,
+        state_hub=hub,
+        asset_cache_manager=acm,
+        health_monitor=shm,
+    )
+    return {"success": True, **data}
+
+
+@admin_router.get("/stats")
+async def get_admin_stats(
+    range: str = Query("24h"),
+    account_id: int = 1,
+) -> Dict[str, Any]:
+    if range not in ("24h", "7d"):
+        raise HTTPException(status_code=422, detail="Параметр range должен быть '24h' или '7d'")
+    data = await collect_admin_stats(_get_engine(), range_key=range, account_id=account_id)
+    return {"success": True, **data}
+
+
+@admin_router.get("/logs")
+async def get_admin_logs(
+    level: str = Query("ALL"),
+    q: str = Query(""),
+    limit: int = Query(200, ge=1, le=500),
+) -> Dict[str, Any]:
+    entries = admin_log_buffer.get_recent(level=level, q=q, limit=limit)
+    return {"success": True, "logs": entries, "total": len(entries)}
+
+
+@admin_router.get("/logs/stream")
+async def stream_admin_logs(
+    request: Request,
+    level: str = Query("ALL"),
+    q: str = Query(""),
+):
+    import json as _json
+
+    lvl = str(level or "ALL").strip().upper()
+    needle = str(q or "").strip().lower()
+
+    async def _event_gen():
+        loop = asyncio.get_running_loop()
+        queue = admin_log_buffer.subscribe(loop)
+        try:
+            init_logs = admin_log_buffer.get_recent(level=lvl, q=needle, limit=100)
+            yield f"event: init\ndata: {_json.dumps({'logs': init_logs}, ensure_ascii=False)}\n\n"
+            while True:
+                if await request.is_disconnected():
+                    break
+                try:
+                    entry = await asyncio.wait_for(queue.get(), timeout=15.0)
+                except asyncio.TimeoutError:
+                    yield ": keepalive\n\n"
+                    continue
+                if lvl != "ALL" and entry.get("level") != lvl:
+                    continue
+                if needle:
+                    hay = f"{entry.get('logger', '')} {entry.get('message', '')}".lower()
+                    if needle not in hay:
+                        continue
+                yield f"event: log\ndata: {_json.dumps(entry, ensure_ascii=False)}\n\n"
+        except asyncio.CancelledError:
+            pass
+        finally:
+            admin_log_buffer.unsubscribe(loop, queue)
+
+    return StreamingResponse(
+        _event_gen(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache, no-transform",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+@admin_router.post("/maintenance/prune-asset-cache")
+async def maintenance_prune_asset_cache(request: Request, account_id: int = 1) -> Dict[str, Any]:
+    from core.asset_cache import get_asset_cache_manager
+
+    acm = get_asset_cache_manager()
+    removed = await asyncio.to_thread(acm.prune_lru_sync)
+    stats = await acm.get_stats(force=True)
+    actor = await get_admin_actor(request=request) or "admin"
+    await log_admin_action(
+        _get_engine(),
+        account_id,
+        actor,
+        "maintenance_prune_asset_cache",
+        target="asset_cache",
+        after={"removed": int(removed or 0), "stats": stats},
+        ip_address=get_client_ip(request),
+    )
+    return {"success": True, "removed": int(removed or 0), "stats": stats}
+
+
+@admin_router.post("/maintenance/warmup-hub")
+async def maintenance_warmup_hub(request: Request, account_id: int = 1) -> Dict[str, Any]:
+    ctrl = getattr(bot_context, "scheduler_controller", None)
+    started = False
+    if ctrl is not None and hasattr(ctrl, "warmup_all"):
+        asyncio.create_task(ctrl.warmup_all())
+        started = True
+    actor = await get_admin_actor(request=request) or "admin"
+    await log_admin_action(
+        _get_engine(),
+        account_id,
+        actor,
+        "maintenance_warmup_hub",
+        target="live_state_hub",
+        after={"started": started},
+        ip_address=get_client_ip(request),
+    )
+    return {"success": True, "started": started}
+
+
+@admin_router.post("/maintenance/refresh-game-token")
+async def maintenance_refresh_game_token(request: Request, account_id: int = 1) -> Dict[str, Any]:
+    engine = _get_engine()
+    auth_provider = getattr(bot_context, "auth_provider", None)
+    refreshed = False
+    status_msg = "ok"
+    if auth_provider is not None and hasattr(auth_provider, "refresh_or_relogin"):
+        try:
+            await asyncio.wait_for(auth_provider.refresh_or_relogin(force=True), timeout=15.0)
+            refreshed = True
+        except Exception as exc:
+            status_msg = str(exc)[:200]
+    else:
+        status_msg = "auth_provider_unavailable"
+
+    access_exp: Optional[int] = None
+    try:
+        async with get_session(engine) as session:
+            sess = (
+                await session.execute(
+                    select(SessionData).where(SessionData.account_id == account_id)
+                )
+            ).scalar_one_or_none()
+            if sess is not None:
+                access_exp = int(sess.access_exp or 0)
+    except Exception:
+        pass
+
+    actor = await get_admin_actor(request=request) or "admin"
+    await log_admin_action(
+        engine,
+        account_id,
+        actor,
+        "maintenance_refresh_game_token",
+        target="session_data",
+        after={"refreshed": refreshed, "status": status_msg, "access_exp": access_exp},
+        ip_address=get_client_ip(request),
+    )
+    return {"success": True, "refreshed": refreshed, "status": status_msg, "access_exp": access_exp}
+
+
+@admin_router.post("/maintenance/prune-db")
+async def maintenance_prune_db(request: Request, account_id: int = 1) -> Dict[str, Any]:
+    engine = _get_engine()
+    notif_removed = 0
+    records_removed: Any = 0
+    try:
+        notif_removed = int(await prune_old_notifications(engine, days=settings.NOTIFICATIONS_RETENTION_DAYS) or 0)
+    except Exception:
+        pass
+    try:
+        records_removed = await prune_old_records(engine)
+    except Exception:
+        pass
+
+    actor = await get_admin_actor(request=request) or "admin"
+    await log_admin_action(
+        engine,
+        account_id,
+        actor,
+        "maintenance_prune_db",
+        target="sqlite_db",
+        after={"notifications_removed": notif_removed, "records_removed": records_removed},
+        ip_address=get_client_ip(request),
+    )
+    return {
+        "success": True,
+        "notifications_removed": notif_removed,
+        "records_removed": records_removed,
+    }
