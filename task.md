@@ -1,275 +1,211 @@
-# ТЕХНИЧЕСКОЕ ЗАДАНИЕ: ЭТАП 1 - ИЗОЛИРОВАННАЯ АДМИН-ПАНЕЛЬ `/prison/admin/`, COOKIE-АВТОРИЗАЦИЯ, MODULE REGISTRY, ПАНЕЛЬ ПРЕДОХРАНИТЕЛЕЙ И ПЕРЕНОС STATUSGUARD
+# ТЕХНИЧЕСКОЕ ЗАДАНИЕ: ЭТАП 2 - НАБЛЮДАЕМОСТЬ АДМИН-ПАНЕЛИ `/prison/admin/` (LIVE TAIL ЛОГОВ ПО SSE, ТЕЛЕМЕТРИЯ VPS И КЭША, ДАШБОРД СТАТИСТИКИ С SVG-ГРАФИКАМИ И СЕРВИСНЫЕ ИНСТРУМЕНТЫ)
 
-Ты выступаешь в роли Senior Principal Backend & Full-Stack архитектора (Python / AsyncIO / FastAPI / SQLAlchemy / SQLite / APScheduler / Vanilla JS / HTML5 / CSS3).
+Ты выступаешь в роли Senior Principal Backend & Observability инженера (Python / AsyncIO / FastAPI / SQLAlchemy / SQLite / Vanilla JS / SVG / CSS3).
 
-Твоя задача - реализовать **Этап 1** полноценной изолированной админ-панели управления (`Control Plane`) для `PrisonBot`, доступной по отдельному маршруту `/admin` (за Nginx reverse proxy - `/prison/admin/`). Админка должна жить отдельно от пользовательского Telegram WebApp (`/prison`), не зависеть от клиентского `app.js`, пользовательского `sw.js` и общего SSE-кэша `LiveStateHub`, иметь собственную cookie-авторизацию, единый реестр модулей (`ModuleRegistry`), панель предохранителей (`Circuit Breakers`), журнал аудита (`AdminAuditLog`), а также полностью перенесенный и исправленный модуль `StatusGuard`[cite: 13, 14, 15, 16, 18].
+Этап 1 изолированной админ-панели управления (`web/admin_routes.py`, `web/static/admin/*`, `core/module_registry.py`, `HttpOnly` cookie-авторизация, `AdminAuditLog` и перенесенный `StatusGuard`) уже реализован и покрыт тестами.
+
+Твоя задача - реализовать **Этап 2** развития пульта `/admin` (`/prison/admin/`): добавить встроенную наблюдаемость без сторонних тяжелых сервисов (без Prometheus/Grafana/ELK) - живую консоль логов `Live Tail` по SSE с маскированием секретов, телеметрию VPS/процесса/БД/кэша ассетов, аналитический дашборд с легкими inline SVG-графиками по `ActionLog` и `PlayerSnapshot`, а также сервисные инструменты обслуживания.
 
 **Жесткие ограничения и правила безопасности:**
-- **НЕ трогать** боковое меню (`#drawer` / `#sidebar`) и его иконки в пользовательском `web/static/index.html`.
-- **0 Unicode Emoji** в новом и обновленном Web UI (`web/static/admin/*`, `web/static/index.html`, `web/static/app.js`) - использовать строго векторные inline SVG-иконки в стиле темы «Бетон и Медь».
+- **НЕ трогать** пользовательский интерфейс `/prison` (`web/static/index.html`, `web/static/app.js`, `web/static/styles.css`, `web/static/theme_concrete_copper.css`), включая боковое меню `#drawer` / `#sidebar`.
+- **0 Unicode Emoji** в `web/static/admin/*` - использовать строго векторные inline SVG-иконки в палитре «Бетон и Медь».
+- **Никаких внешних CDN-библиотек** (Chart.js с CDN и т.п.) - графики рисовать чистым inline SVG в `web/static/admin/admin.js`.
+- **Нулевая утечка секретов в логах:** любой лог перед попаданием в кольцевой буфер и SSE обязан проходить санитизацию токенов, cookie, `initData` и хешей.
+- **Кроссплатформенность без новых обязательных зависимостей:** телеметрия VPS должна корректно работать как на Linux VPS (Ubuntu), так и на Windows (где запускается `pytest`), не требуя обязательной установки `psutil` (использовать `psutil`, если установлен, иначе чистый stdlib fallback).
+- **Конфиденциальность `RELEASE_NOTES.md`:** текст в `RELEASE_NOTES.md` и рекомендуемое commit-сообщение обязаны быть **полностью нейтральными** - **категорически запрещено** упоминать там админ-панель, пульт управления, куки, `StatusGuard`, логи или телеметрию (пользователи бота не должны видеть внутреннюю админ-инфраструктуру в истории обновлений).
 - **НЕ редактировать** `version.json` вручную, **НЕ выполнять** `git commit`, `git push` и ручной SFTP-деплой на VPS.
-- При редактировании крупных файлов (`web/routes.py`, `web/static/app.js`, `web/static/index.html`) **запрещено** переписывать файлы через усеченный diff/preview - обязательно проверять целостность файлов и прогонять `node --check`.
-- Все существующие тесты (`pytest -q tests/`) должны оставаться зелеными (с аккуратным обновлением проверки расположения карточки `StatusGuard` в `tests/test_status_guard_worker.py`).
 - Во всех строках, коде, UI и `RELEASE_NOTES.md` использовать обычный дефис `-` вместо длинного тире.
 
 ---
 
 ## 1. ЦЕЛЬ И БИЗНЕС-ТРЕБОВАНИЯ
 
-1. **Изолированная точка входа `/admin` (совместимая с `/prison/admin/` за Nginx):**
-   - Админка открывается по маршруту `GET /admin` и `GET /admin/` (за Nginx с префиксом `/prison` - по `/prison/admin/`) и отдает собственную легкую SPA-страницу `web/static/admin/index.html` с заголовком `Cache-Control: no-store`.
-   - Фронтенд админки (`web/static/admin/index.html`, `admin.css`, `admin.js`) обязан автоматически определять базовый URL-префикс (корректно работать как локально на `http://127.0.0.1:8000/admin`, так и на VPS за Nginx на `/prison/admin/` - все запросы к `/api/v1/admin/*` и ассетам `/static/admin/*` строятся относительно вычисленного префикса).
-   - В `web/static/sw.js` маршруты `/admin`, `/prison/admin`, `/static/admin/` и `/api/v1/admin/` должны быть строго исключены из кэширования и перехвата Service Worker.
+1. **Живая консоль логов (`Live Tail` по SSE):**
+   - Встроенный в память кольцевой буфер на `500` последних записей стандартного Python `logging` (минимальное потребление RAM - < 1 МБ).
+   - Поддержка как снимка последних логов (`GET /api/v1/admin/logs`), так и непрерывного стрима в реальном времени по SSE (`GET /api/v1/admin/logs/stream`) с защитой от обрыва на Nginx (`X-Accel-Buffering: no`, `keepalive` каждые 15 сек).
+   - В UI консоли: фильтры по уровню (`ALL`, `INFO`, `WARNING`, `ERROR`), поиск по подстроке / имени модуля, тумблер паузы автопрокрутки, кнопка «Очистить экран», кнопка «Скачать лог (.txt)», счетчик строк.
+   - Подключение `EventSource` к `/logs/stream` должно открываться **только при активной вкладке «Логи»** и автоматически закрываться при переключении на другую вкладку или выходе из админки.
 
-2. **Отдельная cookie-авторизация администратора (задел под будущий вход пользователей по ключу «Тюряги»):**
-   - Реализовать экран входа на `/admin`: пользователь вводит свой админ-ключ (`WEB_ADMIN_TOKEN`), фронтенд отправляет `POST /api/v1/admin/auth/login`, а бэкенд выдает подписанную `HttpOnly; SameSite=Strict` cookie `prisonbot_admin_session` (с флагом `Secure`, если запрос пришел по HTTPS / `X-Forwarded-Proto: https`) сроком на 7 дней.
-   - Секретный ключ `WEB_ADMIN_TOKEN` **не хранится** в `localStorage` / `sessionStorage` браузера.
-   - Добавить защиту от перебора (rate limit в памяти): не более `5` неудачных попыток входа с одного IP за `300` секунд -> HTTP `429 Too Many Requests` с заголовком `Retry-After`.
-   - Добавить `POST /api/v1/admin/auth/logout` (сброс cookie) и `GET /api/v1/admin/auth/me` (проверка текущей админ-сессии).
-   - Сохранить обратную совместимость `is_admin_request` / `require_admin` в `web/auth.py`: помимо новой `HttpOnly` cookie по-прежнему поддерживаются заголовок `X-Admin-Token` (для скриптов/тестов) и `X-Telegram-Init-Data` для `ADMIN_TG_ID > 0` (для входа админа из Telegram)[cite: 18]. Любой не-админ всегда получает `403 Forbidden`.
+2. **Телеметрия VPS, SQLite и кэша ассетов (`GET /api/v1/admin/telemetry`):**
+   - Отображение в реальном времени (обновление по кнопке и авто-опрос раз в 15-30 сек при открытой вкладке):
+     - **Сервер и процесс:** аптайм процесса бота, загрузка CPU / Load Average (`1m / 5m / 15m`), RAM процесса (RSS МБ) и системная память (занято / всего МБ), свободное место на диске (ГБ и %).
+     - **База данных SQLite:** суммарный размер `prison_bot.db` (+ `-wal` и `-shm` в МБ) и число строк в ключевых таблицах (`notifications`, `action_logs`, `player_snapshots`, `admin_audit_logs`, `friend_stats`, `tracked_candidates`).
+     - **Кэш игровых ассетов:** данные `AssetCacheManager.get_stats(force=True)` - количество файлов, занятый объем (МБ / лимит МБ), свободное место диска[cite: 26].
+     - **Сеть и подключения:** статус `server_health_monitor`, число активных SSE-клиентов в `LiveStateHub` и админской консоли логов.
 
-3. **Единый реестр модулей (`ModuleRegistry`) и трехуровневый рубильник:**
-   - **Master Kill-Switch:** глобальный рубильник всей системы (`BotConfig.is_paused`) в шапке админки с обязательным модальным подтверждением. При постановке на паузу останавливаются все воркеры; при снятии паузы мягко пробуждаются активные модули.
-   - **Реестр всех 9 фоновых модулей (`core/module_registry.py`):**
-     - `routine` (`RoutineWorker`)
-     - `boss` (`BossWorker`)
-     - `prison` (`PrisonWorker`)
-     - `social` (`SocialWorker`)
-     - `friend_outreach` (`FriendOutreachWorker`)
-     - `poker` (`PokerWorker`)
-     - `fartovy` (`FartovyWorker`)
-     - `zaruby` (`ZarubyWorker`)
-     - `status_guard` (`StatusGuardWorker`)[cite: 15, 18]
-   - **Независимое отключение/включение каждого модуля (Admin Kill-Switch):** добавить колонку `BotConfig.admin_disabled_modules` (JSON-список ключей отключенных админом модулей, по умолчанию `[]`), чтобы админ мог одним кликом заглушить или включить **любой** модуль (включая составные `routine` и `social`) без потери пользовательских под-настроек в `BotConfig`. Если ключ модуля есть в `admin_disabled_modules`, его плановый цикл пропускается со статусом `disabled_by_admin`.
-   - **Телеметрия и ручки управления каждого модуля:** паспорт модуля отдает `key`, `name`, `category`, `description`, `admin_enabled`, `config_enabled`, `state` (`running` | `idle` | `paused` | `sleeping` | `cooldown` | `maintenance` | `error` | `disabled_by_admin` | `disabled`), `last_run_at`, `next_run_at` (из `APScheduler`), `last_duration_ms`, `last_result`, `last_error`, `runs_24h`, `errors_24h`, `interval_minutes`, `interval_configurable`. Доступны действия: `toggle`, `run_now` (внеочередной запуск), `update_interval`.
+3. **Аналитика и SVG-графики (`GET /api/v1/admin/stats?range=24h|7d`):**
+   - **Статистика действий (`ActionLog`):**
+     - сводка за период `24ч` / `7д`: всего действий, процент успешности, количество ошибок по классам (`4xx`, `429`, `5xx`);
+     - таблица по `action_type` (всего, успешно, ошибок, `%` успеха, последняя активность);
+     - временной ряд для столбчатого SVG-графика (почасовой за `24ч`, по дням/6-часовым бакетам за `7д`: успешные vs ошибки).
+   - **Динамика ресурсов (`PlayerSnapshot`):**
+     - карточки прироста (дельты) за `24ч` / `7д`: авторитет, папиросы, рубли, сахар, бумага, мыло;
+     - линейный/area inline SVG-график выбранного ресурса (переключатель ресурса в UI) с аккуратными подписями осей и тултипом при наведении.
 
-4. **Панель предохранителей (`Circuit Breakers`):**
-   - Единый раздел в админке со статусами всех защитных механизмов бота:
-     - `server_health` (техработы игрового сервера `server_health_monitor`, число ошибок подряд, причина);
-     - `katala_guard` (`KatalaGuardState` - срабатывание защиты рублей в Катале);
-     - `game_guards` (`GameGuardState` для `poker`, `fartovy`, `wheel`);
-     - `boss_buy_blocklist` (`BotConfig.boss_buy_blocklist` - боссы в суточном блок-листе докупки ключей);
-     - `status_guard_cooldown` (активный куллдаун `StatusGuardWorker` после ошибки);
-     - `friend_outreach_guard` (активные 429 / суточный лимит рассылки друзей)[cite: 14, 15, 16].
-   - Возможность ручного сброса любого сработавшего предохранителя (с модальным подтверждением и записью в `AdminAuditLog`).
+4. **Сервисные инструменты обслуживания (`POST /api/v1/admin/maintenance/*`):**
+   - 4 защищенных сервисных действия (каждое требует модального подтверждения в UI и пишется в `AdminAuditLog`):
+     1. **LRU-очистка кэша ассетов** (`/maintenance/prune-asset-cache`) - вызывает `AssetCacheManager.prune_lru_sync()` в `asyncio.to_thread` и возвращает число удаленных файлов и новый объем кэша[cite: 26].
+     2. **Принудительный прогрев `LiveStateHub`** (`/maintenance/warmup-hub`) - запускает `controller.warmup_all()` в фоне[cite: 24].
+     3. **Обновление игрового токена** (`/maintenance/refresh-game-token`) - инициирует безопасное обновление/проверку токена в `auth_provider` (в ответ возвращаются только статус и `access_exp`, **никогда** сам токен).
+     4. **Очистка старых записей БД** (`/maintenance/prune-db`) - вызывает `prune_old_notifications` и `prune_old_records` и возвращает статистику очистки[cite: 24].
 
-5. **Журнал аудита (`AdminAuditLog`):**
-   - Новая таблица `admin_audit_logs` в SQLite, куда автоматически записывается каждое действие администратора (`login`, `logout`, `master_switch`, `module_toggle`, `module_run`, `module_interval`, `guard_reset`, `status_guard_update`, `status_guard_sync`, `status_guard_apply`) с полями `actor`, `action`, `target`, `before_json`, `after_json`, `ip_address`, `created_at`.
-   - Вывод последних 50 записей аудита в отдельной вкладке/секции админки.
-
-6. **Перенос и полная починка модуля `StatusGuard`:**
-   - Перенести маршруты `/api/v1/admin/status-guard*` из `web/routes.py` в новый `web/admin_routes.py` (сохранив прежние пути и формат ответов для 100% обратной совместимости с тестами)[cite: 13, 18].
-   - Полностью перенести интерфейс управления мыслью персонажа в админку `/admin` и **убрать** скрытую карточку `#admin-status-guard-card` (и связанную с ней проблемную SSE-логику `is_admin`) из пользовательских «Настроек» (`web/static/index.html`, `web/static/app.js`)[cite: 18].
-   - Исправить все выявленные баги `StatusGuard`:
-     1. **Подхват интервала из БД при старте (`main.py`, `core/scheduler.py`)**: при запуске сервиса задача `status_guard_worker_{acc_id}` должна использовать сохраненный `cfg.status_guard_interval_minutes` из SQLite, а не захардкоженные `10` минут[cite: 15, 18].
-     2. **Мгновенный запуск при включении/смене текста (`web/admin_routes.py`)**: в `PATCH /api/v1/admin/status-guard` при включении `enabled=True` (или изменении `text` при включенном модуле) немедленно дергать `ctrl.trigger_status_guard_now()`[cite: 18].
-     3. **Учет ночного режима сна (`workers/status_guard_worker.py`)**: в `run_cycle(force=False)` проверять `is_night_mode_active(cfg)` и пропускать тик с `{"status": "skipped", "reason": "night_mode"}`[cite: 14].
-     4. **Корректный жизненный цикл (`core/scheduler.py`, `main.py`)**: добавить `self._immediate_status_guard_task` в `SchedulerController.shutdown()` и вызов `await status_guard_worker.run_cycle()` в режиме `main.py --once`[cite: 15, 18].
+5. **Нейтральный `RELEASE_NOTES.md` (скрытие админ-апдейтов от пользователей):**
+   - Заменить содержимое `RELEASE_NOTES.md` на полностью нейтральное описание с `<!-- bump: patch -->` без упоминания админки, логов, телеметрии или `StatusGuard`.
 
 ---
 
 ## 2. КОНФИГУРАЦИЯ
 
 ### Новые файлы
-- `core/module_registry.py` - единый реестр модулей `ModuleRegistry`, учет runtime-телеметрии и проверка `admin_disabled_modules`.
-- `web/admin_routes.py` - изолированный FastAPI-роутер админки (`/api/v1/admin/auth/*`, `/api/v1/admin/overview`, `/api/v1/admin/master-switch`, `/api/v1/admin/modules/*`, `/api/v1/admin/guards/*`, `/api/v1/admin/audit`, `/api/v1/admin/status-guard*`).
-- `web/static/admin/index.html` - отдельная SPA-страница пульта управления (экран входа + десктопный/адаптивный дашборд).
-- `web/static/admin/admin.css` - стили админки в индустриальной палитре «Бетон и Медь».
-- `web/static/admin/admin.js` - логика входа по cookie, отрисовка `ModuleRegistry`, предохранителей, `StatusGuard`, журнала аудита и fail-safe баннера потери связи.
-- `tests/test_admin_panel.py` - комплексные тесты cookie-авторизации, brute-force лимита, `ModuleRegistry`, `Circuit Breakers`, `AdminAuditLog` и фиксов `StatusGuard`.
+- `core/admin_logs.py` - кольцевой буфер логов, `AdminLogBufferHandler`, санитайзер секретов и async pub/sub для SSE.
+- `core/admin_telemetry.py` - сборщик телеметрии VPS/процесса/БД/кэша ассетов и SQL-агрегатор аналитики по `ActionLog` и `PlayerSnapshot`.
+- `tests/test_admin_observability.py` - автотесты буфера логов, маскирования секретов, SSE-стрима, телеметрии, статистики, сервисных кнопок и нейтральности `RELEASE_NOTES.md`.
 
 ### Изменяемые файлы
-- `core/models.py` - добавить `BotConfig.admin_disabled_modules` и модель `AdminAuditLog`[cite: 16].
-- `core/database.py` - безопасная `ALTER TABLE` миграция колонки `admin_disabled_modules` в `bot_configs`, создание таблицы `admin_audit_logs`, хелперы `log_admin_action(...)` и `is_module_admin_enabled(...)`.
-- `core/scheduler.py` - интеграция с `ModuleRegistry`, подхват `status_guard_interval_minutes` при создании планировщика, отмена `self._immediate_status_guard_task` в `shutdown()`, метод динамической смены интервала модулей[cite: 15].
-- `workers/status_guard_worker.py` - проверка `is_night_mode_active(cfg)` в `run_cycle()`[cite: 14].
-- `main.py` - чтение `status_guard_interval_minutes` из БД перед/после создания планировщика, регистрация `ModuleRegistry` в `bot_context`, запуск `status_guard_worker.run_cycle()` в `--once`[cite: 18].
-- `web/auth.py` - генерация и верификация подписанной `HttpOnly` cookie `prisonbot_admin_session`, извлечение `actor` (`get_admin_actor`), rate-limiter попыток логина, обновление `is_admin_request` / `require_admin`[cite: 18].
-- `web/app.py` - подключение `admin_auth_router`, `admin_router` и маршрутов `GET /admin`, `GET /admin/`.
-- `web/routes.py` - убрать дублирующиеся маршруты `/admin/status-guard*` (переезжают в `web/admin_routes.py`)[cite: 18].
-- `web/static/index.html`, `web/static/app.js`, `web/static/sw.js` - удалить скрытую карточку `#admin-status-guard-card` из клиентских настроек, исключить `/admin` и `/api/v1/admin` из `sw.js`, синхронно поднять `ASSET_VERSION` и кэш SW[cite: 18].
-- `tests/test_status_guard_worker.py` - обновить проверку расположения `#admin-status-guard-card` на `web/static/admin/index.html`[cite: 13].
-- `RELEASE_NOTES.md` - добавить описание релиза с меткой `<!-- bump: minor -->`.
+- `main.py` - установка `install_admin_log_handler()` на старте сервиса, фиксация времени старта процесса и передача `auth_provider` в `bot_context` (если еще не прокинут).
+- `web/admin_routes.py` - добавление маршрутов `/telemetry`, `/stats`, `/logs`, `/logs/stream` и `/maintenance/*` под `Depends(require_admin)`.
+- `web/static/admin/index.html` - добавление вкладок **«Аналитика»**, **«Система и Сервис»**, **«Логи (Live)»** (0 Unicode Emoji).
+- `web/static/admin/admin.css` - стили консоли логов, карточек телеметрии, сервисных кнопок и inline SVG-графиков в палитре «Бетон и Медь».
+- `web/static/admin/admin.js` - логика загрузки телеметрии и статистики, рендер SVG-графиков, управление `EventSource` для Live Tail и сервисные действия с подтверждением.
+- `RELEASE_NOTES.md` - нейтральный текст релиза с меткой `<!-- bump: patch -->`.
 
 ---
 
 ## 3. ЛОГИКА / АРХИТЕКТУРА
 
-### 3.1. Cookie-авторизация и защита входа (`web/auth.py`, `web/admin_routes.py`)
-1. **Формат и подпись cookie `prisonbot_admin_session`:**
-   - Payload: JSON `{"role": "admin", "iat": <unix_int>, "exp": <unix_int>, "nonce": "<16_hex>"}` (TTL по умолчанию `7 * 86400` сек).
-   - Подпись: `HMAC-SHA256(key=f"prisonbot-admin-cookie:{settings.WEB_ADMIN_TOKEN}".encode(), msg=b64_payload.encode())`.
-   - Проверка `verify_admin_session_cookie(cookie_val)`: проверяет наличие непустого `settings.WEB_ADMIN_TOKEN`, сверяет подпись через `hmac.compare_digest`, проверяет `role == "admin"` и `exp > time.time()`.
-   - При установке cookie в `POST /api/v1/admin/auth/login`:
-     - `httponly=True`, `samesite="strict"`, `path="/"`, `max_age=7 * 86400`;
-     - `secure = (request.url.scheme == "https") or (request.headers.get("x-forwarded-proto", "").lower() == "https")`.
-2. **Анти-брутфорс входа:**
-   - Класс `_AdminLoginRateLimiter`: хранит скользящее окно неудачных попыток по ключу IP (`X-Forwarded-For` первый адрес или `request.client.host`).
-   - Лимит: `5` неудачных попыток за `300` сек -> HTTP `429` с `Retry-After`. При успешном входе счетчик для IP сбрасывается.
-3. **Унификация `is_admin_request` и `require_admin` (`web/auth.py`):**
-   - Принимает `request: Request` (для чтения `request.cookies.get("prisonbot_admin_session")`) наряду с заголовками `X-Admin-Token`, `X-Telegram-Init-Data` и query `token` / `init_data`[cite: 18].
-   - Порядок проверки:
-     1. Валидная cookie `prisonbot_admin_session` -> `admin` (`actor="cookie_admin"`);
-     2. Валидный `WEB_ADMIN_TOKEN` в заголовке/query -> `admin` (`actor="token_admin"`);
-     3. Валидный `X-Telegram-Init-Data` при `settings.ADMIN_TG_ID > 0` -> `admin` (`actor=f"tg_admin:{ADMIN_TG_ID}"`)[cite: 18].
-   - Иначе `require_admin` возвращает `403 Forbidden` (или `401 Unauthorized` на `/api/v1/admin/auth/me`).
-
-### 3.2. Модели БД и миграции (`core/models.py`, `core/database.py`)
-1. В `BotConfig` добавить колонку:
-   ```python
-   admin_disabled_modules = Column(JSON, default=list, nullable=False)
-   ```
-   Добавить безопасную проверку и `ALTER TABLE bot_configs ADD COLUMN admin_disabled_modules TEXT DEFAULT '[]' NOT NULL` в `init_db()` в `core/database.py`.
-2. Добавить таблицу `AdminAuditLog`:
-   ```python
-   class AdminAuditLog(Base):
-       __tablename__ = "admin_audit_logs"
-
-       id = Column(Integer, primary_key=True, autoincrement=True)
-       account_id = Column(Integer, ForeignKey("accounts.id", ondelete="CASCADE"), nullable=False, index=True, default=1)
-       actor = Column(String(64), nullable=False)
-       action = Column(String(64), nullable=False, index=True)
-       target = Column(String(128), nullable=True)
-       before_json = Column(JSON, nullable=True)
-       after_json = Column(JSON, nullable=True)
-       ip_address = Column(String(64), nullable=True)
-       created_at = Column(DateTime, default=datetime.utcnow, index=True, nullable=False)
-   ```
-3. Добавить в `core/database.py` хелперы:
-   - `async def log_admin_action(engine, account_id, actor, action, target=None, before=None, after=None, ip_address=None) -> AdminAuditLog`
-   - `def is_module_admin_enabled(cfg, module_key: str) -> bool` (возвращает `False`, если `module_key` входит в `cfg.admin_disabled_modules`).
-
-### 3.3. Единый `ModuleRegistry` (`core/module_registry.py` и `core/scheduler.py`)
-1. Создать класс `ModuleRegistry`, который регистрирует все 9 модулей с метаданными (`key`, `name`, `category`, `description`, `job_id_tpl`, `config_fields`, `interval_configurable`, `default_interval_minutes`, `action_log_prefixes`).
-2. **Единая обертка запуска джоб (`wrap_job`):**
-   - В `create_scheduler()` плановые запуски каждого из 9 воркеров оборачиваются через `ModuleRegistry.run_managed(module_key, fn)`:
-     - перед запуском читает `cfg = await get_or_create_config(...)`: если `not is_module_admin_enabled(cfg, module_key)` -> пропускает запуск и фиксирует статус `disabled_by_admin`;
-     - замеряет `started_at`, `duration_ms`, выставляет `is_running=True`, по завершении обновляет `last_run_at`, `last_duration_ms`, `last_result`, `last_error` (при исключении - пишет текст ошибки и не роняет планировщик).
-3. **Сбор паспорта всех модулей (`get_modules_snapshot(account_id)`):**
-   - Для каждого модуля объединяет:
-     - флаг админского рубильника (`admin_enabled = is_module_admin_enabled(cfg, key)`);
-     - пользовательское включение (`config_enabled` по соответствующим флагам `BotConfig`);
-     - вычисленный статус `state` (приоритет: `maintenance` -> `disabled_by_admin` -> `paused` -> `sleeping` -> `running` -> `cooldown` -> `disabled` -> `error` -> `idle`);
-     - `next_run_at` из `scheduler.get_job(job_id).next_run_time` (и/или `controller.worker_status`);
-     - `runs_24h` и `errors_24h` из быстрой агрегации `ActionLog` за последние 24 часа;
-     - текущий `interval_minutes` из триггера джобы `APScheduler` (или БД для `status_guard`).
-4. **Действия управления в `web/admin_routes.py`:**
-   - `GET /api/v1/admin/overview` - сводка системы (`is_paused`, `night_mode_active`, `maintenance`, `app_version`, счетчики модулей, список модулей, сводка предохранителей).
-   - `POST /api/v1/admin/master-switch` (`{"paused": bool}`) - переключает `BotConfig.is_paused`, синхронизирует `bot_context`, логирует в `AdminAuditLog`, при `paused=False` мягко пробуждает активные воркеры.
-   - `POST /api/v1/admin/modules/{key}/toggle` (`{"enabled": bool}`) - добавляет/удаляет `key` в `BotConfig.admin_disabled_modules` (для `status_guard` синхронно обновляет `status_guard_enabled` при включении/выключении, если нужно, либо четко разделяет админ-рубильник и внутренний тумблер), пишет `AdminAuditLog`.
-   - `POST /api/v1/admin/modules/{key}/run` - запускает внеочередной цикл модуля в фоне через `asyncio.create_task` (с проверкой, что модуль не занят), пишет `AdminAuditLog`.
-   - `PATCH /api/v1/admin/modules/{key}/interval` (`{"intervalMinutes": int}`, `1..1440`) - перенастраивает триггер `APScheduler` на лету (для `status_guard` также сохраняет в `BotConfig.status_guard_interval_minutes`), пишет `AdminAuditLog`.
-
-### 3.4. Панель предохранителей (`GET /api/v1/admin/guards`, `POST /api/v1/admin/guards/{guard_key}/reset`)
-1. `GET /api/v1/admin/guards` возвращает нормализованный массив предохранителей `guards: [...]`, где у каждого объекта есть `key`, `title`, `status` (`ok` | `tripped` | `cooldown`), `reason`, `details`, `can_reset`:
-   - `server_health` - состояние `server_health_monitor`;
-   - `katala_guard` - запись `KatalaGuardState` (`rubles_guard_tripped`, `guard_reason`, `last_free_day_msk`);
-   - `game_guard_poker`, `game_guard_fartovy`, `game_guard_wheel` - записи `GameGuardState`;
-   - `boss_buy_blocklist` - список заблокированных сегодня боссов в `BotConfig.boss_buy_blocklist`;
-   - `status_guard_cooldown` - остаток куллдауна `status_guard_worker._cooldown_until`;
-   - `friend_outreach_guard` - куллдаун/лимит на `friend_outreach_worker` (если активен)[cite: 14, 16].
-2. `POST /api/v1/admin/guards/{guard_key}/reset` сбрасывает соответствующий предохранитель (в БД и/или в памяти воркера/монитора) и фиксирует действие в `AdminAuditLog`.
-
-### 3.5. Перенос и исправление `StatusGuard`
-1. `workers/status_guard_worker.py`:
-   - В `run_cycle(self, force: bool = False)` добавить проверку `is_night_mode_active(cfg)` сразу после проверки `is_paused`:
+### 3.1. Кольцевой буфер логов и защита секретов (`core/admin_logs.py`)
+1. **Санитайзер `sanitize_log_message(text: str) -> str`:**
+   - Маскирует все чувствительные фрагменты перед сохранением в буфер и отправкой по SSE:
+     - `Bearer <token>` -> `Bearer <REDACTED>`;
+     - JWT-токены (`eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+`) -> `<REDACTED_JWT>`;
+     - текущие значения `settings.WEB_ADMIN_TOKEN`, `settings.TG_BOT_TOKEN`, `settings.TG_API_HASH` (если непустые) -> `<REDACTED_SECRET>`;
+     - параметры `hash=...`, `signature=...`, `tgWebAppData=...`, `initData=...`, `prisonbot_admin_session=...`, `"accessToken": "..."`, `"refreshToken": "..."` -> `<REDACTED>`.
+2. **Класс `AdminLogBufferHandler(logging.Handler)`:**
+   - Хранит `self._buffer: deque[dict] = deque(maxlen=500)` и счетчик `self._seq: int = 0`.
+   - Каждая запись имеет компактную структуру:
      ```python
-     if not force and is_night_mode_active(cfg):
-         return {"status": "skipped", "reason": "night_mode"}
+     {
+         "seq": int,
+         "ts": str,          # ISO UTC
+         "level": str,       # INFO | WARNING | ERROR | CRITICAL | DEBUG
+         "logger": str,      # имя логгера (например workers.boss_worker)
+         "message": str,     # санитизированный текст (обрезка до 2000 симв.)
+     }
      ```
-2. `core/scheduler.py` и `main.py`:
-   - В `create_scheduler(...)` добавить параметр `status_guard_interval_minutes: int = 10` (clamped `1..1440`) и использовать его при регистрации `status_guard_worker_{acc_id}`[cite: 15].
-   - В `main.py` перед вызовом `create_scheduler(...)` загрузить `cfg = await get_or_create_config(account.id, get_engine())` и передать `status_guard_interval_minutes=cfg.status_guard_interval_minutes`[cite: 18].
-   - В `SchedulerController.shutdown()` добавить `self._immediate_status_guard_task` в список отменяемых задач[cite: 15].
-   - В `main.py` в ветке `if once_mode:` добавить `await status_guard_worker.run_cycle()`[cite: 18].
-3. `web/admin_routes.py`:
-   - В `PATCH /api/v1/admin/status-guard` при `updates.get("status_guard_enabled") is True` или изменении `status_guard_text` при активном модуле вызывать `ctrl.trigger_status_guard_now()`[cite: 18].
-   - Записывать в `AdminAuditLog` изменения в `PATCH /admin/status-guard`, `POST /admin/status-guard/sync` и `POST /admin/status-guard/apply`.
+   - Ведет реестр активных SSE-подписчиков `self._subscribers: set[tuple[asyncio.AbstractEventLoop, asyncio.Queue]]` (очередь ограничена `maxsize=200`). При `emit()` потокобезопасно прокидывает запись подписчикам через `loop.call_soon_threadsafe(...)`; если очередь медленного клиента заполнена - выкидывает самый старый элемент и кладет новый, не допуская роста памяти.
+   - Предоставляет методы:
+     - `get_recent(level: str = "ALL", q: str = "", limit: int = 200) -> list[dict]`
+     - `subscribe(loop) -> asyncio.Queue` / `unsubscribe(loop, q)`
+     - `active_subscribers_count() -> int`
+3. **Идемпотентная установка `install_admin_log_handler()`:**
+   - Подключает синглтон `admin_log_buffer` к root logger один раз (проверка, чтобы при повторных вызовах или в тестах не появлялись дубликаты).
 
-### 3.6. Изолированный фронтенд админки (`web/static/admin/*`)
-1. **Динамический базовый префикс (поддержка `/admin` и `/prison/admin/`):**
-   ```javascript
-   function getAdminBasePrefix() {
-     const path = window.location.pathname || "/";
-     const idx = path.lastIndexOf("/admin");
-     if (idx <= 0) return "";
-     return path.slice(0, idx);
-   }
-   ```
-   - Все API-вызовы идут через `adminFetch(endpoint, opts)` на `${BASE_PREFIX}/api/v1/admin${endpoint}` с `credentials: "same-origin"` (чтобы браузер автоматически слал `HttpOnly` cookie).
-   - Подключение `admin.css` и `admin.js` в `web/static/admin/index.html` сделать корректным для обоих путей (например, через относительные пути или подстановку базового префикса сервером при отдаче `GET /admin` - проверить оба сценария: `/admin` без слэша, `/admin/`, `/prison/admin`, `/prison/admin/`!).
-2. **Структура интерфейса (`web/static/admin/index.html`, `admin.css`, `admin.js`):**
-   - **Экран входа (`#admin-login-view`)**: минималистичная карточка по центру, поле ввода пароля/токена, кнопка «Войти», блок ошибок (включая сообщение про 429 rate-limit). Показывается, если `GET /api/v1/admin/auth/me` вернул `401`/`403`.
-   - **Панель управления (`#admin-app-view`)**:
-     - Верхний бар: логотип/название `PrisonBot Control Plane`, версия сборки, статус связи (при обрыве - красный fail-safe баннер «Нет связи с сервером» с блокировкой рубильников), глобальный **Master Kill-Switch** (открывает модальное окно подтверждения), кнопка «Обновить», кнопка «Выйти».
-     - Навигация по 4 вкладкам: **«Модули»**, **«Предохранители»**, **«Мысль персонажа»**, **«Журнал аудита»**.
-     - **Вкладка «Модули»**: адаптивная сетка (2-3 колонки на десктопе, 1 на мобильном) карточек всех 9 воркеров с цветовым бейджем состояния, временем последнего и следующего запуска, длительностью, счетчиком `24ч (успешно / ошибки)`, последней ошибкой, админ-тумблером вкл/выкл, настройкой интервала (где поддерживается) и кнопкой «Запустить».
-     - **Вкладка «Предохранители»**: карточки всех Circuit Breakers с понятным статусом, причиной срабатывания и кнопкой «Сбросить» (с подтверждением).
-     - **Вкладка «Мысль персонажа»**: перенесенный и полностью рабочий блок `#admin-status-guard-card` (тумблер, «Считать из игры», поле ввода со счетчиком `0 / 55`, интервал, дата последнего восстановления, «Сохранить настройки», «Применить сейчас»).
-     - **Вкладка «Журнал аудита»**: компактная таблица последних действий админа (время МСК, кто, действие, цель, детали изменений).
-   - Строго **0 Unicode Emoji** - только чистые векторные SVG-иконки.
-3. **Очистка пользовательского WebApp и Cache-Busting:**
-   - Удалить `#admin-status-guard-card` из `web/static/index.html` и функции `loadAdminStatusGuard` / `initAdminStatusGuardControls` / `sgCard` из `web/static/app.js`[cite: 18].
-   - В `web/static/sw.js` явно пропускать запросы, чей `pathname` содержит `/admin` или `/static/admin/` или `/api/v1/admin/`.
-   - Синхронно поднять `ASSET_VERSION` в `web/static/index.html` и `web/static/app.js`, обновить имя кэша в `web/static/sw.js` и проверки версий в тестах.
-   - Обновить `RELEASE_NOTES.md`:
-     ```markdown
-     <!-- bump: minor -->
-     Добавлена отдельная админ-панель управления с входом по защищенной сессии, пультом включения и запуска всех модулей, панелью предохранителей, журналом аудита и обновленным контролем мысли персонажа.
-     ```
+### 3.2. Телеметрия и SQL-аналитика (`core/admin_telemetry.py`)
+1. **`collect_system_telemetry(db_engine, state_hub=None, asset_cache_manager=None) -> dict`:**
+   - **Процесс и ОС:**
+     - `uptime_seconds`: `int(time.monotonic() - _PROCESS_START_MONOTONIC)`.
+     - Пробует использовать `psutil` (если установлен в окружении).
+     - Если `psutil` отсутствует - чистый stdlib fallback:
+       - Linux: парсинг `/proc/meminfo` (`MemTotal`, `MemAvailable`) и `/proc/self/status` (`VmRSS`), `os.getloadavg()`;
+       - Windows / прочие ОС: безопасные значения (`None` для недоступных метрик, без исключений);
+       - Диск: `shutil.disk_usage(project_root)` работает кроссплатформенно везде.
+   - **SQLite (`db_engine`):**
+     - Из URL `db_engine` извлекает путь к файлу БД (для `:memory:` возвращает `0.0 MB`), суммирует размер `.db`, `.db-wal`, `.db-shm`.
+     - Одним легким проходом считает `COUNT(*)` для таблиц `Notification`, `ActionLog`, `PlayerSnapshot`, `AdminAuditLog`, `FriendStats`, `TrackedCandidate`[cite: 25].
+   - **Кэш ассетов:** вызывает `await asset_cache_manager.get_stats(force=True)`[cite: 26].
+   - **SSE и здоровье игры:**
+     - `server_health_monitor.to_dict()`;
+     - число подписчиков `LiveStateHub` (безопасное чтение `len(...)` внутренних подписок) и `admin_log_buffer.active_subscribers_count()`.
+2. **`collect_admin_stats(db_engine, range_key: str = "24h", account_id: int = 1) -> dict`:**
+   - Поддерживает `range_key in {"24h", "7d"}` (иначе `422`).
+   - **Блок `actions` (по таблице `ActionLog` за окно `cutoff`)**:
+     - `total`, `success`, `failed`, `success_rate_pct`;
+     - `http_classes`: `{"2xx": int, "4xx": int, "429": int, "5xx": int, "other": int}`;
+     - `by_action`: список топ-20 `action_type` с `total`, `success`, `failed`, `success_rate_pct`, `last_at`;
+     - `series`: упорядоченные временные бакеты (`24` часовых слота для `24h`, `7` дневных слотов для `7d`, с нулями в пустых слотах) вида `{"label": "14:00", "ok": 12, "errors": 1}`.
+   - **Блок `resources` (по таблице `PlayerSnapshot` за окно `cutoff`)**:
+     - выбирает снимки в хронологическом порядке (если > 48 точек - равномерно прореживает до 48, обязательно сохраняя первую и последнюю точку);
+     - считает `current`, `start` и `delta` для `authority`, `cigarettes`, `rubles`, `sugar`, `paper`, `soap`[cite: 25];
+     - возвращает `series`: массив `[{"ts": iso, "authority": int, "cigarettes": int, "rubles": int, "sugar": int, "paper": int, "soap": int}]`.
+
+### 3.3. Новые эндпоинты в `web/admin_routes.py`
+Все маршруты строго защищены `Depends(require_admin)`:
+- `GET /api/v1/admin/telemetry` - возвращает полный объект телеметрии VPS, БД, кэша ассетов и SSE.
+- `GET /api/v1/admin/stats` (`range: str = Query("24h")`, `account_id: int = 1`) - возвращает аналитику `actions` и `resources`.
+- `GET /api/v1/admin/logs` (`level: str = Query("ALL")`, `q: str = Query("")`, `limit: int = Query(200, ge=1, le=500)`) - возвращает последние записи из `admin_log_buffer`.
+- `GET /api/v1/admin/logs/stream` (`level: str = Query("ALL")`, `q: str = Query("")`) - `StreamingResponse(..., media_type="text/event-stream")` с заголовками `Cache-Control: no-cache, no-transform`, `Connection: keep-alive`, `X-Accel-Buffering: no`. Сначала отправляет последние до 100 подходящих строк (событие `event: init`), далее в реальном времени шлет `event: log`, а при отсутствии событий 15 сек - `: keepalive\n\n`.
+- `POST /api/v1/admin/maintenance/prune-asset-cache` - запускает `prune_lru_sync()`, возвращает `{"success": true, "removed": int, "stats": ...}`, пишет в `AdminAuditLog`[cite: 26].
+- `POST /api/v1/admin/maintenance/warmup-hub` - запускает фоновый `controller.warmup_all()` (если контроллер доступен), пишет в `AdminAuditLog`[cite: 24].
+- `POST /api/v1/admin/maintenance/refresh-game-token` - безопасно обновляет игровую сессию через `auth_provider` (с таймаутом и перехватом ошибок, без возврата самого токена!), пишет в `AdminAuditLog`.
+- `POST /api/v1/admin/maintenance/prune-db` - вызывает `prune_old_notifications` и `prune_old_records`, возвращает результат очистки и пишет в `AdminAuditLog`[cite: 24].
+
+### 3.4. Фронтенд админки (`web/static/admin/index.html`, `admin.css`, `admin.js`)
+1. **Навигация вкладок:**
+   - К существующим вкладкам («Модули», «Предохранители», «Мысль персонажа», «Журнал аудита») добавить 3 вкладки:
+     - **«Аналитика»** (`#tab-stats`): переключатель периода `24ч` / `7д`, 4 KPI-карточки по `ActionLog` (`Всего`, `Успешность %`, `Ошибки 429`, `Ошибки 5xx`), столбчатый inline SVG-график активности по часам/дням, таблица статистики по типам действий, 6 карточек дельт ресурсов и линейный/area inline SVG-график выбранного ресурса (`Авторитет`, `Папиросы`, `Рубли`, `Сахар`, `Бумага`, `Мыло`).
+     - **«Система и Сервис»** (`#tab-system`): карточки телеметрии (Аптайм, CPU/Load, RAM процесса/системы, Диск, SQLite БД + таблица счетчиков строк, Кэш ассетов, SSE-подключения) и блок из 4 сервисных кнопок с модальным подтверждением.
+     - **«Логи (Live)»** (`#tab-logs`): темная моноширинная консоль, тулбар фильтров (`ALL` / `INFO` / `WARNING` / `ERROR`, строка поиска, чекбокс «Автоскролл», «Очистить», «Скачать .txt»), индикатор подключения SSE (`Подключено` / `Переподключение...`).
+2. **Inline SVG-графики (без сторонних библиотек):**
+   - Чистые функции `renderActionsBarChartSvg(series)` и `renderResourceAreaChartSvg(series, metricKey)` в `web/static/admin/admin.js`:
+     - адаптивный `viewBox`, аккуратная сетка, цвета темы «Бетон и Медь» (медный/зеленый для успеха и роста, красный для ошибок), `<title>` на элементах для нативного тултипа, корректное пустое состояние («Недостаточно данных за выбранный период»), если бакетов/точек меньше 2.
+3. **Управление жизненным циклом `EventSource`:**
+   - `connectAdminLogStream()` вызывается при переходе на вкладку «Логи (Live)» (и при смене фильтра `level`), использует `${BASE_PREFIX}/api/v1/admin/logs/stream?...` (браузер автоматически передает `HttpOnly` cookie на том же домене).
+   - При уходе на другую вкладку или нажатии «Выйти» `EventSource` гарантированно закрывается (`close()`).
+   - Все строки логов вставляются безопасно через `textContent` (никакого `innerHTML` для текста логов - защита от XSS!).
+
+### 3.5. Нейтральный `RELEASE_NOTES.md`
+Перезаписать `RELEASE_NOTES.md` строго в следующем нейтральном виде (без упоминания админ-панели, логов, телеметрии и `StatusGuard`):
+```markdown
+<!-- bump: patch -->
+Оптимизация работы планировщика, повышение стабильности фоновых модулей и внутренняя чистка раздела настроек.
+```
 
 ---
 
 ## 4. ТЕСТИРОВАНИЕ
 
-Создать `tests/test_admin_panel.py` и обновить `tests/test_status_guard_worker.py`:
+Создать `tests/test_admin_observability.py` и прогнать весь регрессионный набор:
 
-1. **Авторизация и безопасность (`tests/test_admin_panel.py`):**
-   - `GET /admin` и `GET /admin/` возвращают `200 OK` с `text/html` и `Cache-Control: no-store`.
-   - `POST /api/v1/admin/auth/login` с верным `WEB_ADMIN_TOKEN` возвращает `200`, устанавливает `HttpOnly; SameSite=Strict` cookie `prisonbot_admin_session`, после чего `GET /api/v1/admin/auth/me` и `GET /api/v1/admin/overview` работают **только по cookie** (без `X-Admin-Token`).
-   - `POST /api/v1/admin/auth/logout` очищает cookie, последующий `GET /api/v1/admin/overview` возвращает `403`.
-   - Анти-брутфорс: 5 неверных попыток входа с одного IP -> 6-я попытка возвращает `429 Too Many Requests`.
-   - Не-админский пользователь (валидный Telegram `initData` с чужим `user_id` или `ADMIN_TG_ID=0`) получает `403 Forbidden` на всех маршрутах `/api/v1/admin/*`.
-2. **`ModuleRegistry`, Master Switch, предохранители и аудит (`tests/test_admin_panel.py`):**
-   - `GET /api/v1/admin/overview` возвращает все 9 модулей с корректными полями паспорта.
-   - `POST /api/v1/admin/modules/routine/toggle` (`enabled=False`) добавляет `"routine"` в `BotConfig.admin_disabled_modules`, после чего `ModuleRegistry.run_managed("routine", ...)` пропускает выполнение воркера со статусом `disabled_by_admin` (не стирая пользовательские флаги `auto_business` и др.).
-   - `POST /api/v1/admin/master-switch` переключает `is_paused` и пишет запись в `AdminAuditLog`.
-   - `GET /api/v1/admin/guards` отражает сработавший `KatalaGuardState` / `boss_buy_blocklist` / `status_guard_cooldown`, а `POST /api/v1/admin/guards/{key}/reset` сбрасывает их и логирует в `AdminAuditLog`.
-   - `GET /api/v1/admin/audit` возвращает историю выполненных админ-действий.
-3. **Фиксы `StatusGuard` (`tests/test_status_guard_worker.py`, `tests/test_admin_panel.py`):**
-   - Ночной режим сна (`sleep_mode_enabled=True` в активный ночной час МСК) -> `StatusGuardWorker.run_cycle()` возвращает `{"status": "skipped", "reason": "night_mode"}`.
-   - `create_scheduler(..., status_guard_interval_minutes=25)` регистрирует задачу с интервалом `25` минут (не `10`).
-   - `PATCH /api/v1/admin/status-guard` с `enabled=True` вызывает `trigger_status_guard_now()`.
-   - `SchedulerController.shutdown()` отменяет `_immediate_status_guard_task`.
-   - `#admin-status-guard-card` присутствует в `web/static/admin/index.html` и удален из пользовательского `web/static/index.html`.
-4. **Проверка синтаксиса, отсутствия эмодзи и регрессий:**
+1. **Кольцевой буфер логов и санитизация секретов:**
+   - Запись 600 строк в `AdminLogBufferHandler(maxlen=500)` сохраняет ровно 500 последних записей с монотонным `seq`.
+   - Санитизатор гарантированно скрывает `Bearer abc...`, JWT `eyJ...`, `settings.WEB_ADMIN_TOKEN`, `initData=...`, `prisonbot_admin_session=...`, `hash=...`.
+   - Фильтрация `get_recent(level="ERROR", q="boss")` возвращает только совпадающие записи.
+2. **ACL и авторизация на новых эндпоинтах:**
+   - Не-админ получает `403 Forbidden` на `/api/v1/admin/telemetry`, `/api/v1/admin/stats`, `/api/v1/admin/logs`, `/api/v1/admin/logs/stream` и всех `/api/v1/admin/maintenance/*`.
+   - Админ (по `HttpOnly` cookie после `/auth/login` и по `X-Admin-Token`) получает `200 OK`.
+3. **Телеметрия и аналитика:**
+   - `GET /api/v1/admin/telemetry` возвращает валидную структуру `process`, `system`, `database`, `asset_cache`, `connections`, `maintenance` без ошибок на Windows/Linux.
+   - `GET /api/v1/admin/stats?range=24h` и `?range=7d` на тестовой БД с `ActionLog` (200, 400, 429, 500) и `PlayerSnapshot` (2 снимка с ростом авторитета/папирос) корректно считают `success_rate_pct`, `http_classes["429"]`, `series` и `resources.deltas`.
+   - Невалидный `range=999d` возвращает `422`.
+4. **SSE логов и сервисные действия:**
+   - `GET /api/v1/admin/logs` возвращает свежие записи логгера с замаскированными секретами.
+   - Проверка генератора/заголовков `GET /api/v1/admin/logs/stream` (`text/event-stream`, `X-Accel-Buffering: no`, передача события `init` и нового `log`).
+   - `POST /api/v1/admin/maintenance/prune-asset-cache` и `POST /api/v1/admin/maintenance/prune-db` возвращают `success: True` и создают записи в `AdminAuditLog`.
+   - `POST /api/v1/admin/maintenance/refresh-game-token` не утекает сырой `access_token` в HTTP-ответ.
+5. **UI, синтаксис и нейтральность `RELEASE_NOTES.md`:**
    - `node --check web/static/admin/admin.js`, `node --check web/static/app.js`, `node --check web/static/sw.js`.
-   - 0 Unicode Emoji в `web/static/admin/index.html`, `web/static/admin/admin.js`, `web/static/index.html`, `web/static/app.js`.
-   - `#drawer` / `#sidebar` не изменен.
-   - Полный `python -m pytest -q tests/` - `0` падений.
+   - 0 Unicode Emoji в `web/static/admin/index.html` и `web/static/admin/admin.js`.
+   - `RELEASE_NOTES.md` содержит `<!-- bump: patch -->` и **не содержит** слов `админ`, `admin`, `statusguard`, `мысль`, `cookie`, `телеметр`, `лог`.
+   - Пользовательские `web/static/index.html` и `#drawer` не изменены.
+   - Полный прогон `python -m pytest -q tests/` - `0 failed`.
 
 ---
 
 ## 5. ПОРЯДОК РЕАЛИЗАЦИИ ДЛЯ АГЕНТА
 
-- [ ] **Шаг 1. Бэкенд-модели, аудит и cookie-авторизация (`core/models.py`, `core/database.py`, `web/auth.py`)**:
-  - Добавить `BotConfig.admin_disabled_modules` (с безопасной `ALTER TABLE` миграцией в `init_db()`), модель `AdminAuditLog`, хелперы `log_admin_action` и `is_module_admin_enabled`.
-  - Реализовать в `web/auth.py` подписанную `HttpOnly` cookie `prisonbot_admin_session`, rate-limiter логина, `get_admin_actor` и обновить `is_admin_request` / `require_admin`.
-- [ ] **Шаг 2. `ModuleRegistry`, фиксы `StatusGuard` и планировщик (`core/module_registry.py`, `workers/status_guard_worker.py`, `core/scheduler.py`, `main.py`)**:
-  - Реализовать `ModuleRegistry` для всех 9 воркеров с оберткой `run_managed`, сбором статусов/таймеров из `APScheduler` и 24ч метрик из `ActionLog`.
-  - Починить `StatusGuard`: учет ночного сна, восстановление `status_guard_interval_minutes` при старте, отмена `_immediate_status_guard_task` в `shutdown()`, запуск в `main.py --once`.
-- [ ] **Шаг 3. Изолированный роутер админки (`web/admin_routes.py`, `web/app.py`, `web/routes.py`)**:
-  - Создать `web/admin_routes.py` со всеми эндпоинтами `/api/v1/admin/auth/*`, `/overview`, `/master-switch`, `/modules/*`, `/guards/*`, `/audit` и перенесенными `/status-guard*` (с триггером немедленной проверки при включении и записью в `AdminAuditLog`).
-  - Подключить роутеры и HTML-выдачу `GET /admin`, `GET /admin/` в `web/app.py`, убрать дубли `/admin/status-guard*` из `web/routes.py`.
-- [ ] **Шаг 4. Фронтенд `/admin`, очистка пользовательского WebApp и `sw.js` (`web/static/admin/*`, `web/static/index.html`, `web/static/app.js`, `web/static/sw.js`, `RELEASE_NOTES.md`)**:
-  - Сверстать `web/static/admin/index.html`, `admin.css`, `admin.js` (0 Emoji, поддержка `/admin` и `/prison/admin/`, экран входа, Master Switch с подтверждением, сетка модулей, предохранители, `StatusGuard`, журнал аудита, fail-safe баннер потери связи).
-  - Удалить скрытую карточку `#admin-status-guard-card` из пользовательских настроек `web/static/index.html` и `web/static/app.js` (не трогая `#drawer`).
-  - Исключить `/admin` и `/api/v1/admin` из `web/static/sw.js`, синхронно поднять `ASSET_VERSION` и кэш SW, обновить `RELEASE_NOTES.md` с `<!-- bump: minor -->`.
-- [ ] **Шаг 5. Тестирование, проверка целостности и чистая подготовка к `git push`**:
-  - Написать `tests/test_admin_panel.py` и обновить `tests/test_status_guard_worker.py` (и проверки версий статики, если требуется).
-  - Проверить целостность `web/static/app.js`, `web/static/admin/admin.js`, 0 Emoji в Web UI, нетронутость `#drawer`, прогнать `node --check` и полный `python -m pytest -q tests/` (`0 failed`).
-  - Очистить временные файлы и кэши (`.pytest_cache`, `__pycache__`), проверить `git status --short` (сам агент `git commit` и `git push` НЕ делает!).
-  - В итоговом отчете указать URL-адреса доступа (локально и за Nginx `/prison/admin/`), перечень новых эндпоинтов, результаты тестов и рекомендованное русскоязычное commit-сообщение.
+- [ ] **Шаг 1. Кольцевой буфер логов и телеметрия/аналитика (`core/admin_logs.py`, `core/admin_telemetry.py`, `main.py`)**:
+  - Реализовать `AdminLogBufferHandler` (ring buffer 500, санитайзер секретов, async pub/sub с ограниченными очередями) и подключить `install_admin_log_handler()` в `main.py`.
+  - Реализовать `collect_system_telemetry(...)` (с кроссплатформенным stdlib fallback без жесткой зависимости от `psutil`) и `collect_admin_stats(...)` (агрегации по `ActionLog` и `PlayerSnapshot` за `24h` и `7d`).
+- [ ] **Шаг 2. Эндпоинты наблюдаемости и сервисных действий (`web/admin_routes.py`)**:
+  - Добавить `GET /api/v1/admin/telemetry`, `GET /api/v1/admin/stats`, `GET /api/v1/admin/logs`, `GET /api/v1/admin/logs/stream` (с `X-Accel-Buffering: no` и heartbeat) и 4 маршрута `POST /api/v1/admin/maintenance/*` с логированием в `AdminAuditLog`.
+- [ ] **Шаг 3. Обновление фронтенда админки (`web/static/admin/index.html`, `admin.css`, `admin.js`)**:
+  - Добавить вкладки **«Аналитика»**, **«Система и Сервис»**, **«Логи (Live)»** с inline SVG-графиками (без CDN), живой консолью логов (безопасный `textContent`, авто-подключение/отключение `EventSource`, скачивание `.txt`), карточками телеметрии и сервисными кнопками с модальным подтверждением.
+  - Проверить 0 Unicode Emoji и корректную работу относительных URL при `/admin` и `/prison/admin/`.
+- [ ] **Шаг 4. Нейтральный `RELEASE_NOTES.md`, тесты и финальная верификация (`RELEASE_NOTES.md`, `tests/test_admin_observability.py`)**:
+  - Обновить `RELEASE_NOTES.md` строго нейтральным текстом с `<!-- bump: patch -->` (без упоминаний админ-панели).
+  - Написать `tests/test_admin_observability.py`, прогнать `node --check` и полный `python -m pytest -q tests/` (`0 failed`).
+  - Удалить временные кэши (`.pytest_cache`, `__pycache__`), проверить `git status --short` (сам агент `git commit` и `git push` НЕ делает!).
+  - В итоговом отчете привести список новых эндпоинтов, результаты тестов и рекомендованное **нейтральное** русскоязычное commit-сообщение (без упоминания админ-панели).
 
 ### Команды верификации
 
@@ -277,7 +213,7 @@
 node --check web/static/admin/admin.js
 node --check web/static/app.js
 node --check web/static/sw.js
-python -m pytest -v tests/test_admin_panel.py tests/test_status_guard_worker.py tests/test_web_api.py tests/test_web_endpoints.py tests/test_ui_theme.py
+python -m pytest -v tests/test_admin_observability.py tests/test_admin_panel.py tests/test_status_guard_worker.py
 python -m pytest -q tests/
 git status --short
 ```
