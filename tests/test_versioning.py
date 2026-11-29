@@ -232,3 +232,186 @@ console.log('VERSION_MSK_MODAL_OK');
     res = subprocess.run(["node"], input=script, capture_output=True, text=True, encoding="utf-8")
     assert res.returncode == 0, res.stderr
     assert "VERSION_MSK_MODAL_OK" in res.stdout
+
+
+def test_parse_release_notes_meta_and_russian_classifier():
+    from core.version import classify_bump_with_reason, parse_release_notes_meta
+
+    lvl, clean = parse_release_notes_meta("<!-- bump: minor -->\n# Заголовок\nДобавлен новый режим.")
+    assert lvl == "minor"
+    assert "<!--" not in clean
+    assert clean == "Добавлен новый режим."
+
+    lvl_maj, clean_maj = parse_release_notes_meta("<!--  BUMP : MAJOR  -->\nГлобальное обновление")
+    assert lvl_maj == "major"
+    assert clean_maj == "Глобальное обновление"
+
+    lvl_none, clean_none = parse_release_notes_meta("Просто текст\n<!-- обычный комментарий -->")
+    assert lvl_none is None
+    assert "<!--" not in clean_none
+
+    # 1. Русский патч
+    assert classify_bump_with_reason(
+        ["Исправлено отображение таймера на главной"],
+        changed_files=["web/static/app.js"],
+        diff_stats={"web/static/app.js": (12, 8)},
+    )[0] == "patch"
+
+    # 2. Русский minor без feat:
+    lvl2, rsn2 = classify_bump_with_reason(
+        ["Добавлена поддержка нового режима боссов и примерка наград"],
+        changed_files=["web/static/app.js", "web/routes.py"],
+    )
+    assert lvl2 == "minor"
+    assert rsn2 == "ru_keywords_minor"
+
+    lvl3, _ = classify_bump_with_reason(
+        ["Обновлены игровые иконки, таймер зеленых спичек и дельты ресурсов"],
+        changed_files=["web/static/app.js", "web/static/index.html", "web/static/styles.css", "workers/routine_worker.py", "web/routes.py"],
+    )
+    assert lvl3 == "minor"
+
+    # 3. Русский major
+    lvl4, rsn4 = classify_bump_with_reason(
+        ["Глобальное обновление: полный редизайн интерфейса и новая архитектура"],
+        changed_files=["web/static/app.js"],
+    )
+    assert lvl4 == "major"
+    assert rsn4 == "ru_keywords_major"
+
+    # 4. Комбинация fix + minor -> minor побеждает
+    assert classify_bump_with_reason(
+        ["Исправлены баги и добавлен новый фильтр друзей"],
+        changed_files=["web/routes.py"],
+    )[0] == "minor"
+
+    # 5. Только тесты и доки -> всегда patch
+    lvl5, rsn5 = classify_bump_with_reason(
+        ["Добавлены тесты и документация"],
+        changed_files=["tests/test_x.py", "docs/roadmap.md"],
+        diff_stats={"tests/test_x.py": (400, 0), "docs/roadmap.md": (100, 0)},
+    )
+    assert lvl5 == "patch"
+    assert rsn5 == "docs_and_tests_only"
+
+    # 6. Перегенерация каталога +5000 строк не провоцирует major
+    assert classify_bump_with_reason(
+        ["Обновление справочника боссов"],
+        changed_files=["storage/bosses_catalog.json"],
+        diff_stats={"storage/bosses_catalog.json": (5000, 0)},
+    )[0] == "patch"
+
+    # 7. >= 3 новых ассетов -> minor (new_assets_added)
+    lvl7, rsn7 = classify_bump_with_reason(
+        ["Обновление пака"],
+        changed_files=["web/static/assets/icons/a.webp", "web/static/assets/icons/b.webp", "web/static/assets/icons/c.webp"],
+        added_files=["web/static/assets/icons/a.webp", "web/static/assets/icons/b.webp", "web/static/assets/icons/c.webp"],
+    )
+    assert lvl7 == "minor"
+    assert rsn7 == "new_assets_added"
+
+    # 8. Кросс-слойное изменение >= 200 строк с нейтральным коммитом -> minor (cross_layer_feature_scale)
+    lvl8, rsn8 = classify_bump_with_reason(
+        ["Обновление панели"],
+        changed_files=["web/routes.py", "web/static/app.js", "web/static/styles.css", "core/database.py"],
+        added_files=[],
+        diff_stats={
+            "web/routes.py": (80, 20),
+            "web/static/app.js": (90, 30),
+            "web/static/styles.css": (40, 10),
+            "core/database.py": (30, 0),
+        },
+    )
+    assert lvl8 == "minor"
+    assert rsn8 == "cross_layer_feature_scale"
+
+    # 9. Сверхмасштабная перестройка >= 15 файлов, >= 2000 строк, >= 4 домена -> major (diff_scale_major)
+    many_files = [
+        *[f"workers/w{i}.py" for i in range(4)],
+        *[f"client/api/c{i}.py" for i in range(4)],
+        *[f"core/m{i}.py" for i in range(4)],
+        "web/routes.py",
+        "web/static/app.js",
+        "web/static/styles.css",
+    ]
+    lvl9, rsn9 = classify_bump_with_reason(
+        ["Большое обновление"],
+        changed_files=many_files,
+        added_files=[],
+        diff_stats={f: (150, 0) for f in many_files},
+    )
+    assert lvl9 == "major"
+    assert rsn9 == "diff_scale_major"
+
+    # 10. Явная метка в RELEASE_NOTES.md переопределяет эвристику
+    assert classify_bump_with_reason(
+        ["Добавлена новая функция"],
+        changed_files=["web/routes.py"],
+        release_notes="<!-- bump: patch -->\nМелкое уточнение",
+    ) == ("patch", "explicit_release_notes_patch")
+    assert classify_bump_with_reason(
+        ["Мелкая правка"],
+        changed_files=["web/routes.py"],
+        release_notes="<!-- bump: major -->\nКрупный релиз",
+    ) == ("major", "explicit_release_notes_major")
+
+
+def test_ci_release_russian_commits_and_release_notes_tag(tmp_path: Path):
+    import subprocess
+    from scripts.bump_version import ci_release
+
+    repo = tmp_path / "repo_ru"
+    repo.mkdir()
+
+    def git(*args):
+        return subprocess.run(["git", *args], cwd=str(repo), capture_output=True, text=True, encoding="utf-8", check=True)
+
+    git("init")
+    git("config", "user.name", "Test User")
+    git("config", "user.email", "test@example.com")
+
+    (repo / "version.json").write_text(json.dumps({
+        "version": "3.2.3", "major": 3, "minor": 2, "patch": 3,
+        "last_bump_type": "patch", "summary": "База", "history": []
+    }), encoding="utf-8")
+    (repo / "web" / "static").mkdir(parents=True)
+    (repo / "web" / "static" / "styles.css").write_text("body{}\n", encoding="utf-8")
+    (repo / "web" / "static" / "app.js").write_text("console.log(1);\n", encoding="utf-8")
+    (repo / "RELEASE_NOTES.md").write_text("<!-- bump: patch -->\nБазовый релиз\n", encoding="utf-8")
+    git("add", ".")
+    git("commit", "-m", "Инициализация")
+    git("tag", "-a", "v3.2.3", "-m", "Release v3.2.3 (patch): Базовый релиз")
+
+    gh_out = tmp_path / "gh_ru.txt"
+
+    # 1. Русский коммит без feat: -> v3.3.0 (minor)
+    (repo / "web" / "static" / "app.js").write_text("console.log(2);\n", encoding="utf-8")
+    git("add", "web/static/app.js")
+    git("commit", "-m", "Добавлена примерка наград из уведомлений")
+    r1 = ci_release(output_path=repo / "storage" / "runtime_version.json", github_output=gh_out, repo_dir=repo)
+    assert r1["version"] == "3.3.0"
+    assert r1["bump_type"] == "minor"
+    git("tag", "-a", "v3.3.0", "-m", f"Release v3.3.0 (minor): {r1['summary']}")
+
+    # 2. Обновленный RELEASE_NOTES.md с <!-- bump: major --> -> v4.0.0, HTML-комментарий вырезан из summary
+    (repo / "RELEASE_NOTES.md").write_text("<!-- bump: major -->\nГлобальное обновление интерфейса бота\n", encoding="utf-8")
+    (repo / "web" / "static" / "app.js").write_text("console.log(3);\n", encoding="utf-8")
+    git("add", ".")
+    git("commit", "-m", "Обновление")
+    r2 = ci_release(output_path=repo / "storage" / "runtime_version.json", github_output=gh_out, repo_dir=repo)
+    assert r2["version"] == "4.0.0"
+    assert r2["bump_type"] == "major"
+    assert "<!--" not in r2["summary"]
+    assert "Глобальное обновление интерфейса бота" in r2["summary"]
+    rt_json = json.loads((repo / "storage" / "runtime_version.json").read_text(encoding="utf-8"))
+    assert "<!--" not in rt_json["summary"]
+    git("tag", "-a", "v4.0.0", "-m", f"Release v4.0.0 (major): {r2['summary']}")
+
+    # 3. Коммит без изменения RELEASE_NOTES.md -> старая метка major игнорируется -> v4.0.1 (patch)
+    (repo / "web" / "static" / "styles.css").write_text("body{margin:0;}\n", encoding="utf-8")
+    git("add", "web/static/styles.css")
+    git("commit", "-m", "Поправлен отступ кнопки в уведомлениях")
+    r3 = ci_release(output_path=repo / "storage" / "runtime_version.json", github_output=gh_out, repo_dir=repo)
+    assert r3["version"] == "4.0.1"
+    assert r3["bump_type"] == "patch"
+

@@ -105,19 +105,164 @@ DEFAULT_VERSION_INFO: Dict[str, Any] = {
 }
 
 
-def classify_bump_level(
+_BUMP_TAG_RE = re.compile(r"<!--\s*bump\s*:\s*(major|minor|patch)\s*-->", re.IGNORECASE)
+_HTML_COMMENT_RE = re.compile(r"<!--[\s\S]*?-->")
+
+_RU_MAJOR_PATTERNS = [
+    re.compile(p, re.IGNORECASE)
+    for p in (
+        r"глобальн\w*\s+обновлен",
+        r"крупн\w*\s+переработк",
+        r"полн\w*\s+редизайн",
+        r"нов\w*\s+архитектур",
+        r"переработан\w*\s+архитектур",
+        r"масштабн\w*\s+обновлен",
+        r"кардинальн\w*\s+изменен",
+        r"переход\s+на\s+нов\w*\s+верс",
+        r"крупн\w*\s+релиз",
+    )
+]
+
+_RU_MINOR_PATTERNS = [
+    re.compile(p, re.IGNORECASE)
+    for p in (
+        r"\bдобавлен[аоы]?\b",
+        r"\bдобавить\b",
+        r"\bдобавил[аи]?\b",
+        r"\bреализован[аоы]?\b",
+        r"\bвнедрен[аоы]?\b",
+        r"\bнов(?:ый|ая|ое|ые)\s+(?:раздел|вкладк|функц|режим|иконк|механик|система|инструмент|виджет|модал|фильтр|тем[аы]|классификатор)",
+        r"\bобновлен[аоы]?\s+(?:игров\w*\s+иконк|интерфейс|дизайн|версионирован)",
+        r"\bподдержк[ауи]",
+        r"\bинтеграц",
+        r"\bавтоматизац",
+        r"\bавтосинхронизац",
+        r"\bавтоповышен",
+        r"\bавтоклассификат",
+        r"\bавто-классификат",
+        r"\bпримерк[ауи]",
+        r"\bпереключател",
+    )
+]
+
+_FIX_ONLY_PATTERNS = [
+    re.compile(p, re.IGNORECASE)
+    for p in (
+        r"^(?:fix|bugfix|hotfix)(?:\([^)]*\))?:",
+        r"исправлен",
+        r"поправлен",
+        r"\bфикс",
+        r"устранен",
+        r"ошибк",
+        r"\bбаг",
+        r"сброс",
+        r"убрано",
+        r"удален",
+    )
+]
+
+
+def parse_release_notes_meta(text: Optional[str]) -> Tuple[Optional[str], str]:
+    """
+    Извлекает скрытую метку <!-- bump: major|minor|patch --> из RELEASE_NOTES.md
+    и возвращает (explicit_bump_or_None, clean_text_without_html_comments).
+    """
+    raw = str(text or "")
+    m = _BUMP_TAG_RE.search(raw)
+    explicit = m.group(1).lower() if m else None
+    cleaned = _HTML_COMMENT_RE.sub("", raw)
+    cleaned_lines = [
+        ln.strip().lstrip("-* ").strip()
+        for ln in cleaned.splitlines()
+        if ln.strip() and not ln.strip().startswith("#")
+    ]
+    clean_text = " ".join(cleaned_lines).replace("—", "-").strip()
+    return explicit, clean_text
+
+
+def _is_meta_or_service_file(path: str) -> bool:
+    low = path.lower()
+    if (
+        low.startswith("tests/")
+        or low.startswith("docs/")
+        or low.startswith("scratch/")
+        or low.endswith(".md")
+    ):
+        return True
+    return low in {
+        "task.md",
+        "agents.md",
+        "release_notes.md",
+        "version.json",
+        "storage/runtime_version.json",
+        "pytest.ini",
+        ".gitignore",
+    }
+
+
+def _is_large_catalog_or_dump(path: str) -> bool:
+    low = path.lower()
+    return (
+        (low.startswith("storage/") and low.endswith(".json"))
+        or low.startswith("parsed_js/")
+        or low.startswith("raw_dump/")
+        or low.startswith("reference_archive/")
+    )
+
+
+def _is_product_file(path: str) -> bool:
+    if _is_meta_or_service_file(path) or _is_large_catalog_or_dump(path):
+        return False
+    low = path.lower()
+    return (
+        low.startswith(("workers/", "client/", "core/", "web/", "bot/", "telegram/", "scripts/"))
+        or low == "main.py"
+        or low.endswith((".py", ".js", ".css", ".html", ".webp", ".png", ".svg", ".ico"))
+    )
+
+
+def _file_domain(path: str) -> Optional[str]:
+    low = path.lower()
+    if low.startswith("workers/"):
+        return "workers"
+    if low.startswith("client/"):
+        return "client_api"
+    if low.startswith("core/"):
+        return "core"
+    if low in ("web/routes.py", "web/app.py", "web/auth.py"):
+        return "web_backend"
+    if low.startswith("web/static/assets/"):
+        return "web_assets"
+    if low.startswith("web/static/") and low.endswith((".js", ".css", ".html")):
+        return "web_frontend"
+    if low.startswith(("bot/", "telegram/")):
+        return "telegram_bot"
+    if low.startswith((".github/", "scripts/")):
+        return "ci_scripts"
+    return None
+
+
+def classify_bump_with_reason(
     commit_messages: List[str],
     changed_files: Optional[List[str]] = None,
     added_files: Optional[List[str]] = None,
-) -> str:
+    *,
+    release_notes: Optional[str] = None,
+    diff_stats: Optional[Dict[str, Tuple[int, int]]] = None,
+) -> Tuple[str, str]:
     """
-    Классифицирует масштаб изменений для SemVer:
-    - 'major': BREAKING CHANGE, '!:', '[major]', 'major:'
-    - 'minor': 'feat:', 'feature:', '[minor]', или добавление новых функциональных модулей
-               в workers/*.py, client/api/*.py, telegram/*.py (при отсутствии явного fix:/chore:)
-    - 'patch': fix:, perf:, refactor:, style:, docs:, test:, chore:, [patch] или точечные правки
+    Многослойный русскоязычный и структурный авто-классификатор SemVer.
+    Возвращает (bump_level, reason).
     """
-    msgs = [str(m or "").strip() for m in (commit_messages or []) if str(m or "").strip()]
+    raw_msgs = [str(m or "").strip() for m in (commit_messages or []) if str(m or "").strip()]
+    msgs = [
+        m for m in raw_msgs
+        if not (
+            "auto: update task.md" in m.lower()
+            or m.lower().startswith("merge branch")
+            or m.lower().startswith("merge pull request")
+        )
+    ]
     files = [str(f or "").replace("\\", "/").strip() for f in (changed_files or []) if str(f or "").strip()]
     added = (
         [str(f or "").replace("\\", "/").strip() for f in added_files if str(f or "").strip()]
@@ -125,34 +270,124 @@ def classify_bump_level(
         else files
     )
 
-    if not msgs and not files and not added:
-        return "none"
+    rn_explicit, rn_clean = parse_release_notes_meta(release_notes)
 
+    if not raw_msgs and not files and not added and not rn_explicit and not rn_clean:
+        return ("none", "empty")
+
+    # Уровень 1: Явные маркеры в коммитах и RELEASE_NOTES.md
     for m in msgs:
         low = m.lower()
-        if "breaking change" in low or "[major]" in low or re.search(r"^[a-z0-9_-]+(?:\([^)]*\))?!:", low) or low.startswith("major:"):
-            return "major"
+        if (
+            "breaking change" in low
+            or "[major]" in low
+            or "[мажор]" in low
+            or re.search(r"^[a-z0-9_-]+(?:\([^)]*\))?!:", low)
+            or low.startswith("major:")
+        ):
+            return ("major", "explicit_commit_major")
+
+    if rn_explicit in ("major", "minor", "patch"):
+        return (rn_explicit, f"explicit_release_notes_{rn_explicit}")
 
     has_explicit_minor = False
+    has_explicit_patch = False
     has_only_patch_prefixes = bool(msgs)
     for m in msgs:
         low = m.lower()
-        if re.match(r"^(?:feat|feature)(?:\([^)]*\))?:", low) or "[minor]" in low or low.startswith("minor:"):
+        if (
+            re.match(r"^(?:feat|feature)(?:\([^)]*\))?:", low)
+            or "[minor]" in low
+            or "[минор]" in low
+            or low.startswith("minor:")
+        ):
             has_explicit_minor = True
             has_only_patch_prefixes = False
-        elif not re.match(r"^(?:fix|perf|refactor|style|docs|test|chore|ci|build)(?:\([^)]*\))?:", low) and "[patch]" not in low:
+        elif "[patch]" in low or "[патч]" in low:
+            has_explicit_patch = True
+        elif not re.match(r"^(?:fix|perf|refactor|style|docs|test|chore|ci|build)(?:\([^)]*\))?:", low):
             has_only_patch_prefixes = False
 
     if has_explicit_minor:
-        return "minor"
+        return ("minor", "explicit_commit_minor")
+    if has_explicit_patch:
+        return ("patch", "explicit_commit_patch")
 
-    if not has_only_patch_prefixes:
+    # Уровень 2: Guard на чисто тестовые/документационные изменения
+    product_files = [f for f in files if _is_product_file(f)]
+    if files and not product_files:
+        return ("patch", "docs_and_tests_only")
+
+    # Уровень 3: Русскоязычная и англоязычная семантика
+    combined_text = "\n".join(msgs + ([rn_clean] if rn_clean else [])).lower()
+    if any(pat.search(combined_text) for pat in _RU_MAJOR_PATTERNS):
+        return ("major", "ru_keywords_major")
+
+    if any(pat.search(combined_text) for pat in _RU_MINOR_PATTERNS):
+        return ("minor", "ru_keywords_minor")
+
+    fix_only = has_only_patch_prefixes or any(pat.search(combined_text) for pat in _FIX_ONLY_PATTERNS)
+
+    # Уровень 4: Структурный анализ git diff (домены, новые модули, ассеты и масштаб строк кода)
+    domains_touched = {d for f in product_files if (d := _file_domain(f)) is not None}
+    product_code_files = [
+        f for f in product_files
+        if not f.lower().startswith("web/static/assets/")
+    ]
+
+    code_lines_changed = 0
+    if isinstance(diff_stats, dict):
+        for fpath, counts in diff_stats.items():
+            norm_f = str(fpath or "").replace("\\", "/").strip()
+            if _is_meta_or_service_file(norm_f) or _is_large_catalog_or_dump(norm_f):
+                continue
+            if isinstance(counts, (tuple, list)) and len(counts) >= 2:
+                code_lines_changed += int(counts[0] or 0) + int(counts[1] or 0)
+
+    if len(domains_touched) >= 4 and len(product_code_files) >= 15 and code_lines_changed >= 2000:
+        return ("major", "diff_scale_major")
+
+    if not has_only_patch_prefixes and not fix_only:
         for f in added:
-            if f.startswith("workers/") or f.startswith("client/api/") or f.startswith("telegram/"):
-                if f.endswith(".py") and not f.endswith("__init__.py"):
-                    return "minor"
+            low = f.lower()
+            if (
+                (low.startswith(("workers/", "client/api/", "telegram/", "core/", "bot/")) and low.endswith(".py") and not low.endswith("__init__.py"))
+                or (added_files is not None and low.startswith("web/static/") and low.endswith((".css", ".js")))
+            ):
+                return ("minor", "new_module_added")
 
-    return "patch"
+    new_assets = [
+        f for f in added
+        if f.lower().startswith("web/static/assets/") and f.lower().endswith((".webp", ".png", ".svg", ".ico"))
+    ]
+    if len(new_assets) >= 3:
+        return ("minor", "new_assets_added")
+
+    has_backend = bool(domains_touched & {"core", "web_backend", "workers", "client_api"})
+    has_frontend = "web_frontend" in domains_touched
+    if not fix_only and has_backend and has_frontend and len(product_files) >= 4 and code_lines_changed >= 200:
+        return ("minor", "cross_layer_feature_scale")
+
+    return ("patch", "patch_default")
+
+
+def classify_bump_level(
+    commit_messages: List[str],
+    changed_files: Optional[List[str]] = None,
+    added_files: Optional[List[str]] = None,
+    *,
+    release_notes: Optional[str] = None,
+    diff_stats: Optional[Dict[str, Tuple[int, int]]] = None,
+) -> str:
+    """Обратно совместимая обертка над classify_bump_with_reason."""
+    level, _ = classify_bump_with_reason(
+        commit_messages,
+        changed_files=changed_files,
+        added_files=added_files,
+        release_notes=release_notes,
+        diff_stats=diff_stats,
+    )
+    return level
 
 
 def compute_next_version(current: Dict[str, Any], bump_level: str) -> Tuple[int, int, int]:

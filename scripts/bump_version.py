@@ -16,10 +16,12 @@ from core.version import (
     RUNTIME_VERSION_FILE,
     VERSION_FILE,
     classify_bump_level,
+    classify_bump_with_reason,
     compute_next_version,
     get_version_info,
     humanize_release_summary,
     invalidate_version_cache,
+    parse_release_notes_meta,
 )
 
 SEMVER_TAG_RE = re.compile(r"^v(\d+)\.(\d+)\.(\d+)$")
@@ -139,6 +141,7 @@ def _write_github_output(github_output: Path, payload: Dict[str, Any]) -> None:
         f"version={payload['version']}",
         f"tag=v{payload['version']}",
         f"bump_type={payload['bump_type']}",
+        f"bump_reason={payload.get('bump_reason', '')}",
         f"tag_needed={'true' if payload['tag_needed'] else 'false'}",
         f"summary={clean_summary}",
     ]
@@ -171,10 +174,12 @@ def ci_release(
     total_commits_raw = _run_git(["rev-list", "--count", "HEAD"], repo_dir=repo)
     build_number = int(total_commits_raw) if total_commits_raw.isdigit() else max(1, len(parsed_tags) + 1)
 
+    bump_reason = "seed"
     if not parsed_tags:
         # Сценарий A: тегов v*.*.* ещё нет — берём seed из version.json
         major, minor, patch = seed_tuple
         bump_type = str(seed.get("last_bump_type") or "minor").lower()
+        bump_reason = "seed_initial"
         tag_needed = True
         summary = str(seed.get("summary") or head_subject).strip()
         history = list(seed.get("history") or [])
@@ -185,6 +190,7 @@ def ci_release(
             # Сценарий B: повторный запуск на том же коммите — идемпотентность
             major, minor, patch = latest_tuple
             bump_type = "none"
+            bump_reason = "same_commit_tag"
             tag_needed = False
             matching_hist = next((h for h in tag_history if h["version"] == f"{major}.{minor}.{patch}"), None)
             summary = (matching_hist or {}).get("summary") or head_subject
@@ -205,9 +211,31 @@ def ci_release(
                     if st_code.startswith("A"):
                         added_files.append(fpath)
 
-            bump_type = classify_bump_level(msgs, changed_files, added_files=added_files)
+            raw_numstat = _run_git(["diff", "--numstat", f"{latest_tag}..HEAD"], repo_dir=repo)
+            diff_stats: Dict[str, Tuple[int, int]] = {}
+            for line in raw_numstat.splitlines():
+                parts = line.split("\t")
+                if len(parts) >= 3:
+                    ins_raw, del_raw, fpath = parts[0].strip(), parts[1].strip(), parts[-1].strip()
+                    ins_n = int(ins_raw) if ins_raw.isdigit() else 0
+                    del_n = int(del_raw) if del_raw.isdigit() else 0
+                    diff_stats[fpath] = (ins_n, del_n)
+
+            raw_release_notes: Optional[str] = None
+            release_notes_path = repo / "RELEASE_NOTES.md"
+            if release_notes_path.exists() and any(f.replace("\\", "/") == "RELEASE_NOTES.md" for f in changed_files):
+                raw_release_notes = release_notes_path.read_text(encoding="utf-8")
+
+            bump_type, bump_reason = classify_bump_with_reason(
+                msgs,
+                changed_files,
+                added_files=added_files,
+                release_notes=raw_release_notes,
+                diff_stats=diff_stats,
+            )
             if bump_type == "none":
                 bump_type = "patch"
+                bump_reason = "patch_default"
 
             if seed_tuple > latest_tuple:
                 major, minor, patch = seed_tuple
@@ -218,15 +246,10 @@ def ci_release(
             subjects = [m.splitlines()[0].strip() for m in msgs if m.strip()]
             raw_joined = " | ".join(subjects[:5]) if subjects else head_subject
             summary = ""
-            release_notes_path = repo / "RELEASE_NOTES.md"
-            if release_notes_path.exists() and any(f.replace("\\", "/") == "RELEASE_NOTES.md" for f in changed_files):
-                note_lines = [
-                    ln.strip().lstrip("-* ").strip()
-                    for ln in release_notes_path.read_text(encoding="utf-8").splitlines()
-                    if ln.strip() and not ln.strip().startswith("#")
-                ]
-                if note_lines:
-                    summary = " ".join(note_lines[:3]).replace("—", "-").strip()
+            if raw_release_notes:
+                _, clean_rn = parse_release_notes_meta(raw_release_notes)
+                if clean_rn:
+                    summary = clean_rn
             if not summary:
                 summary = humanize_release_summary(raw_joined, changed_files=changed_files)
             tag_needed = True
@@ -277,6 +300,7 @@ def ci_release(
         "version": new_ver,
         "tag": f"v{new_ver}",
         "bump_type": bump_type,
+        "bump_reason": bump_reason,
         "tag_needed": tag_needed,
         "summary": summary,
         "git_sha": head_short,
@@ -284,6 +308,7 @@ def ci_release(
     if github_output is not None:
         _write_github_output(github_output, meta)
 
+    print(f"bump_level={bump_type} reason={bump_reason}")
     return {**artifact, **meta}
 
 
