@@ -245,6 +245,9 @@ svg.ui-svg-icon {
   padding: 8px;
 }
 .module-meta b { color: var(--text); font-weight: 600; }
+.module-meta b.mod-ok-cnt { color: var(--ok); }
+.module-meta b.mod-err-cnt { color: var(--danger); }
+.module-meta b.mod-muted-cnt { color: var(--muted); }
 
 .module-controls {
   display: flex;

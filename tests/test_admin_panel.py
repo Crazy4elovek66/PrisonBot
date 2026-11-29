@@ -284,3 +284,45 @@ def test_admin_static_zero_emoji_and_sw_exclusion():
         assert not emoji_re.findall(txt), f"Найдены emoji в {fpath}: {emoji_re.findall(txt)}"
     sw = Path("web/static/sw.js").read_text(encoding="utf-8")
     assert "/admin" in sw and "/api/v1/admin/" in sw
+
+
+@pytest.mark.asyncio
+async def test_module_registry_24h_counters_from_real_action_types(tmp_path, monkeypatch):
+    """Проверяет ненулевые счетчики 24ч в /api/v1/admin/overview по реальным action_type из ActionLog."""
+    from core.models import ActionLog
+
+    db_path = tmp_path / "mod_24h.db"
+    engine = create_async_engine(f"sqlite+aiosqlite:///{db_path}")
+    await init_db(engine)
+    now = datetime.utcnow()
+    async with get_session(engine) as session:
+        session.add(Account(id=1, phone="+79990000034", nickname="mod24_tester"))
+        session.add_all([
+            ActionLog(account_id=1, action_type="boss_melee_hit", endpoint="/api/boss/use-weapon", status_code=200, success=True, created_at=now - timedelta(minutes=10)),
+            ActionLog(account_id=1, action_type="boss_melee_hit", endpoint="/api/boss/use-weapon", status_code=400, success=False, created_at=now - timedelta(minutes=9)),
+            ActionLog(account_id=1, action_type="collect_podogrev", endpoint="/api/player/podogrev", status_code=200, success=True, created_at=now - timedelta(minutes=8)),
+            ActionLog(account_id=1, action_type="auto_harknut", endpoint="/api/player/spit", status_code=200, success=True, created_at=now - timedelta(minutes=7)),
+            ActionLog(account_id=1, action_type="prison_work", endpoint="/api/prison/work", status_code=200, success=True, created_at=now - timedelta(minutes=6)),
+            ActionLog(account_id=1, action_type="accept_friend", endpoint="/api/friend/accept", status_code=200, success=True, created_at=now - timedelta(minutes=5)),
+            ActionLog(account_id=1, action_type="status_guard_enforce", endpoint="/api/player/set-status", status_code=200, success=True, created_at=now - timedelta(minutes=4)),
+        ])
+
+    monkeypatch.setattr(settings, "WEB_ADMIN_TOKEN", "mod24_tok")
+    orig_engine = bot_context.db_engine
+    bot_context.db_engine = engine
+    try:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            r = await client.get("/api/v1/admin/overview", headers={"X-Admin-Token": "mod24_tok"})
+            assert r.status_code == 200
+            mods = {m["key"]: m for m in r.json()["modules"]}
+            assert mods["boss"]["runs_24h"] == 2
+            assert mods["boss"]["ok_24h"] == 1
+            assert mods["boss"]["errors_24h"] == 1
+            assert mods["routine"]["runs_24h"] == 2
+            assert mods["prison"]["runs_24h"] == 1
+            assert mods["social"]["runs_24h"] == 1
+            assert mods["status_guard"]["runs_24h"] == 1
+    finally:
+        bot_context.db_engine = orig_engine
+        await engine.dispose()

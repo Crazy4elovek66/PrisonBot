@@ -3648,3 +3648,113 @@ async def test_boss_worker_inventory_diff_captures_missing_claim_items(boss_setu
         tg_text = notifier.notify.call_args.args[0]
         assert "Шмот комплекта:" in tg_text
         assert "Хата:" in tg_text
+
+
+@pytest.mark.asyncio
+async def test_boss_melee_storm_protection_400_429_and_battle_ended(tmp_path):
+    """Защита BossWorker от шторма boss_melee_hit при 400 (КД), 429 и завершенном бое."""
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    import httpx
+    from core.database import get_engine, init_db
+    from workers.boss_worker import BossWorker
+
+    db_path = tmp_path / "boss_melee_guard.db"
+    engine = get_engine(f"sqlite+aiosqlite:///{db_path.as_posix()}")
+    await init_db(engine)
+
+    bootstrap_active = {
+        "state": "active",
+        "session": {"bossId": 1, "title": "Кирпич", "mode": "pacansky", "currentHp": 5000, "maxHp": 10000, "sessionId": "s_melee_1"},
+    }
+    weapons_payload = {
+        "equippedSlots": [{"type": "punchChest"}, {"type": "kickBalls"}, {"type": "pokeEyes"}, {"type": "kneeEar"}],
+    }
+
+    rescheduled_waits = []
+
+    def _on_resched(w):
+        rescheduled_waits.append(float(w))
+
+    # Case 1: 400 cooldown on punchChest -> next tick does NOT re-send punchChest, reschedule >= 5s
+    hit_calls = []
+
+    async def _hit_400_cd(weapon, count=1):
+        hit_calls.append(weapon)
+        if weapon == "punchChest":
+            req = httpx.Request("POST", "https://test.local/api/boss/use-weapon")
+            resp = httpx.Response(400, json={"message": "Оружие на перезарядке"}, request=req)
+            raise httpx.HTTPStatusError("400", request=req, response=resp)
+        return {"currentHp": 4500}
+
+    boss_api = SimpleNamespace(
+        get_bootstrap=AsyncMock(return_value=bootstrap_active),
+        get_weapons=AsyncMock(return_value=weapons_payload),
+        hit_boss=AsyncMock(side_effect=_hit_400_cd),
+    )
+    bw = BossWorker(
+        account_id=1,
+        boss_api=boss_api,
+        db_engine=engine,
+        enable_jitter=False,
+        on_melee_reschedule=_on_resched,
+    )
+    await bw.trigger_auto_melee()
+    assert hit_calls == ["punchChest", "kickBalls", "pokeEyes", "kneeEar"]
+    assert all(w >= 5.0 for w in rescheduled_waits)
+
+    # Next tick within backoff: punchChest must NOT be called again
+    hit_calls.clear()
+    await bw.trigger_auto_melee()
+    assert "punchChest" not in hit_calls
+
+    # Case 2: 429 Too Many Requests -> immediate break, remaining 3 not sent, next tick skipped
+    hit_calls_429 = []
+
+    async def _hit_429(weapon, count=1):
+        hit_calls_429.append(weapon)
+        req = httpx.Request("POST", "https://test.local/api/boss/use-weapon")
+        resp = httpx.Response(429, headers={"Retry-After": "60"}, json={"message": "Too Many Requests"}, request=req)
+        raise httpx.HTTPStatusError("429", request=req, response=resp)
+
+    rescheduled_429 = []
+    bw2 = BossWorker(
+        account_id=1,
+        boss_api=SimpleNamespace(
+            get_bootstrap=AsyncMock(return_value=bootstrap_active),
+            get_weapons=AsyncMock(return_value=weapons_payload),
+            hit_boss=AsyncMock(side_effect=_hit_429),
+        ),
+        db_engine=engine,
+        enable_jitter=False,
+        on_melee_reschedule=lambda w: rescheduled_429.append(w),
+    )
+    await bw2.trigger_auto_melee()
+    assert hit_calls_429 == ["punchChest"]
+    assert rescheduled_429 == []
+    hit_calls_429.clear()
+    await bw2.trigger_auto_melee()
+    assert hit_calls_429 == []
+
+    # Case 3: 400 battle ended -> immediate break without remaining 3 weapons
+    hit_calls_end = []
+
+    async def _hit_ended(weapon, count=1):
+        hit_calls_end.append(weapon)
+        req = httpx.Request("POST", "https://test.local/api/boss/use-weapon")
+        resp = httpx.Response(400, json={"message": "Бой уже завершен"}, request=req)
+        raise httpx.HTTPStatusError("400", request=req, response=resp)
+
+    bw3 = BossWorker(
+        account_id=1,
+        boss_api=SimpleNamespace(
+            get_bootstrap=AsyncMock(return_value=bootstrap_active),
+            get_weapons=AsyncMock(return_value=weapons_payload),
+            hit_boss=AsyncMock(side_effect=_hit_ended),
+        ),
+        db_engine=engine,
+        enable_jitter=False,
+    )
+    await bw3.trigger_auto_melee()
+    assert hit_calls_end == ["punchChest"]
+    await engine.dispose()

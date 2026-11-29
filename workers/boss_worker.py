@@ -1,6 +1,7 @@
 import html
 import json
 import random
+import time
 import asyncio
 import logging
 from datetime import datetime, timezone, timedelta
@@ -378,6 +379,8 @@ class BossWorker:
         self.is_paused: bool = False
         self._cycle_lock = asyncio.Lock()
         self.melee_ready_at: Dict[str, float] = {w: 0.0 for w in MELEE_CONFIG}
+        self._melee_reject_until: Dict[str, float] = {}
+        self._melee_rate_limit_until: float = 0.0
         self._last_active_boss_id: Optional[int] = None
         self._last_active_boss_name: Optional[str] = None
         self._last_active_boss_mode: Optional[str] = None
@@ -1044,12 +1047,21 @@ class BossWorker:
             "next_melee_wait_sec": None,
             "errors": [],
         }
+        now_mono = time.monotonic()
+        if now_mono < float(getattr(self, "_melee_rate_limit_until", 0.0) or 0.0):
+            rem_rl = max(5.0, float(self._melee_rate_limit_until) - now_mono)
+            results["next_melee_wait_sec"] = rem_rl
+            return results
+
         try:
             if bootstrap is None:
                 bootstrap = await self._fetch_bootstrap_ready()
             state, battle = self._extract_battle(bootstrap)
             current_hp = battle.get("currentHp") if battle else None
             if state not in ("active", "in_progress") or battle is None or current_hp is None or int(current_hp) <= 0:
+                return results
+            end_dt = parse_iso_utc(battle.get("endTime") or battle.get("expiresAt"))
+            if end_dt is not None and datetime.now(timezone.utc) >= end_dt:
                 return results
             results["boss_hp_remaining"] = current_hp
 
@@ -1068,6 +1080,7 @@ class BossWorker:
         weapon_stats_effective = bootstrap.get("weaponStatsEffective") or {}
         now_utc = datetime.now(timezone.utc)
         now_ts = now_utc.timestamp()
+        now_mono = time.monotonic()
 
         available_melee = [w for w in MELEE_CONFIG if w in equipped_types] if equipped_types else list(MELEE_CONFIG.keys())
         ready_hits: List[str] = []
@@ -1077,21 +1090,32 @@ class BossWorker:
             last_raw = weapons_data.get(cfg["last_time_key"])
             last_dt = parse_iso_utc(last_raw)
             cooldown_sec = float(weapon_stats_effective.get(cfg["cooldown_key"], cfg["default_cooldown"]))
-            if last_dt is None or now_utc >= (last_dt + timedelta(seconds=cooldown_sec)):
+            reject_until_mono = float(getattr(self, "_melee_reject_until", {}).get(w, 0.0) or 0.0)
+            local_ready_ts = float(self.melee_ready_at.get(w, 0.0) or 0.0)
+
+            server_ready_dt = (last_dt + timedelta(seconds=cooldown_sec)) if last_dt is not None else now_utc
+            local_ready_dt = datetime.fromtimestamp(local_ready_ts, tz=timezone.utc) if local_ready_ts > now_ts else now_utc
+            reject_ready_dt = (
+                now_utc + timedelta(seconds=max(0.0, reject_until_mono - now_mono))
+                if reject_until_mono > now_mono
+                else now_utc
+            )
+            effective_ready_dt = max(server_ready_dt, local_ready_dt, reject_ready_dt)
+
+            if now_utc >= effective_ready_dt:
                 self.melee_ready_at[w] = 0.0
                 ready_hits.append(w)
                 logger.info(f"Авто-рукопашка: удар {w} ГОТОВ (last={last_raw}, cd={cooldown_sec}s)")
             else:
-                ready_dt = last_dt + timedelta(seconds=cooldown_sec)
-                self.melee_ready_at[w] = ready_dt.timestamp()
-                rem_sec = max(0.0, (ready_dt - now_utc).total_seconds())
+                self.melee_ready_at[w] = effective_ready_dt.timestamp()
+                rem_sec = max(0.0, (effective_ready_dt - now_utc).total_seconds())
                 logger.info(f"Авто-рукопашка: удар {w} на КД (осталось {rem_sec:.1f}s)")
-                if earliest_ready_dt is None or ready_dt < earliest_ready_dt:
-                    earliest_ready_dt = ready_dt
+                if earliest_ready_dt is None or effective_ready_dt < earliest_ready_dt:
+                    earliest_ready_dt = effective_ready_dt
 
         if not ready_hits:
             if earliest_ready_dt is not None:
-                wait_sec = max(1.0, (earliest_ready_dt - now_utc).total_seconds() + 0.5)
+                wait_sec = max(5.0, (earliest_ready_dt - now_utc).total_seconds() + 0.5)
                 results["next_melee_ready_at"] = earliest_ready_dt.isoformat()
                 results["next_melee_wait_sec"] = wait_sec
                 if self.on_melee_reschedule is not None and not getattr(config, "is_paused", False):
@@ -1103,10 +1127,26 @@ class BossWorker:
             return results
 
         now_iso = datetime.now(timezone.utc).isoformat()
+        battle_ended = False
+        rate_limited = False
         for weapon_name in ready_hits:
+            if time.monotonic() < float(getattr(self, "_melee_rate_limit_until", 0.0) or 0.0):
+                rate_limited = True
+                break
             try:
                 logger.info(f"Нанесение авто-рукопашного удара {weapon_name} по боссу...")
                 hit_res = await self.api.hit_boss(weapon_name, count=1)
+                if isinstance(hit_res, dict) and hit_res.get("success") is False:
+                    err_msg = str(hit_res.get("message") or hit_res.get("error") or "rejected")
+                    low_msg = err_msg.lower()
+                    if any(m in low_msg for m in ("завершен", "повержен", "не найден", "not found", "no active", "ended", "убит")):
+                        battle_ended = True
+                        break
+                    self._melee_reject_until[weapon_name] = time.monotonic() + 120.0
+                    self.melee_ready_at[weapon_name] = max(self.melee_ready_at.get(weapon_name, 0.0), datetime.now(timezone.utc).timestamp() + 120.0)
+                    continue
+
+                self._melee_reject_until.pop(weapon_name, None)
                 new_hp = hit_res.get("currentHp")
                 if new_hp is not None:
                     results["boss_hp_remaining"] = new_hp
@@ -1161,12 +1201,39 @@ class BossWorker:
                     {"weapon": weapon_name, "error": err_text},
                 )
                 if status_code == 429:
+                    retry_hdr = err.response.headers.get("Retry-After") if hasattr(err.response, "headers") else None
+                    try:
+                        retry_sec = float(retry_hdr) if retry_hdr else 60.0
+                    except (TypeError, ValueError):
+                        retry_sec = 60.0
+                    rl_backoff = max(60.0, retry_sec)
+                    self._melee_rate_limit_until = time.monotonic() + rl_backoff
+                    self.melee_ready_at[weapon_name] = datetime.now(timezone.utc).timestamp() + rl_backoff
+                    rate_limited = True
                     break
-                if status_code == 400:
+                if status_code in (400, 404, 409):
                     low_err = (err_text or "").lower()
-                    if any(m in low_err for m in ("завершен", "повержен", "не найден", "not found", "no active")):
+                    if any(m in low_err for m in ("завершен", "повержен", "не найден", "not found", "no active", "ended", "уже убит")):
+                        battle_ended = True
                         break
-                    self.melee_ready_at[weapon_name] = datetime.now(timezone.utc).timestamp() + 60.0
+                    parsed_cd = 120.0
+                    try:
+                        fresh_w = await self.api.get_weapons()
+                        if isinstance(fresh_w, dict):
+                            weapons_data.update(fresh_w)
+                            w_cfg = MELEE_CONFIG[weapon_name]
+                            f_last = parse_iso_utc(fresh_w.get(w_cfg["last_time_key"]))
+                            f_cd = float(weapon_stats_effective.get(w_cfg["cooldown_key"], w_cfg["default_cooldown"]))
+                            if f_last is not None:
+                                parsed_cd = max(0.0, (f_last + timedelta(seconds=f_cd) - datetime.now(timezone.utc)).total_seconds())
+                    except Exception:
+                        pass
+                    eff_backoff = max(parsed_cd, 120.0)
+                    self._melee_reject_until[weapon_name] = time.monotonic() + eff_backoff
+                    self.melee_ready_at[weapon_name] = max(
+                        self.melee_ready_at.get(weapon_name, 0.0),
+                        datetime.now(timezone.utc).timestamp() + eff_backoff,
+                    )
             except Exception as e:
                 logger.error(f"Ошибка при авто-ударе {weapon_name}: {e}")
                 results["errors"].append(f"hit_{weapon_name}: {str(e)}")
@@ -1176,6 +1243,11 @@ class BossWorker:
                     500,
                     False,
                     {"weapon": weapon_name, "error": str(e)},
+                )
+                self._melee_reject_until[weapon_name] = time.monotonic() + 120.0
+                self.melee_ready_at[weapon_name] = max(
+                    self.melee_ready_at.get(weapon_name, 0.0),
+                    datetime.now(timezone.utc).timestamp() + 120.0,
                 )
 
         if self.state_hub and results["hits_performed"]:
@@ -1194,22 +1266,35 @@ class BossWorker:
 
         if (
             not results["killed"]
+            and not battle_ended
+            and not rate_limited
             and results["boss_hp_remaining"] is not None
             and int(results["boss_hp_remaining"]) > 0
             and available_melee
         ):
             after_utc = datetime.now(timezone.utc)
+            after_ts = after_utc.timestamp()
+            after_mono = time.monotonic()
             next_dt: Optional[datetime] = None
             for w in available_melee:
                 cfg = MELEE_CONFIG[w]
                 last_dt = parse_iso_utc(weapons_data.get(cfg["last_time_key"]))
                 cooldown_sec = float(weapon_stats_effective.get(cfg["cooldown_key"], cfg["default_cooldown"]))
+                cand_list = []
                 if last_dt is not None:
-                    cand = last_dt + timedelta(seconds=cooldown_sec)
-                    if next_dt is None or cand < next_dt:
-                        next_dt = cand
-            if next_dt is not None:
-                wait_sec = max(1.0, (next_dt - after_utc).total_seconds() + 0.5)
+                    cand_list.append(last_dt + timedelta(seconds=cooldown_sec))
+                local_ts = float(self.melee_ready_at.get(w, 0.0) or 0.0)
+                if local_ts > after_ts:
+                    cand_list.append(datetime.fromtimestamp(local_ts, tz=timezone.utc))
+                rej_mono = float(self._melee_reject_until.get(w, 0.0) or 0.0)
+                if rej_mono > after_mono:
+                    cand_list.append(after_utc + timedelta(seconds=(rej_mono - after_mono)))
+                if cand_list:
+                    w_cand = max(cand_list)
+                    if next_dt is None or w_cand < next_dt:
+                        next_dt = w_cand
+            if next_dt is not None and next_dt > after_utc:
+                wait_sec = max(5.0, (next_dt - after_utc).total_seconds() + 0.5)
                 results["next_melee_ready_at"] = next_dt.isoformat()
                 results["next_melee_wait_sec"] = wait_sec
                 if self.on_melee_reschedule is not None and not getattr(config, "is_paused", False):

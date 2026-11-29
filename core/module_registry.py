@@ -43,7 +43,13 @@ MODULE_DEFINITIONS: List[ModuleDefinition] = [
         config_fields=["auto_business", "auto_podogrev_collect", "auto_podogrev_send", "auto_toilet_paper", "auto_katala", "auto_events"],
         interval_configurable=True,
         default_interval_minutes=5.0,
-        action_log_prefixes=["collect_business", "podogrev", "toilet_paper", "katala", "monthly", "baul", "stew"],
+        action_log_prefixes=[
+            "init_player", "claim_toilet_paper", "collect_business", "update_beard",
+            "collect_podogrev", "send_podogrev", "kolsik", "katala", "monthly",
+            "auto_harknut", "auto_upgradebiceps", "auto_tossdroj", "biceps",
+            "spit", "yeast", "baul", "collection", "podogrev", "toilet_paper",
+            "stew", "get_businesses",
+        ],
         worker_attr="routine_worker",
     ),
     ModuleDefinition(
@@ -55,7 +61,10 @@ MODULE_DEFINITIONS: List[ModuleDefinition] = [
         config_fields=["auto_boss_enabled"],
         interval_configurable=False,
         default_interval_minutes=1.0,
-        action_log_prefixes=["boss", "summon_boss", "attack_boss", "claim_boss", "melee"],
+        action_log_prefixes=[
+            "boss_melee_hit", "boss_auto_summon", "claim_boss_reward", "buy_boss_key",
+            "boss_", "claim_boss", "summon_boss", "attack_boss", "melee",
+        ],
         worker_attr="boss_worker",
     ),
     ModuleDefinition(
@@ -67,7 +76,7 @@ MODULE_DEFINITIONS: List[ModuleDefinition] = [
         config_fields=["auto_prison", "auto_masters"],
         interval_configurable=True,
         default_interval_minutes=15.0,
-        action_log_prefixes=["prison", "master"],
+        action_log_prefixes=["prison_work", "master_work", "prison_", "master_"],
         worker_attr="prison_worker",
     ),
     ModuleDefinition(
@@ -79,7 +88,10 @@ MODULE_DEFINITIONS: List[ModuleDefinition] = [
         config_fields=["auto_friends", "auto_friend_cleanup"],
         interval_configurable=True,
         default_interval_minutes=30.0,
-        action_log_prefixes=["friend", "social", "cleanup"],
+        action_log_prefixes=[
+            "accept_friend", "decline_friend", "remove_friend", "friend_remove",
+            "friend_cleanup", "claim_gift", "gift", "social_",
+        ],
         worker_attr="social_worker",
     ),
     ModuleDefinition(
@@ -91,7 +103,7 @@ MODULE_DEFINITIONS: List[ModuleDefinition] = [
         config_fields=["friend_outreach_enabled"],
         interval_configurable=True,
         default_interval_minutes=5.0,
-        action_log_prefixes=["outreach", "raid_scan"],
+        action_log_prefixes=["friend_outreach", "outreach_", "send_friend_request", "raid_scan", "guild_scan"],
         worker_attr="friend_outreach_worker",
     ),
     ModuleDefinition(
@@ -127,7 +139,7 @@ MODULE_DEFINITIONS: List[ModuleDefinition] = [
         config_fields=["auto_zaruby_enabled"],
         interval_configurable=True,
         default_interval_minutes=4.0,
-        action_log_prefixes=["zaruby"],
+        action_log_prefixes=["zaruby", "zaruba"],
         worker_attr="zaruby_worker",
     ),
     ModuleDefinition(
@@ -139,7 +151,7 @@ MODULE_DEFINITIONS: List[ModuleDefinition] = [
         config_fields=["status_guard_enabled"],
         interval_configurable=True,
         default_interval_minutes=10.0,
-        action_log_prefixes=["status_guard"],
+        action_log_prefixes=["status_guard_enforce", "status_guard_"],
         worker_attr="status_guard_worker",
     ),
 ]
@@ -279,7 +291,7 @@ class ModuleRegistry:
         try:
             async with get_session(engine) as session:
                 res = await session.execute(
-                    select(ActionLog.action, ActionLog.success).where(
+                    select(ActionLog.action_type, ActionLog.success).where(
                         ActionLog.account_id == account_id,
                         ActionLog.created_at >= cutoff,
                     )
@@ -370,6 +382,7 @@ class ModuleRegistry:
                 "last_result": rt.get("last_result"),
                 "last_error": rt.get("last_error"),
                 "runs_24h": runs_24h,
+                "ok_24h": max(0, runs_24h - errors_24h),
                 "errors_24h": errors_24h,
                 "interval_minutes": interval_minutes,
                 "interval_configurable": d.interval_configurable,

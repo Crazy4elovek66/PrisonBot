@@ -190,10 +190,48 @@ def test_release_notes_neutral_and_admin_zero_emoji():
     rn = Path("RELEASE_NOTES.md").read_text(encoding="utf-8")
     assert "<!-- bump: patch -->" in rn
     low = rn.lower()
-    for forbidden in ("админ", "admin", "statusguard", "мысль", "cookie", "телеметр", "лог"):
+    for forbidden in ("админ", "admin", "statusguard", "мысль", "cookie", "телеметр", "кэш", "реестр", "лог"):
         assert forbidden not in low, f"Запрещенное слово '{forbidden}' в RELEASE_NOTES.md"
 
     emoji_re = re.compile(r"[\U0001F300-\U0001FAFF\u2600-\u27BF\u23F0-\u23FF\u2B50\u25B6]")
     for fpath in (Path("web/static/admin/index.html"), Path("web/static/admin/admin.js")):
         txt = fpath.read_text(encoding="utf-8")
         assert not emoji_re.findall(txt), f"Найдены emoji в {fpath}"
+
+
+@pytest.mark.asyncio
+async def test_asset_cache_telemetry_real_nonzero_mb_and_admin_js_keys(tmp_path, monkeypatch):
+    """Проверяет реальный ненулевой объем кэша ассетов в /api/v1/admin/telemetry и ключи в admin.js."""
+    from core.asset_cache import AssetCacheManager
+
+    cache_dir = tmp_path / "assets_cache"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    (cache_dir / "sample_128kb.bin").write_bytes(b"x" * (128 * 1024))
+
+    acm = AssetCacheManager(cache_dir=cache_dir, max_mb=512)
+    db_path = tmp_path / "tel_cache.db"
+    engine = create_async_engine(f"sqlite+aiosqlite:///{db_path}")
+    await init_db(engine)
+    async with get_session(engine) as session:
+        session.add(Account(id=1, phone="+79990000033", nickname="cache_tester"))
+
+    monkeypatch.setattr(settings, "WEB_ADMIN_TOKEN", "cache_tok")
+    orig_engine = bot_context.db_engine
+    bot_context.db_engine = engine
+    try:
+        with patch("core.asset_cache.get_asset_cache_manager", return_value=acm):
+            transport = httpx.ASGITransport(app=app)
+            async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+                r = await client.get("/api/v1/admin/telemetry", headers={"X-Admin-Token": "cache_tok"})
+                assert r.status_code == 200
+                ac = r.json()["asset_cache"]
+                assert ac["files_count"] == 1
+                assert ac["total_mb"] > 0
+                assert ac["max_mb"] == 512
+    finally:
+        bot_context.db_engine = orig_engine
+        await engine.dispose()
+
+    admin_js = Path("web/static/admin/admin.js").read_text(encoding="utf-8")
+    assert "ac.total_mb" in admin_js
+    assert "ac.max_mb" in admin_js

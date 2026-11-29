@@ -284,7 +284,7 @@ class SchedulerController:
         """Планирует точный одноразовый таймер следующего рукопашного удара по КД."""
         if not self.boss_worker:
             return
-        clamped = max(1.0, min(float(wait_seconds), 3600.0))
+        clamped = max(5.0, min(float(wait_seconds), 3600.0))
         if self._melee_timer_task is not None and not self._melee_timer_task.done():
             self._melee_timer_task.cancel()
         try:

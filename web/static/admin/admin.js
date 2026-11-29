@@ -179,7 +179,7 @@ function renderModules(modules) {
           <div>Последний: <b>${esc(fmtMsk(m.last_run_at))}</b></div>
           <div>Следующий: <b>${esc(fmtMsk(m.next_run_at))}</b></div>
           <div>Длит.: <b>${m.last_duration_ms != null ? `${m.last_duration_ms} мс` : "-"}</b></div>
-          <div>24ч: <b>${m.runs_24h || 0} / ${m.errors_24h || 0}</b></div>
+          <div title="За 24ч: успешно ${Number(m.ok_24h ?? Math.max(0, (m.runs_24h || 0) - (m.errors_24h || 0)))}, ошибок ${Number(m.errors_24h || 0)}">24ч: <b class="mod-ok-cnt">${Number(m.ok_24h ?? Math.max(0, (m.runs_24h || 0) - (m.errors_24h || 0)))}</b> / <b class="${Number(m.errors_24h || 0) > 0 ? "mod-err-cnt" : "mod-muted-cnt"}">${Number(m.errors_24h || 0)}</b></div>
         </div>
         ${m.last_error ? `<div class="admin-alert-error">${esc(m.last_error)}</div>` : ""}
         <div class="module-controls">
@@ -753,7 +753,7 @@ function renderAdminTelemetry(data) {
       <h3 class="admin-card-title">Кэш ассетов и подключения</h3>
       <div class="module-meta">
         <div>Файлов в кэше: <b>${ac.files_count ?? 0}</b></div>
-        <div>Объем кэша: <b>${ac.size_mb ?? 0} / ${ac.limit_mb ?? 0} МБ</b></div>
+        <div>Объем кэша: <b>${Number(ac.total_mb ?? ac.size_mb ?? 0).toFixed(2)} / ${Number(ac.max_mb ?? ac.limit_mb ?? 0).toFixed(0)} МБ</b></div>
         <div>SSE LiveStateHub: <b>${conn.hub_sse_clients ?? 0}</b></div>
         <div>SSE Логов: <b>${conn.admin_log_sse_clients ?? 0}</b></div>
       </div>

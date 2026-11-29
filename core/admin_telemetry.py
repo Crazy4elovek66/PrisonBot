@@ -162,7 +162,7 @@ async def collect_system_telemetry(
     except Exception:
         pass
 
-    asset_stats: Dict[str, Any] = {"files_count": 0, "size_mb": 0.0, "limit_mb": 0.0}
+    asset_stats: Dict[str, Any] = {"files_count": 0, "total_mb": 0.0, "max_mb": 0, "free_gb": 0.0}
     if asset_cache_manager is not None:
         try:
             asset_stats = await asset_cache_manager.get_stats(force=True)
