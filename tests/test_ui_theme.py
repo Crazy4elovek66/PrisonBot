@@ -50,7 +50,7 @@ def test_ui_theme_css_strictly_isolated():
 
 def test_sw_version_updated():
     sw = Path("web/static/sw.js").read_text(encoding="utf-8")
-    assert "prisonbot-assets-v44" in sw
+    assert "prisonbot-assets-v45" in sw
 
 
 def test_ui_theme_js_runtime_switching():
@@ -146,3 +146,54 @@ def test_ui_theme_z_index_hierarchy_and_no_stacking_trap():
         css,
         re.S,
     )
+
+
+def test_ui_theme_webp_assets_and_palette():
+    """Проверяет прозрачные WebP-ассеты шапки, их отдачу по HTTP, адаптивные clamp()-иконки и палитру кнопок."""
+    import numpy as np
+    from PIL import Image
+
+    app = create_app()
+    client = TestClient(app)
+
+    for rel in ("assets/ui/barbed_wire.webp", "assets/ui/stamp_wire.webp"):
+        p = Path("web/static") / rel
+        assert p.exists(), f"Отсутствует ассет {p}"
+        img = Image.open(p)
+        assert img.format == "WEBP"
+        assert img.mode == "RGBA"
+        arr = np.asarray(img)
+        # Прозрачные углы
+        assert arr[0, 0, 3] == 0
+        assert arr[0, -1, 3] == 0
+        assert arr[-1, 0, 3] == 0
+        assert arr[-1, -1, 3] == 0
+        # Есть плотная графика внутри
+        assert int((arr[:, :, 3] >= 200).sum()) > 500
+
+        resp = client.get(f"/static/{rel}")
+        assert resp.status_code == 200
+
+    # Проверка монохромности пепельно-серого штампа (без медного/оранжевого перекоса)
+    stamp_arr = np.asarray(Image.open("web/static/assets/ui/stamp_wire.webp"))
+    opaque = stamp_arr[:, :, 3] > 32
+    assert opaque.any()
+    diff_rb = np.abs(stamp_arr[opaque, 0].astype(int) - stamp_arr[opaque, 2].astype(int))
+    assert float(diff_rb.mean()) <= 15.0
+    solid = stamp_arr[:, :, 3] >= 200
+    if solid.any():
+        solid_diff = np.abs(stamp_arr[solid, 0].astype(int) - stamp_arr[solid, 2].astype(int))
+        assert int(solid_diff.max()) <= 25
+
+    # Проверка подключения в index.html, sw.js и палитры в theme_concrete_copper.css
+    html = Path("web/static/index.html").read_text(encoding="utf-8")
+    assert "assets/ui/barbed_wire.webp?v=" in html
+    assert "assets/ui/stamp_wire.webp?v=" in html
+
+    sw = Path("web/static/sw.js").read_text(encoding="utf-8")
+    assert "/static/assets/ui/" in sw
+
+    css = Path("web/static/theme_concrete_copper.css").read_text(encoding="utf-8").lower()
+    assert "clamp(" in css
+    assert "#7a232b" in css and "#56161c" in css
+    assert "#a25a2e" in css and "#7a3e1c" in css

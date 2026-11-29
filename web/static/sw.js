@@ -1,4 +1,4 @@
-const ASSET_CACHE_NAME = "prisonbot-assets-v44";
+const ASSET_CACHE_NAME = "prisonbot-assets-v45";
 
 function isImmutableAssetRequest(url) {
   const path = url.pathname || "";
@@ -6,6 +6,7 @@ function isImmutableAssetRequest(url) {
   if (path.includes("/assets_cache/")) return true;
   if (path.includes("/api/v1/assets/proxy")) return true;
   if (path.includes("/static/assets/icons/")) return true;
+  if (path.includes("/static/assets/ui/")) return true;
   if (path.includes("/static/assets/rooms/")) return true;
   return false;
 }

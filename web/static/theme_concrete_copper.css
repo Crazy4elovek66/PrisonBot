@@ -23,6 +23,28 @@ html[data-theme="concrete-copper"] {
   --cc-radius-card: 10px;
   --cc-radius-sm: 6px;
 
+  /* Приглушенная матовая медь / состаренная бронза */
+  --cc-copper-btn-top: #a25a2e;
+  --cc-copper-btn-bottom: #7a3e1c;
+  --cc-copper-btn-border: #b86e40;
+  --cc-copper-btn-hover-top: #b36636;
+  --cc-copper-btn-hover-bottom: #894721;
+  --cc-copper-btn-text: #f6f0e9;
+
+  /* Глубокий вишнево-бордовый / черри (Ударить / боевые кнопки) */
+  --cc-cherry-top: #7a232b;
+  --cc-cherry-bottom: #56161c;
+  --cc-cherry-border: #96343e;
+  --cc-cherry-hover-top: #8f2b34;
+  --cc-cherry-hover-bottom: #671b22;
+  --cc-cherry-text: #f4eaea;
+
+  /* Адаптивный масштаб игровых иконок (мобильный -> десктоп) */
+  --cc-icon-xs: clamp(16px, 1.25vw, 22px);
+  --cc-icon-sm: clamp(20px, 1.65vw, 28px);
+  --cc-icon-md: clamp(24px, 2.2vw, 36px);
+  --cc-icon-lg: clamp(36px, 3.2vw, 54px);
+
   /* Переопределение стоковых токенов */
   --background: #0e0e0f;
   --foreground: #edeae4;
@@ -197,9 +219,9 @@ html[data-theme="concrete-copper"] .switch-slider:before {
 
 html[data-theme="concrete-copper"] .toggle-switch input:checked + .toggle-slider,
 html[data-theme="concrete-copper"] .switch-control input:checked + .switch-slider {
-  background: linear-gradient(180deg, #e39054 0%, #c86728 52%, #9a4817 100%);
-  border-color: #e69257;
-  box-shadow: 0 0 10px rgba(217, 119, 54, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.25);
+  background: linear-gradient(180deg, #b86e40 0%, #8d4922 55%, #713716 100%);
+  border-color: #c97d4c;
+  box-shadow: 0 0 8px rgba(184, 110, 64, 0.28), inset 0 1px 0 rgba(255, 234, 214, 0.2);
 }
 
 html[data-theme="concrete-copper"] .toggle-switch input:checked + .toggle-slider:before,
@@ -278,25 +300,32 @@ html[data-theme="concrete-copper"] .cc-brand-bot {
 }
 
 html[data-theme="concrete-copper"] .sidebar-version-pill {
-  background: rgba(16, 15, 14, 0.75);
-  border: 1px solid var(--cc-border);
-  color: var(--cc-text-muted);
-  font-size: 10px;
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  padding: 0;
   margin-top: 3px;
+  color: var(--cc-text-muted);
+  font-size: 11px;
+  white-space: nowrap;
+  text-align: left;
+  box-shadow: none;
 }
 
 html[data-theme="concrete-copper"] .cc-header-stamp {
   width: 68px;
-  height: 42px;
-  transform: rotate(-7deg);
+  height: auto;
+  transform: rotate(-6deg);
   flex-shrink: 0;
-  opacity: 0.92;
+  opacity: 0.85;
   pointer-events: none;
+  margin-left: auto;
+  margin-right: 4px;
 }
 
-html[data-theme="concrete-copper"] .cc-stamp-svg {
+html[data-theme="concrete-copper"] .cc-stamp-img {
   width: 100%;
-  height: 100%;
+  height: auto;
   display: block;
 }
 
@@ -307,6 +336,7 @@ html[data-theme="concrete-copper"] .drawer-close {
   border-radius: 6px;
   width: 28px;
   height: 28px;
+  flex-shrink: 0;
   z-index: 2;
 }
 
@@ -314,16 +344,17 @@ html[data-theme="concrete-copper"] .cc-barbed-wire {
   position: absolute;
   left: 0;
   right: 0;
-  bottom: -11px;
-  height: 22px;
+  bottom: -12px;
+  height: 24px;
   z-index: 3;
   pointer-events: none;
-  filter: drop-shadow(0 3px 3px rgba(0, 0, 0, 0.75));
+  filter: drop-shadow(0 3px 4px rgba(0, 0, 0, 0.78));
 }
 
-html[data-theme="concrete-copper"] .cc-wire-svg {
+html[data-theme="concrete-copper"] .cc-wire-img {
   width: 100%;
   height: 100%;
+  object-fit: cover;
   display: block;
 }
 
@@ -430,17 +461,26 @@ html[data-theme="concrete-copper"] .card-subtitle {
   color: var(--cc-text-muted);
 }
 
-/* Кнопки */
+/* Кнопки (приглушенная матовая медь и глубокий вишнево-бордовый) */
 html[data-theme="concrete-copper"] .btn-primary {
-  background: linear-gradient(180deg, #e39054 0%, #c86728 52%, #9a4817 100%);
-  color: #0e0e0f;
-  border: 1px solid #e69257;
-  box-shadow: inset 0 1px 0 rgba(255, 232, 212, 0.35), 0 2px 8px rgba(200, 103, 40, 0.28);
+  background: linear-gradient(180deg, var(--cc-copper-btn-top) 0%, var(--cc-copper-btn-bottom) 100%);
+  color: var(--cc-copper-btn-text);
+  border: 1px solid var(--cc-copper-btn-border);
+  box-shadow: inset 0 1px 0 rgba(255, 234, 214, 0.16), 0 2px 6px rgba(0, 0, 0, 0.38);
+  text-shadow: 0 1px 1px rgba(0, 0, 0, 0.38);
   font-weight: 700;
 }
 
 html[data-theme="concrete-copper"] .btn-primary:hover {
-  filter: brightness(1.07);
+  background: linear-gradient(180deg, var(--cc-copper-btn-hover-top) 0%, var(--cc-copper-btn-hover-bottom) 100%);
+  border-color: #c97d4c;
+  filter: none;
+}
+
+html[data-theme="concrete-copper"] .btn-primary .badge,
+html[data-theme="concrete-copper"] .btn-primary span[style*="background"] {
+  background: rgba(18, 12, 8, 0.36) !important;
+  color: var(--cc-copper-btn-text);
 }
 
 html[data-theme="concrete-copper"] .btn-secondary {
@@ -455,10 +495,27 @@ html[data-theme="concrete-copper"] .btn-secondary:hover {
   background: var(--cc-surface-elevated);
 }
 
-html[data-theme="concrete-copper"] .btn-destructive {
-  background: linear-gradient(180deg, #d94a4a 0%, #b52d2d 100%);
-  border: 1px solid #e06060;
-  color: #fff;
+html[data-theme="concrete-copper"] .btn-destructive,
+html[data-theme="concrete-copper"] .btn-weapon-hit,
+html[data-theme="concrete-copper"] .attack-card .btn-melee-hit:not(:disabled) {
+  background: linear-gradient(180deg, var(--cc-cherry-top) 0%, var(--cc-cherry-bottom) 100%);
+  border: 1px solid var(--cc-cherry-border);
+  box-shadow: inset 0 1px 0 rgba(255, 224, 224, 0.14), 0 2px 6px rgba(0, 0, 0, 0.38);
+  color: var(--cc-cherry-text);
+  text-shadow: 0 1px 1px rgba(0, 0, 0, 0.35);
+}
+
+html[data-theme="concrete-copper"] .btn-destructive:hover:not(:disabled),
+html[data-theme="concrete-copper"] .btn-weapon-hit:hover:not(:disabled),
+html[data-theme="concrete-copper"] .attack-card .btn-melee-hit:hover:not(:disabled) {
+  background: linear-gradient(180deg, var(--cc-cherry-hover-top) 0%, var(--cc-cherry-hover-bottom) 100%);
+  border-color: #ae3f4a;
+}
+
+html[data-theme="concrete-copper"] .btn-destructive:active:not(:disabled),
+html[data-theme="concrete-copper"] .btn-weapon-hit:active:not(:disabled),
+html[data-theme="concrete-copper"] .attack-card .btn-melee-hit:active:not(:disabled) {
+  background: linear-gradient(180deg, #5a171d 0%, #461015 100%);
 }
 
 /* Поля ввода и селекты */
@@ -513,12 +570,28 @@ html[data-theme="concrete-copper"] .attack-card {
   border: 1px solid var(--cc-border);
   box-shadow: inset 0 2px 5px rgba(0, 0, 0, 0.55);
   border-radius: var(--cc-radius-sm);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
 }
 
-html[data-theme="concrete-copper"] .attack-card .btn-melee-hit:not(:disabled) {
-  background: linear-gradient(180deg, #d84646 0%, #a82828 100%);
-  border-color: #e25c5c;
-  color: #fff;
+html[data-theme="concrete-copper"] .weapon-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
+  gap: 5px;
+}
+
+html[data-theme="concrete-copper"] .boss-queue-prefix {
+  color: #c88858 !important;
+}
+
+html[data-theme="concrete-copper"] #boss-autobuy-card .card-title,
+html[data-theme="concrete-copper"] #boss-autobuy-card [style*="font-weight: 600"] {
+  color: var(--cc-text) !important;
 }
 
 html[data-theme="concrete-copper"] .boss-buy-chip {
@@ -528,9 +601,70 @@ html[data-theme="concrete-copper"] .boss-buy-chip {
 }
 
 html[data-theme="concrete-copper"] .boss-buy-chip.active {
-  background: rgba(217, 119, 54, 0.16);
-  border-color: var(--cc-copper);
+  background: rgba(162, 90, 46, 0.18);
+  border-color: var(--cc-copper-btn-border);
   color: var(--cc-text);
+}
+
+/* ==========================================================================
+   АДАПТИВНЫЙ МАСШТАБ ИГРОВЫХ ИКОНОК (clamp) И ВЫРАВНИВАНИЕ ICON + TEXT
+   ========================================================================== */
+html[data-theme="concrete-copper"] .game-icon-xs,
+html[data-theme="concrete-copper"] .currency-icon img {
+  width: var(--cc-icon-xs);
+  height: var(--cc-icon-xs);
+  object-fit: contain;
+  flex-shrink: 0;
+  vertical-align: middle;
+}
+
+html[data-theme="concrete-copper"] .game-icon-sm,
+html[data-theme="concrete-copper"] .boss-buy-chip img,
+html[data-theme="concrete-copper"] .boss-battle-icon {
+  width: var(--cc-icon-sm);
+  height: var(--cc-icon-sm);
+  object-fit: contain;
+  flex-shrink: 0;
+  vertical-align: middle;
+}
+
+html[data-theme="concrete-copper"] .game-icon,
+html[data-theme="concrete-copper"] .attack-title img,
+html[data-theme="concrete-copper"] .drop-pill img {
+  width: var(--cc-icon-md);
+  height: var(--cc-icon-md);
+  object-fit: contain;
+  flex-shrink: 0;
+  vertical-align: middle;
+}
+
+html[data-theme="concrete-copper"] .weapon-icon img,
+html[data-theme="concrete-copper"] .game-icon-lg {
+  width: var(--cc-icon-lg);
+  height: var(--cc-icon-lg);
+  object-fit: contain;
+  flex-shrink: 0;
+  vertical-align: middle;
+}
+
+html[data-theme="concrete-copper"] .card-title,
+html[data-theme="concrete-copper"] .attack-title,
+html[data-theme="concrete-copper"] .weapon-stats-row,
+html[data-theme="concrete-copper"] .boss-weapon-damage,
+html[data-theme="concrete-copper"] .boss-buy-chip,
+html[data-theme="concrete-copper"] .switch-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  line-height: 1.2;
+}
+
+html[data-theme="concrete-copper"] .btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  line-height: 1.2;
 }
 
 /* Модальные окна и тосты */
@@ -565,10 +699,10 @@ html[data-theme="concrete-copper"] .theme-seg-btn {
 }
 
 html[data-theme="concrete-copper"] .theme-seg-btn.active {
-  background: linear-gradient(180deg, #e39054 0%, #c86728 52%, #9a4817 100%);
-  color: #0e0e0f;
-  border-color: #e69257;
-  box-shadow: 0 2px 8px rgba(217, 119, 54, 0.3);
+  background: linear-gradient(180deg, var(--cc-copper-btn-top) 0%, var(--cc-copper-btn-bottom) 100%);
+  color: var(--cc-copper-btn-text);
+  border-color: var(--cc-copper-btn-border);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 234, 214, 0.16);
 }
 
 /* Сток-стили для сегментного контрола при откате на Stock */

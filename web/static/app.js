@@ -4,7 +4,7 @@
  */
 
 const API_BASE = "/api/v1";
-const ASSET_VERSION = "20261129_05";
+const ASSET_VERSION = "20261129_06";
 
 function escapeHtml(str) {
   if (str === null || str === undefined) return "";
@@ -1585,9 +1585,15 @@ function renderBossData(data) {
   }
 
   const wepDmgs = data.weaponDamages || {};
-  setTextIfChanged(document.getElementById("boss-poison-damage"), `⚔️ ${wepDmgs.poison || 250}`);
-  setTextIfChanged(document.getElementById("boss-gunshot-damage"), `⚔️ ${wepDmgs.gunshot || 60}`);
-  setTextIfChanged(document.getElementById("boss-knife-damage"), `⚔️ ${wepDmgs.knife || 30}`);
+  const setDmg = (id, val) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    const html = `<span class="ui-emoji-stock">⚔️ </span>${val}`;
+    if (el.innerHTML !== html) el.innerHTML = html;
+  };
+  setDmg("boss-poison-damage", wepDmgs.poison || 250);
+  setDmg("boss-gunshot-damage", wepDmgs.gunshot || 60);
+  setDmg("boss-knife-damage", wepDmgs.knife || 30);
 
   updateMeleeTimers();
   try {
@@ -7835,7 +7841,7 @@ function updateBossQueueUI(targets) {
         const mLabel = escapeHtml(getBossModeShortLabel(t.mode));
         return `${bName} [${mLabel}]`;
       });
-      summaryEl.innerHTML = `<span style="color: #60a5fa; font-weight: 600;">В очереди (${count}):</span> <span style="color: #fff;">${items.join(" → ")}</span>`;
+      summaryEl.innerHTML = `<span class="boss-queue-prefix" style="color: #60a5fa; font-weight: 600;">В очереди (${count}):</span> <span style="color: var(--foreground);">${items.join(" → ")}</span>`;
     }
   }
 
@@ -8752,7 +8758,7 @@ function openPresetModal(preset = null) {
     }));
   } else {
     editingPresetId = null;
-    if (titleEl) titleEl.textContent = "📋 Новый пресет боссов";
+    if (titleEl) titleEl.innerHTML = '<span class="ui-emoji-stock">📋 </span>Новый пресет боссов';
     if (nameInput) nameInput.value = "";
     if (timeInput) timeInput.value = "09:00";
     if (dailyInput) dailyInput.checked = true;
