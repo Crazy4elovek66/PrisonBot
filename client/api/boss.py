@@ -1,8 +1,10 @@
 import logging
 import asyncio
 import json
+from datetime import datetime
 from pathlib import Path
-from typing import Dict, Any, Optional, List
+from typing import Dict, Any, Optional, List, Tuple
+from core.config import MSK_TZ
 from client.http_client import GameHttpClient
 
 logger = logging.getLogger(__name__)
@@ -271,6 +273,15 @@ class BossAPI:
         if isinstance(raw_dw, dict):
             daily_wins_map = {str(k): int(v) for k, v in raw_dw.items() if str(v).isdigit()}
 
+        daily_attacks_map: Dict[str, int] = {}
+        raw_da = (
+            p_stats.get("dailyAttacks")
+            or player_init.get("dailyAttacks")
+            or (bootstrap.get("player") or {}).get("dailyAttacks")
+        )
+        if isinstance(raw_da, dict):
+            daily_attacks_map = {str(k): int(v) for k, v in raw_da.items() if str(v).lstrip("-").isdigit()}
+
         wins_map: Dict[str, int] = {}
         raw_w = p_stats.get("wins")
         if isinstance(raw_w, dict):
@@ -293,6 +304,7 @@ class BossAPI:
         for boss in bosses:
             b_id = int(boss.get("id") or 0)
             daily_wins = int(daily_wins_map.get(str(b_id), 0))
+            daily_attacks = max(daily_wins, int(daily_attacks_map.get(str(b_id), 0)))
             total_wins = max(int(wins_map.get(str(b_id), 0)), daily_wins)
             already_defeated = (total_wins > 0 or daily_wins > 0)
 
@@ -392,22 +404,27 @@ class BossAPI:
                     "completed": owned_keys >= req_keys_count,
                 })
 
-            # Е. Проверка кулдауна и дневного лимита
+            # Е. Проверка кулдауна и дневного лимита (СТРОГО ДО проверки нехватки ключей!)
             cooldown_seconds = int(boss.get("cooldownSeconds") or 0)
             daily_limit = int(boss.get("dailyLimit") or 7)
+            attempts_left = boss.get("attemptsLeft")
+            srv_limit_reached = bool(boss.get("isDailyLimitReached")) or (
+                attempts_left is not None and int(attempts_left) <= 0
+            )
+            daily_count = max(daily_wins, daily_attacks)
 
             if is_locked:
                 can_attack = False
                 attack_block_reason = unlock_reason
-            elif missing_keys > 0:
-                can_attack = False
-                attack_block_reason = f"Не хватает ключей от {key_boss_name} ({owned_keys}/{req_keys_count})"
             elif cooldown_seconds > 0:
                 can_attack = False
                 attack_block_reason = f"Кулдаун {cooldown_seconds} сек."
-            elif daily_wins >= daily_limit:
+            elif srv_limit_reached or daily_count >= daily_limit:
                 can_attack = False
-                attack_block_reason = f"Достигнут дневной лимит побед ({daily_wins}/{daily_limit})"
+                attack_block_reason = f"Достигнут дневной лимит побед ({daily_count}/{daily_limit})"
+            elif missing_keys > 0:
+                can_attack = False
+                attack_block_reason = f"Не хватает ключей от {key_boss_name} ({owned_keys}/{req_keys_count})"
             else:
                 can_attack = True
                 attack_block_reason = None
@@ -482,6 +499,9 @@ class BossAPI:
             boss["modesAccess"] = modes_access
             boss["totalWins"] = total_wins
             boss["dailyWins"] = daily_wins
+            boss["dailyAttacks"] = daily_attacks
+            boss["dailyLimit"] = daily_limit
+            boss["isDailyLimitReached"] = bool(srv_limit_reached or daily_count >= daily_limit)
             boss["availability"] = {
                 "is_unlocked": not is_locked,
                 "unlock_progress": unlock_progress,
@@ -590,3 +610,107 @@ class BossAPI:
         resp = await self.http.post("/api/boss/buy-keys", json={"bossId": bid})
         resp.raise_for_status()
         return resp.json()
+
+
+def check_boss_attack_eligibility(
+    boss_info: Optional[Dict[str, Any]],
+    mode: str,
+    boss_state: Optional[Dict[str, Any]] = None,
+    now_msk: Optional[datetime] = None,
+    blocked_registry: Optional[Dict[str, Any]] = None,
+    user_limit: Optional[int] = None,
+) -> Tuple[bool, str]:
+    """
+    Чистый fail-closed предикат проверки доступности босса и его суточного лимита.
+    Вызывается ДО любой попытки докупки ключей за рубли/бумагу.
+    Возвращает `(can_attack, reason)`.
+    """
+    if not isinstance(boss_info, dict) or not boss_info:
+        return False, "limit_unknown_fail_closed"
+
+    b_id = boss_info.get("id") or boss_info.get("bossId")
+    mode_key = str(mode or "pacansky").strip().lower()
+    ref_msk = now_msk or datetime.now(MSK_TZ)
+    today_msk = ref_msk.strftime("%Y-%m-%d")
+
+    # 1. Персистентный суточный блок-лист отказов (Circuit Breaker)
+    if isinstance(blocked_registry, dict) and b_id is not None:
+        reg_date = blocked_registry.get("date_msk")
+        blocked_map = blocked_registry.get("blocked")
+        if reg_date == today_msk and isinstance(blocked_map, dict):
+            if f"{b_id}:{mode_key}" in blocked_map or f"{b_id}:*" in blocked_map:
+                return False, "daily_blocklist_circuit_breaker"
+
+    # 2. Заблокирован ли босс (требования побед/ходов/уровня)
+    if boss_info.get("isLocked") is True or boss_info.get("locked") is True or boss_info.get("available") is False:
+        return False, str(boss_info.get("unlockReason") or "boss_locked")
+
+    # 3. Кулдаун
+    cooldown_sec = int(boss_info.get("cooldownSeconds") or boss_info.get("cooldown") or 0)
+    if cooldown_sec > 0:
+        return False, f"cooldown_{cooldown_sec}s"
+
+    # 4. Подтверждение суточного лимита (fail-closed, если данных о лимите нет)
+    if boss_info.get("isDailyLimitReached") is True:
+        return False, "daily_limit_reached"
+
+    attempts_left = boss_info.get("attemptsLeft")
+    if attempts_left is not None:
+        try:
+            if int(attempts_left) <= 0:
+                return False, "daily_limit_reached"
+        except (TypeError, ValueError):
+            return False, "limit_unknown_fail_closed"
+
+    raw_limit = boss_info.get("dailyLimit")
+    if raw_limit is None:
+        return False, "limit_unknown_fail_closed"
+    try:
+        server_limit = int(raw_limit)
+    except (TypeError, ValueError):
+        return False, "limit_unknown_fail_closed"
+
+    raw_wins = boss_info.get("dailyWins")
+    raw_attacks = boss_info.get("dailyAttacks")
+    raw_today = boss_info.get("todayKills") if boss_info.get("todayKills") is not None else boss_info.get("killsToday")
+    if raw_wins is None and raw_attacks is None and raw_today is None and attempts_left is None:
+        return False, "limit_unknown_fail_closed"
+
+    daily_count = max(
+        int(raw_wins or 0),
+        int(raw_attacks or 0),
+        int(raw_today or 0),
+    )
+    effective_limit = min(server_limit, int(user_limit)) if user_limit is not None else server_limit
+    if daily_count >= effective_limit:
+        return False, f"daily_limit_reached ({daily_count}/{effective_limit})"
+
+    # 5. Проверка конкретного режима (modesAccess / modes)
+    modes_access = boss_info.get("modesAccess") or {}
+    if isinstance(modes_access, dict) and mode_key in modes_access:
+        m_acc = modes_access[mode_key]
+        if isinstance(m_acc, dict):
+            if m_acc.get("available") is False:
+                return False, str(m_acc.get("reason") or "mode_unavailable")
+            if m_acc.get("isDailyLimitReached") is True:
+                return False, "mode_daily_limit_reached"
+            m_left = m_acc.get("attemptsLeft")
+            if m_left is not None and int(m_left) <= 0:
+                return False, "mode_daily_limit_reached"
+            if m_acc.get("dailyLimit") is not None:
+                m_cnt = max(int(m_acc.get("dailyWins") or 0), int(m_acc.get("dailyAttacks") or 0))
+                if m_cnt >= int(m_acc["dailyLimit"]):
+                    return False, "mode_daily_limit_reached"
+            if m_acc.get("canAttack") is False:
+                m_reason = str(m_acc.get("reason") or "")
+                if "ключ" not in m_reason.lower():
+                    return False, m_reason or "mode_cannot_attack"
+
+    # 6. Если canAttack=False по причине, отличной от нехватки ключей -> блок
+    if boss_info.get("canAttack") is False:
+        b_reason = str(boss_info.get("attackBlockReason") or "")
+        if "ключ" not in b_reason.lower():
+            return False, b_reason or "boss_cannot_attack"
+
+    return True, "eligible"
+

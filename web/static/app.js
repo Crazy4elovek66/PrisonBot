@@ -4,7 +4,7 @@
  */
 
 const API_BASE = "/api/v1";
-const ASSET_VERSION = "20261129_08";
+const ASSET_VERSION = "20261129_09";
 
 function escapeHtml(str) {
   if (str === null || str === undefined) return "";
@@ -2676,9 +2676,8 @@ function buildNotificationCard(n) {
           <div style="display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px;">
             ${rawDrops.map((d, idx) => {
       const dropKind = String(d.kind || d.type || "").toLowerCase();
-      const isRare = ["tattoo", "tattoo_set", "clothing", "clothing_set", "complect", "room", "camera"].includes(dropKind);
-      const hasPreviewTarget = Boolean(d.itemId || d.id || d.clothingId || d.tattooId || d.cameraId || d.setId);
-      const isCosmetic = isRare && hasPreviewTarget;
+      const isCosmetic = isDropItemPreviewable(d);
+      const isRare = isCosmetic && ["tattoo", "tattoo_set", "clothing", "clothing_set", "complect", "room", "camera"].includes(dropKind);
       if (isCosmetic) {
         clickableDrops.push({ idx, drop: d });
       }
@@ -6752,8 +6751,35 @@ function closeFittingRoom() {
  * Единый метод открытия модального окна Примерочной с предпросмотром вещи/сета/хаты.
  * Используется и в разделе "Тату и Шмот", и при клике на дроп в Уведомлениях.
  */
+function isDropItemPreviewable(item) {
+  if (!item || typeof item !== "object") return false;
+  if (item.previewable === false) return false;
+  const kind = String(item.kind || item.type || "").toLowerCase().trim();
+  const icon = String(item.icon || item.imageUrl || "").toLowerCase();
+  const title = String(item.title || item.name || "").toLowerCase();
+  if (
+    [
+      "stashed_gear", "stash_gear", "stashgear", "stashgear_reward",
+      "stash", "nycka", "hides", "currency", "baul", "keys", "resource", "weapon", "other"
+    ].includes(kind) ||
+    icon.includes("stashed_gear.webp") ||
+    icon.includes("stash.webp") ||
+    title.includes("заныкан")
+  ) {
+    return false;
+  }
+  const allowedCosmetic = ["clothing", "clothing_set", "complect", "tattoo", "tattoo_set", "room", "camera"].includes(kind);
+  if (!allowedCosmetic) return false;
+  return Boolean(item.itemId || item.id || item.clothingId || item.tattooId || item.cameraId || item.roomId || item.setId);
+}
+window.isDropItemPreviewable = isDropItemPreviewable;
+
 function openNotificationDropPreview(drop = {}) {
-  if (!drop || typeof drop !== "object") return Promise.resolve();
+  if (typeof isDropItemPreviewable === "function") {
+    if (!isDropItemPreviewable(drop)) return Promise.resolve();
+  } else if (!drop || typeof drop !== "object" || drop.previewable === false || ["stashed_gear", "stash_gear", "stashgear", "stashgear_reward", "stash", "nycka"].includes(String(drop.kind || drop.type || "").toLowerCase())) {
+    return Promise.resolve();
+  }
   return openItemPreviewModal({
     mode: "single_drop",
     type: drop.type || drop.kind || "tattoo",

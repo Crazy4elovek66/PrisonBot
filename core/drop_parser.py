@@ -334,6 +334,88 @@ class DropParser:
         }
 
     @classmethod
+    def normalize_drop_item(cls, drop: Dict[str, Any]) -> Dict[str, Any]:
+        """
+        Идемпотентная нормализация и переклассификация элемента дропа:
+        - Заныканный шмот (stashed_gear) всегда получает kind="stashed_gear",
+          иконку stashed_gear.webp, подпись без «Нычки» и previewable=False.
+        - Коллекционные нычки (stash) получают kind="stash", stash.webp, previewable=False.
+        - Примеряемые предметы (clothing/tattoo/room) получают previewable=True только при наличии ID.
+        """
+        if not isinstance(drop, dict):
+            return drop
+
+        kind = str(drop.get("kind") or drop.get("type") or "").lower().strip()
+        icon = str(drop.get("icon") or "").lower()
+        title = str(drop.get("title") or drop.get("name") or "")
+        subtitle = str(drop.get("subtitle") or "")
+        combined_text = f"{title} {subtitle}".lower()
+
+        is_stashed_gear = (
+            kind in ("stashed_gear", "stash_gear", "stashgear", "stashgear_reward", "hidden_item", "zanykanny")
+            or "stashed_gear" in icon
+            or "заныкан" in combined_text
+            or "stashgear" in combined_text
+            or "stash_gear" in combined_text
+            or drop.get("stashGearId") is not None
+            or drop.get("stashgearId") is not None
+            or drop.get("partId") is not None
+            or drop.get("craftPartId") is not None
+            or drop.get("stashItems") is not None
+        )
+        if is_stashed_gear:
+            clean_title = title
+            if clean_title.lower().startswith("нычка:"):
+                clean_title = "Заныканный шмот:" + clean_title[len("нычка:"):]
+            elif clean_title.lower() == "нычка":
+                clean_title = "Заныканный шмот"
+            elif not clean_title:
+                clean_title = "Заныканный шмот"
+            clean_sub = subtitle
+            if clean_sub.lower() == "нычка":
+                clean_sub = "Заныканный шмот"
+            return {
+                **drop,
+                "kind": "stashed_gear",
+                "type": "stashed_gear",
+                "title": clean_title,
+                "subtitle": clean_sub or "Заныканный шмот",
+                "icon": "/static/assets/icons/stashed_gear.webp",
+                "previewable": False,
+            }
+
+        if kind in ("stash", "nycka", "hides"):
+            return {
+                **drop,
+                "kind": "stash",
+                "type": "stash",
+                "icon": "/static/assets/icons/stash.webp",
+                "previewable": False,
+            }
+
+        if kind in ("clothing", "clothing_set", "complect", "tattoo", "tattoo_set", "room", "camera"):
+            has_target = any(
+                drop.get(k) is not None
+                for k in ("itemId", "id", "clothingId", "tattooId", "cameraId", "roomId", "setId")
+            )
+            return {
+                **drop,
+                "previewable": bool(has_target) if drop.get("previewable") is not False else False,
+            }
+
+        return {
+            **drop,
+            "previewable": False,
+        }
+
+    @classmethod
+    def reclassify_drop_items(cls, drops: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """Идемпотентно переклассифицирует список дропов (включая старые записи из БД)."""
+        if not isinstance(drops, list):
+            return []
+        return [cls.normalize_drop_item(d) if isinstance(d, dict) else d for d in drops]
+
+    @classmethod
     def enrich_drop(
         cls,
         drop: Dict[str, Any],
@@ -344,23 +426,10 @@ class DropParser:
         """Обогащает существующий drop-объект (включая старые записи из БД) метаданными зон и убирает тавтологии."""
         if not isinstance(drop, dict):
             return drop
+        drop = cls.normalize_drop_item(drop)
         cls.load_cosmetic_catalog()
         kind = str(drop.get("kind") or drop.get("type") or "").lower()
         if kind not in ("clothing", "clothing_set", "complect", "tattoo", "tattoo_set", "room", "camera"):
-            if kind in ("stashed_gear", "stash_gear"):
-                return {
-                    **drop,
-                    "kind": "stashed_gear",
-                    "type": "stashed_gear",
-                    "icon": "/static/assets/icons/stashed_gear.webp",
-                }
-            if kind in ("stash", "nycka"):
-                return {
-                    **drop,
-                    "kind": "stash",
-                    "type": "stash",
-                    "icon": "/static/assets/icons/stash.webp",
-                }
             return drop
 
         rebuilt = cls._build_cosmetic_drop(drop, kind)
@@ -698,8 +767,9 @@ class DropParser:
             "rewardSets", "soloSetReward", "tattoo", "tattoos", "clothing", "clothes", "wardrobe",
             "complect", "complects", "room", "rooms", "camera", "chambers", "hata",
             "collectionDrop", "collections", "stashes", "nyachki", "caches",
-            "hiddenItems", "stashedGear", "stashGear", "stashGearReward", "bossChestDrop",
-            "zanykanny", "chests", "bauls",
+            "hiddenItems", "stashedGear", "stashGear", "stashGearReward", "stashGearDrops",
+            "stashgearDrops", "stashGearDrop", "stashgearDrop", "stashParts", "craftParts",
+            "bossChestDrop", "zanykanny", "chests", "bauls",
             "topDamage", "rublesByDamage", "authorityByDamage", "bonusKeysByDamage",
             "playerStats", "combosForBoss", "newAchievements", "lastKillers", "lastComboSolver",
             "boss", "player", "message", "error", "time", "startedAt", "endsAt", "hp", "maxHp", "currentHp",
@@ -814,7 +884,11 @@ class DropParser:
                         "imageUrl": s_img or None,
                     })
 
-            for gear_key in ("hiddenItems", "stashedGear", "stashGear", "stashGearReward", "bossChestDrop", "zanykanny", "chests", "bauls"):
+            for gear_key in (
+                "hiddenItems", "stashedGear", "stashGear", "stashGearReward",
+                "stashGearDrops", "stashgearDrops", "stashGearDrop", "stashgearDrop",
+                "stashParts", "craftParts", "bossChestDrop", "zanykanny", "chests", "bauls",
+            ):
                 raw_gr = c_src.get(gear_key)
                 if not raw_gr:
                     continue
@@ -822,7 +896,7 @@ class DropParser:
                 for gr in gr_list:
                     if isinstance(gr, dict):
                         g_name = gr.get("name") or gr.get("title") or "Трофей"
-                        g_cnt = gr.get("count") or gr.get("amount") or 1
+                        g_cnt = gr.get("count") or gr.get("amount") or gr.get("qty") or 1
                         prefix = "Баул / Сундук" if gear_key in ("chests", "bauls", "bossChestDrop") else "Заныканный шмот"
                         drops.append({
                             "kind": "stashed_gear",
@@ -830,7 +904,8 @@ class DropParser:
                             "title": f"{prefix}: {g_name}",
                             "subtitle": f"x{g_cnt}" if int(g_cnt or 1) > 1 else prefix,
                             "icon": "/static/assets/icons/stashed_gear.webp",
-                            "itemId": gr.get("id") or gr.get("itemId"),
+                            "itemId": gr.get("id") or gr.get("itemId") or gr.get("partId"),
+                            "previewable": False,
                         })
                     elif isinstance(gr, (str, int)):
                         drops.append({
@@ -839,6 +914,7 @@ class DropParser:
                             "title": f"Заныканный шмот: {gr}",
                             "subtitle": "Заныканный шмот",
                             "icon": "/static/assets/icons/stashed_gear.webp",
+                            "previewable": False,
                         })
 
         # 4. Разбор дропов татуировок, шмота и хат по всем контейнерам (с дедупликацией)
@@ -896,7 +972,36 @@ class DropParser:
                     if not isinstance(entry, dict):
                         continue
                     e_type = str(entry.get("type") or entry.get("kind") or "").lower()
-                    if e_type in ("tattoo", "tattoo_set", "clothing", "clothing_set", "cloth", "wear", "room", "camera", "chamber"):
+                    if (
+                        e_type in ("stashed_gear", "stash_gear", "stashgear", "stashgear_reward", "hidden_item", "zanykanny")
+                        or entry.get("stashGearId") is not None
+                        or entry.get("stashgearId") is not None
+                        or entry.get("partId") is not None
+                        or entry.get("craftPartId") is not None
+                    ):
+                        g_name = entry.get("name") or entry.get("title") or "Часть снаряжения"
+                        g_cnt = entry.get("count") or entry.get("amount") or entry.get("qty") or 1
+                        drops.append({
+                            "kind": "stashed_gear",
+                            "type": "stashed_gear",
+                            "title": g_name if str(g_name).startswith("Заныкан") else f"Заныканный шмот: {g_name}",
+                            "subtitle": f"x{g_cnt}" if int(g_cnt or 1) > 1 else "Заныканный шмот",
+                            "icon": "/static/assets/icons/stashed_gear.webp",
+                            "itemId": entry.get("id") or entry.get("itemId") or entry.get("partId"),
+                            "previewable": False,
+                        })
+                    elif e_type in ("stash", "nycka", "hides"):
+                        s_name = entry.get("name") or entry.get("title") or "Нычка"
+                        drops.append({
+                            "kind": "stash",
+                            "type": "stash",
+                            "title": s_name if str(s_name).startswith("Нычка") else f"Нычка: {s_name}",
+                            "subtitle": "Предмет коллекции",
+                            "icon": "/static/assets/icons/stash.webp",
+                            "itemId": entry.get("id") or entry.get("itemId"),
+                            "previewable": False,
+                        })
+                    elif e_type in ("tattoo", "tattoo_set", "clothing", "clothing_set", "cloth", "wear", "room", "camera", "chamber"):
                         _push_cosmetic(cls._build_cosmetic_drop(entry, e_type))
                     elif entry.get("tattooId") is not None:
                         _push_cosmetic(cls._build_cosmetic_drop(entry, "tattoo"))
@@ -927,6 +1032,8 @@ class DropParser:
                     nm = ev.get("name") or ev.get("title") or str(ek)
                     logger.warning("DropParser zero-loss fallback dict key=%s", ek)
                     drops.append({"kind": "other", "type": "other", "title": str(nm), "subtitle": str(ek)})
+
+        drops = cls.reclassify_drop_items(drops)
 
         # Заголовок в едином формате: "Победа над боссом: <Имя> (<Режим>)"
         mode_str = cls.format_boss_mode(mode, is_solo=bool(payload.get("isSolo") or payload.get("solo")))

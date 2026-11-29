@@ -6,13 +6,13 @@ import logging
 from datetime import datetime, timezone, timedelta
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 import httpx
-from sqlalchemy import select
+from sqlalchemy import select, update
 
-from core.config import settings
+from core.config import settings, MSK_TZ
 from core.database import get_session, get_or_create_config, is_worker_active, is_night_mode_active
 from core.server_health import server_health_monitor, GameMaintenanceError
-from core.models import ActionLog, FriendStats, BossFriendDamageLog, BossPreset, BossBattleSnapshot
-from client.api.boss import BossAPI, _load_bosses_catalog, FALLBACK_BOSSES
+from core.models import ActionLog, BotConfig, FriendStats, BossFriendDamageLog, BossPreset, BossBattleSnapshot
+from client.api.boss import BossAPI, _load_bosses_catalog, FALLBACK_BOSSES, check_boss_attack_eligibility
 from workers.routine_worker import parse_iso_utc
 from bot.notifier import TelegramNotifier
 from core.drop_parser import DropParser
@@ -1967,17 +1967,98 @@ class BossWorker:
                 pass
         return result
 
+    @staticmethod
+    def _get_daily_buy_blocklist(config: Any, now_msk: Optional[datetime] = None) -> Dict[str, Any]:
+        today_msk = (now_msk or datetime.now(MSK_TZ)).strftime("%Y-%m-%d")
+        raw = getattr(config, "boss_buy_blocklist", None)
+        if isinstance(raw, str):
+            try:
+                raw = json.loads(raw)
+            except Exception:
+                raw = {}
+        if not isinstance(raw, dict) or raw.get("date_msk") != today_msk:
+            return {"date_msk": today_msk, "blocked": {}}
+        blocked = raw.get("blocked")
+        if not isinstance(blocked, dict):
+            blocked = {}
+        return {"date_msk": today_msk, "blocked": dict(blocked)}
+
+    async def _record_daily_buy_block(
+        self,
+        config: Any,
+        boss_id: int,
+        mode: str,
+        reason: str,
+        now_msk: Optional[datetime] = None,
+    ) -> None:
+        """Персистентно блокирует докупку ключей для (boss_id, mode) до 00:00 МСК (Circuit Breaker)."""
+        ref_msk = now_msk or datetime.now(MSK_TZ)
+        reg = self._get_daily_buy_blocklist(config, ref_msk)
+        mode_key = str(mode or "pacansky").strip().lower()
+        reg["blocked"][f"{boss_id}:{mode_key}"] = {
+            "reason": str(reason or "start_rejected")[:240],
+            "at": ref_msk.isoformat(),
+        }
+        if config is not None:
+            try:
+                setattr(config, "boss_buy_blocklist", reg)
+            except Exception:
+                pass
+        if self.db_engine:
+            try:
+                async with get_session(self.db_engine) as session:
+                    await session.execute(
+                        update(BotConfig)
+                        .where(BotConfig.account_id == self.account_id)
+                        .values(boss_buy_blocklist=reg)
+                    )
+            except Exception as db_err:
+                logger.warning(f"Не удалось сохранить boss_buy_blocklist в БД: {db_err}")
+        await self._log_action(
+            "boss_buy_circuit_breaker",
+            "/api/boss/start-attack",
+            400,
+            False,
+            {"boss_id": boss_id, "mode": mode_key, "reason": str(reason or "")[:240], "date_msk": reg["date_msk"]},
+        )
+
+    @staticmethod
+    def _is_business_start_rejection(err: Exception) -> bool:
+        if isinstance(err, (asyncio.TimeoutError, httpx.TimeoutException, httpx.ConnectError)):
+            return False
+        if isinstance(err, httpx.HTTPStatusError) and err.response is not None:
+            return err.response.status_code in (400, 403, 404, 409, 422)
+        msg = str(err).lower()
+        return any(tok in msg for tok in ("лимит", "limit", "недоступ", "unavail", "cooldown", "кулдаун", "заблок", "locked", "daily"))
+
     async def _maybe_auto_buy_keys_for_boss(
         self,
         config: Any,
         b_meta: Dict[str, Any],
         bootstrap: Dict[str, Any],
+        mode: str = "pacansky",
+        user_limit: Optional[int] = None,
+        cycle_bought_keys: Optional[Set[Tuple[int, str]]] = None,
     ) -> bool:
         """
         При включённом boss_auto_buy_keys докупает недостающие ключи для призыва босса
-        строго по белому списку (до Лютого за рубли, до Беса за бумагу) с учётом резерва.
+        строго ПОСЛЕ подтверждения доступности/лимита босса, по правилу All-or-Nothing и с учётом Circuit Breaker.
         """
         if not bool(getattr(config, "boss_auto_buy_keys", False)):
+            return False
+
+        # Шаг 1: Железная проверка доступности и суточного лимита (fail-closed) ДО любых трат
+        now_msk = datetime.now(MSK_TZ)
+        blocked_reg = self._get_daily_buy_blocklist(config, now_msk)
+        eligible, elig_reason = check_boss_attack_eligibility(
+            b_meta,
+            mode=mode,
+            now_msk=now_msk,
+            blocked_registry=blocked_reg,
+            user_limit=user_limit,
+        )
+        if not eligible:
+            logger.info(f"Автодокуп ключей отклонён (босс ID={b_meta.get('id')}, режим={mode}): {elig_reason}")
             return False
 
         missing_keys = int(b_meta.get("missingKeysCount") or 0)
@@ -1988,6 +2069,14 @@ class BossWorker:
         try:
             key_boss_id = int(req_key_boss_id)
         except (TypeError, ValueError):
+            return False
+
+        target_boss_id = int(b_meta.get("id") or 0)
+        mode_key = str(mode or "pacansky").strip().lower()
+        if cycle_bought_keys is not None and (target_boss_id, mode_key) in cycle_bought_keys:
+            logger.warning(
+                f"Автодокуп ключей заблокирован: повторная покупка для (boss_id={target_boss_id}, mode={mode_key}) в одном цикле."
+            )
             return False
 
         selected_ids = self._parse_auto_buy_keys_ids(getattr(config, "boss_auto_buy_keys_ids", "[]"))
@@ -2029,12 +2118,16 @@ class BossWorker:
             if currency in boot_cur:
                 cur_balance = int(boot_cur.get(currency) or 0)
 
-        if cur_balance is None or (cur_balance - total_cost) < min_reserve:
+        # All-or-Nothing: если баланса не хватает на ВСЕ недостающие ключи (или нарушается резерв) - покупаем 0
+        if cur_balance is None or cur_balance < total_cost or (cur_balance - total_cost) < min_reserve:
             logger.info(
-                f"Автодокуп ключей (босс ID={key_boss_id} {spec['name']}): пропуск — недостаточно {currency} "
-                f"(баланс={cur_balance}, нужно={total_cost}, резерв={min_reserve})."
+                f"Автодокуп ключей (босс ID={key_boss_id} {spec['name']}): пропуск - недостаточно {currency} "
+                f"на весь комплект (баланс={cur_balance}, нужно={total_cost}, резерв={min_reserve})."
             )
             return False
+
+        if cycle_bought_keys is not None:
+            cycle_bought_keys.add((target_boss_id, mode_key))
 
         bought = 0
         for _ in range(missing_keys):
@@ -2112,6 +2205,7 @@ class BossWorker:
         Возвращает (summoned_ok, refreshed_bootstrap, updated_active_preset).
         """
         eval_by_id = await self._fetch_evaluated_bosses(bootstrap, prisons_data)
+        cycle_bought_keys: Set[Tuple[int, str]] = set()
 
         # Приоритет A: Активный пресет боссов
         if active_preset:
@@ -2122,18 +2216,32 @@ class BossWorker:
                 b_mode = step["mode"]
 
                 mode_access = (b_meta.get("modesAccess") or {}).get(b_mode, {})
+                now_msk = datetime.now(MSK_TZ)
+                blocked_reg = self._get_daily_buy_blocklist(config, now_msk)
+                eligible, elig_reason = check_boss_attack_eligibility(
+                    b_meta,
+                    mode=b_mode,
+                    now_msk=now_msk,
+                    blocked_registry=blocked_reg,
+                )
+
+                if eligible and int(b_meta.get("missingKeysCount") or 0) > 0:
+                    await self._maybe_auto_buy_keys_for_boss(
+                        config,
+                        b_meta,
+                        bootstrap,
+                        mode=b_mode,
+                        cycle_bought_keys=cycle_bought_keys,
+                    )
+
                 is_locked = b_meta.get("isLocked", False)
                 can_attack_boss = b_meta.get("canAttack", True)
                 can_attack_mode = mode_access.get("canAttack", can_attack_boss)
 
-                if not is_locked and int(b_meta.get("cooldownSeconds") or 0) == 0 and int(b_meta.get("dailyWins") or 0) < int(b_meta.get("dailyLimit") or 7):
-                    if int(b_meta.get("missingKeysCount") or 0) > 0:
-                        await self._maybe_auto_buy_keys_for_boss(config, b_meta, bootstrap)
-                        can_attack_boss = b_meta.get("canAttack", True)
-                        can_attack_mode = mode_access.get("canAttack", can_attack_boss)
-
                 block_reason = None
-                if is_locked:
+                if not eligible:
+                    block_reason = elig_reason
+                elif is_locked:
                     block_reason = b_meta.get("unlockReason") or "Босс заблокирован"
                 elif not can_attack_mode or not can_attack_boss:
                     block_reason = mode_access.get("reason") or b_meta.get("attackBlockReason") or "Невозможно атаковать"
@@ -2196,8 +2304,16 @@ class BossWorker:
                         await self._publish_presets_slice()
                         refreshed = await self._fetch_bootstrap_ready()
                         return True, refreshed, active_preset
+                    await self._record_daily_buy_block(
+                        config,
+                        b_id_int,
+                        b_mode,
+                        str((summon_res or {}).get("message") or (summon_res or {}).get("error") or "preset_start_rejected"),
+                    )
                 except Exception as err:
                     logger.warning(f"Ошибка призыва босса в пресете (ID={b_id_int}): {err}")
+                    if self._is_business_start_rejection(err):
+                        await self._record_daily_buy_block(config, b_id_int, b_mode, str(err))
                     await self._log_action(
                         "boss_preset_step_skip",
                         "/api/boss/start-attack",
@@ -2249,22 +2365,33 @@ class BossWorker:
                 b_name = target.get("name") or b_meta.get("title") or b_meta.get("name") or f"Босс #{b_id_int}"
                 daily_wins = int(b_meta.get("dailyWins") or 0)
 
-                if b_meta.get("isLocked"):
-                    logger.info(
-                        f"Пропуск заблокированного босса ID={b_id_int} ({b_name}): "
-                        f"{b_meta.get('unlockReason', 'Босс заблокирован')}."
-                    )
+                # Шаг А: строгая fail-closed проверка доступности и суточного лимита ДО любой покупки ключей
+                now_msk = datetime.now(MSK_TZ)
+                blocked_reg = self._get_daily_buy_blocklist(config, now_msk)
+                eligible, elig_reason = check_boss_attack_eligibility(
+                    b_meta,
+                    mode=b_mode,
+                    now_msk=now_msk,
+                    blocked_registry=blocked_reg,
+                    user_limit=b_limit,
+                )
+                if not eligible:
+                    logger.info(f"Пропуск босса ID={b_id_int} ({b_name}, режим {b_mode}): {elig_reason}.")
                     continue
 
-                if b_meta.get("dailyWins") is not None and daily_wins >= b_limit:
-                    logger.info(
-                        f"Пропуск босса ID={b_id_int} ({b_name}): достигнут пользовательский лимит побед "
-                        f"({daily_wins}/{b_limit})."
+                # Шаг Б/В: докупка ключей только для подтверждённого доступного босса
+                if int(b_meta.get("missingKeysCount") or 0) > 0:
+                    bought_ok = await self._maybe_auto_buy_keys_for_boss(
+                        config,
+                        b_meta,
+                        bootstrap,
+                        mode=b_mode,
+                        user_limit=b_limit,
+                        cycle_bought_keys=cycle_bought_keys,
                     )
-                    continue
-
-                if int(b_meta.get("cooldownSeconds") or 0) == 0 and int(b_meta.get("missingKeysCount") or 0) > 0:
-                    await self._maybe_auto_buy_keys_for_boss(config, b_meta, bootstrap)
+                    if not bought_ok:
+                        logger.info(f"Пропуск босса ID={b_id_int} ({b_name}): недостаточно ключей или средств.")
+                        continue
 
                 mode_access = (b_meta.get("modesAccess") or {}).get(b_mode, {})
                 if not b_meta.get("canAttack", True) or (mode_access and not mode_access.get("canAttack", True)):
@@ -2327,8 +2454,16 @@ class BossWorker:
                         )
                         refreshed = await self._fetch_bootstrap_ready()
                         return True, refreshed, active_preset
+                    await self._record_daily_buy_block(
+                        config,
+                        b_id_int,
+                        b_mode,
+                        str((summon_res or {}).get("message") or (summon_res or {}).get("error") or "start_battle_rejected"),
+                    )
                 except Exception as err:
                     logger.warning(f"Не удалось призвать босса {b_id_int}, пробуем следующего: {err}")
+                    if self._is_business_start_rejection(err):
+                        await self._record_daily_buy_block(config, b_id_int, b_mode, str(err))
                     continue
 
             if not restart_selection:

@@ -1168,6 +1168,17 @@ async def get_notifications(
     owned_tt = {int(x) for x in (live_inv.get("ownedTattoos") or []) if str(x).isdigit()} or None
     owned_cm = {int(x) for x in (live_inv.get("ownedCameras") or []) if str(x).isdigit()} or None
 
+    def _normalize_notif_meta(raw_meta: Any) -> Dict[str, Any]:
+        meta = dict(raw_meta) if isinstance(raw_meta, dict) else {}
+        if isinstance(meta.get("cosmetic_drops"), list):
+            reclassified = DropParser.reclassify_drop_items(meta["cosmetic_drops"])
+            meta["cosmetic_drops"] = [
+                d for d in reclassified
+                if isinstance(d, dict) and d.get("previewable") is not False
+                and str(d.get("kind") or "").lower() not in ("stashed_gear", "stash")
+            ]
+        return meta
+
     result = [
         {
             "id": n.id,
@@ -1175,13 +1186,15 @@ async def get_notifications(
             "title": n.title,
             "subtitle": n.subtitle,
             "rewards": n.rewards or [],
-            "drops": DropParser.enrich_drops(
-                n.drops or [],
-                owned_clothing=owned_cl,
-                owned_tattoos=owned_tt,
-                owned_cameras=owned_cm,
+            "drops": DropParser.reclassify_drop_items(
+                DropParser.enrich_drops(
+                    n.drops or [],
+                    owned_clothing=owned_cl,
+                    owned_tattoos=owned_tt,
+                    owned_cameras=owned_cm,
+                )
             ),
-            "meta_json": getattr(n, "meta_json", None) or {},
+            "meta_json": _normalize_notif_meta(getattr(n, "meta_json", None)),
             "is_read": n.is_read,
             "created_at": _to_msk_iso(n.created_at),
         }
