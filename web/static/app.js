@@ -4,7 +4,7 @@
  */
 
 const API_BASE = "/api/v1";
-const ASSET_VERSION = "20261129_09";
+const ASSET_VERSION = "20261129_10";
 
 function escapeHtml(str) {
   if (str === null || str === undefined) return "";
@@ -2621,7 +2621,11 @@ function buildNotificationCard(n) {
           </div>
         `;
   }
-  const durationBadgeHtml = (!isDefeat && meta.duration_formatted)
+  const hasValidDuration = !isDefeat
+    && meta.duration_formatted
+    && String(meta.duration_formatted).trim() !== "00:00:00"
+    && (meta.duration_sec === undefined || meta.duration_sec === null || Number(meta.duration_sec) > 0);
+  const durationBadgeHtml = hasValidDuration
     ? `<div style="font-size: 10px; color: var(--muted-foreground); margin-top: 2px;">${typeof renderUiIcon === 'function' ? renderUiIcon('clock', 14) : ''} Бой продлился: ${meta.duration_formatted}</div>`
     : "";
 

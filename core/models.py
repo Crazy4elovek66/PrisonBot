@@ -131,6 +131,7 @@ class BotConfig(Base):
     boss_auto_buy_min_rubles = Column(Integer, default=0, nullable=False)
     boss_auto_buy_min_paper = Column(Integer, default=0, nullable=False)
     boss_buy_blocklist = Column(JSON, default=dict, nullable=False)
+    active_boss_context_json = Column(JSON, default=dict, nullable=False)
 
     # Prisons & Masters
     auto_prison = Column(Boolean, default=False, nullable=False)

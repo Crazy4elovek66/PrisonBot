@@ -1168,6 +1168,13 @@ async def get_notifications(
     owned_tt = {int(x) for x in (live_inv.get("ownedTattoos") or []) if str(x).isdigit()} or None
     owned_cm = {int(x) for x in (live_inv.get("ownedCameras") or []) if str(x).isdigit()} or None
 
+    from client.api.boss import _load_bosses_catalog, FALLBACK_BOSSES
+    boss_name_by_id = {
+        str(b.get("id")): str(b.get("name") or b.get("title") or "")
+        for b in (_load_bosses_catalog() or FALLBACK_BOSSES)
+        if isinstance(b, dict) and b.get("id") is not None
+    }
+
     def _normalize_notif_meta(raw_meta: Any) -> Dict[str, Any]:
         meta = dict(raw_meta) if isinstance(raw_meta, dict) else {}
         if isinstance(meta.get("cosmetic_drops"), list):
@@ -1177,29 +1184,52 @@ async def get_notifications(
                 if isinstance(d, dict) and d.get("previewable") is not False
                 and str(d.get("kind") or "").lower() not in ("stashed_gear", "stash")
             ]
+        dur_sec = meta.get("duration_sec")
+        dur_fmt = str(meta.get("duration_formatted") or "").strip()
+        if dur_fmt == "00:00:00" or (dur_sec is not None and int(dur_sec or 0) <= 0):
+            meta["duration_sec"] = None
+            meta["duration_formatted"] = None
         return meta
 
-    result = [
-        {
+    def _normalize_notif_title(raw_title: Any, meta: Dict[str, Any]) -> str:
+        t = str(raw_title or "").strip()
+        if meta.get("boss_id") is not None:
+            real_name = boss_name_by_id.get(str(meta.get("boss_id")))
+            if real_name:
+                if t == "Победа над боссом: Босс":
+                    return f"Победа над боссом: {real_name}"
+                if t.startswith("Победа над боссом: Босс ("):
+                    return t.replace("Победа над боссом: Босс (", f"Победа над боссом: {real_name} (", 1)
+        return t
+
+    result = []
+    for n in items:
+        norm_meta = _normalize_notif_meta(getattr(n, "meta_json", None))
+        norm_title = _normalize_notif_title(n.title, norm_meta)
+        norm_rewards = n.rewards or []
+        norm_drops = DropParser.reclassify_drop_items(
+            DropParser.enrich_drops(
+                n.drops or [],
+                owned_clothing=owned_cl,
+                owned_tattoos=owned_tt,
+                owned_cameras=owned_cm,
+            )
+        )
+        norm_sub = str(n.subtitle or "").replace("Бой продлился: 00:00:00", "").strip() or None
+        # Фильтруем полностью пустые старые записи без наград и осмысленного текста
+        if not norm_rewards and not norm_drops and (not norm_title or norm_title in ("Уведомление", "Босс", "Событие")) and not norm_sub:
+            continue
+        result.append({
             "id": n.id,
             "category": n.category,
-            "title": n.title,
-            "subtitle": n.subtitle,
-            "rewards": n.rewards or [],
-            "drops": DropParser.reclassify_drop_items(
-                DropParser.enrich_drops(
-                    n.drops or [],
-                    owned_clothing=owned_cl,
-                    owned_tattoos=owned_tt,
-                    owned_cameras=owned_cm,
-                )
-            ),
-            "meta_json": _normalize_notif_meta(getattr(n, "meta_json", None)),
+            "title": norm_title,
+            "subtitle": norm_sub,
+            "rewards": norm_rewards,
+            "drops": norm_drops,
+            "meta_json": norm_meta,
             "is_read": n.is_read,
             "created_at": _to_msk_iso(n.created_at),
-        }
-        for n in items
-    ]
+        })
 
     return {
         "success": True,

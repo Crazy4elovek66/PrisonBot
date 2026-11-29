@@ -1,7 +1,7 @@
 import logging
 import asyncio
 import json
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, Any, Optional, List, Tuple
 from core.config import MSK_TZ
@@ -713,4 +713,177 @@ def check_boss_attack_eligibility(
             return False, b_reason or "boss_cannot_attack"
 
     return True, "eligible"
+
+
+def _parse_iso_utc_ts(val: Any) -> Optional[float]:
+    if not val:
+        return None
+    if isinstance(val, (int, float)):
+        v = float(val)
+        return v / 1000.0 if v > 1e12 else v
+    try:
+        s = str(val).strip()
+        if s.endswith("Z"):
+            s = s[:-1] + "+00:00"
+        dt = datetime.fromisoformat(s)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.timestamp()
+    except Exception:
+        return None
+
+
+def resolve_boss_battle_metadata(
+    session_payload: Optional[Dict[str, Any]] = None,
+    claim_payload: Optional[Dict[str, Any]] = None,
+    cached_context: Optional[Dict[str, Any]] = None,
+    persisted_context: Optional[Dict[str, Any]] = None,
+    catalog_map: Optional[Any] = None,
+    now_ts: Optional[float] = None,
+) -> Dict[str, Any]:
+    """
+    Многоуровневый резолвер метаданных боя с боссом:
+    последовательно извлекает boss_id / boss_key / boss_name / mode / session_id / started_at
+    из session_payload -> claim_payload -> cached_context -> persisted_context,
+    обогащает официальным именем из каталога боссов и вычисляет реальную длительность.
+    """
+    from core.drop_parser import DropParser
+
+    sources: List[Dict[str, Any]] = []
+    for raw_src in (session_payload, claim_payload, cached_context, persisted_context):
+        if isinstance(raw_src, dict):
+            sources.append(raw_src)
+            for sub_key in ("session", "boss", "battle", "activeBattle", "data", "reward", "rewards"):
+                sub = raw_src.get(sub_key)
+                if isinstance(sub, dict):
+                    sources.append(sub)
+
+    boss_id: Optional[int] = None
+    boss_key: Optional[str] = None
+    boss_name: Optional[str] = None
+    mode: Optional[str] = None
+    session_id: Optional[str] = None
+
+    for src in sources:
+        if boss_id is None:
+            raw_bid = src.get("bossId") if src.get("bossId") is not None else src.get("boss_id")
+            if raw_bid is None and ("health" in src or "dailyLimit" in src or "baseHp" in src):
+                raw_bid = src.get("id")
+            if raw_bid is not None:
+                try:
+                    boss_id = int(raw_bid)
+                except (TypeError, ValueError):
+                    pass
+        if not boss_key:
+            bk = src.get("bossKey") or src.get("boss_key") or src.get("key")
+            if bk and isinstance(bk, str) and bk.strip():
+                boss_key = bk.strip()
+        if not boss_name:
+            for nk in ("bossName", "boss_name", "title", "name"):
+                nv = src.get(nk)
+                if nv and isinstance(nv, str):
+                    clean_n = nv.strip()
+                    if clean_n and clean_n.lower() not in ("босс", "boss", "unknown"):
+                        boss_name = clean_n
+                        break
+        if not mode:
+            mv = src.get("mode") or src.get("battleMode")
+            if mv and isinstance(mv, str) and mv.strip():
+                mode = mv.strip().lower()
+        if not session_id:
+            sv = src.get("sessionId") or src.get("session_id") or src.get("claimId") or src.get("battleId")
+            if sv is not None and str(sv).strip():
+                session_id = str(sv).strip()
+
+    # Разрешение имени босса по каталогу
+    cat_items: List[Dict[str, Any]] = []
+    if isinstance(catalog_map, dict):
+        cat_items = [v for v in catalog_map.values() if isinstance(v, dict)]
+    elif isinstance(catalog_map, list):
+        cat_items = [v for v in catalog_map if isinstance(v, dict)]
+    else:
+        cat_items = list(_load_bosses_catalog() or FALLBACK_BOSSES)
+
+    for item in cat_items:
+        i_id = item.get("id")
+        i_key = str(item.get("key") or item.get("bossKey") or "").strip().lower()
+        matched = False
+        if boss_id is not None and i_id is not None and str(i_id) == str(boss_id):
+            matched = True
+        elif boss_key and i_key and i_key == boss_key.lower():
+            matched = True
+            if boss_id is None and i_id is not None:
+                try:
+                    boss_id = int(i_id)
+                except (TypeError, ValueError):
+                    pass
+        if matched:
+            cat_name = str(item.get("name") or item.get("title") or "").strip()
+            if cat_name and cat_name.lower() not in ("босс", "boss"):
+                boss_name = cat_name
+            if not boss_key and i_key:
+                boss_key = i_key
+            break
+
+    if not boss_name and boss_id is not None:
+        boss_name = f"Босс #{boss_id}"
+
+    # Приоритет времени начала боя: 1) серверное из session/claim; 2) cached/persisted
+    server_start_ts: Optional[float] = None
+    server_started_iso: Optional[str] = None
+    for raw_src in (session_payload, claim_payload):
+        if not isinstance(raw_src, dict):
+            continue
+        sub_list = [raw_src] + [raw_src.get(k) for k in ("session", "battle", "activeBattle", "data") if isinstance(raw_src.get(k), dict)]
+        for sub in sub_list:
+            for tk in ("startedAt", "createdAt", "startTime", "started_at"):
+                ts = _parse_iso_utc_ts(sub.get(tk))
+                if ts is not None:
+                    server_start_ts = ts
+                    server_started_iso = datetime.fromtimestamp(ts, tz=timezone.utc).isoformat()
+                    break
+            if server_start_ts is not None:
+                break
+        if server_start_ts is not None:
+            break
+
+    if server_start_ts is None:
+        for raw_src in (cached_context, persisted_context):
+            if not isinstance(raw_src, dict):
+                continue
+            for tk in ("started_at", "startedAt", "createdAt", "startTime"):
+                ts = _parse_iso_utc_ts(raw_src.get(tk))
+                if ts is not None:
+                    server_start_ts = ts
+                    server_started_iso = datetime.fromtimestamp(ts, tz=timezone.utc).isoformat()
+                    break
+            if server_start_ts is not None:
+                break
+
+    ref_now = now_ts if now_ts is not None else datetime.now(timezone.utc).timestamp()
+    duration_seconds: Optional[int] = None
+    duration_formatted: Optional[str] = None
+    if server_start_ts is not None:
+        diff = int(ref_now - server_start_ts)
+        if diff > 0:
+            duration_seconds = diff
+            h = diff // 3600
+            m = (diff % 3600) // 60
+            s = diff % 60
+            duration_formatted = f"{h:02d}:{m:02d}:{s:02d}"
+
+    mode_title = DropParser.format_boss_mode(mode) if mode else ""
+
+    return {
+        "boss_id": boss_id,
+        "boss_key": boss_key,
+        "boss_name": boss_name or "Босс",
+        "mode": mode,
+        "mode_title": mode_title,
+        "session_id": session_id,
+        "started_at": server_started_iso,
+        "duration_seconds": duration_seconds,
+        "duration_formatted": duration_formatted,
+    }
+
 

@@ -12,7 +12,7 @@ from core.config import settings, MSK_TZ
 from core.database import get_session, get_or_create_config, is_worker_active, is_night_mode_active
 from core.server_health import server_health_monitor, GameMaintenanceError
 from core.models import ActionLog, BotConfig, FriendStats, BossFriendDamageLog, BossPreset, BossBattleSnapshot
-from client.api.boss import BossAPI, _load_bosses_catalog, FALLBACK_BOSSES, check_boss_attack_eligibility
+from client.api.boss import BossAPI, _load_bosses_catalog, FALLBACK_BOSSES, check_boss_attack_eligibility, resolve_boss_battle_metadata
 from workers.routine_worker import parse_iso_utc
 from bot.notifier import TelegramNotifier
 from core.drop_parser import DropParser
@@ -64,8 +64,10 @@ def format_boss_outcome_telegram_message(
             lines.append(f"🏠 Хата: {', '.join(x for x in room_drops if x)}")
         if gear_drops:
             lines.append(f"🎒 Заныканный шмот: {', '.join(x for x in gear_drops if x)}")
-        dur_fmt = html.escape(str(vic.get("duration_formatted") or "00:00:00"), quote=False)
-        lines.append(f"⏱️ Бой продлился: {dur_fmt}")
+        dur_sec = vic.get("duration_sec")
+        dur_fmt = str(vic.get("duration_formatted") or "").strip()
+        if dur_fmt and dur_fmt != "00:00:00" and (dur_sec is None or int(dur_sec or 0) > 0):
+            lines.append(f"⏱️ Бой продлился: {html.escape(dur_fmt, quote=False)}")
 
     for df in defeats or []:
         m_str = DropParser.format_boss_mode(df.get("mode"))
@@ -1390,22 +1392,57 @@ class BossWorker:
                     continue
                 claimed_keys_in_cycle.add(dedup_key)
 
-                resolved_boss_name = self._resolve_boss_name(
-                    battle,
-                    bootstrap,
-                    fallback_id=self._last_active_boss_id,
+                cached_ctx = {
+                    "boss_id": self._last_active_boss_id,
+                    "boss_name": self._last_active_boss_name,
+                    "mode": self._last_active_boss_mode,
+                    "started_at": (
+                        datetime.fromtimestamp(self._last_battle_started_at, tz=timezone.utc).isoformat()
+                        if self._last_battle_started_at
+                        else None
+                    ),
+                }
+                persisted_ctx = await self._load_active_boss_context()
+                sess_arg = battle if (isinstance(battle, dict) and battle) else bootstrap
+                resolved_meta = resolve_boss_battle_metadata(
+                    session_payload=sess_arg,
+                    claim_payload=claim_res if isinstance(claim_res, dict) else None,
+                    cached_context=cached_ctx,
+                    persisted_context=persisted_ctx,
                 )
-                if resolved_boss_name == "Босс" and self._last_active_boss_name:
-                    resolved_boss_name = self._last_active_boss_name
-                resolved_mode = (battle.get("mode") if isinstance(battle, dict) else None) or self._last_active_boss_mode
+                if (resolved_meta.get("boss_name") or "Босс") == "Босс" and hasattr(self.api, "get_all_bosses"):
+                    try:
+                        all_bosses = await self.api.get_all_bosses()
+                        if all_bosses:
+                            resolved_meta = resolve_boss_battle_metadata(
+                                session_payload=sess_arg,
+                                claim_payload=claim_res if isinstance(claim_res, dict) else None,
+                                cached_context=cached_ctx,
+                                persisted_context=persisted_ctx,
+                                catalog_map=all_bosses,
+                            )
+                    except Exception as gb_err:
+                        logger.debug("Fallback get_all_bosses failed during claim resolve: %s", gb_err)
+
+                resolved_boss_name = resolved_meta["boss_name"]
+                resolved_mode = resolved_meta["mode"]
+                resolved_boss_id = resolved_meta["boss_id"]
                 last_hp = battle.get("currentHp") if isinstance(battle, dict) else None
-                b_sess_id = (battle.get("sessionId") if isinstance(battle, dict) else None) or cid or "latest"
+                b_sess_id = resolved_meta["session_id"] or (battle.get("sessionId") if isinstance(battle, dict) else None) or cid or "latest"
 
                 parsed = DropParser.parse_boss_claim(
                     claim_res if isinstance(claim_res, dict) else {},
                     boss_name=resolved_boss_name,
                     mode=resolved_mode,
                 )
+                if isinstance(parsed.get("meta_json"), dict):
+                    if resolved_boss_id is not None:
+                        parsed["meta_json"]["boss_id"] = resolved_boss_id
+                    if resolved_boss_name and resolved_boss_name != "Босс":
+                        parsed["meta_json"]["boss_name"] = resolved_boss_name
+                    if resolved_mode:
+                        parsed["meta_json"]["mode"] = resolved_mode
+                    parsed["meta_json"]["session_id"] = b_sess_id
                 outcome = self.classify_boss_outcome(
                     claim_res,
                     last_hp=last_hp,
@@ -1504,26 +1541,44 @@ class BossWorker:
                             preset_steps=preset_steps,
                         )
                     await self._clear_live_battle_snapshot()
+                    await self._clear_active_boss_context()
                 else:
                     claimed_here += 1
                     results["rewards_claimed"] += 1
-                    dur_sec, dur_fmt = self._resolve_battle_duration(battle, b_sess_id)
+                    dur_sec = resolved_meta.get("duration_seconds")
+                    dur_fmt = resolved_meta.get("duration_formatted")
+                    if dur_sec is None:
+                        fallback_sec, fallback_fmt = self._resolve_battle_duration(battle, b_sess_id)
+                        if fallback_sec > 0:
+                            dur_sec, dur_fmt = fallback_sec, fallback_fmt
                     meta_j = parsed.setdefault("meta_json", {})
-                    meta_j["duration_sec"] = dur_sec
-                    meta_j["duration_formatted"] = dur_fmt
+                    if dur_sec is not None and int(dur_sec) > 0 and dur_fmt:
+                        meta_j["duration_sec"] = int(dur_sec)
+                        meta_j["duration_formatted"] = dur_fmt
+                    else:
+                        meta_j["duration_sec"] = None
+                        meta_j["duration_formatted"] = None
                     event_key = f"boss_claim_{b_sess_id}"
                     parsed["event_key"] = event_key
-                    await DropParser.save_notification(self.account_id, parsed, self.db_engine)
+
+                    has_any_rewards = bool(parsed.get("rewards") or parsed.get("drops"))
+                    if has_any_rewards:
+                        saved_notif = await DropParser.save_notification(self.account_id, parsed, self.db_engine)
+                    else:
+                        saved_notif = None
+                        logger.warning(f"Пропуск пустого уведомления о победе над боссом '{resolved_boss_name}' (0 наград).")
+
                     await self._clear_live_battle_snapshot()
-                    if event_key not in self._notified_victory_keys:
+                    await self._clear_active_boss_context()
+                    if has_any_rewards and saved_notif is not None and event_key not in self._notified_victory_keys:
                         self._notified_victory_keys.add(event_key)
                         results.setdefault("victories", []).append({
                             "boss_name": meta_j.get("boss_name") or parsed.get("meta", {}).get("boss_name") or resolved_boss_name,
                             "mode": resolved_mode,
                             "rewards": parsed.get("rewards") or [],
                             "drops": parsed.get("drops") or [],
-                            "duration_sec": dur_sec,
-                            "duration_formatted": dur_fmt,
+                            "duration_sec": meta_j.get("duration_sec"),
+                            "duration_formatted": meta_j.get("duration_formatted"),
                             "event_key": event_key,
                         })
 
@@ -1784,6 +1839,67 @@ class BossWorker:
         if sess_id:
             self._battle_started_at_by_session.setdefault(sess_id, start_ts)
         self._last_battle_started_at = start_ts
+
+    async def _save_active_boss_context(
+        self,
+        *,
+        boss_id: Optional[Any] = None,
+        boss_key: Optional[str] = None,
+        boss_name: Optional[str] = None,
+        mode: Optional[str] = None,
+        session_id: Optional[Any] = None,
+        started_at: Optional[str] = None,
+    ) -> None:
+        """Персистентно сохраняет контекст активного боя в BotConfig.active_boss_context_json."""
+        if not self.db_engine:
+            return
+        now_iso = datetime.now(timezone.utc).isoformat()
+        existing = await self._load_active_boss_context()
+        ctx = {
+            "session_id": str(session_id) if session_id is not None else existing.get("session_id"),
+            "boss_id": int(boss_id) if boss_id is not None and str(boss_id).isdigit() else existing.get("boss_id"),
+            "boss_key": boss_key or existing.get("boss_key"),
+            "boss_name": (boss_name if boss_name and boss_name != "Босс" else None) or existing.get("boss_name"),
+            "mode": mode or existing.get("mode"),
+            "started_at": started_at or existing.get("started_at") or now_iso,
+            "updated_at": now_iso,
+        }
+        try:
+            async with get_session(self.db_engine) as session:
+                await session.execute(
+                    update(BotConfig)
+                    .where(BotConfig.account_id == self.account_id)
+                    .values(active_boss_context_json=ctx)
+                )
+        except Exception as exc:
+            logger.debug("Ошибка сохранения active_boss_context_json: %s", exc)
+
+    async def _load_active_boss_context(self) -> Dict[str, Any]:
+        """Загружает персистентный контекст активного боя из BotConfig.active_boss_context_json."""
+        if not self.db_engine:
+            return {}
+        try:
+            cfg = await get_or_create_config(self.account_id, self.db_engine)
+            raw = getattr(cfg, "active_boss_context_json", None)
+            if isinstance(raw, str):
+                raw = json.loads(raw)
+            return dict(raw) if isinstance(raw, dict) else {}
+        except Exception:
+            return {}
+
+    async def _clear_active_boss_context(self) -> None:
+        """Очищает персистентный контекст активного боя после завершения/сбора награды."""
+        if not self.db_engine:
+            return
+        try:
+            async with get_session(self.db_engine) as session:
+                await session.execute(
+                    update(BotConfig)
+                    .where(BotConfig.account_id == self.account_id)
+                    .values(active_boss_context_json={})
+                )
+        except Exception as exc:
+            logger.debug("Ошибка очистки active_boss_context_json: %s", exc)
 
     def _resolve_battle_duration(self, battle: Optional[Dict[str, Any]], session_id: Optional[Any] = None) -> Tuple[int, str]:
         start_ts: Optional[float] = None
@@ -2280,6 +2396,15 @@ class BossWorker:
                     logger.info(f"Пресет '{active_preset.name}': призыв босса ID={b_id_int} {step['bossName']} (режим {b_mode})...")
                     summon_res = await self.api.start_battle(boss_id=b_id_int, mode=b_mode)
                     if summon_res.get("success") is not False:
+                        sess_obj = (summon_res.get("session") or summon_res) if isinstance(summon_res, dict) else {}
+                        await self._save_active_boss_context(
+                            boss_id=b_id_int,
+                            boss_key=b_meta.get("key") or b_meta.get("bossKey"),
+                            boss_name=step.get("bossName") or b_meta.get("name"),
+                            mode=b_mode,
+                            session_id=sess_obj.get("sessionId") or sess_obj.get("id") if isinstance(sess_obj, dict) else None,
+                            started_at=datetime.now(timezone.utc).isoformat(),
+                        )
                         results["summoned_bosses"].append({"bossId": b_id_int, "mode": b_mode, "source": "preset"})
                         await self._log_action(
                             "boss_preset_step_summon",
@@ -2429,6 +2554,15 @@ class BossWorker:
                     )
                     summon_res = await self.api.start_battle(boss_id=b_id_int, mode=b_mode)
                     if summon_res.get("success") is not False:
+                        sess_obj = (summon_res.get("session") or summon_res) if isinstance(summon_res, dict) else {}
+                        await self._save_active_boss_context(
+                            boss_id=b_id_int,
+                            boss_key=b_meta.get("key") or b_meta.get("bossKey"),
+                            boss_name=b_name,
+                            mode=b_mode,
+                            session_id=sess_obj.get("sessionId") or sess_obj.get("id") if isinstance(sess_obj, dict) else None,
+                            started_at=datetime.now(timezone.utc).isoformat(),
+                        )
                         results["summoned_bosses"].append({
                             "bossId": b_id_int,
                             "bossName": b_name,
@@ -2658,6 +2792,15 @@ class BossWorker:
                         self._last_active_boss_name = nm
                     self._record_battle_start(battle)
                     await self._save_live_battle_snapshot(battle, boss_name=nm)
+                    b_start_iso = battle.get("startedAt") or battle.get("createdAt") or battle.get("startTime")
+                    await self._save_active_boss_context(
+                        boss_id=battle.get("bossId") or self._last_active_boss_id,
+                        boss_key=battle.get("bossKey") or battle.get("key"),
+                        boss_name=nm if nm and nm != "Босс" else None,
+                        mode=battle.get("mode") or self._last_active_boss_mode,
+                        session_id=battle.get("sessionId") or battle.get("id"),
+                        started_at=str(b_start_iso) if b_start_iso else None,
+                    )
                 logger.info(f"Активен бой с боссом! Оставшееся HP: {current_hp}")
 
                 active_mode_str = str(

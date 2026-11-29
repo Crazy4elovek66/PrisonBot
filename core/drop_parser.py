@@ -1423,12 +1423,39 @@ class DropParser:
         account_id: int,
         parsed_data: Dict[str, Any],
         db_engine: Optional[Any] = None,
-    ) -> Notification:
-        """Сохранение уведомления в базу данных с дедупликацией по event_key."""
+    ) -> Optional[Notification]:
+        """Сохранение уведомления в БД с валидацией и дедупликацией по event_key и сигнатуре боя."""
+        from datetime import datetime, timedelta
+        from core.database import validate_notification_payload
+
+        category = str(parsed_data.get("category") or "other")
+        title = str(parsed_data.get("title") or "")
+        subtitle = parsed_data.get("subtitle")
+        rewards = parsed_data.get("rewards") or []
+        drops = parsed_data.get("drops") or []
+        meta_json = parsed_data.get("meta_json") or {}
+
+        is_valid, reason = validate_notification_payload(
+            category=category,
+            title=title,
+            message=subtitle,
+            drops=drops,
+            meta=meta_json,
+            rewards=rewards,
+        )
+        if not is_valid:
+            logger.warning(
+                "Отклонено некорректное уведомление (category=%s, title=%r, reason=%s)",
+                category,
+                title,
+                reason,
+            )
+            return None
+
         event_key = parsed_data.get("event_key")
         async with get_session(db_engine) as session:
+            from sqlalchemy import select
             if event_key:
-                from sqlalchemy import select
                 existing = await session.scalar(
                     select(Notification).where(
                         Notification.account_id == account_id,
@@ -1439,14 +1466,42 @@ class DropParser:
                     logger.debug("Пропуск дубликата уведомления: event_key=%s", event_key)
                     return existing
 
+            # Дополнительная дедупликация побед над боссом в окне 90 секунд по (boss_id, mode, rewards_signature)
+            if category == "bosses" and isinstance(meta_json, dict) and meta_json.get("type") == "boss_victory":
+                cutoff_dt = datetime.utcnow() - timedelta(seconds=90)
+                recent_rows = (
+                    await session.execute(
+                        select(Notification).where(
+                            Notification.account_id == account_id,
+                            Notification.category == "bosses",
+                            Notification.created_at >= cutoff_dt,
+                        ).order_by(Notification.id.desc()).limit(10)
+                    )
+                ).scalars().all()
+                cur_sig = (
+                    str(meta_json.get("boss_id") or meta_json.get("boss_name") or ""),
+                    str(meta_json.get("mode") or ""),
+                    tuple(sorted((str(r.get("currency")), int(r.get("amount") or 0)) for r in rewards if isinstance(r, dict))),
+                )
+                for prev in recent_rows:
+                    pm = prev.meta_json if isinstance(prev.meta_json, dict) else {}
+                    prev_sig = (
+                        str(pm.get("boss_id") or pm.get("boss_name") or ""),
+                        str(pm.get("mode") or ""),
+                        tuple(sorted((str(r.get("currency")), int(r.get("amount") or 0)) for r in (prev.rewards or []) if isinstance(r, dict))),
+                    )
+                    if prev_sig == cur_sig:
+                        logger.debug("Пропуск дубликата победы над боссом в окне 90с: sig=%s", cur_sig)
+                        return prev
+
             notif = Notification(
                 account_id=account_id,
-                category=parsed_data.get("category", "other"),
-                title=parsed_data.get("title", "Событие"),
-                subtitle=parsed_data.get("subtitle"),
-                rewards=parsed_data.get("rewards", []),
-                drops=parsed_data.get("drops", []),
-                meta_json=parsed_data.get("meta_json") or {},
+                category=category,
+                title=title,
+                subtitle=subtitle,
+                rewards=rewards,
+                drops=drops,
+                meta_json=meta_json,
                 event_key=event_key,
                 is_read=False,
             )

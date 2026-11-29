@@ -147,6 +147,7 @@ def _migrate_bot_configs(connection) -> None:
         ("boss_auto_buy_min_rubles", "INTEGER DEFAULT 0 NOT NULL"),
         ("boss_auto_buy_min_paper", "INTEGER DEFAULT 0 NOT NULL"),
         ("boss_buy_blocklist", "JSON DEFAULT '{}' NOT NULL"),
+        ("active_boss_context_json", "JSON DEFAULT '{}' NOT NULL"),
         ("status_guard_enabled", "BOOLEAN DEFAULT 0 NOT NULL"),
         ("status_guard_text", "VARCHAR(55) DEFAULT '' NOT NULL"),
         ("status_guard_interval_minutes", "INTEGER DEFAULT 10 NOT NULL"),
@@ -1825,3 +1826,58 @@ async def get_obshak_coverage_stats(
     unknown = by_type["unknown"]
     checked = max(0, total - unknown)
     return {"total": total, "checked": checked, "unknown": unknown, "by_type": by_type}
+
+
+_DROP_NOTIFICATION_CATEGORIES = {
+    "boss", "bosses", "prison", "prisons", "business",
+    "katala", "wheel", "poker", "fartovy", "daily", "monthly", "zaruby",
+}
+
+
+def validate_notification_payload(
+    category: str,
+    title: str,
+    message: Optional[str],
+    drops: Optional[List[Dict[str, Any]]] = None,
+    meta: Optional[Dict[str, Any]] = None,
+    rewards: Optional[List[Dict[str, Any]]] = None,
+) -> tuple[bool, str]:
+    """
+    Единый строгий валидатор уведомлений до записи в БД и отправки в Telegram.
+    Блокирует пустые заголовки, пустые дропы для игровых наград и безымянные заглушки боссов.
+    """
+    clean_title = str(title or "").strip()
+    clean_msg = str(message or "").strip()
+    if not clean_title or clean_title in {"Уведомление", "Босс", "Событие"}:
+        return False, "empty_or_placeholder_title"
+
+    meta_dict = meta if isinstance(meta, dict) else {}
+    if meta_dict.get("is_alert") is True:
+        if not clean_msg and not clean_title:
+            return False, "empty_alert_body"
+        return True, "ok"
+
+    cat = str(category or "").strip().lower()
+    is_defeat = meta_dict.get("type") == "boss_defeat" or "поражение" in clean_title.lower()
+
+    if cat in _DROP_NOTIFICATION_CATEGORIES and not is_defeat:
+        has_real_reward = any(
+            isinstance(r, dict) and float(r.get("amount") or 0) > 0
+            for r in (rewards or [])
+        )
+        has_real_drop = any(
+            isinstance(d, dict) and (
+                d.get("title") or d.get("name") or d.get("itemId") or d.get("id") or float(d.get("amount") or 0) > 0
+            )
+            for d in (drops or [])
+        )
+        if not has_real_reward and not has_real_drop:
+            return False, "empty_drops"
+
+    if cat in ("boss", "bosses") and not is_defeat:
+        lower_t = clean_title.lower()
+        if (lower_t == "победа над боссом: босс" or lower_t.startswith("победа над боссом: босс (")) and not meta_dict.get("boss_id"):
+            return False, "unresolved_boss_name"
+
+    return True, "ok"
+

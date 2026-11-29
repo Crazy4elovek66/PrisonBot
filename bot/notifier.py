@@ -29,8 +29,37 @@ class TelegramNotifier:
         self.bot = bot
         self.admin_id = admin_id
 
+    async def notify_validated(
+        self,
+        category: str,
+        title: str,
+        text: str,
+        drops: Optional[list] = None,
+        rewards: Optional[list] = None,
+        meta: Optional[dict] = None,
+    ) -> bool:
+        """Проверяет уведомление через validate_notification_payload перед отправкой в Telegram."""
+        from core.database import validate_notification_payload
+
+        ok, reason = validate_notification_payload(
+            category=category,
+            title=title,
+            message=text,
+            drops=drops,
+            meta=meta,
+            rewards=rewards,
+        )
+        if not ok:
+            logger.warning("TelegramNotifier: отклонено уведомление (category=%s, reason=%s)", category, reason)
+            return False
+        return await self.notify(text)
+
     async def notify(self, text: str) -> bool:
         """Безопасная отправка сообщения владельцу в HTML-разметке с fallback и retry."""
+        clean_text = strip_html_tags(text or "").strip()
+        if not clean_text:
+            logger.warning("TelegramNotifier: попытка отправки пустого уведомления заблокирована.")
+            return False
         if self.bot is None or self.admin_id <= 0:
             logger.warning(
                 "TelegramNotifier: отправка пропущена (bot_ready=%s, admin_id=%s)",
