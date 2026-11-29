@@ -1294,7 +1294,13 @@ class BossWorker:
             if dedup_key in claimed_keys_in_cycle:
                 continue
             try:
-                await self.record_friends_damage(bootstrap, boss_session_id=cid)
+                cur_mode_claim = str(
+                    (battle.get("mode") if isinstance(battle, dict) else None)
+                    or self._last_active_boss_mode
+                    or ""
+                ).lower().strip()
+                if cur_mode_claim != "odin":
+                    await self.record_friends_damage(bootstrap, boss_session_id=cid)
                 before_prof = await self._fetch_profile_snapshot_safe()
                 logger.info(f"Сбор награды за босса (claimId={cid})...")
                 claim_res = await self._claim_reward_with_retry(cid)
@@ -2403,7 +2409,16 @@ class BossWorker:
                     await self._save_live_battle_snapshot(battle, boss_name=nm)
                 logger.info(f"Активен бой с боссом! Оставшееся HP: {current_hp}")
 
-                await self.record_friends_damage(bootstrap)
+                active_mode_str = str(
+                    (battle.get("mode") if isinstance(battle, dict) else None)
+                    or self._last_active_boss_mode
+                    or ""
+                ).lower().strip()
+                is_solo_mode = (active_mode_str == "odin")
+                if not is_solo_mode:
+                    await self.record_friends_damage(bootstrap)
+                else:
+                    logger.debug("Соло-режим (odin): ожидание и сбор урона друзей пропущены.")
 
                 if night_paused:
                     logger.info("Ночной режим (МСК): автоатака боссов на паузе (бой активен, отслеживаем завершение).")

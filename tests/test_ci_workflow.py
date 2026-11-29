@@ -68,3 +68,26 @@ def test_gitignore_protects_secrets_and_db():
     }
     missing = required_rules - lines
     assert not missing, f"Missing required .gitignore rules: {sorted(missing)}"
+
+
+def test_deploy_workflow_autonomous_semver_tags():
+    raw = WORKFLOW_PATH.read_text(encoding="utf-8")
+    assert "contents: write" in raw
+    assert "fetch-depth: 0" in raw
+    assert "scripts/bump_version.py --ci-release --output storage/runtime_version.json" in raw
+    assert "storage/runtime_version.json" in raw
+    assert "git checkout -- version.json" in raw
+    assert "git tag -a" in raw
+    assert "git push origin" in raw
+    # Защита от бесконечного цикла: workflow не должен триггериться на теги
+    on_section = raw.split("jobs:", 1)[0]
+    assert "tags:" not in on_section
+
+
+def test_gitignore_excludes_runtime_version():
+    lines = {
+        line.strip()
+        for line in GITIGNORE_PATH.read_text(encoding="utf-8").splitlines()
+        if line.strip() and not line.strip().startswith("#")
+    }
+    assert "storage/runtime_version.json" in lines

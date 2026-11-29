@@ -4,7 +4,7 @@
  */
 
 const API_BASE = "/api/v1";
-const ASSET_VERSION = "20261128_02";
+const ASSET_VERSION = "20261129_01";
 
 function escapeHtml(str) {
   if (str === null || str === undefined) return "";
@@ -771,9 +771,87 @@ function formatCountdown(totalSeconds, opts = {}) {
 // ============================================================================
 
 // --- 4.1 Base State & Config ---
+function renderAppVersionBadge(verInfo) {
+  if (!verInfo || typeof verInfo !== "object") return;
+  const badge = document.getElementById("app-version-badge");
+  if (!badge) return;
+  const ver = String(verInfo.version || "3.0.0");
+  const sha = verInfo.git_sha ? ` · #${String(verInfo.git_sha).slice(0, 7)}` : "";
+  badge.textContent = `Автономный клиент · v${ver}`;
+  badge.title = `Версия v${ver}${sha}${verInfo.deployed_at ? " (" + verInfo.deployed_at + ")" : ""}`;
+  window._lastAppVersionInfo = verInfo;
+}
+
+function renderVersionChangelogModalHtml(info) {
+  if (!info || typeof info !== "object") {
+    return '<div style="font-size: 12px; color: var(--muted-foreground);">Нет данных о версии</div>';
+  }
+  const ver = escapeHtml(info.version || "3.0.0");
+  const bump = escapeHtml(String(info.last_bump_type || "patch").toUpperCase());
+  const sha = escapeHtml(info.git_sha || "—");
+  const deployed = escapeHtml(info.deployed_at || "—");
+  const history = Array.isArray(info.history) ? info.history : [];
+  const histHtml = history.length
+    ? history.map(h => `
+        <div class="version-history-item">
+          <div class="version-history-top">
+            <span class="version-history-ver">v${escapeHtml(h.version || "")}</span>
+            <span class="version-bump-tag version-bump-${escapeHtml(String(h.type || "patch").toLowerCase())}">${escapeHtml(String(h.type || "patch").toUpperCase())}</span>
+            <span class="version-history-meta">${h.git_sha ? "#" + escapeHtml(String(h.git_sha).slice(0, 7)) : ""} · ${escapeHtml(String(h.date || "").slice(0, 19).replace("T", " "))}</span>
+          </div>
+          <div class="version-history-summary">${escapeHtml(h.summary || "")}</div>
+        </div>
+      `).join("")
+    : '<div style="font-size: 11px; color: var(--muted-foreground);">История релизов пока пуста</div>';
+  return `
+    <div class="version-current-box">
+      <div><strong>Текущая версия:</strong> v${ver} <span class="version-bump-tag version-bump-${escapeHtml(String(info.last_bump_type || "patch").toLowerCase())}">${bump}</span></div>
+      <div style="font-size: 11px; color: var(--muted-foreground); margin-top: 4px;">Коммит: <code>${sha}</code> · Деплой: ${deployed}</div>
+      <div class="version-semver-hint">SemVer: <b>MAJOR</b> (крупные изменения) · <b>MINOR</b> (новые фичи/режимы) · <b>PATCH</b> (фиксы)</div>
+    </div>
+    <div class="version-history-title">История релизов</div>
+    <div class="version-history-list">${histHtml}</div>
+  `;
+}
+
+async function openVersionChangelogModal() {
+  const modal = document.getElementById("version-changelog-modal");
+  const body = document.getElementById("version-modal-body");
+  if (!modal || !body) return;
+  modal.style.display = "flex";
+  if (window._lastAppVersionInfo) {
+    body.innerHTML = renderVersionChangelogModalHtml(window._lastAppVersionInfo);
+  }
+  try {
+    const res = await apiFetch("/version");
+    if (res && res.success) {
+      renderAppVersionBadge(res);
+      body.innerHTML = renderVersionChangelogModalHtml(res);
+    }
+  } catch (e) {
+    if (!window._lastAppVersionInfo) {
+      body.innerHTML = `<div style="font-size: 12px; color: var(--danger);">Ошибка загрузки версии: ${escapeHtml(e.message || e)}</div>`;
+    }
+  }
+}
+
+document.getElementById("app-version-badge")?.addEventListener("click", openVersionChangelogModal);
+document.getElementById("btn-version-modal-close")?.addEventListener("click", () => {
+  const modal = document.getElementById("version-changelog-modal");
+  if (modal) modal.style.display = "none";
+});
+document.getElementById("version-changelog-modal")?.addEventListener("click", (e) => {
+  if (e.target && e.target.id === "version-changelog-modal") {
+    e.target.style.display = "none";
+  }
+});
+
 function applyStateData(data) {
   if (!data || !data.success) return;
   liveSlices.data.state = data;
+  if (data.app_version) {
+    renderAppVersionBadge(data.app_version);
+  }
 
   botConfig = data.config || {};
   updateConfigUI(botConfig);
@@ -1465,8 +1543,16 @@ function renderBossData(data) {
       odin: "В одного",
       brigade: "Бригадный",
     };
+    const isSoloBattle = Boolean(data.isSolo || session.isSolo || String(session.mode || "").toLowerCase() === "odin");
     const modeLabel = bossModes[session.mode] || session.mode || "Пацанский";
-    setTextIfChanged(document.getElementById("boss-mode-badge"), `Режим: ${modeLabel}`);
+    const modeBadgeEl = document.getElementById("boss-mode-badge");
+    if (modeBadgeEl) {
+      if (isSoloBattle) {
+        modeBadgeEl.innerHTML = `<img src="${resolveAppAssetUrl("/static/assets/icons/icon_Solo.png")}" class="game-icon-xs" alt="В одного" style="vertical-align: -2px; margin-right: 4px;">Режим: В одного (Соло)`;
+      } else {
+        setTextIfChanged(modeBadgeEl, `Режим: ${modeLabel}`);
+      }
+    }
 
     const curHp = session.currentHp || 0;
     const maxHp = session.maxHp || 1;
@@ -4279,7 +4365,7 @@ function syncBossAutoBuyKeysUI(cfg) {
     try {
       const parsed = JSON.parse(rawIds);
       if (Array.isArray(parsed)) idSet = new Set(parsed.map(x => Number(x)));
-    } catch (_) {}
+    } catch (_) { }
   }
   document.querySelectorAll(".boss-buy-key-cb").forEach(cb => {
     const val = Number(cb.value);
@@ -7711,16 +7797,31 @@ function renderBossDropHtml(b, mode) {
       );
       const thumb = it.previewUrl ? proxyAssetUrl(it.previewUrl) : fallbackIcon;
       const isOwned = Boolean(it.owned);
-      const isSetKind = it.kind === "tattoo_set" || it.kind === "clothing_set";
-      const hasCount = it.totalCount && (it.totalCount > 1 || isSetKind);
-      const countBadge = hasCount ? `<span class="boss-loot-parts-badge">${it.ownedCount || 0}/${it.totalCount}</span>` : "";
+      const mTotal = Number(it.modeTotalCount ?? it.totalCount ?? 0);
+      const mOwned = Number(it.modeOwnedCount ?? it.ownedCount ?? 0);
+      const sTotal = Number(it.setTotalCount ?? 0);
+      const sOwned = Number(it.setOwnedCount ?? 0);
+      const isSetOrPool = it.kind === "tattoo_set" || it.kind === "clothing_set" || it.kind === "tattoo_pool" || it.kind === "clothing" || it.kind === "tattoo";
+      let countBadge = "";
+      if (it.kind === "camera") {
+        countBadge = `<span class="boss-loot-parts-badge">${isOwned ? "Получена" : "Шанс"}</span>`;
+      } else if (mTotal > 0 && (mTotal > 1 || isSetOrPool)) {
+        countBadge = `<span class="boss-loot-parts-badge">${mOwned}/${mTotal}</span>`;
+      }
+      const setTotalNote = (sTotal > mTotal && mTotal > 0)
+        ? `<span class="boss-loot-set-total">Всего в комплекте: ${sOwned}/${sTotal}</span>`
+        : "";
+      const detailLines = Array.isArray(it.itemsDetail) && it.itemsDetail.length
+        ? it.itemsDetail.map(d => `${d.name || "#" + d.id}: ${d.owned ? "Получено" : "Не получено"}`).join("\n")
+        : "Кликните для примерки в Примерочной";
       const checkBadge = isOwned ? '<span class="boss-loot-owned-badge">✓</span>' : '';
       return `
-            <div class="boss-loot-item-chip ${isOwned ? 'owned' : ''}" data-boss-id="${b.id}" data-item-idx="${idx}" title="Кликните для примерки в Примерочной">
+            <div class="boss-loot-item-chip ${isOwned ? 'owned' : ''}" data-boss-id="${b.id}" data-item-idx="${idx}" title="${escapeHtml(detailLines)}">
               <img src="${thumb}" class="boss-loot-item-thumb" onerror="this.src='${fallbackIcon}'">
               <div class="boss-loot-item-info">
-                <span class="boss-loot-item-name">${it.name}</span>
-                <span class="boss-loot-item-bonus">${it.bonusText || ''}</span>
+                <span class="boss-loot-item-name">${escapeHtml(it.name || "")}</span>
+                <span class="boss-loot-item-bonus">${escapeHtml(it.bonusText || '')}</span>
+                ${setTotalNote}
               </div>
               ${checkBadge}
               ${countBadge}
@@ -7731,7 +7832,11 @@ function renderBossDropHtml(b, mode) {
     `;
   }
 
-  return `${currenciesHtml}${itemsHtml}`;
+  const soloHintHtml = (mode === "odin" || modeData.isSolo)
+    ? `<div class="boss-solo-hint"><img src="${resolveAppAssetUrl("/static/assets/icons/icon_Solo.png")}" class="game-icon-xs" alt=""> <span>Соло: без урона друзей и бригады</span></div>`
+    : "";
+
+  return `${soloHintHtml}${currenciesHtml}${itemsHtml}`;
 }
 
 function bindLootClickHandlers(cardEl, bossObj, modeKey) {
@@ -7806,10 +7911,12 @@ function renderBossMenuList() {
     const hasPacansky = Boolean(b.modes && b.modes.pacansky);
     const hasBlotnoy = Boolean(b.modes && b.modes.blotnoy);
     const hasAvtoritetny = Boolean(b.modes && b.modes.avtoritetny);
+    const hasOdin = Boolean(b.modes && b.modes.odin);
 
     let currentMode = (target && target.mode) || "pacansky";
     if (currentMode === "blotnoy" && !hasBlotnoy) currentMode = "pacansky";
     if (currentMode === "avtoritetny" && !hasAvtoritetny) currentMode = "pacansky";
+    if (currentMode === "odin" && !hasOdin) currentMode = "pacansky";
 
     const winLimit = (target && target.limit !== undefined) ? target.limit : 7;
 
@@ -7860,10 +7967,14 @@ function renderBossMenuList() {
       </div>
 
       <!-- Mode selection pills -->
-      <div style="display: flex; gap: 4px; margin-top: 6px;">
+      <div style="display: flex; gap: 4px; margin-top: 6px; flex-wrap: wrap;">
         <button class="boss-mode-pill ${currentMode === 'pacansky' ? 'active' : ''} ${!hasPacansky ? 'disabled' : ''}" data-boss-id="${b.id}" data-mode="pacansky" ${!hasPacansky ? 'disabled' : ''}>Пацанский</button>
         <button class="boss-mode-pill ${currentMode === 'blotnoy' ? 'active' : ''} ${!hasBlotnoy ? 'disabled' : ''}" data-boss-id="${b.id}" data-mode="blotnoy" ${!hasBlotnoy ? 'disabled' : ''}>Блатной</button>
         <button class="boss-mode-pill ${currentMode === 'avtoritetny' ? 'active' : ''} ${!hasAvtoritetny ? 'disabled' : ''}" data-boss-id="${b.id}" data-mode="avtoritetny" ${!hasAvtoritetny ? 'disabled' : ''}>Авторитетный</button>
+        <button class="boss-mode-pill ${currentMode === 'odin' ? 'active' : ''} ${!hasOdin ? 'disabled' : ''}" data-boss-id="${b.id}" data-mode="odin" ${!hasOdin ? 'disabled' : ''} style="display: inline-flex; align-items: center; gap: 4px;">
+          <img src="/static/assets/icons/icon_Solo.png?v=${ASSET_VERSION}" style="width: 14px; height: 14px; object-fit: contain;" alt="">
+          <span>В одного</span>
+        </button>
       </div>
 
       <!-- Drop Block -->

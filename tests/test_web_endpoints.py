@@ -189,7 +189,7 @@ def test_resolve_app_asset_url_idempotency_and_sw_v7():
     sw = (root / "web" / "static" / "sw.js").read_text(encoding="utf-8")
 
     # Проверка sw.js
-    assert "prisonbot-assets-v39" in sw
+    assert "prisonbot-assets-v40" in sw
     assert "skipWaiting" in sw
     assert "clients.claim" in sw
     assert "isCacheableAssetResponse" in sw
@@ -197,20 +197,20 @@ def test_resolve_app_asset_url_idempotency_and_sw_v7():
 
     # Синхронность версий в index.html, app.js и sw.js
     index_html = (root / "web" / "static" / "index.html").read_text(encoding="utf-8")
-    assert 'const ASSET_VERSION = "20261128_02";' in js
+    assert 'const ASSET_VERSION = "20261129_01";' in js
     assert "Ночной режим (только боссы)" in index_html
     assert "katala-free-status-badge" in index_html
     for icon_name in ("cigarettes.webp", "rubles.webp", "sugar.webp", "soap.webp"):
-        assert f"/static/assets/icons/{icon_name}?v=20261128_02" in index_html
+        assert f"/static/assets/icons/{icon_name}?v=20261129_01" in index_html
 
     # Проверка меню навигации и блока активного боя в index.html
     for expected_snippet in (
-        'src="assets/icons/boss.webp?v=20261128_02"',
-        'src="assets/icons/room_reward.webp?v=20261128_02"',
-        'src="assets/icons/complect.webp?v=20261128_02"',
-        'src="assets/icons/podogrev.webp?v=20261128_02"',
-        'src="assets/icons/authority.webp?v=20261128_02"',
-        'id="boss-title"><img class="boss-battle-icon" src="assets/icons/boss.webp?v=20261128_02"',
+        'src="assets/icons/boss.webp?v=20261129_01"',
+        'src="assets/icons/room_reward.webp?v=20261129_01"',
+        'src="assets/icons/complect.webp?v=20261129_01"',
+        'src="assets/icons/podogrev.webp?v=20261129_01"',
+        'src="assets/icons/authority.webp?v=20261129_01"',
+        'id="boss-title"><img class="boss-battle-icon" src="assets/icons/boss.webp?v=20261129_01"',
     ):
         assert expected_snippet in index_html
     assert "⚔️ Поиск активного рейда" not in index_html
@@ -1463,7 +1463,7 @@ for (const id of [
 
 const sandbox = {{
   console, Math, Date, JSON, Array, Object, String, Number, Boolean, Set, Map, RegExp, Promise, URL, URLSearchParams,
-  ASSET_VERSION: '20261128_02',
+  ASSET_VERSION: '20261129_01',
   currentPrisonId: 1,
   liveSlices: {{ data: {{}} }},
   domainRevisions: {{}},
@@ -2506,3 +2506,58 @@ console.log('COVERAGE_UI_OK');
     res = subprocess.run(["node"], input=script, capture_output=True, text=True)
     assert res.returncode == 0, f"Node failed: {res.stderr}\n{res.stdout}"
     assert "COVERAGE_UI_OK" in res.stdout
+
+
+def test_version_badge_and_shayba_mode_switch_runtime_js():
+    import subprocess
+    import re
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parent.parent
+    html = (root / "web" / "static" / "index.html").read_text(encoding="utf-8")
+    assert "Автономный клиент v3.0<" not in html
+    assert 'id="app-version-badge"' in html
+    assert 'id="version-changelog-modal"' in html
+
+    js = (root / "web" / "static" / "app.js").read_text(encoding="utf-8")
+    m_ver = re.search(r"function renderVersionChangelogModalHtml\(info\)\s*\{[\s\S]*?\n\}", js)
+    m_drop = re.search(r"function renderBossDropHtml\(b, mode\)\s*\{[\s\S]*?\n\}", js)
+    assert m_ver and m_drop
+
+    script = f"""
+const escapeHtml = (s) => String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+const resolveAppAssetUrl = (u) => u;
+const proxyAssetUrl = (u) => u;
+const formatNum = (n) => String(n);
+const resolveResourceMeta = (k, l) => ({{ src: null, label: l || k }});
+const ASSET_VERSION = '20261129_01';
+{m_ver.group(0)}
+{m_drop.group(0)}
+const verHtml = renderVersionChangelogModalHtml({{
+  version: '3.1.0', last_bump_type: 'minor', git_sha: '1234567', deployed_at: '2026-11-29T00:00:00Z',
+  history: [{{ version: '3.1.0', type: 'minor', git_sha: '1234567', date: '2026-11-29T00:00:00Z', summary: 'Test' }}]
+}});
+if (!verHtml.includes('v3.1.0') || !verHtml.includes('MINOR')) throw new Error('version modal failed');
+
+const shayba = {{
+  id: 5,
+  modes: {{
+    pacansky: {{ isSolo: false, currencies: [], items: [{{ kind: 'clothing_set', name: 'Совет', modeOwnedCount: 0, modeTotalCount: 1, setOwnedCount: 0, setTotalCount: 3 }}] }},
+    blotnoy: {{ isSolo: false, currencies: [], items: [{{ kind: 'clothing_set', name: 'Совет', modeOwnedCount: 0, modeTotalCount: 1 }}, {{ kind: 'camera', name: 'Хата', isChance: true }}] }},
+    avtoritetny: {{ isSolo: false, currencies: [], items: [{{ kind: 'tattoo_set', name: 'Совет', modeOwnedCount: 0, modeTotalCount: 34 }}, {{ kind: 'camera', name: 'Хата', isChance: true }}] }},
+    odin: {{ isSolo: true, currencies: [], items: [{{ kind: 'clothing_set', name: 'Совет', modeOwnedCount: 0, modeTotalCount: 1 }}, {{ kind: 'tattoo_pool', name: 'Один в поле воин', modeOwnedCount: 0, modeTotalCount: 1 }}] }}
+  }}
+}};
+const hPac = renderBossDropHtml(shayba, 'pacansky');
+const hBlo = renderBossDropHtml(shayba, 'blotnoy');
+const hAvt = renderBossDropHtml(shayba, 'avtoritetny');
+const hOdi = renderBossDropHtml(shayba, 'odin');
+if (!hPac.includes('0/1')) throw new Error('pacansky 0/1 missing');
+if (!hBlo.includes('0/1') || !hBlo.includes('Шанс')) throw new Error('blotnoy missing');
+if (!hAvt.includes('0/34') || !hAvt.includes('Шанс')) throw new Error('avtoritetny missing');
+if (!hOdi.includes('0/1') || !hOdi.includes('icon_Solo.png')) throw new Error('odin icon_Solo.png missing');
+console.log('UI_VERSION_AND_SHAYBA_OK');
+"""
+    res = subprocess.run(["node"], input=script, capture_output=True, text=True, encoding="utf-8")
+    assert res.returncode == 0, f"Node failed: {res.stderr}\n{res.stdout}"
+    assert "UI_VERSION_AND_SHAYBA_OK" in res.stdout

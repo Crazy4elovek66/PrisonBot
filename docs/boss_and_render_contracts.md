@@ -567,3 +567,21 @@ ctx.restore();
 
 
 
+
+
+---
+
+## 2. Подтверждённые живые контракты режима «В одного» (`odin`) и порежимного дропа (CDP `9222`)
+
+### 2.1. Режим «В одного» (`odin`)
+- **Присутствие:** все 57 боссов в `GET /api/boss/list?categoryId=1|2|3` содержат ключ `odin` в `boss.battleModes`.
+- **Множитель HP:** `multiplier = 1` (`hp = baseHp * 1`), иконка в клиенте — `icon_Solo.png`.
+- **Соло-механика:** старт боя через `POST /api/boss/start-attack` с `{"bossId": <id>, "mode": "odin"}`; в соло-бою урон от друзей и бригады не приходит, поэтому `BossWorker` пропускает `GET /api/boss/friend-damage`.
+- **Эксклюзивный дроп (`soloSetReward`):** наряду с предметами из `boss.battleModes.odin.rewards` может присутствовать `soloSetReward` (`tattooId`, `setName`, `setTotal`, `requiredDamageSharePercent: 95`).
+
+### 2.2. Порежимный дроп (пример по Шайбе `id=5`)
+В живом `/api/boss/list` предметы привязаны **строго** к `boss.battleModes[mode].rewards`:
+- `pacansky`: 1 вещь комплекта «Совет» (`clothingId: 61`) -> `modeTotalCount = 1`, `setTotalCount = 3`.
+- `blotnoy`: 1 вещь комплекта «Совет» (`clothingId: 59`) + хата (`cameraId: 5`, Шанс).
+- `avtoritetny`: 34 наколки комплекта «Совет» (`tattooId: 184..701`) + хата (`cameraId: 14`, Шанс).
+- `odin`: 1 вещь комплекта «Совет» (`clothingId: 60`) + 1 соло-наколка `soloSetReward` («Один в поле воин», `tattooId: 11831`, `setTotal = 42`).

@@ -13,6 +13,24 @@ CATEGORY_NAMES = {
     3: "Рецидивисты",
 }
 
+BOSS_MODE_LABELS = {
+    "pacansky": "Пацанский",
+    "blotnoy": "Блатной",
+    "avtoritetny": "Авторитетный",
+    "vorovskoy": "Воровской",
+    "odin": "В одного",
+}
+
+BOSS_MODE_MULTIPLIERS = {
+    "pacansky": 1,
+    "blotnoy": 3,
+    "avtoritetny": 6,
+    "vorovskoy": 12,
+    "odin": 1,
+}
+
+VALID_BOSS_MODES = set(BOSS_MODE_LABELS.keys())
+
 CATALOG_PATH = Path(__file__).resolve().parent.parent.parent / "storage" / "bosses_catalog.json"
 
 # Правила склонения русского языка (соответствуют fS и bS из parsed_js/bundle.js)
@@ -395,12 +413,17 @@ class BossAPI:
                 attack_block_reason = None
 
             # Ж. Раздельная оценка режимов боя (modesAccess)
-            raw_modes = boss.get("modes") or {"pacansky": {"hp": boss.get("baseHp", 1000)}, "odin": {"hp": boss.get("baseHp", 1000)}}
+            raw_modes = dict(boss.get("modes") or {"pacansky": {"hp": boss.get("baseHp", 1000)}, "odin": {"hp": boss.get("baseHp", 1000)}})
+            for bm_key in (boss.get("battleModes") or []):
+                if bm_key != "brigade" and bm_key not in raw_modes:
+                    mult = BOSS_MODE_MULTIPLIERS.get(bm_key, 1)
+                    raw_modes[bm_key] = {"hp": int((boss.get("baseHp") or 1000) * mult), "isSolo": bm_key == "odin"}
             modes_access: Dict[str, Any] = {}
 
             for mode_name, m_info in raw_modes.items():
                 m_hp = m_info.get("hp", boss.get("baseHp", 1000))
                 m_acc = m_info.get("access") if isinstance(m_info.get("access"), dict) else {}
+                is_solo = (mode_name == "odin")
 
                 if is_locked:
                     modes_access[mode_name] = {
@@ -408,6 +431,7 @@ class BossAPI:
                         "canAttack": False,
                         "reason": unlock_reason,
                         "hp": m_hp,
+                        "isSolo": is_solo,
                     }
                 elif m_acc.get("available") is False:
                     m_reason = m_acc.get("unavailableReason")
@@ -422,6 +446,7 @@ class BossAPI:
                         "canAttack": False,
                         "reason": m_msg,
                         "hp": m_hp,
+                        "isSolo": is_solo,
                     }
                 elif mode_name == "brigade" and not in_guild:
                     modes_access[mode_name] = {
@@ -429,6 +454,7 @@ class BossAPI:
                         "canAttack": False,
                         "reason": "Бригадный режим доступен только участникам бригады",
                         "hp": m_hp,
+                        "isSolo": False,
                     }
                 elif not can_attack:
                     modes_access[mode_name] = {
@@ -436,6 +462,7 @@ class BossAPI:
                         "canAttack": False,
                         "reason": attack_block_reason,
                         "hp": m_hp,
+                        "isSolo": is_solo,
                     }
                 else:
                     modes_access[mode_name] = {
@@ -443,6 +470,7 @@ class BossAPI:
                         "canAttack": True,
                         "reason": None,
                         "hp": m_hp,
+                        "isSolo": is_solo,
                     }
 
             boss["isLocked"] = is_locked

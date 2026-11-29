@@ -717,11 +717,20 @@ async def get_state(account_id: int = 1, force: bool = Query(False)) -> Dict[str
             logger.debug("compute_daily_resource_deltas in get_state failed: %s", rd_err)
 
     from core.server_health import server_health_monitor
+    from core.version import get_version_info
     from client.http_client import get_game_now_ts
+    ver_info = get_version_info()
     sync_meta = hub.get_domains_telemetry(account_id)
     payload = {
         "success": True,
         "server_now_ts": round(get_game_now_ts(), 3),
+        "app_version": {
+            "version": ver_info.get("version", "3.0.0"),
+            "git_sha": ver_info.get("git_sha", ""),
+            "deployed_at": ver_info.get("deployed_at", ""),
+            "last_bump_type": ver_info.get("last_bump_type", "patch"),
+            "summary": ver_info.get("summary", ""),
+        },
         "snapshot": snap_data,
         "resource_deltas": resource_deltas,
         "parcels_progress": parcels_progress,
@@ -740,6 +749,17 @@ async def get_state(account_id: int = 1, force: bool = Query(False)) -> Dict[str
     }
     hub.update_slice(account_id, "state", payload, source_tag=tag)
     return payload
+
+
+@api_router.get("/version")
+async def get_app_version() -> JSONResponse:
+    """Текущая версия SemVer, метаданные сборки и история релизов из version.json."""
+    from core.version import get_version_info
+    info = get_version_info()
+    return JSONResponse(
+        content={"success": True, **info},
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 @api_router.get("/config")
@@ -1158,6 +1178,85 @@ async def delete_notifications(
     return {"success": True}
 
 
+def _enrich_boss_mode_rewards(
+    boss: Dict[str, Any],
+    owned_cameras_set: set,
+    owned_clothing_set: set,
+    owned_tattoos_set: set,
+) -> None:
+    """Рассчитывает точный порежимный прогресс (modeOwnedCount/modeTotalCount) и общий прогресс сета."""
+    modes = boss.get("modes") or {}
+    # Сначала собираем общий пул ID каждого сета (setName + pool_type) по всем режимам босса
+    set_pools: Dict[tuple, set] = {}
+    for _mk, m_data in modes.items():
+        if not isinstance(m_data, dict):
+            continue
+        for item in m_data.get("items", []):
+            kind = str(item.get("kind") or "")
+            if kind in ("clothing_set", "clothing", "tattoo_set", "tattoo", "tattoo_pool"):
+                pool_type = "clothing" if kind in ("clothing_set", "clothing") else "tattoo"
+                sname = str(item.get("setName") or item.get("name") or "")
+                raw_ids = item.get("modeItemIds") or item.get("itemIds") or []
+                if sname and isinstance(raw_ids, list):
+                    bucket = set_pools.setdefault((pool_type, sname), set())
+                    for x in raw_ids:
+                        if str(x).isdigit():
+                            bucket.add(int(x))
+
+    for mk, m_data in modes.items():
+        if not isinstance(m_data, dict):
+            continue
+        m_data["isSolo"] = (mk == "odin")
+        cam_obj = m_data.get("camera")
+        if isinstance(cam_obj, dict) and cam_obj.get("id") is not None:
+            cam_obj["owned"] = int(cam_obj["id"]) in owned_cameras_set
+
+        for item in m_data.get("items", []):
+            kind = str(item.get("kind") or "")
+            item_id = item.get("id")
+            if kind == "camera":
+                is_owned = (int(item_id) in owned_cameras_set) if item_id is not None and str(item_id).isdigit() else False
+                item["owned"] = is_owned
+                item["modeOwnedCount"] = 1 if is_owned else 0
+                item["modeTotalCount"] = 1
+                item["ownedCount"] = item["modeOwnedCount"]
+                item["totalCount"] = 1
+            elif kind in ("clothing_set", "clothing", "tattoo_set", "tattoo", "tattoo_pool"):
+                pool_type = "clothing" if kind in ("clothing_set", "clothing") else "tattoo"
+                owned_pool = owned_clothing_set if pool_type == "clothing" else owned_tattoos_set
+                raw_ids = item.get("modeItemIds") or item.get("itemIds")
+                if isinstance(raw_ids, list) and raw_ids:
+                    mode_ids = [int(x) for x in raw_ids if str(x).isdigit()]
+                    mode_set = set(mode_ids)
+                    owned_cnt = len(mode_set & owned_pool)
+                    total_cnt = len(mode_set)
+                    item["modeItemIds"] = mode_ids
+                    item["itemIds"] = mode_ids
+                    item["modeOwnedCount"] = owned_cnt
+                    item["modeTotalCount"] = total_cnt
+                    item["ownedCount"] = owned_cnt
+                    item["totalCount"] = total_cnt
+                    item["owned"] = bool(total_cnt > 0 and owned_cnt >= total_cnt)
+                    sname = str(item.get("setName") or item.get("name") or "")
+                    full_pool = set_pools.get((pool_type, sname), mode_set)
+                    item["setOwnedCount"] = len(full_pool & owned_pool)
+                    if not item.get("setTotalCount"):
+                        item["setTotalCount"] = len(full_pool)
+                    for dt in item.get("itemsDetail") or []:
+                        if isinstance(dt, dict) and dt.get("id") is not None and str(dt["id"]).isdigit():
+                            dt["owned"] = int(dt["id"]) in owned_pool
+                else:
+                    is_owned = (int(item_id) in owned_pool) if item_id is not None and str(item_id).isdigit() else False
+                    item["owned"] = is_owned
+                    item["modeOwnedCount"] = 1 if is_owned else 0
+                    item["modeTotalCount"] = int(item.get("modeTotalCount") or item.get("totalCount") or 1)
+                    item["ownedCount"] = item["modeOwnedCount"]
+                    item["totalCount"] = item["modeTotalCount"]
+
+    boss["modeRewards"] = modes
+    boss["battleModes"] = boss.get("battleModes") or list(modes.keys())
+
+
 @api_router.get("/catalogs")
 async def get_catalogs() -> Dict[str, Any]:
     """Получение справочников тюрем, боссов и мастеров."""
@@ -1260,31 +1359,8 @@ async def get_catalogs() -> Dict[str, Any]:
         b["dailyWins"] = d_wins
         b["dailyLimit"] = daily_limit
 
-        # Динамический расчет владения предметами (хаты, шмот, тату) с учетом всех ID комплекта
-        for mode_key, mode_data in b.get("modes", {}).items():
-            if not isinstance(mode_data, dict):
-                continue
-            for item in mode_data.get("items", []):
-                kind = item.get("kind")
-                item_id = item.get("id")
-                if kind == "camera":
-                    is_owned = (int(item_id) in owned_cameras_set) if item_id is not None and str(item_id).isdigit() else False
-                    item["owned"] = is_owned
-                    item["ownedCount"] = 1 if is_owned else 0
-                elif kind in ("clothing_set", "clothing", "tattoo_set", "tattoo"):
-                    owned_pool = owned_clothing_set if kind in ("clothing_set", "clothing") else owned_tattoos_set
-                    raw_ids = item.get("itemIds")
-                    if isinstance(raw_ids, list) and raw_ids:
-                        set_ids = {int(x) for x in raw_ids if str(x).isdigit()}
-                        owned_cnt = len(set_ids & owned_pool)
-                        total_cnt = len(set_ids)
-                        item["ownedCount"] = owned_cnt
-                        item["totalCount"] = total_cnt
-                        item["owned"] = bool(total_cnt > 0 and owned_cnt >= total_cnt)
-                    else:
-                        is_owned = (int(item_id) in owned_pool) if item_id is not None and str(item_id).isdigit() else False
-                        item["owned"] = is_owned
-                        item["ownedCount"] = item.get("totalCount", 1) if is_owned else 0
+        # Динамический расчет владения предметами (хаты, шмот, тату) строго по modeItemIds режима
+        _enrich_boss_mode_rewards(b, owned_cameras_set, owned_clothing_set, owned_tattoos_set)
 
     # 3. Мастера
     if bot_context.prison_api:
@@ -1785,10 +1861,25 @@ async def get_live_boss(account_id: int = 1, force: bool = Query(False)) -> Dict
     # Оценка доступности боссов через точный резолвер
     from client.api.boss import BossAPI
     bosses = BossAPI.evaluate_bosses_availability(raw_bosses, bootstrap=bootstrap, prisons_data=prisons_data)
+    try:
+        if bot_context.player_api:
+            w_inv = await bot_context.player_api.get_wardrobe_inventory()
+            if isinstance(w_inv, dict):
+                oc = {int(x) for x in w_inv.get("ownedCameras", []) if str(x).isdigit()}
+                ot = {int(x) for x in w_inv.get("ownedTattoos", []) if str(x).isdigit()}
+                ocl = {int(x) for x in w_inv.get("ownedClothing", []) if str(x).isdigit()}
+                for b_item in bosses:
+                    _enrich_boss_mode_rewards(b_item, oc, ocl, ot)
+    except Exception:
+        pass
 
     session_data = bootstrap.get("session") or bootstrap.get("currentBattle") or bootstrap.get("activeBoss")
     has_reward = bool(bootstrap.get("hasReward", False))
     state = bootstrap.get("state") or ("active" if session_data else "none")
+    active_mode = str((session_data.get("mode") if isinstance(session_data, dict) else "") or "").lower().strip()
+    is_solo_active = (active_mode == "odin")
+    if isinstance(session_data, dict):
+        session_data["isSolo"] = is_solo_active
 
     weapon_stats = weapons_data.get("weaponStatsEffective") or bootstrap.get("weaponStatsEffective") or {}
 
@@ -1852,6 +1943,7 @@ async def get_live_boss(account_id: int = 1, force: bool = Query(False)) -> Dict
         "server_now_ts": round(get_game_now_ts(), 3),
         "state": state,
         "hasReward": has_reward,
+        "isSolo": is_solo_active,
         "session": session_data,
         "weaponStatsEffective": weapon_stats,
         "weaponDamages": weapon_damages,
@@ -2584,9 +2676,13 @@ async def action_boss_hit(payload: Dict[str, Any] = Body(...), account_id: int =
 async def action_boss_start(payload: Dict[str, Any] = Body(...), account_id: int = 1) -> Dict[str, Any]:
     """Ручной призыв / запуск боя с боссом."""
     boss_id = payload.get("bossId")
-    mode = payload.get("mode", "pacansky")
+    mode = str(payload.get("mode", "pacansky") or "pacansky").lower().strip()
     if not boss_id:
         raise HTTPException(status_code=400, detail="bossId обязателен")
+
+    from client.api.boss import VALID_BOSS_MODES
+    if mode not in VALID_BOSS_MODES:
+        raise HTTPException(status_code=400, detail=f"Недопустимый режим боя '{mode}'")
 
     boss_api = bot_context.boss_api
     if not boss_api:

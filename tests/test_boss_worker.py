@@ -3498,3 +3498,84 @@ async def test_boss_auto_buy_keys_cat2_paper_and_daily_limit(boss_setup):
         assert ok_go is True
         assert buy_calls == [10]
         assert summon_calls[0]["bossId"] == 11
+
+
+@pytest.mark.asyncio
+async def test_shayba_mode_split_and_all_58_bosses_invariant():
+    from core.catalog_cache import clear_catalog_cache
+    from client.api.boss import _load_bosses_catalog
+    from web.routes import _enrich_boss_mode_rewards
+
+    clear_catalog_cache()
+    catalog = _load_bosses_catalog()
+    assert len(catalog) == 58
+
+    shayba = next(dict(b) for b in catalog if b["id"] == 5)
+    assert "odin" in shayba["modes"]
+    assert "odin" in shayba.get("battleModes", [])
+
+    # Симулируем владение только вещью 61 (из Пацанского режима Шайбы)
+    _enrich_boss_mode_rewards(shayba, owned_cameras_set=set(), owned_clothing_set={61}, owned_tattoos_set=set())
+
+    pac_cloth = next(i for i in shayba["modes"]["pacansky"]["items"] if i["kind"] == "clothing_set")
+    blo_cloth = next(i for i in shayba["modes"]["blotnoy"]["items"] if i["kind"] == "clothing_set")
+    odi_cloth = next(i for i in shayba["modes"]["odin"]["items"] if i["kind"] == "clothing_set")
+    odi_solo = next(i for i in shayba["modes"]["odin"]["items"] if i["kind"] == "tattoo_pool")
+
+    assert pac_cloth["modeTotalCount"] == 1 and pac_cloth["modeOwnedCount"] == 1
+    assert blo_cloth["modeTotalCount"] == 1 and blo_cloth["modeOwnedCount"] == 0
+    assert odi_cloth["modeTotalCount"] == 1 and odi_cloth["modeOwnedCount"] == 0
+    assert pac_cloth["setOwnedCount"] == 1 and pac_cloth["setTotalCount"] == 3
+    assert odi_solo["modeTotalCount"] == 1 and odi_solo["modeOwnedCount"] == 0
+    assert any(i["kind"] == "camera" for i in shayba["modes"]["blotnoy"]["items"])
+
+    # Инвариант по всем 58 боссам: для каждого режима с odin есть modesAccess["odin"] и modeRewards["odin"]
+    eval_list = BossAPI.evaluate_bosses_availability([dict(b) for b in catalog], bootstrap={"playerStats": {}})
+    for b in eval_list:
+        _enrich_boss_mode_rewards(b, set(), set(), set())
+        if "odin" in (b.get("battleModes") or []):
+            assert "odin" in b["modesAccess"]
+            assert b["modesAccess"]["odin"]["isSolo"] is True
+            assert "odin" in b["modeRewards"]
+        # Проверка, что одинаковые наборы шмота не дублируются между режимами
+        seen_cloth_tuples = []
+        for mk, mv in (b.get("modes") or {}).items():
+            for it in mv.get("items", []):
+                if it.get("kind") == "clothing_set" and it.get("modeItemIds"):
+                    tup = tuple(sorted(it["modeItemIds"]))
+                    assert tup not in seen_cloth_tuples, f"Duplicate clothing set in boss {b['id']} mode {mk}"
+                    seen_cloth_tuples.append(tup)
+
+
+@pytest.mark.asyncio
+async def test_boss_worker_odin_skips_friend_damage(boss_setup):
+    engine, acc_id = boss_setup
+    friend_dmg_calls = 0
+
+    def handler(request: httpx.Request):
+        nonlocal friend_dmg_calls
+        if request.url.path == "/api/boss/bootstrap":
+            return httpx.Response(200, json={
+                "state": "active",
+                "session": {"sessionId": "s_odin", "bossId": 5, "mode": "odin", "currentHp": 1000, "maxHp": 500000},
+                "playerStats": {},
+            })
+        if request.url.path == "/api/boss/friend-damage":
+            friend_dmg_calls += 1
+            return httpx.Response(200, json={"items": []})
+        if request.url.path == "/api/boss/weapons":
+            return httpx.Response(200, json={"equippedSlots": []})
+        return httpx.Response(200, json={})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url="https://test.local") as client:
+        auth_provider = AuthProvider(account_id=acc_id, http_client=client, db_engine=engine)
+        http_client = GameHttpClient(auth_provider=auth_provider, custom_client=client)
+        bw = BossWorker(account_id=acc_id, boss_api=BossAPI(http_client=http_client), db_engine=engine, enable_jitter=False)
+        async with get_session(engine) as session:
+            cfg = (await session.execute(select(BotConfig).where(BotConfig.account_id == acc_id))).scalar_one()
+            cfg.is_paused = False
+            cfg.auto_boss_enabled = False
+            await session.commit()
+
+        await bw.run_cycle()
+        assert friend_dmg_calls == 0

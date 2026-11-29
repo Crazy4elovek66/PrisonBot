@@ -1,0 +1,28 @@
+{
+  "version": "3.1.0",
+  "major": 3,
+  "minor": 1,
+  "patch": 0,
+  "build_number": 1,
+  "git_sha": "b6b28b2",
+  "git_branch": "main",
+  "deployed_at": "2026-11-28T23:49:07Z",
+  "last_bump_type": "minor",
+  "summary": "Умное версионирование SemVer, режим боссов «В одного» (odin) и точный порежимный дроп комплектов",
+  "history": [
+    {
+      "version": "3.1.0",
+      "type": "minor",
+      "git_sha": "b6b28b2",
+      "date": "2026-11-28T23:49:07Z",
+      "summary": "Умное версионирование SemVer, режим боссов «В одного» (odin) и точный порежимный дроп комплектов"
+    },
+    {
+      "version": "3.0.0",
+      "type": "minor",
+      "git_sha": "",
+      "date": "2026-11-28T23:00:00Z",
+      "summary": "Базовая версия автономного клиента PrisonBot v3.0.0"
+    }
+  ]
+}

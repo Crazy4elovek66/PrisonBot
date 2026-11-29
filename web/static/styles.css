@@ -5783,3 +5783,112 @@ html[data-active-sec="settings"] .section-pane:not(#sec-settings) {
   color: var(--foreground);
   font-size: 12px;
 }
+
+.sidebar-version-pill {
+  display: inline-flex;
+  align-items: center;
+  margin-top: 2px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--muted-foreground);
+  font-size: 11px;
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s, color 0.15s;
+}
+
+.sidebar-version-pill:hover {
+  background: rgba(59, 130, 246, 0.15);
+  border-color: var(--primary);
+  color: var(--foreground);
+}
+
+.version-current-box {
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--secondary);
+  border: 1px solid var(--border);
+  margin-bottom: 12px;
+  font-size: 13px;
+}
+
+.version-semver-hint {
+  margin-top: 6px;
+  font-size: 11px;
+  color: var(--muted-foreground);
+}
+
+.version-history-title {
+  font-size: 12px;
+  font-weight: 600;
+  margin-bottom: 6px;
+}
+
+.version-history-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.version-history-item {
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--border);
+}
+
+.version-history-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.version-history-ver {
+  font-weight: 600;
+  font-size: 12px;
+}
+
+.version-history-meta {
+  font-size: 10px;
+  color: var(--muted-foreground);
+  margin-left: auto;
+}
+
+.version-history-summary {
+  margin-top: 4px;
+  font-size: 11px;
+  color: var(--foreground);
+}
+
+.version-bump-tag {
+  display: inline-block;
+  padding: 1px 5px;
+  border-radius: 5px;
+  font-size: 9px;
+  font-weight: 700;
+}
+
+.version-bump-major { background: rgba(239, 68, 68, 0.2); color: #fca5a5; }
+.version-bump-minor { background: rgba(59, 130, 246, 0.2); color: #93c5fd; }
+.version-bump-patch { background: rgba(16, 185, 129, 0.2); color: #6ee7b7; }
+
+.boss-solo-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 10px;
+  color: #fbbf24;
+  background: rgba(245, 158, 11, 0.1);
+  border: 1px solid rgba(245, 158, 11, 0.25);
+  border-radius: 6px;
+  padding: 2px 7px;
+  margin-bottom: 6px;
+}
+
+.boss-loot-set-total {
+  display: block;
+  font-size: 9px;
+  color: var(--muted-foreground);
+}

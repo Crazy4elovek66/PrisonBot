@@ -15,6 +15,9 @@ on:
       - '*.md'
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 concurrency:
   group: deploy-prisonbot-main
   cancel-in-progress: false
@@ -27,6 +30,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -58,16 +63,37 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
+      - name: Checkout repository with full history and tags
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Compute autonomous SemVer release metadata
+        id: version
+        run: |
+          python scripts/bump_version.py --ci-release --output storage/runtime_version.json --github-output "$GITHUB_OUTPUT"
+          RUNTIME_VER_B64="$(base64 -w 0 storage/runtime_version.json)"
+          echo "runtime_ver_b64=$RUNTIME_VER_B64" >> "$GITHUB_OUTPUT"
+
       - name: Deploy via SSH
         uses: appleboy/ssh-action@v1
+        env:
+          RUNTIME_VER_B64: ${{ steps.version.outputs.runtime_ver_b64 }}
+          EXPECTED_VERSION: ${{ steps.version.outputs.version }}
         with:
           host: ${{ secrets.VPS_HOST }}
           username: ${{ secrets.VPS_USER }}
           key: ${{ secrets.VPS_SSH_KEY }}
+          envs: RUNTIME_VER_B64,EXPECTED_VERSION
           script: |
             set -euo pipefail
             cd /opt/prisonbot
-            mkdir -p /opt/prisonbot/backups
+            mkdir -p /opt/prisonbot/backups /opt/prisonbot/storage
             if [ -f /opt/prisonbot/storage/prison_bot.db ]; then
               /opt/prisonbot/venv/bin/python -c "import sqlite3, time; src=sqlite3.connect('/opt/prisonbot/storage/prison_bot.db', timeout=10.0); dst=sqlite3.connect(f'/opt/prisonbot/backups/prison_bot_{time.strftime(\"%Y%m%d_%H%M%S\")}.db'); src.backup(dst); dst.close(); src.close()"
               ls -1t /opt/prisonbot/backups/prison_bot_*.db | tail -n +6 | xargs -r rm -f
@@ -81,15 +107,21 @@ jobs:
               exit 1
             }
             trap rollback ERR
+            git checkout -- version.json 2>/dev/null || true
             git fetch origin main
             git reset --hard origin/main
+            echo "$RUNTIME_VER_B64" | base64 -d > /opt/prisonbot/storage/runtime_version.json
             /opt/prisonbot/venv/bin/pip install -q -r requirements.txt
             systemctl restart prisonbot.service
             ok=0
             for i in $(seq 1 15); do
               if systemctl is-active --quiet prisonbot.service && curl -fsS http://127.0.0.1:8085/ > /dev/null 2>&1; then
-                ok=1
-                break
+                ADMIN_TOK="$(grep -E '^WEB_ADMIN_TOKEN=' /opt/prisonbot/.env 2>/dev/null | head -n1 | cut -d= -f2- | tr -d '\"'\'''\''\r')"
+                VER_RESP="$(curl -fsS -H "X-Admin-Token: $ADMIN_TOK" http://127.0.0.1:8085/api/v1/version || true)"
+                if echo "$VER_RESP" | grep -q "\"$EXPECTED_VERSION\""; then
+                  ok=1
+                  break
+                fi
               fi
               sleep 2
             done
@@ -98,4 +130,15 @@ jobs:
               rollback
             fi
             trap - ERR
-            echo "Deploy and health check OK!"
+            echo "Deploy and health check OK! Version: $EXPECTED_VERSION"
+
+      - name: Create and push annotated Git release tag
+        if: steps.version.outputs.tag_needed == 'true'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          TAG="${{ steps.version.outputs.tag }}"
+          if ! git rev-parse "$TAG" >/dev/null 2>&1; then
+            git tag -a "$TAG" -m "Release $TAG (${{ steps.version.outputs.bump_type }}): ${{ steps.version.outputs.summary }}"
+            git push origin "$TAG"
+          fi
