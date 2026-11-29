@@ -4,7 +4,7 @@
  */
 
 const API_BASE = "/api/v1";
-const ASSET_VERSION = "20261129_07";
+const ASSET_VERSION = "20261129_08";
 
 function escapeHtml(str) {
   if (str === null || str === undefined) return "";
@@ -956,15 +956,52 @@ function applyStateData(data) {
     handleDomainRevisionsSync(data.domain_revisions);
   }
 
-  const isPaused = data.scheduler?.is_paused;
+  const isPaused = Boolean(data.scheduler?.is_paused);
+  const isSleeping = Boolean(data.scheduler?.night_mode_active);
+  const isError = Boolean(data.maintenance?.is_maintenance);
   const badge = document.getElementById("hud-status-badge");
   const drawerState = document.getElementById("drawer-scheduler-state");
   if (badge) {
-    setTextIfChanged(badge, isPaused ? "Пауза" : "Активен");
-    badge.classList.toggle("paused", Boolean(isPaused));
+    const beacon = badge.querySelector?.(".status-beacon");
+    const label = badge.querySelector?.(".status-beacon-label");
+    let stateClass = "is-active";
+    let labelText = "Активен";
+    if (isError) {
+      stateClass = "is-error";
+      labelText = "Техработы";
+    } else if (isPaused) {
+      stateClass = "is-paused";
+      labelText = "Пауза";
+    } else if (isSleeping) {
+      stateClass = "is-sleeping";
+      labelText = "Сон";
+    }
+    badge.classList?.toggle("paused", isPaused && !isError);
+    badge.classList?.toggle("sleeping", isSleeping && !isPaused && !isError);
+    badge.classList?.toggle("error", isError);
+    if (beacon) {
+      beacon.classList?.remove("is-active", "is-paused", "is-sleeping", "is-error");
+      beacon.classList?.add(stateClass);
+    }
+    if (label) {
+      setTextIfChanged(label, labelText);
+    } else {
+      setTextIfChanged(badge, labelText);
+    }
   }
   if (drawerState) {
     setTextIfChanged(drawerState, isPaused ? "Планировщик: На паузе" : "Планировщик: Активен");
+  }
+
+  const sgCard = document.getElementById("admin-status-guard-card");
+  if (sgCard) {
+    const isAdmin = Boolean(data.is_admin);
+    sgCard.hidden = !isAdmin;
+    if (isAdmin && !sgCard.dataset?.loaded && typeof loadAdminStatusGuard === "function") {
+      if (!sgCard.dataset) sgCard.dataset = {};
+      sgCard.dataset.loaded = "1";
+      loadAdminStatusGuard();
+    }
   }
 
   updateNotificationCounts(data.counts || {});
@@ -1662,7 +1699,13 @@ function renderBossData(data) {
   const setDmg = (id, val) => {
     const el = document.getElementById(id);
     if (!el) return;
-    const html = `${typeof renderUiIcon === 'function' ? renderUiIcon('sword', 13) : ''} ${val}`;
+    const valNode = el.querySelector(".weapon-dmg-val");
+    if (valNode) {
+      const nextText = String(val);
+      if (valNode.textContent !== nextText) valNode.textContent = nextText;
+      return;
+    }
+    const html = `${typeof renderUiIcon === 'function' ? renderUiIcon('sword', 16) : ''}<span class="weapon-dmg-val">${val}</span>`;
     if (el.innerHTML !== html) el.innerHTML = html;
   };
   setDmg("boss-poison-damage", wepDmgs.poison || 250);
@@ -12112,10 +12155,150 @@ if (typeof window !== "undefined") {
   window.initUiThemeControls = initUiThemeControls;
 }
 
+// ============================================================================
+// ADMIN STATUS GUARD (Управление мыслью персонажа)
+// ============================================================================
+
+function updateStatusGuardCounter() {
+  const input = document.getElementById("sg-target-input");
+  const counter = document.getElementById("sg-char-counter");
+  if (!input || !counter) return;
+  const len = (input.value || "").length;
+  counter.textContent = `${len} / 55`;
+  counter.style.color = len >= 55 ? "#f87171" : "var(--muted-foreground)";
+}
+
+function renderAdminStatusGuard(data) {
+  if (!data || typeof data !== "object") return;
+  const enabledEl = document.getElementById("sg-enabled-switch");
+  const inputEl = document.getElementById("sg-target-input");
+  const intervalEl = document.getElementById("sg-interval-input");
+  const observedEl = document.getElementById("sg-observed-text");
+  const lastEnforcedEl = document.getElementById("sg-last-enforced");
+
+  if (enabledEl) enabledEl.checked = Boolean(data.enabled);
+  if (inputEl && typeof data.text === "string") {
+    inputEl.value = data.text;
+    updateStatusGuardCounter();
+  }
+  if (intervalEl && data.intervalMinutes !== undefined) {
+    intervalEl.value = String(data.intervalMinutes || 10);
+  }
+  if (observedEl) {
+    const obs = (data.lastObserved || "").trim();
+    observedEl.textContent = obs || "(пусто)";
+  }
+  if (lastEnforcedEl) {
+    if (data.lastEnforcedAt) {
+      try {
+        lastEnforcedEl.textContent = new Date(data.lastEnforcedAt + (data.lastEnforcedAt.endsWith("Z") ? "" : "Z")).toLocaleString("ru-RU");
+      } catch {
+        lastEnforcedEl.textContent = data.lastEnforcedAt;
+      }
+    } else {
+      lastEnforcedEl.textContent = "-";
+    }
+  }
+}
+
+async function loadAdminStatusGuard() {
+  try {
+    const data = await apiFetch("/admin/status-guard");
+    renderAdminStatusGuard(data);
+  } catch (err) {
+    console.warn("loadAdminStatusGuard failed:", err);
+  }
+}
+
+function initAdminStatusGuardControls() {
+  const card = document.getElementById("admin-status-guard-card");
+  if (!card || card.dataset?.bound === "1") return;
+  if (!card.dataset) card.dataset = {};
+  card.dataset.bound = "1";
+
+  const inputEl = document.getElementById("sg-target-input");
+  const enabledEl = document.getElementById("sg-enabled-switch");
+  const intervalEl = document.getElementById("sg-interval-input");
+  const btnSync = document.getElementById("btn-sg-sync");
+  const btnSave = document.getElementById("btn-sg-save");
+  const btnApply = document.getElementById("btn-sg-apply");
+
+  inputEl?.addEventListener("input", updateStatusGuardCounter);
+
+  btnSync?.addEventListener("click", async () => {
+    btnSync.disabled = true;
+    try {
+      const res = await apiFetch("/admin/status-guard/sync", { method: "POST" });
+      renderAdminStatusGuard(res);
+      if (typeof showToast === "function") showToast("Мысль считана из игры", "success");
+    } catch (err) {
+      if (typeof showToast === "function") showToast(err.message || "Ошибка чтения из игры", "error");
+    } finally {
+      btnSync.disabled = false;
+    }
+  });
+
+  const saveSettings = async () => {
+    const text = (inputEl?.value || "").trim();
+    const intervalMinutes = Math.max(1, Math.min(1440, parseInt(intervalEl?.value || "10", 10) || 10));
+    const enabled = Boolean(enabledEl?.checked);
+    const res = await apiFetch("/admin/status-guard", {
+      method: "PATCH",
+      body: JSON.stringify({ enabled, text, intervalMinutes }),
+    });
+    renderAdminStatusGuard(res);
+    return res;
+  };
+
+  btnSave?.addEventListener("click", async () => {
+    btnSave.disabled = true;
+    try {
+      await saveSettings();
+      if (typeof showToast === "function") showToast("Настройки мысли сохранены", "success");
+    } catch (err) {
+      if (typeof showToast === "function") showToast(err.message || "Ошибка сохранения", "error");
+    } finally {
+      btnSave.disabled = false;
+    }
+  });
+
+  enabledEl?.addEventListener("change", async () => {
+    try {
+      await saveSettings();
+      if (typeof showToast === "function") {
+        showToast(enabledEl.checked ? "Авто-контроль мысли включен" : "Авто-контроль мысли выключен", "success");
+      }
+    } catch (err) {
+      if (typeof showToast === "function") showToast(err.message || "Ошибка переключения", "error");
+    }
+  });
+
+  btnApply?.addEventListener("click", async () => {
+    btnApply.disabled = true;
+    try {
+      const text = (inputEl?.value || "").trim();
+      const res = await apiFetch("/admin/status-guard/apply", {
+        method: "POST",
+        body: JSON.stringify({ text }),
+      });
+      renderAdminStatusGuard(res);
+      if (typeof showToast === "function") showToast("Мысль применена в игре", "success");
+    } catch (err) {
+      if (typeof showToast === "function") showToast(err.message || "Ошибка применения", "error");
+    } finally {
+      btnApply.disabled = false;
+    }
+  });
+}
+
 if (typeof document !== "undefined") {
   if (document.readyState === "loading" && typeof document.addEventListener === "function") {
-    document.addEventListener("DOMContentLoaded", () => initUiThemeControls());
+    document.addEventListener("DOMContentLoaded", () => {
+      initUiThemeControls();
+      initAdminStatusGuardControls();
+    });
   } else {
     initUiThemeControls();
+    initAdminStatusGuardControls();
   }
 }

@@ -34,6 +34,7 @@ from workers.friend_outreach_worker import FriendOutreachWorker
 from workers.poker_worker import PokerWorker
 from workers.fartovy_worker import FartovyWorker
 from workers.zaruby_worker import ZarubyWorker
+from workers.status_guard_worker import StatusGuardWorker
 from bot.notifier import TelegramNotifier
 from bot.handlers import router as bot_router, bot_context
 from web.app import app as web_app
@@ -163,6 +164,12 @@ async def run_bot(once_mode: bool = False) -> None:
         db_engine=get_engine(),
         notifier=notifier,
     )
+    status_guard_worker = StatusGuardWorker(
+        account_id=account.id,
+        player_api=player_api,
+        db_engine=get_engine(),
+        state_hub=state_hub,
+    )
 
     if once_mode:
         logger.info("Запуск в режиме одиночного прогона (--once)...")
@@ -187,6 +194,7 @@ async def run_bot(once_mode: bool = False) -> None:
         fartovy_worker=fartovy_worker,
         zaruby_worker=zaruby_worker,
         friend_outreach_worker=friend_outreach_worker,
+        status_guard_worker=status_guard_worker,
         routine_interval_minutes=settings.ROUTINE_INTERVAL_MINUTES,
         boss_interval_minutes=settings.BOSS_INTERVAL_MINUTES,
         prison_interval_minutes=settings.PRISON_INTERVAL_MINUTES,
@@ -215,6 +223,7 @@ async def run_bot(once_mode: bool = False) -> None:
     bot_context.poker_worker = poker_worker
     bot_context.fartovy_worker = fartovy_worker
     bot_context.zaruby_worker = zaruby_worker
+    bot_context.status_guard_worker = status_guard_worker
     bot_context.server_health = server_health_monitor
 
     async def _probe_game_server():

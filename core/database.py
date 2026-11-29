@@ -146,6 +146,11 @@ def _migrate_bot_configs(connection) -> None:
         ("boss_auto_buy_keys_ids", "TEXT DEFAULT '[]' NOT NULL"),
         ("boss_auto_buy_min_rubles", "INTEGER DEFAULT 0 NOT NULL"),
         ("boss_auto_buy_min_paper", "INTEGER DEFAULT 0 NOT NULL"),
+        ("status_guard_enabled", "BOOLEAN DEFAULT 0 NOT NULL"),
+        ("status_guard_text", "VARCHAR(55) DEFAULT '' NOT NULL"),
+        ("status_guard_interval_minutes", "INTEGER DEFAULT 10 NOT NULL"),
+        ("status_guard_last_observed", "VARCHAR(128) DEFAULT '' NOT NULL"),
+        ("status_guard_last_enforced_at", "DATETIME"),
     ]
 
     for col_name, col_type in col_defs:

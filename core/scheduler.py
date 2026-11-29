@@ -1,7 +1,7 @@
 import asyncio
 import logging
 from datetime import datetime, timedelta, timezone
-from typing import Any, Optional
+from typing import Any, Dict, Optional
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
@@ -66,6 +66,8 @@ class SchedulerController:
         self.poker_worker: Optional[Any] = None
         self.fartovy_worker: Optional[Any] = None
         self.zaruby_worker: Optional[Any] = None
+        self.status_guard_worker: Optional[Any] = None
+        self._immediate_status_guard_task: Optional[asyncio.Task] = None
 
     def schedule_wakeup(self, worker_name: str, run_at_utc: datetime) -> None:
         """
@@ -96,6 +98,7 @@ class SchedulerController:
                     "prison": self.prison_worker,
                     "routine": self.routine_worker,
                     "social": self.social_worker,
+                    "status_guard": self.status_guard_worker,
                 }
                 w = worker_map.get(worker_name)
                 if w is not None and hasattr(w, "run_cycle"):
@@ -394,6 +397,44 @@ class SchedulerController:
         self._immediate_social_req_task = asyncio.create_task(self._run_social_requests_and_refresh())
         return self._immediate_social_req_task
 
+    def trigger_status_guard_now(self, force: bool = False) -> Optional[asyncio.Task]:
+        """Немедленно запускает проверку авто-контроля мысли персонажа."""
+        if not self.status_guard_worker:
+            return None
+        if self._immediate_status_guard_task is not None and not self._immediate_status_guard_task.done():
+            return self._immediate_status_guard_task
+
+        async def _run() -> None:
+            try:
+                await self.status_guard_worker.run_cycle(force=force)
+            except Exception as exc:
+                logger.warning("Ошибка немедленного запуска StatusGuardWorker: %s", exc)
+
+        self._immediate_status_guard_task = asyncio.create_task(_run())
+        return self._immediate_status_guard_task
+
+    def reschedule_status_guard(self, interval_minutes: int) -> None:
+        """Обновляет интервал задачи StatusGuardWorker в планировщике."""
+        if not self.status_guard_worker or not self.scheduler:
+            return
+        safe_minutes = max(1, min(1440, int(interval_minutes or 10)))
+        job_id = f"status_guard_worker_{self.account_id}"
+        try:
+            if self.scheduler.get_job(job_id):
+                self.scheduler.reschedule_job(job_id, trigger=IntervalTrigger(minutes=safe_minutes))
+            else:
+                self.scheduler.add_job(
+                    self.status_guard_worker.run_cycle,
+                    trigger="interval",
+                    minutes=safe_minutes,
+                    id=job_id,
+                    name=f"Status Guard Worker for account {self.account_id}",
+                    replace_existing=True,
+                    max_instances=1,
+                )
+        except Exception as exc:
+            logger.debug("reschedule_status_guard(%s) failed: %s", safe_minutes, exc)
+
     async def refresh_slice(self, slice_name: str, force: bool = True) -> None:
         if self.health_monitor and self.health_monitor.is_maintenance:
             return
@@ -478,6 +519,7 @@ def create_scheduler(
     fartovy_worker: Optional[Any] = None,
     zaruby_worker: Optional[Any] = None,
     friend_outreach_worker: Optional[Any] = None,
+    status_guard_worker: Optional[Any] = None,
     routine_interval_minutes: Optional[int] = None,
     boss_interval_minutes: Optional[int] = None,
     prison_interval_minutes: Optional[int] = None,
@@ -498,6 +540,7 @@ def create_scheduler(
     controller.fartovy_worker = fartovy_worker
     controller.zaruby_worker = zaruby_worker
     controller.friend_outreach_worker = friend_outreach_worker
+    controller.status_guard_worker = status_guard_worker
     try:
         from core.state_hub import state_hub
         state_hub.register_wakeup_callback(controller.schedule_wakeup)
@@ -531,6 +574,16 @@ def create_scheduler(
             trigger="interval",
             minutes=4,
             id=f"zaruby_worker_{acc_id}",
+            replace_existing=True,
+            max_instances=1,
+        )
+    if status_guard_worker is not None:
+        scheduler.add_job(
+            status_guard_worker.run_cycle,
+            trigger="interval",
+            minutes=10,
+            id=f"status_guard_worker_{acc_id}",
+            name=f"Status Guard Worker for account {acc_id}",
             replace_existing=True,
             max_instances=1,
         )

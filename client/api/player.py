@@ -2,6 +2,7 @@ import asyncio
 import copy
 import json
 import logging
+import re
 import time
 from pathlib import Path
 from typing import Dict, Any, List, Optional
@@ -9,6 +10,9 @@ from urllib.parse import parse_qs, urlsplit
 from client.http_client import GameHttpClient
 
 logger = logging.getLogger(__name__)
+
+MAX_STATUS_MESSAGE_LENGTH = 55
+_HTML_TAG_RE = re.compile(r"<.*?>")
 
 CACHE_FILE_PATH = Path(__file__).resolve().parent.parent.parent / "storage" / "tattoo_clothing_cache.json"
 
@@ -88,6 +92,50 @@ class PlayerAPI:
         """Получение базовой информации о пользователе."""
         resp = await self.http.get("/api/player/me")
         resp.raise_for_status()
+        return resp.json()
+
+    async def get_status_message(self, force: bool = False) -> str:
+        """
+        Считывает текущую «мысль» персонажа (`statusMessage`) из игрового профиля.
+        Сначала проверяет `GET /api/player/me`, при отсутствии поля — `POST /api/player/init`
+        (и при наличии `userId` — `GET /api/player/view/{userId}`).
+        """
+        me_data = await self.get_me()
+        if isinstance(me_data, dict):
+            src = me_data.get("data") if isinstance(me_data.get("data"), dict) else me_data
+            if "statusMessage" in src:
+                return str(src.get("statusMessage") or "")
+
+        init_data = await self.init_player(force=force)
+        if isinstance(init_data, dict):
+            src = init_data.get("data") if isinstance(init_data.get("data"), dict) else init_data
+            if "statusMessage" in src:
+                return str(src.get("statusMessage") or "")
+            uid = src.get("userId") or src.get("id")
+            if uid:
+                view_data = await self.get_player_view(int(uid))
+                if isinstance(view_data, dict):
+                    vsrc = view_data.get("data") if isinstance(view_data.get("data"), dict) else view_data
+                    if "statusMessage" in vsrc:
+                        return str(vsrc.get("statusMessage") or "")
+        return ""
+
+    async def update_status_message(self, text: str) -> Dict[str, Any]:
+        """
+        Обновляет «мысль» (статус) персонажа в игре.
+        Контракт (bundle.js -> Ce.Q.PLAYER.SET_STATUS):
+          POST /api/player/set-status
+          Body: {"text": "<string, max 55 chars>"}
+          Response: {"success": bool, "statusMessage": str | null, ...}
+        """
+        cleaned = _HTML_TAG_RE.sub("", str(text or "")).replace("\r", " ").replace("\n", " ").strip()
+        if len(cleaned) > MAX_STATUS_MESSAGE_LENGTH:
+            raise ValueError(
+                f"Status message exceeds max length ({len(cleaned)} > {MAX_STATUS_MESSAGE_LENGTH})"
+            )
+        resp = await self.http.post("/api/player/set-status", json={"text": cleaned})
+        resp.raise_for_status()
+        self.invalidate_init_cache()
         return resp.json()
 
     async def update_beard(self) -> Dict[str, Any]:

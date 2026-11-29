@@ -137,22 +137,82 @@ body {
 }
 
 .hud-status-badge {
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 600;
-  padding: 2px 7px;
+  padding: 3px 9px;
   border-radius: 9999px;
-  background: rgba(16, 185, 129, 0.15);
+  background: rgba(16, 185, 129, 0.14);
   color: #34d399;
-  border: 1px solid rgba(16, 185, 129, 0.3);
+  border: 1px solid rgba(16, 185, 129, 0.32);
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 6px;
 }
 
 .hud-status-badge.paused {
-  background: rgba(245, 158, 11, 0.15);
+  background: rgba(245, 158, 11, 0.14);
   color: #fbbf24;
-  border-color: rgba(245, 158, 11, 0.3);
+  border-color: rgba(245, 158, 11, 0.32);
+}
+
+.hud-status-badge.sleeping {
+  background: rgba(99, 102, 241, 0.14);
+  color: #a5b4fc;
+  border-color: rgba(99, 102, 241, 0.35);
+}
+
+.hud-status-badge.error {
+  background: rgba(239, 68, 68, 0.16);
+  color: #f87171;
+  border-color: rgba(239, 68, 68, 0.42);
+}
+
+.status-beacon {
+  width: 8px;
+  height: 8px;
+  border-radius: 9999px;
+  display: inline-block;
+  flex-shrink: 0;
+}
+
+.status-beacon.is-active {
+  background: #34d399;
+  box-shadow: 0 0 0 0 rgba(52, 211, 153, 0.7);
+  animation: beaconPulseEmerald 2s infinite;
+}
+
+.status-beacon.is-paused {
+  background: #d97706;
+  box-shadow: 0 0 4px rgba(217, 119, 6, 0.45);
+}
+
+.status-beacon.is-sleeping {
+  background: #818cf8;
+  box-shadow: 0 0 6px rgba(129, 140, 248, 0.65);
+  animation: beaconBreathSleep 3s ease-in-out infinite;
+}
+
+.status-beacon.is-error {
+  background: #ef4444;
+  box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.75);
+  animation: beaconPulseError 1.2s infinite;
+}
+
+@keyframes beaconPulseEmerald {
+  0% { box-shadow: 0 0 0 0 rgba(52, 211, 153, 0.65); }
+  70% { box-shadow: 0 0 0 6px rgba(52, 211, 153, 0); }
+  100% { box-shadow: 0 0 0 0 rgba(52, 211, 153, 0); }
+}
+
+@keyframes beaconBreathSleep {
+  0%, 100% { opacity: 0.45; transform: scale(0.9); }
+  50% { opacity: 1; transform: scale(1.1); }
+}
+
+@keyframes beaconPulseError {
+  0% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.75); }
+  70% { box-shadow: 0 0 0 7px rgba(239, 68, 68, 0); }
+  100% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0); }
 }
 
 .hud-ping {
@@ -290,13 +350,36 @@ body {
   color: var(--muted-foreground);
 }
 
-.drawer-close {
+.drawer-close,
+.modal-close,
+.close-btn,
+.btn-close {
   background: transparent;
   border: none;
   color: var(--muted-foreground);
-  font-size: 18px;
   cursor: pointer;
-  padding: 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  line-height: 1;
+  width: 30px;
+  height: 30px;
+  min-width: 30px;
+  min-height: 30px;
+  border-radius: 6px;
+}
+
+.drawer-close svg,
+.modal-close svg,
+.close-btn svg,
+.btn-close svg {
+  display: block;
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  flex-shrink: 0;
+  vertical-align: middle;
 }
 
 .drawer-nav {
@@ -4904,18 +4987,31 @@ html[data-active-sec="settings"] .section-pane:not(#sec-settings) {
   margin-top: 2px;
 }
 
-.boss-weapon-damage {
+.boss-weapon-damage,
+.weapon-dmg-badge {
   display: inline-flex;
   align-items: center;
-  gap: 3px;
-  font-size: 10px;
-  font-weight: 700;
-  color: #ef4444;
-  background: rgba(239, 68, 68, 0.12);
-  border: 1px solid rgba(239, 68, 68, 0.25);
-  border-radius: 4px;
-  padding: 1px 5px;
+  justify-content: center;
+  gap: 5px;
+  font-size: clamp(13px, 1.5vw, 17px);
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  color: #ffe4dc;
+  background: linear-gradient(180deg, rgba(190, 56, 38, 0.42) 0%, rgba(122, 30, 22, 0.56) 100%);
+  border: 1px solid rgba(230, 82, 58, 0.55);
+  border-radius: 8px;
+  padding: 5px 10px;
   white-space: nowrap;
+  box-shadow: inset 0 1px 0 rgba(255, 196, 176, 0.16), 0 2px 6px rgba(0, 0, 0, 0.35);
+}
+
+.weapon-dmg-icon {
+  display: block;
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  color: #ff9c82;
 }
 
 /* Compact Business Accordion */

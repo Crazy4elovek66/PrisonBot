@@ -50,7 +50,7 @@ def test_ui_theme_css_strictly_isolated():
 
 def test_sw_version_updated():
     sw = Path("web/static/sw.js").read_text(encoding="utf-8")
-    assert "prisonbot-assets-v46" in sw
+    assert "prisonbot-assets-v47" in sw
 
 
 def test_ui_theme_js_runtime_switching():

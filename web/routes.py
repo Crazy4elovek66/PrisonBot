@@ -31,7 +31,7 @@ from core.models import (
 from core.drop_parser import DropParser, CURRENCY_LABELS
 from client.api.raids import RaidsAPI
 from telegram.raid_channel_scanner import RaidChannelScanner
-from web.auth import verify_admin, verify_live_stream_auth, issue_live_ticket
+from web.auth import verify_admin, verify_live_stream_auth, issue_live_ticket, is_admin_request, require_admin
 from bot.handlers import bot_context
 
 logger = logging.getLogger(__name__)
@@ -591,14 +591,20 @@ def _finalize_resource_deltas(rd: Optional[Dict[str, Any]]) -> Optional[Dict[str
 
 
 @api_router.get("/state")
-async def get_state(account_id: int = 1, force: bool = Query(False)) -> Dict[str, Any]:
+async def get_state(
+    account_id: int = 1,
+    force: bool = Query(False),
+    is_admin: bool = Depends(is_admin_request),
+) -> Dict[str, Any]:
     """Возвращает текущее состояние персонажа, конфиг, статус планировщика и счетчики уведомлений."""
     hub = _get_hub()
     tag = _hub_source_tag()
     if not force:
         warm = hub.get_slice(account_id, "state", max_age_seconds=30.0, source_tag=tag)
         if warm is not None:
-            return warm.data
+            cached = dict(warm.data)
+            cached["is_admin"] = bool(is_admin)
+            return cached
 
     engine = bot_context.db_engine
 
@@ -771,7 +777,7 @@ async def get_state(account_id: int = 1, force: bool = Query(False)) -> Dict[str
         "counts": counts,
     }
     hub.update_slice(account_id, "state", payload, source_tag=tag)
-    return payload
+    return {**payload, "is_admin": bool(is_admin)}
 
 
 @api_router.get("/version")
@@ -1082,6 +1088,11 @@ async def update_config(payload: Dict[str, Any] = Body(...), account_id: int = 1
             ow = getattr(bot_context, "friend_outreach_worker", None)
             if ow is not None:
                 asyncio.create_task(ow.run_cycle())
+        if updates.get("is_paused") is False and getattr(cfg, "status_guard_enabled", False):
+            if ctrl is not None and hasattr(ctrl, "trigger_status_guard_now"):
+                ctrl.trigger_status_guard_now()
+            elif getattr(bot_context, "status_guard_worker", None) is not None:
+                asyncio.create_task(bot_context.status_guard_worker.run_cycle())
         if should_wake_routine:
             if ctrl is not None and hasattr(ctrl, "trigger_routine_now"):
                 ctrl.trigger_routine_now()
@@ -8082,6 +8093,202 @@ async def stream_live_state(
             "X-Accel-Buffering": "no",
         },
     )
+
+
+# ==============================================================================
+# ADMIN STATUS GUARD (Авто-контроль мысли персонажа)
+# ==============================================================================
+
+class StatusGuardUpdatePayload(BaseModel):
+    enabled: Optional[bool] = None
+    text: Optional[str] = None
+    interval_minutes: Optional[int] = None
+    intervalMinutes: Optional[int] = None
+
+
+class StatusGuardApplyPayload(BaseModel):
+    text: Optional[str] = None
+
+
+def _clean_status_guard_text(raw: str) -> str:
+    return re.sub(r"<.*?>", "", str(raw or "")).replace("\r", " ").replace("\n", " ").strip()
+
+
+def _serialize_status_guard(cfg: BotConfig) -> Dict[str, Any]:
+    from client.api.player import MAX_STATUS_MESSAGE_LENGTH
+
+    last_enforced = getattr(cfg, "status_guard_last_enforced_at", None)
+    return {
+        "enabled": bool(getattr(cfg, "status_guard_enabled", False)),
+        "text": str(getattr(cfg, "status_guard_text", "") or ""),
+        "intervalMinutes": int(getattr(cfg, "status_guard_interval_minutes", 10) or 10),
+        "lastObserved": str(getattr(cfg, "status_guard_last_observed", "") or ""),
+        "lastEnforcedAt": last_enforced.isoformat() if last_enforced else None,
+        "maxLength": MAX_STATUS_MESSAGE_LENGTH,
+    }
+
+
+@api_router.get("/admin/status-guard", dependencies=[Depends(require_admin)])
+async def get_admin_status_guard(account_id: int = 1) -> Dict[str, Any]:
+    """Возвращает настройки и состояние авто-контроля мысли персонажа (только админ)."""
+    cfg = await get_or_create_config(account_id, bot_context.db_engine)
+    return {"success": True, **_serialize_status_guard(cfg)}
+
+
+@api_router.patch("/admin/status-guard", dependencies=[Depends(require_admin)])
+async def update_admin_status_guard(
+    payload: StatusGuardUpdatePayload,
+    account_id: int = 1,
+) -> Dict[str, Any]:
+    """Обновляет настройки авто-контроля мысли персонажа (только админ)."""
+    from client.api.player import MAX_STATUS_MESSAGE_LENGTH
+
+    engine = bot_context.db_engine
+    await get_or_create_config(account_id, engine)
+    updates: Dict[str, Any] = {}
+
+    if payload.enabled is not None:
+        updates["status_guard_enabled"] = bool(payload.enabled)
+
+    if payload.text is not None:
+        cleaned = _clean_status_guard_text(payload.text)
+        if len(cleaned) > MAX_STATUS_MESSAGE_LENGTH:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"Текст мысли не должен превышать {MAX_STATUS_MESSAGE_LENGTH} символов (сейчас {len(cleaned)})",
+            )
+        updates["status_guard_text"] = cleaned
+
+    raw_interval = payload.interval_minutes if payload.interval_minutes is not None else payload.intervalMinutes
+    if raw_interval is not None:
+        try:
+            iv = int(raw_interval)
+        except (TypeError, ValueError):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Интервал должен быть целым числом от 1 до 1440 минут",
+            )
+        if iv < 1 or iv > 1440:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Интервал должен быть от 1 до 1440 минут",
+            )
+        updates["status_guard_interval_minutes"] = iv
+
+    if updates:
+        async with get_session(engine) as session:
+            await session.execute(
+                update(BotConfig)
+                .where(BotConfig.account_id == account_id)
+                .values(**updates)
+            )
+
+    cfg = await get_or_create_config(account_id, engine)
+    ctrl = getattr(bot_context, "scheduler_controller", None)
+    if ctrl is not None and "status_guard_interval_minutes" in updates and hasattr(ctrl, "reschedule_status_guard"):
+        ctrl.reschedule_status_guard(cfg.status_guard_interval_minutes)
+
+    _flight_cache.invalidate("state", "config")
+    return {"success": True, **_serialize_status_guard(cfg)}
+
+
+@api_router.post("/admin/status-guard/sync", dependencies=[Depends(require_admin)])
+async def sync_admin_status_guard(account_id: int = 1) -> Dict[str, Any]:
+    """Считывает актуальную мысль персонажа из игры (только админ)."""
+    engine = bot_context.db_engine
+    await get_or_create_config(account_id, engine)
+
+    worker = getattr(bot_context, "status_guard_worker", None)
+    player_api = getattr(bot_context, "player_api", None)
+
+    if worker is not None:
+        observed = await worker.sync_from_game()
+    elif player_api is not None:
+        observed = str(await player_api.get_status_message(force=True) or "")
+        async with get_session(engine) as session:
+            await session.execute(
+                update(BotConfig)
+                .where(BotConfig.account_id == account_id)
+                .values(status_guard_last_observed=observed[:128])
+            )
+    else:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="PlayerAPI недоступен")
+
+    cfg = await get_or_create_config(account_id, engine)
+    return {"success": True, "observed": observed, **_serialize_status_guard(cfg)}
+
+
+@api_router.post("/admin/status-guard/apply", dependencies=[Depends(require_admin)])
+async def apply_admin_status_guard(
+    payload: Optional[StatusGuardApplyPayload] = Body(default=None),
+    account_id: int = 1,
+) -> Dict[str, Any]:
+    """Принудительно применяет целевую мысль персонажа в игре прямо сейчас (только админ)."""
+    from client.api.player import MAX_STATUS_MESSAGE_LENGTH
+
+    engine = bot_context.db_engine
+    cfg = await get_or_create_config(account_id, engine)
+
+    if payload is not None and payload.text is not None:
+        target = _clean_status_guard_text(payload.text)
+        if len(target) > MAX_STATUS_MESSAGE_LENGTH:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"Текст мысли не должен превышать {MAX_STATUS_MESSAGE_LENGTH} символов",
+            )
+        async with get_session(engine) as session:
+            await session.execute(
+                update(BotConfig)
+                .where(BotConfig.account_id == account_id)
+                .values(status_guard_text=target)
+            )
+    else:
+        target = str(getattr(cfg, "status_guard_text", "") or "").strip()
+
+    if not target:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Укажите текст мысли персонажа",
+        )
+
+    player_api = getattr(bot_context, "player_api", None)
+    if player_api is None:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="PlayerAPI недоступен")
+
+    res = await player_api.update_status_message(target)
+    if isinstance(res, dict) and res.get("success") is False:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=res.get("message") or "Игровой сервер отклонил обновление статуса",
+        )
+
+    applied_text = str(res.get("statusMessage") if isinstance(res, dict) and res.get("statusMessage") is not None else target)
+    now_dt = datetime.utcnow()
+    async with get_session(engine) as session:
+        await session.execute(
+            update(BotConfig)
+            .where(BotConfig.account_id == account_id)
+            .values(
+                status_guard_last_observed=applied_text[:128],
+                status_guard_last_enforced_at=now_dt,
+            )
+        )
+        session.add(
+            ActionLog(
+                account_id=account_id,
+                action_type="status_guard_enforce",
+                endpoint="/api/player/set-status",
+                status_code=200,
+                success=True,
+                details={"target": target, "applied": applied_text, "manual": True},
+            )
+        )
+
+    hub = _get_hub()
+    hub.notify_mutation(account_id, "player_updated", extra_domains=["player", "state"])
+    cfg = await get_or_create_config(account_id, engine)
+    return {"success": True, "applied": applied_text, **_serialize_status_guard(cfg)}
+
 
 
 

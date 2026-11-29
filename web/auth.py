@@ -116,6 +116,50 @@ async def verify_admin(
     )
 
 
+async def is_admin_request(
+    x_telegram_init_data: Optional[str] = Header(None, alias="X-Telegram-Init-Data"),
+    x_admin_token: Optional[str] = Header(None, alias="X-Admin-Token"),
+    query_init_data: Optional[str] = Query(None, alias="init_data"),
+    query_admin_token: Optional[str] = Query(None, alias="token"),
+) -> bool:
+    """
+    Определяет, обладает ли текущий запрос правами администратора:
+    - валидный WEB_ADMIN_TOKEN, ИЛИ
+    - валидный Telegram initData, где user.id == settings.ADMIN_TG_ID (> 0).
+    """
+    effective_admin_token = x_admin_token or query_admin_token
+    effective_init_data = x_telegram_init_data or query_init_data
+
+    if effective_admin_token and settings.WEB_ADMIN_TOKEN and hmac.compare_digest(effective_admin_token, settings.WEB_ADMIN_TOKEN):
+        return True
+
+    if effective_init_data and settings.ADMIN_TG_ID > 0:
+        if validate_telegram_init_data(effective_init_data, settings.TG_BOT_TOKEN, settings.ADMIN_TG_ID):
+            return True
+
+    return False
+
+
+async def require_admin(
+    x_telegram_init_data: Optional[str] = Header(None, alias="X-Telegram-Init-Data"),
+    x_admin_token: Optional[str] = Header(None, alias="X-Admin-Token"),
+    query_init_data: Optional[str] = Query(None, alias="init_data"),
+    query_admin_token: Optional[str] = Query(None, alias="token"),
+) -> bool:
+    """FastAPI-зависимость строгой проверки админ-прав (возвращает 403 Forbidden для не-админов)."""
+    if await is_admin_request(
+        x_telegram_init_data=x_telegram_init_data,
+        x_admin_token=x_admin_token,
+        query_init_data=query_init_data,
+        query_admin_token=query_admin_token,
+    ):
+        return True
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail="Forbidden: Admin privileges required",
+    )
+
+
 async def verify_live_stream_auth(
     ticket: Optional[str] = Query(None, alias="ticket"),
     x_telegram_init_data: Optional[str] = Header(None, alias="X-Telegram-Init-Data"),

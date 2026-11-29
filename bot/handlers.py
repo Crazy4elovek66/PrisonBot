@@ -48,6 +48,7 @@ class BotContext:
         self._is_running_manual: bool = False
         self.state_hub = state_hub
         self.scheduler_controller = None
+        self.status_guard_worker = None
 
     @property
     def player_api(self):
