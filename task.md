@@ -1,174 +1,187 @@
-# ТЕХНИЧЕСКОЕ ЗАДАНИЕ: ПОЛНОСТЬЮ АВТОНОМНОЕ АВТОПОВЫШЕНИЕ ВЕРСИЙ (SEMVER) ПРИ КАЖДОМ `GIT PUSH` ЧЕРЕЗ GITHUB ACTIONS И АННОТИРОВАННЫЕ GIT-ТЕГИ
+# ТЕХНИЧЕСКОЕ ЗАДАНИЕ: ФИКС СБРОСА ВЫБРАННОЙ ЗОНЫ/МАСТЕРА, ПОЧИНКА РЕНДЕРА РУКИ В КОМПЛЕКТЕ «РАЗРУШИТЕЛЬ», АВТОСИНХРОНИЗАЦИЯ СЧЕТЧИКА КОРЕШЕЙ И ПОЛНОЕ ОТОБРАЖЕНИЕ НАГРАД БОССОВ (КОМПЛЕКТЫ, НАКОЛКИ, ХАТЫ)
 
-Ты выступаешь в роли Senior DevOps & Full-Stack Python инженера (GitHub Actions / Git / SemVer / Python / FastAPI / Linux systemd). В проекте `PrisonBot` уже реализованы базовый файл `version.json` (`3.1.0`), модуль `core/version.py`, скрипт `scripts/bump_version.py`, эндпоинт `GET /api/v1/version`, динамический бейдж `#app-version-badge` с модалкой `#version-changelog-modal` в UI и пайплайн деплоя `.github/workflows/deploy.yml`.
+Ты выступаешь в роли Senior Principal Full-Stack & Reverse-Engineering инженера (Python / AsyncIO / FastAPI / SQLite / Vanilla JS / Canvas / Chrome DevTools MCP). Твоя задача - провести точную диагностику и устранить 4 выявленных бага в проекте `PrisonBot`, опираясь **строго на реальные данные из живого игрового клиента «Тюряги»** (открыт в Telegram WebApp с `--remote-debugging-port=9222`, подключайся через MCP Chrome DevTools), дампы `parsed_js/bundle.js`, референсный слепок `reference_archive/pro_prison_bot/` и (при необходимости read-only анализа реальных ответов `claim`) логи/БД на VPS (`178.17.60.16`):
+1) **Сброс выбранной зоны/мастера на Бутырку**: при выборе новой зоны (или мастера) сначала появляется уведомление о фиксации выбора, но при следующем обновлении/запросе выбор сбрасывается обратно на первую зону (`Бутырка`);
+2) **Пропадающая часть руки в Примерочной на комплекте «Разрушитель» (Крест, Блатной режим)**: в предпросмотре лута «Разрушитель» на персонаже обрезается/исчезает кисть/часть левой руки[cite: 54, 55];
+3) **Устаревший счетчик друзей во вкладке «Кореша»**: после одобрения входящей заявки в друзья в верхнем блоке вкладки «Кореша» продолжает висеть старое количество друзей без автосинхронизации с игрой;
+4) **Отсутствие частей комплектов, наколок и хат в уведомлениях о победах над боссами (Web + Telegram)**: при первых победах над боссами (например, Хирург в Пацанском - в игре собран комплект «Опасный» `3/3`, а также Бурят, Дядя Миша, Шайба) в уведомлениях приходят только валюты/ресурсы и `Заныканный шмот`, но полностью отсутствуют выпавшие вещи комплекта, наколки и хаты[cite: 56, 57].
 
-Однако сейчас `.github/workflows/deploy.yml` вызывает только `scripts/bump_version.py --stamp-deploy`, из-за чего при последующих `git push` обновляются только `git_sha` и дата деплоя, а сама версия `vX.Y.Z` не растет автоматически.
-Твоя задача - доработать механизм версионирования и `.github/workflows/deploy.yml` так, чтобы при **каждом** `git push` в ветку `main` версия вычислялась и повышалась **полностью автономно** без напоминаний, с хранением истории релизов в **аннотированных Git-тегах** (`v3.1.0`, `v3.1.1`, `v3.2.0`, `v4.0.0`) - строго без автокоммитов обратно в `main` (чтобы локальный `git push` пользователя никогда не падал с `non-fast-forward`), без риска зацикливания CI и без конфликтов `git pull` на VPS. Также необходимо вычистить временные скрипты, оставшиеся в корне репозитория после предыдущей сессии, проверить `.gitignore` и покрыть всю логику автотестами (включая интеграционный тест на временном реальном git-репозитории). **НЕ выполнять `git push` самостоятельно** - подготовить репозиторий к чистому коммиту и пушу пользователем.
+При выполнении задачи **ничего не придумывать от себя** - проверять каждый контракт через `--remote-debugging-port=9222`, `parsed_js/bundle.js` и `reference_archive/pro_prison_bot/`. **Строго запрещено ломать** существующие воркеры, доменный `StateHub`, режим боссов `odin`, автономное версионирование CI/CD (`.github/workflows/deploy.yml`, `version.json` вручную НЕ править!), fail-closed предохранители траты рублей/мыла, Ночной режим или `ServerHealthMonitor`. Выкатка обновлений на прод выполняется пользователем через `git push` (GitHub Actions), поэтому сам агент `git push` НЕ делает, а оставляет идеально чистое рабочее дерево со всеми пройденными автотестами.
 
 ---
 
 ## 1. ЦЕЛЬ И БИЗНЕС-ТРЕБОВАНИЯ
 
-1. **Полная автономность версионирования на `git push` (Zero Manual Intervention)**:
-   - После настройки пользователю и будущим ИИ-агентам больше не нужно вручную менять `version.json` или вспоминать про запуск `bump_version.py`.
-   - При каждом `git push` в `main` GitHub Actions сам определяет масштаб изменений с последнего релиза и повышает нужный разряд SemVer:
-     - **MAJOR (`X.0.0`)** - если в коммитах с прошлого тега есть `BREAKING CHANGE`, `!:`, `[major]` или `major:`;
-     - **MINOR (`X.Y.0`)** - если есть `feat:`, `feature:`, `[minor]` ИЛИ добавлены новые функциональные модули (`workers/*.py`, `client/api/*.py`, `telegram/*.py`);
-     - **PATCH (`X.Y.Z`)** - для фиксов, рефакторинга, правок UI/парсеров/тестов/конфигов (`fix:`, `perf:`, `refactor:`, `style:`, `docs:`, `test:`, `chore:`, `[patch]` или любых точечных изменений без явного префикса).
-2. **Хранение версий в аннотированных Git-тегах (чистая ветка `main`)**:
-   - CI **НЕ делает** обратных коммитов в ветку `main` - вместо этого после успешного деплоя на VPS создается и пушится аннотированный Git-тег `vX.Y.Z` (в теле аннотации хранятся тип bump и краткое описание релиза).
-   - Это гарантирует:
-     - отсутствие конфликтов `non-fast-forward` при следующем локальном `git push` пользователя;
-     - невозможность зацикливания GitHub Actions (workflow срабатывает строго на `push` в ветку `main`, а не на теги);
-     - идемпотентность: повторный запуск workflow (Re-run) на том же коммите, на котором уже стоит тег `vX.Y.Z`, **не накручивает** версию заново.
-3. **Защита от конфликтов `git pull` на VPS (`storage/runtime_version.json`)**:
-   - Отслеживаемый в git файл `version.json` остается неизменяемым seed-файлом в репозитории (чтобы `git pull` на VPS никогда не падал с ошибкой `Your local changes to version.json would be overwritten by merge`).
-   - Во время CI-деплоя актуальные метаданные релиза (новая версия, `git_sha`, `deployed_at`, `last_bump_type`, `summary`, история последних 20 релизов из Git-тегов) записываются в gitignored-файл `storage/runtime_version.json`.
-   - `core/version.py` (`get_version_info()`) в приоритетном порядке читает `storage/runtime_version.json` (с кэшированием по `mtime`) и при его отсутствии (например, при локальном запуске) плавно откатывается на `version.json`.
-4. **Первый пуш без лишнего скачка версии**:
-   - Поскольку текущий код уже имеет базовую версию `3.1.0` в `version.json`, а тегов `v*.*.*` в репозитории еще нет:
-     - на **первом** пуше после этой настройки CI берет `3.1.0` как стартовую версию, генерирует `storage/runtime_version.json` для `3.1.0` и после успешного деплоя ставит базовый тег `v3.1.0`;
-     - на **втором и всех последующих** пушах CI видит тег `v3.1.0`, анализирует коммиты `v3.1.0..HEAD` и автоматически выдает `3.1.1`, `3.2.0` или `4.0.0`, деплоит и ставит следующий тег!
-5. **Подготовка чистого рабочего дерева к пушу пользователя**:
-   - Проверить корень проекта и удалить временные файлы от предыдущего запуска (`cdp_dump_bosses.py`, `vps_exec.py`, `vps_deploy_and_verify.py`, `update_bosses_catalog.py`, `live_bosses.json` и иные одноразовые `diag_*.py` / `verify_*.py`), не трогая `vps.py`, `vps_audit.md` и `.env_server`.
-   - Убедиться, что в `.gitignore` надежно исключены `storage/runtime_version.json`, `.env`, `.env_server`, `new_admin_token.txt`.
-   - **Не сломать** ни один существующий тест, воркер или функцию (все 338+ тестов должны оставаться зелеными).
+1. **Надежная фиксация выбранной зоны и мастера (без отката на Бутырку)**:
+   - Полностью устранить баг, из-за которого выбранная пользователем тюрьма (зона) или мастер после обновления страницы или фонового опроса состояния сбрасываются обратно на Бутырку (первую зону).
+   - Выбранная зона/мастер (как цель для автопрохождения `PrisonWorker`, так и активная отображаемая карточка в разделе «Ходки и мастера») обязаны:
+     - надежно сохраняться в SQLite (`BotConfig`: `prison_target_id`, `master_target_id`, `prison_prefer_night`) через `PATCH /api/v1/config`;
+     - корректно возвращаться из `GET /api/v1/state` и `GET /api/v1/live/prisons`;
+     - не перезатираться гонкой с фоновыми запросами `pollState` / `handleDomainRevisionsSync` / `loadPrisons` (защита от устаревших ответов, запущенных до `PATCH`, и отсутствие сброса на `prisons[0]` при перерисовке DOM);
+     - синхронно использоваться в `workers/prison_worker.py` (бот должен ходить строго в выбранную зону/мастера).
+
+2. **Исправление рендера комплекта «Разрушитель» (Крест, Блатной) и аналогичных вещей в Примерочной**:
+   - На предпросмотре лута «Комплект "Разрушитель"» (`+600 Самопал, +2000 Яд`, Крест, Блатной режим) в Примерочной у персонажа пропадает часть левой руки / кисти (справа на экране, поверх наруча на предплечье)[cite: 54, 55].
+   - Через MCP Chrome DevTools (`--remote-debugging-port=9222`), `parsed_js/bundle.js` и `reference_archive/pro_prison_bot/` установить точную причину исчезновения части руки:
+     - проверить состав всех 4 предметов комплекта «Разрушитель» (`clothingIds`, их `zoneId`, спрайты, Z-order, правила `BrushAnim` / Zone 6 и `hideHand` / `clothingAboveBeard` / `clothingBelowBeard` / смещения кисти `f.X[r]`);
+     - сравнить с тем, как этот же комплект отрисовывается в оригинальной игре и в `@pro_prison_bot`.
+   - Починить рендер в Примерочной **системно** (для «Разрушителя» и всех комплектов с аналогичной структурой слоев рук/наручей/рукавов), не сломав при этом вид со спины (`PlayerSpriteBack`), лицевые анимации (`EyesAnim`), наколку на кисти (`Zone 14`) и рендер хат.
+
+3. **Мгновенная автосинхронизация вкладки «Кореша» после каждого одобрения заявки в друзья**:
+   - После **каждого** принятия заявки в друзья (как вручную по кнопке `[Принять]` / `[Принять все]` в UI, так и автоматически через `SocialWorker`):
+     - бэкенд немедленно инвалидирует кэши доменов `social` и `player` в `StateHub` (`notify_mutation("social_changed")`) и принудительно запрашивает актуальное количество друзей и список заявок с игрового сервера;
+     - POST-эндпоинты принятия заявок в `web/routes.py` возвращают свежее синхронизированное `friendsCount` (и `requestsCount`) в теле ответа;
+     - фронтенд (`web/static/app.js`) мгновенно обновляет счетчик друзей в верхнем блоке вкладки «Кореша» (и на Главной, если там отображается) без ручной перезагрузки страницы;
+     - при срабатывании автоприема в `SocialWorker` (в фоне) изменение `domain_revisions.social` автоматически подтягивает новое число друзей в открытой вкладке «Кореша».
+
+4. **Окончательная починка блока наград за победы над боссами (Web + Telegram)**:
+   - Сейчас при победах над боссами (Хирург, Бурят, Дядя Миша, Шайба, Махно) в обоих каналах уведомлений отображаются только ресурсы (`Сахар`, `Папиросы`, `Шпроты`, `Авторитет`, `Ключи`, `Рубли`) и `Заныканный шмот` (`Пропеллер`, `Лезвие`, `Шуруп`), но **полностью пропадают** выпавшие части комплектов одежды (например, 3/3 комплекта «Опасный» с Хирурга), наколки и хаты[cite: 56, 57].
+   - Выяснить на 100% реальный контракт выдачи этих наград через `9222`, `parsed_js/bundle.js`, `reference_archive/pro_prison_bot/` и (read-only) реальные логи/БД VPS по сегодняшним победам.
+   - Сделать парсинг и доставку наград **непробиваемыми**:
+     - точно разбирать все поля, возвращаемые `POST /api/boss/claim` (`core/drop_parser.py`);
+     - внедрить **страховочный Pre/Post-Claim Inventory Diff** (сравнение списков `ownedClothing`, `ownedTattoos`, `ownedCameras` игрока до и сразу после `claim_reward`), чтобы даже если игровой сервер не вкладывает часть наград (или их названия) напрямую в JSON ответа `claim`, бот гарантированно определял каждую новую выпавшую вещь комплекта, наколку и хату и объединял их с ответом `claim` без дубликатов;
+     - резолвить точные русские названия вещей, названия комплектов и актуальный прогресс сбора (`например: Комплект «Опасный» - Куртка (1/3)`, `Наколка из комплекта «...»: ...`, `Хата «...»`) из `storage/tattoo_clothing_cache.json` и `storage/bosses_catalog.json`;
+     - корректно и красиво отображать **все** типы полученных наград (валюты, заныканный шмот, части комплектов одежды, наколки, хаты) одновременно в **Telegram-уведомлениях** (`workers/boss_worker.py`) и в **Web-центре уведомлений** (`web/routes.py`, `web/static/app.js`) с оригинальными игровыми иконками (`complect.webp`, `room_reward.webp`, `stash.webp` и др.).
 
 ---
 
 ## 2. КОНФИГУРАЦИЯ
 
-### Файлы проекта под анализ и доработку
-- Конфигурация Git и CI/CD: `.gitignore`, `.github/workflows/deploy.yml`.
-- Ядро и CLI версионирования: `version.json`, `core/version.py`, `scripts/bump_version.py`.
-- Документация/правила: краткая секция в `docs/roadmap.md` (или `AGENTS.md`, если уже существует - проверить).
-- Автотесты: `tests/test_versioning.py`, `tests/test_ci_workflow.py`.
+### Источники истины и инструменты диагностики
+- **Живое приложение «Тюряга» (Telegram WebApp)**: открыто с `--remote-debugging-port=9222` (MCP Chrome DevTools) - использовать строго в **read-only** режиме (никаких трат ресурсов/ключей/рублей/мыла!).
+- **Дампы клиента игры и каталоги**: `parsed_js/bundle.js`, `storage/bosses_catalog.json`, `storage/tattoo_clothing_cache.json`, `docs/boss_and_render_contracts.md`, `scratch/bot_renderer.js`[cite: 58, 59].
+- **Референсный бот**: `reference_archive/pro_prison_bot/` (`api_snapshots/__next__api_game_boss_claim.txt`, `parsed_js/`, `API_CONTRACTS.md`)[cite: 58, 59].
+- **Read-only аудит VPS (по необходимости для просмотра реальных `ActionLog`/`DropEvent` сегодняшних побед)**: `178.17.60.16` (`/opt/prisonbot/storage/prison_bot.db`, `journalctl -u prisonbot.service`), **НЕ перезапускать Docker-контейнеры `autoclip_service` и `crayfish_omni_hub` и НЕ выкладывать код вручную по SFTP (деплой идет через `git push` -> GitHub Actions)**.
 
-### Ограничения безопасности
-- **Не выполнять** `git commit` / `git push` и **не трогать** соседние Docker-контейнеры на VPS (`autoclip_service`, `crayfish_omni_hub`).
-- **Не коммитить** и не светить секреты из `.env`, `.env_server`, `new_admin_token.txt`.
+### Файлы проекта под аудит и доработку
+- Парсер дропа и ядро: `core/drop_parser.py`, `core/state_hub.py`, `core/database.py`, `core/models.py`[cite: 58, 59].
+- API-клиенты: `client/api/boss.py`, `client/api/player.py`, `client/api/prison.py`, `client/api/social.py`[cite: 58, 59].
+- Воркеры: `workers/prison_worker.py`, `workers/social_worker.py`, `workers/boss_worker.py`[cite: 58, 59].
+- Веб API и интерфейс: `web/routes.py`, `web/static/index.html`, `web/static/app.js`, `web/static/styles.css`, `web/static/sw.js`[cite: 58, 59].
+- Автотесты: `tests/test_drop_parser.py`, `tests/test_boss_worker.py`, `tests/test_prison_worker.py`, `tests/test_social_worker.py`, `tests/test_wardrobe_api.py`, `tests/test_web_api.py`, `tests/test_web_endpoints.py`, `tests/test_asset_cache.py`, `tests/test_improvements_v2.py`[cite: 58, 59].
 
 ---
 
 ## 3. ЛОГИКА / АРХИТЕКТУРА
 
-### 3.1. Приоритет чтения версии (`core/version.py`)
-- Добавить константу `RUNTIME_VERSION_FILE = PROJECT_ROOT / "storage" / "runtime_version.json"` рядом с `VERSION_FILE = PROJECT_ROOT / "version.json"`.
-- Обновить `get_version_info(version_path=None, runtime_path=None) -> dict`:
-  - если передан явный `version_path` (в unit-тестах) - читать его (100% обратная совместимость со старыми тестами);
-  - иначе проверять наличие и валидность `storage/runtime_version.json` -> если существует, читать его (кэшируя по `(path, mtime_ns)`);
-  - иначе читать `version.json`, и при его отсутствии возвращать fail-safe структуру `3.0.0`.
-- Убедиться, что `classify_bump_level(commit_messages, changed_files, added_files=None)` корректно работает как с обычным списком измененных файлов (обратная совместимость), так и со списком именно **добавленных** (`A`) файлов из `git diff --name-status` (чтобы правка существующего файла в `workers/` давала `patch`, а добавление нового файла в `workers/` или `client/api/` давало `minor`!).
+### 3.1. Исправление сброса выбранной зоны и мастера (`workers/prison_worker.py`, `web/routes.py`, `web/static/app.js`)
+- Провести сквозную трассировку выбора зоны и мастера от клика пользователя до БД и обратно:
+  1. Проверить в `web/static/app.js`, какие именно поля отправляются при выборе зоны/мастера (`prison_target_id`, `master_target_id`, `prison_prefer_night`, `auto_prison`, `auto_masters`) в `PATCH /api/v1/config`, и как локальные переменные UI (`selectedPrisonId`, `currentPrisonId`, `<select>` элементов выбора тюрьмы и мастера) синхронизируются с ответом `GET /api/v1/state` и `GET /api/v1/live/prisons`.
+  2. Найти и устранить **все** точки, где выбор сбрасывается на `1` (Бутырка):
+     - несовпадение имен полей между `PATCH /api/v1/config` и ответом `GET /api/v1/state` / `BotConfig`;
+     - перерисовка списка тюрем (`renderPrisons` / `loadPrisons`), где при каждом обновлении или `handleDomainRevisionsSync` значение `<select>` / активной карточки затирается на `prisons[0].id` (`1` = Бутырка) вместо сохранения `config.prison_target_id`;
+     - гонка запросов (race condition): старый `fetchState()` / `loadPrisons()`, стартовавший до `PATCH /api/v1/config`, возвращается позже и затирает свежий выбор в `appState` и DOM - внедрить монотонную метку `configSaveSeq` / защиту in-flight сохранения, а после успешного `PATCH` сразу применять подтвержденный конфиг из ответа сервера в `appState` и `DOM`;
+     - проверить аналогично выбор **мастера** (`master_target_id`), чтобы он не сбрасывался на первого мастера при обновлениях.
+  3. Проверить в `web/routes.py` (`PATCH /api/v1/config`) и `core/database.py`, что `prison_target_id` и `master_target_id` корректно валидируются, коммитятся в БД, попадают в ответ `PATCH` и не сбрасываются при повторных частичных `PATCH`-запросах других настроек.
 
-### 3.2. Режим CI-релиза по Git-тегам (`scripts/bump_version.py`)
-- Добавить режим `--ci-release` (с параметрами `--output storage/runtime_version.json`, `--github-output <path>`, `--repo-dir <path>`):
-  1. Считывает все SemVer-теги репозитория (`git tag --list "v*"`), парсит кортежи `(major, minor, patch)` через регулярное выражение `^v(\d+)\.(\d+)\.(\d+)$`, выбирает максимальный тег `latest_tag` (например, `v3.1.0`).
-  2. Считывает seed-версию из `version.json` (`3.1.0`).
-  3. **Сценарий A (тегов `v*.*.*` еще нет - первый запуск CI):**
-     - `new_version = seed_version` (`3.1.0`);
-     - `bump_type = seed.get("last_bump_type", "minor")`;
-     - `tag_needed = True`;
-     - `summary = seed.get("summary") or subject(HEAD)`.
-  4. **Сценарий B (`latest_tag` существует и указывает ровно на `HEAD`):**
-     - идемпотентный повторный деплой: `new_version = latest_tag_version`, `bump_type = "none"`, `tag_needed = False`;
-     - обновляется только `deployed_at` и `history`.
-  5. **Сценарий C (`latest_tag` существует и отличается от `HEAD`):**
-     - собирает коммиты в диапазоне `<latest_tag>..HEAD` (`git log <latest_tag>..HEAD --format=%B%x1e`) и статус измененных файлов (`git diff --name-status <latest_tag>..HEAD`);
-     - вычисляет `bump_type = classify_bump_level(...)`;
-     - берет базу `max(latest_tag_version, seed_version)`:
-       - если `seed_version > latest_tag_version` (кто-то вручную заранее поднял `version.json`) - использует `seed_version` без двойного скачка;
-       - иначе вызывает `compute_next_version(latest_tag_version, bump_type)`;
-     - формирует лаконичный `summary` из заголовка последнего коммита (или объединения до 3 осмысленных коммитов);
-     - выставляет `tag_needed = True`.
-  6. **Сборка живой истории релизов (`history`, до 20 записей):**
-     - читает метаданные последних 20 SemVer-тегов (`git for-each-ref --sort=-version:refname --format=... refs/tags/v*`): `version`, `git_sha`, `date` (ISO UTC), `type` (из метаданных аннотации или `patch`/`minor`/`major`), `summary`;
-     - если `tag_needed == True`, добавляет текущий релиз на вершину `history` (без дублирования версий);
-     - при отсутствии тегов берет базовую историю из `version.json`.
-  7. **Атомарная запись артефакта**:
-     - создает родительскую директорию (`storage/`), записывает JSON в `--output` (`storage/runtime_version.json`) с `version`, `major`, `minor`, `patch`, `build_number` (число релизов/коммитов), `git_sha`, `git_branch`, `deployed_at`, `last_bump_type`, `summary`, `history`;
-     - если передан `--github-output`, дописывает туда строки `version=...`, `tag=v...`, `bump_type=...`, `tag_needed=true|false`, `summary=...` (безопасно экранируя переносы строк).
+### 3.2. Исправление рендера комплекта «Разрушитель» (Крест, Блатной) в Примерочной (`web/static/app.js`, `client/api/player.py`, `storage/tattoo_clothing_cache.json`)
+- Выполнить точный реверс-инжиниринг через `--remote-debugging-port=9222`, `parsed_js/bundle.js` и `reference_archive/pro_prison_bot/parsed_js/` (и `scratch/bot_renderer.js`):
+  1. Извлечь точные 4 предмета комплекта «Разрушитель» (босс `Крест`, режим `Блатной`)[cite: 55] и проверить их метаданные (`id`, `zoneId`, `imageUrl`, `backImageUrl`, `slot`, `layer`, `brush` / `hand` правила).
+  2. Выяснить, почему в Примерочной на персонаже (`image_c7631f.jpg`) отсутствует кисть/часть левой руки поверх наруча[cite: 54]:
+     - проверить, перекрывается ли `BrushAnim` (Zone 6 / кисть руки) слоем куртки/наруча (`clothingAboveBeard`), или наоборот `BrushAnim` вообще не рисуется / смещена / скрыта из-за `zoneId` предмета, или предмет из «Разрушителя» сам является наручем/рукавом в зоне 6/8 с нестандартным Z-order или сдвигом `f.X[r]`, или отсутствует дочерний/парный слой руки из `bundle.js` (`PlayerDressController` / `ClothingRenderer`);
+     - сверить порядок отрисовки всех зон одежды (`1..8+`) и `BrushAnim` с оригинальным `bundle.js` и `@pro_prison_bot` (`bot_renderer.js`).
+  3. Внести точное исправление в движок рендера Примерочной (`web/static/app.js` и при необходимости в метаданные/нормализацию в `client/api/player.py`), чтобы комплект «Разрушитель» и все аналогичные комплекты с наручами/рукавами/перчатками отрисовывались 1-в-1 как в игре - с целой рукой, без обрывов и без регрессий на остальных комплектах и на виде со спины.
 
-### 3.3. Обновление `.github/workflows/deploy.yml` и `.gitignore`
-- В `.gitignore` добавить `storage/runtime_version.json` и убедиться, что `.env`, `.env_server`, `new_admin_token.txt` также исключены.
-- Проанализировать текущий `.github/workflows/deploy.yml` и аккуратно встроить автономный цикл версионирования, сохранив всю существующую логику тестирования и деплоя:
-  1. Убедиться, что триггер `on.push` слушает строго ветку `main` (и НЕ слушает `tags`) - исключение бесконечного цикла CI.
-  2. Добавить на уровне workflow или deploy-джобы права:
-     ```yaml
-     permissions:
-       contents: write
-     ```
-  3. В шаге `actions/checkout` указать `fetch-depth: 0` (чтобы скрипт видел всю историю коммитов и все Git-теги `v*.*.*`).
-  4. **После успешного прогона тестов (и перед выгрузкой/перезапуском на VPS)**:
-     - выполнить на раннере:
-       ```bash
-       python scripts/bump_version.py --ci-release --output storage/runtime_version.json --github-output "$GITHUB_OUTPUT"
-       ```
-     - передать сгенерированный `storage/runtime_version.json` на VPS в `/opt/prisonbot/storage/runtime_version.json` (через `scp`/SSH stdin в существующий деплой-шаг; убрать старый `--stamp-deploy`, который изменял отслеживаемый `version.json` на VPS и мог мешать `git pull`!).
-     - при обновлении кода на VPS через `git pull` предварительно подстраховаться от грязного `version.json` на сервере (например, `git checkout -- version.json 2>/dev/null || true` перед `git pull`), чтобы миграция со старого `--stamp-deploy` прошла с 1-го раза без ошибки!
-  5. **После успешного рестарта `prisonbot.service` и проверки healthcheck (`GET /api/v1/version` вернул `200` и ожидаемую версию)**:
-     - шаг создания и пуша аннотированного Git-тега (выполняется строго при `steps.version.outputs.tag_needed == 'true'`):
-       ```bash
-       git config user.name "github-actions[bot]"
-       git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-       TAG="${{ steps.version.outputs.tag }}"
-       if ! git rev-parse "$TAG" >/dev/null 2>&1; then
-         git tag -a "$TAG" -m "Release $TAG (${{ steps.version.outputs.bump_type }}):${{ steps.version.outputs.summary }}"
-         git push origin "$TAG"
-       fi
-       ```
-  - Если тесты или деплой на VPS упали - шаг создания тега **не выполняется**, битая версия в историю тегов не попадает!
+### 3.3. Автосинхронизация счетчика и данных во вкладке «Кореша» (`workers/social_worker.py`, `web/routes.py`, `core/state_hub.py`, `web/static/app.js`)
+- Проверить все места одобрения заявок в друзья:
+  1. **Ручное принятие в `web/routes.py`** (одиночный accept `POST /api/v1/actions/social/accept...` и массовый accept, если есть):
+     - сразу после успешного ответа игрового API вызывать `await state_hub.notify_mutation("social_changed", ...)` и принудительно обновлять актуальный счетчик друзей и список заявок с игрового сервера (`force=True`, обходя кэш `social` и `player`);
+     - возвращать обновленные `friendsCount` (или `friends_count`) и `pendingRequestsCount` прямо в JSON-ответе эндпоинта.
+  2. **Автоматическое принятие в `workers/social_worker.py`**:
+     - подключить `await state_hub.notify_mutation("social_changed", ...)` (если еще не подключен) сразу после каждого принятого или отклоненного кандидата, с принудительным освежением `social`/`player` в `StateHub` (чтобы `domain_revisions.social` и `friendsCount` обновлялись сразу).
+  3. **Фронтенд (`web/static/app.js`)**:
+     - после нажатия `[Принять]` (и массового принятия) на вкладке «Кореша» сразу обновлять число друзей в верхнем блоке «Кореша» из ответа сервера + вызывать фоновый refresh состояния друзей/заявок;
+     - в `handleDomainRevisionsSync` при изменении `domain_revisions.social` автоматически обновлять верхний счетчик и список вкладки «Кореша», если она открыта.
+
+### 3.4. Полное и гарантированное отображение всех наград за победу над боссами (`core/drop_parser.py`, `workers/boss_worker.py`, `web/routes.py`, `web/static/app.js`)
+- **Этап диагностики (строго по реальным данным!)**:
+  1. Проверить в `parsed_js/bundle.js` (метод обработки `POST /api/boss/claim`) и в `reference_archive/pro_prison_bot/` (`parsed_js/`, `api_snapshots/__next__api_game_boss_claim.txt`) точную структуру JSON, которую возвращает сервер игры при сборе награды с босса (поля для вещей комплекта, наколок, хат/камер, заныканного шмота, валют, баулов).
+  2. Сделать read-only запрос к `ActionLog` / `DropEvent` на VPS (`178.17.60.16`, `/opt/prisonbot/storage/prison_bot.db`) за сегодняшнее число по победам над Хирургом (`08:09`, `08:34`), Бурятом (`07:58`), Дядей Мишей (`08:01`) и Шайбой (`07:55`)[cite: 56, 57], чтобы увидеть сырой ответ игрового сервера и убедиться, почему в `DropEvent` попали только валюты и `Заныканный шмот`.
+- **Универсальный парсер + Pre/Post-Claim Diff**:
+  1. Обновить `core/drop_parser.py`:
+     - поддержать все реальные ключи ответа `POST /api/boss/claim` (включая вложенные `data`/`reward`/`rewards`, массивы и одиночные ID для `clothing`/`clothingId`/`clothingIds`/`droppedClothing`/`setItem`, `tattoo`/`tattooId`/`tattooIds`/`droppedTattoos`, `camera`/`cameraId`/`roomId`/`roomCameraId`/`droppedCamera`, `stashGear`, `bauls`, `collections`);
+     - для каждого найденного `clothingId`, `tattooId`, `cameraId` автоматически резолвить человекочитаемые метаданные через `storage/tattoo_clothing_cache.json` и `storage/bosses_catalog.json`:
+       - название вещи + название комплекта (`setName`) + категорию (`clothing_set` / `tattoo_set` / `camera`);
+       - иконку/превью (оригинальные иконки `complect.webp`, `room_reward.webp`, `stash.webp` и др.).
+  2. Реализовать **Pre/Post-Claim Inventory Diff** (как в `workers/boss_worker.py`, так и в ручном `POST /api/v1/actions/boss/claim` в `web/routes.py`):
+     - до вызова `claim_reward()` сохранить легкий снимок владения игрока (`owned_clothing_ids`, `owned_tattoo_ids`, `owned_camera_ids`) из `StateHub` (или при отсутствии - из быстрого запроса);
+     - сразу после успешного `claim_reward()` принудительно обновить данные владения/профиля игрока (`notify_mutation("boss_claimed")` + свежий срез `owned_clothing_ids`, `owned_tattoo_ids`, `owned_camera_ids`);
+     - вычислить дельту `new_clothing = after_clothing - before_clothing`, `new_tattoos = after_tattoos - before_tattoos`, `new_cameras = after_cameras - before_cameras`;
+     - объединить дельту с результатом `parse_boss_claim_rewards(...)` с дедупликацией по `(kind, id)` - таким образом **ни одна** выпавшая вещь комплекта, наколка или хата физически не сможет потеряться, даже если `claim` возвращает только ID или не возвращает предмет в явном виде!
+  3. **Форматирование уведомлений (Telegram + Web)**:
+     - **Telegram (`workers/boss_worker.py`)**: вывести все категории четко и читаемо:
+       - `Награды:` валюты и ресурсы;
+       - `Шмот комплекта:` например `Комплект «Опасный» - <название вещи> (1/3)` (или список всех выпавших частей комплекта);
+       - `Наколки:` `Комплект «...» - <название наколки>`;
+       - `Хата:` `Хата «<название>»`;
+       - `Заныканный шмот:` `<название>`;
+       - длительность боя.
+     - **Web-уведомления (`web/routes.py`, `web/static/app.js`, `web/static/styles.css`)**:
+       - сохранять структурированные `items` в `DropEvent` с явным `kind` (`clothing_set`, `tattoo_set`, `camera`, `stash_gear`, `item`) и полями `name`, `setName`, `progressText`;
+       - в карточке уведомления в `#sec-notifications` рендерить отдельные выразительные плашки (без Unicode-emoji, с оригинальными иконками `complect.webp`, `room_reward.webp`, `stash.webp`):
+         - для части комплекта: иконка `complect.webp` + `Комплект «Опасный»: <вещь> (3/3)`;
+         - для наколки: иконка `kolsik.webp` / `complect.webp` + `Наколка («...»): <название>`;
+         - для хаты: иконка `room_reward.webp` + `Хата: «<название>»`;
+         - для заныканного шмота: иконка `stash.webp` + `Заныканный шмот: <название>`.
+
+### 3.5. Cache-Busting и подготовка к деплою через GitHub Actions
+- Проверить текущие `ASSET_VERSION` (`index.html`, `app.js`) и имя кэша Service Worker (`sw.js`) и синхронно поднять на следующую версию выше текущей (обновив соответствующие проверки версий в тестах).
+- **НЕ редактировать** `version.json` вручную (поскольку `.github/workflows/deploy.yml` автоматически повышает версию через `scripts/bump_version.py --ci-release` и Git-теги при `git push`!).
+- **НЕ запускать** `git commit` и `git push` самостоятельно, и **НЕ деплоить** вручную по SFTP поверх CI - оставить чистое рабочее дерево, готовое к коммиту и пушу пользователем (удалить любые временные диагностические скрипты и кэши `.pytest_cache` / `__pycache__`).
 
 ---
 
 ## 4. ТЕСТИРОВАНИЕ
 
-Дополнить `tests/test_versioning.py` и `tests/test_ci_workflow.py`:
+Дополнить `tests/test_prison_worker.py`, `tests/test_wardrobe_api.py`, `tests/test_social_worker.py`, `tests/test_drop_parser.py`, `tests/test_boss_worker.py`, `tests/test_web_api.py`, `tests/test_web_endpoints.py`, `tests/test_asset_cache.py`, `tests/test_improvements_v2.py`:
 
-1. **Интеграционные тесты реального Git-цикла (`tests/test_versioning.py`)**:
-   - На временном git-репозитории (`tmp_path`, `git init`) протестировать полный жизненный цикл `scripts/bump_version.py --ci-release`:
-     - **Первый запуск без тегов** (при `version.json = 3.1.0`) -> выдает `3.1.0`, `tag_needed=true`, `tag=v3.1.0`, создает `storage/runtime_version.json`.
-     - **Повторный запуск после создания тега `v3.1.0` на том же коммите** -> идемпотентность: `3.1.0`, `bump_type=none`, `tag_needed=false`.
-     - **Новый коммит `fix: поправил парсер дропа`** -> выдает `3.1.1`, `bump_type=patch`, `tag_needed=true`, `history` содержит `3.1.1` и `3.1.0`.
-     - **Новый коммит с добавлением нового файла `workers/new_feature_worker.py`** (даже без префикса `feat:`) -> выдает `3.2.0`, `bump_type=minor`, `tag_needed=true`.
-     - **Новый коммит `feat!: смена архитектуры` / `BREAKING CHANGE`** -> выдает `4.0.0`, `bump_type=major`, `tag_needed=true`.
-   - Тест приоритета `get_version_info()`: при наличии `storage/runtime_version.json` возвращается версия из него (а `version.json` в корне остается нетронутым), при отсутствии - fallback на `version.json`.
-   - Тест `classify_bump_level`: правка существующего файла в `workers/` без `feat:` дает `patch`, а добавление нового файла (`added_files`) в `workers/` дает `minor`.
-2. **Валидация CI-пайплайна (`tests/test_ci_workflow.py`)**:
-   - Проверить в `.github/workflows/deploy.yml`:
-     - наличие `permissions: contents: write`;
-     - наличие `fetch-depth: 0` у `actions/checkout`;
-     - отсутствие триггера на теги `v*` (защита от бесконечного цикла);
-     - наличие вызова `scripts/bump_version.py --ci-release`, доставки `storage/runtime_version.json` на VPS, страховки `git checkout -- version.json` перед `git pull` и шага `git tag -a ... && git push origin ...` строго после деплоя.
-3. **Полный регрессионный прогон**:
-   - `node --check web/static/app.js`, `node --check web/static/sw.js` и `python -m pytest -q tests/` - 0 падений по всем 338+ тестам.
+1. **Выбор зоны и мастера (`tests/test_prison_worker.py`, `tests/test_web_api.py`, `tests/test_web_endpoints.py`)**:
+   - Сохранение `prison_target_id=5` (В.Централ) и `master_target_id=3` через `PATCH /api/v1/config` -> повторные запросы `GET /api/v1/state` и `GET /api/v1/live/prisons` стабильно возвращают `5` и `3` (не сбрасывают на `1` Бутырку).
+   - Runtime-тест JS через `node`: выбор новой зоны в UI + приход фонового ответа `state`/`prisons` (в т.ч. устаревшего) НЕ откатывает выбранную зону обратно на Бутырку (`1`).
+2. **Рендер комплекта «Разрушитель» (`tests/test_wardrobe_api.py`, `tests/test_web_endpoints.py`)**:
+   - Проверка корректного разбора слоев комплекта «Разрушитель» (Крест, Блатной) и `node` runtime-тест рендера слоев Примерочной: подтвердить, что слой руки / кисти (`BrushAnim` / рукав) не выпадает, не перекрывается некорректно и отрисовывается в правильном Z-order.
+3. **Автосинхронизация Корешей (`tests/test_social_worker.py`, `tests/test_web_api.py`, `tests/test_web_endpoints.py`)**:
+   - При ручном принятии заявки в друзья (`POST /api/v1/actions/social/...`) вызывается `notify_mutation("social_changed")`, обновляется кэш и возвращается актуальный увеличенный `friendsCount`.
+   - При автоприеме в `SocialWorker` вызывается `notify_mutation("social_changed")` и растет `domain_revisions.social`.
+   - Runtime-тест JS через `node`: после принятия заявки счетчик друзей в верхнем блоке «Кореша» мгновенно обновляется на новое число.
+4. **Полные награды за боссов (`tests/test_drop_parser.py`, `tests/test_boss_worker.py`, `tests/test_web_api.py`, `tests/test_web_endpoints.py`)**:
+   - Парсинг реального формата ответа `POST /api/boss/claim` с валютами + заныканным шмотом + частью комплекта одежды («Опасный» с Хирурга) + наколкой + хатой.
+   - Тест Pre/Post-Claim Inventory Diff: даже если `claim` вернул только валюты + `Заныканный шмот`, а в инвентаре игрока появилась новая вещь комплекта «Опасный» и новая хата -> `BossWorker` включает их без дублей и в Telegram-сообщение, и в `DropEvent` (Web-уведомления).
+   - Тест дедупликации: если предмет присутствует и в `claim`, и в Inventory Diff -> выводится ровно 1 раз.
+   - Runtime-тест JS через `node`: рендер карточки уведомления победы над боссом в `#sec-notifications` корректно отображает плашки части комплекта, наколки, хаты и заныканного шмота.
+5. **Полный регрессионный прогон**:
+   - `node --check web/static/app.js`, `node --check web/static/sw.js` и `python -m pytest -q tests/` - `0` падений по всем существующим (338+) и новым тестам.
 
 ---
 
 ## 5. ПОРЯДОК РЕАЛИЗАЦИИ ДЛЯ АГЕНТА
 
-- [ ] **Шаг 1. Аудит текущих файлов версионирования, `.github/workflows/deploy.yml`, `.gitignore` и уборка корня репозитория**:
-  - Прочитать `core/version.py`, `scripts/bump_version.py`, `version.json`, `.github/workflows/deploy.yml`, `.gitignore`, `tests/test_versioning.py`, `tests/test_ci_workflow.py`.
-  - Удалить оставшиеся временные скрипты/дампы в корне репозитория (`cdp_dump_bosses.py`, `vps_exec.py`, `vps_deploy_and_verify.py`, `update_bosses_catalog.py`, `live_bosses.json` и т.п.), не трогая `vps.py`, `vps_audit.md`, `.env_server` и `new_admin_token.txt`.
-  - Убедиться, что `storage/runtime_version.json`, `.env`, `.env_server`, `new_admin_token.txt` добавлены в `.gitignore`.
-- [ ] **Шаг 2. Доработка `core/version.py` и `scripts/bump_version.py`**:
-  - Добавить поддержку приоритетного чтения `storage/runtime_version.json` (с кэшем по `mtime_ns` и fallback на `version.json`).
-  - Разделить в `classify_bump_level` измененные и добавленные файлы (`added_files`), чтобы правки существующих воркеров считались `patch`, а новые модули - `minor`.
-  - Реализовать режим `--ci-release` на базе аннотированных Git-тегов `vX.Y.Z` с идемпотентностью, автоматической сборкой `history` из тегов, записью `storage/runtime_version.json` и выводом параметров в `--github-output`.
-- [ ] **Шаг 3. Обновление `.github/workflows/deploy.yml`**:
-  - Настроить `permissions: contents: write`, `fetch-depth: 0`, строгий триггер на `main`.
-  - Подключить шаг `scripts/bump_version.py --ci-release --output storage/runtime_version.json --github-output "$GITHUB_OUTPUT"` после тестов, передачу `storage/runtime_version.json` на VPS, защиту от грязного `version.json` перед `git pull` (вместо старого `--stamp-deploy`), проверку `/api/v1/version` после рестарта и финальный шаг создания + пуша аннотированного тега `vX.Y.Z` строго после успешного деплоя.
-- [ ] **Шаг 4. Автотесты и финальная проверка чистоты `git status`**:
-  - Добавить интеграционные тесты Git-тегов в `tests/test_versioning.py` и проверки workflow в `tests/test_ci_workflow.py`.
-  - Прогнать `node --check` и весь `python -m pytest -q tests/` (подтвердить 0 падений).
-  - Очистить локальные кэши `.pytest_cache` и `__pycache__`.
-  - Выполнить `git status --short` и убедиться, что в рабочем дереве нет временных файлов, дампов или секретов - репозиторий полностью готов к коммиту и пушу пользователем (сам агент `git push` НЕ делает!).
+- [ ] **Шаг 1. Глубокая диагностика всех 4 проблем на реальных данных (`--remote-debugging-port=9222`, `bundle.js`, `reference_archive/pro_prison_bot/`, read-only БД VPS)**:
+  - Проследить всю цепочку выбора зоны/мастера (`app.js` <-> `routes.py` <-> `BotConfig` <-> `PrisonWorker`) и точно локализовать сброс на Бутырку.
+  - Через `9222`, `bundle.js`, `scratch/bot_renderer.js` и `reference_archive/pro_prison_bot/` выяснить точную причину исчезновения части левой руки в предпросмотре комплекта «Разрушитель» (Крест, Блатной)[cite: 54, 55].
+  - Проверить цепочку принятия заявок в друзья в `routes.py`, `social_worker.py`, `state_hub.py` и `app.js`.
+  - Через `9222`, `bundle.js`, `reference_archive/pro_prison_bot/` и read-only проверку сегодняшних `ActionLog`/`DropEvent` на VPS (`178.17.60.16`) установить точную причину, почему в уведомлениях побед над Хирургом/Бурятом/Дядей Мишей/Шайбой не отобразились части комплектов, наколки и хаты[cite: 56, 57].
+- [ ] **Шаг 2. Фикс выбора зоны/мастера и автосинхронизации Корешей (`web/routes.py`, `workers/prison_worker.py`, `workers/social_worker.py`, `core/state_hub.py`, `web/static/app.js`)**:
+  - Устранить сброс выбранной зоны/мастера на Бутырку при сохранениях, перерисовках и фоновом поллинге.
+  - Подключить мгновенную синхронизацию `friendsCount` и `notify_mutation("social_changed")` при ручном и автоматическом принятии заявок в друзья + немедленное обновление верхнего блока во вкладке «Кореша».
+- [ ] **Шаг 3. Фикс рендера Примерочной для комплекта «Разрушитель» и аналогичных сетов (`web/static/app.js`, `client/api/player.py`, `storage/tattoo_clothing_cache.json`)**:
+  - Исправить Z-order / отрисовку слоя руки и предметов комплекта «Разрушитель» 1-в-1 по контракту оригинальной игры без регрессий для остальных комплектов, тату и вида со спины.
+- [ ] **Шаг 4. Полная починка наград боссов в Web и Telegram (`core/drop_parser.py`, `workers/boss_worker.py`, `web/routes.py`, `web/static/app.js`, `web/static/styles.css`)**:
+  - Доработать `core/drop_parser.py` под все реальные ключи `POST /api/boss/claim` с резолвом имен вещей, комплектов и хат.
+  - Добавить страховочный Pre/Post-Claim Inventory Diff (с дедупликацией) в `BossWorker` и ручной `claim` в `web/routes.py`.
+  - Обновить форматирование Telegram-уведомлений и верстку карточек Web-уведомлений для отображения частей комплектов, наколок, хат, заныканного шмота и ресурсов.
+- [ ] **Шаг 5. Cache-busting, автотесты (Zero Regression) и финальная чистота репозитория**:
+  - Синхронно поднять `ASSET_VERSION` (`index.html`, `app.js`) и версию кэша SW (`sw.js`), **не трогая** `version.json`.
+  - Добавить все регрессионные unit и `node` runtime-тесты по 4 задачам и прогнать полный `python -m pytest -q tests/` + `node --check`.
+  - Удалить любые временные скрипты агента и кэши (`.pytest_cache`, `__pycache__`), проверить `git status --short` (чистый репозиторий готов к `git push` пользователем, сам агент `git push` НЕ делает!).
+  - В итоговом отчете четко расписать первопричину и решение по каждой из 4 проблем, результаты тестов и рекомендованное commit-сообщение (например, `fix: ...`) для автоматического SemVer-деплоя через GitHub Actions.
 
 ### Команды верификации
 
 ```bash
 node --check web/static/app.js
 node --check web/static/sw.js
-python -m pytest -v tests/test_versioning.py tests/test_ci_workflow.py
+python -m pytest -v tests/test_drop_parser.py tests/test_boss_worker.py tests/test_prison_worker.py tests/test_social_worker.py tests/test_wardrobe_api.py tests/test_web_api.py tests/test_web_endpoints.py
 python -m pytest -q tests/
 git status --short
 ```
