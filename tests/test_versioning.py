@@ -192,3 +192,43 @@ def test_ci_release_full_git_tag_lifecycle(tmp_path: Path):
     assert r5["version"] == "4.0.0"
     assert r5["bump_type"] == "major"
     assert r5["tag_needed"] is True
+
+
+def test_msk_version_date_and_humanize_summaries():
+    from pathlib import Path
+    import re
+    import subprocess
+    from core.version import format_version_date_msk, humanize_release_summary, KNOWN_RELEASE_SUMMARIES
+
+    assert format_version_date_msk("2026-11-29T11:55:32Z") == "29,11,2026 14.55.32 МСК"
+    assert "В одного" in KNOWN_RELEASE_SUMMARIES["3.1.0"]
+    assert humanize_release_summary("auto: update task.md", version="3.1.2") == KNOWN_RELEASE_SUMMARIES["3.1.2"]
+    rus = humanize_release_summary("fix: update boss_worker and app.js", changed_files=["workers/boss_worker.py", "web/static/app.js"])
+    assert "боссами" in rus and "интерфейс" in rus
+
+    js = Path("web/static/app.js").read_text(encoding="utf-8")
+    m_fmt = re.search(r"function formatVersionDateMsk\(isoString\)\s*\{[\s\S]*?\n\}", js)
+    m_ver = re.search(r"function renderVersionChangelogModalHtml\(info\)\s*\{[\s\S]*?\n\}", js)
+    assert m_fmt and m_ver
+    script = f"""
+const escapeHtml = (s) => String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+{m_fmt.group(0)}
+{m_ver.group(0)}
+const html = renderVersionChangelogModalHtml({{
+  version: '3.2.2',
+  last_bump_type: 'patch',
+  git_sha: '9cb7b54',
+  deployed_at: '2026-11-29T11:55:32Z',
+  history: [{{ version: '3.2.2', type: 'patch', git_sha: '9cb7b54', date: '2026-11-29T11:55:32Z', summary: 'Обновление' }}],
+}});
+if (html.includes('Коммит:') || html.includes('Деплой:') || html.includes('#9cb7b54')) {{
+  throw new Error('Legacy commit/deploy labels leaked: ' + html);
+}}
+if (!html.includes('Обновлено: 29,11,2026 14.55.32 МСК')) {{
+  throw new Error('MSK date missing: ' + html);
+}}
+console.log('VERSION_MSK_MODAL_OK');
+"""
+    res = subprocess.run(["node"], input=script, capture_output=True, text=True, encoding="utf-8")
+    assert res.returncode == 0, res.stderr
+    assert "VERSION_MSK_MODAL_OK" in res.stdout

@@ -674,6 +674,40 @@ html[data-theme="concrete-copper"] .modal-card {
   box-shadow: 0 18px 48px rgba(0, 0, 0, 0.75), inset 0 1px 0 rgba(255, 255, 255, 0.05);
 }
 
+/* Верхняя панель Уведомлений */
+html[data-theme="concrete-copper"] #sec-notifications .filter-pill {
+  color: #f1ede7;
+  background: var(--cc-recessed);
+  border: 1px solid var(--cc-border);
+}
+
+html[data-theme="concrete-copper"] #sec-notifications .filter-pill .badge {
+  background: rgba(255, 255, 255, 0.1);
+  color: #f1ede7;
+}
+
+html[data-theme="concrete-copper"] #sec-notifications .filter-pill.active {
+  background: linear-gradient(180deg, var(--cc-copper-btn-top) 0%, var(--cc-copper-btn-bottom) 100%);
+  border-color: var(--cc-copper-btn-border);
+  color: var(--cc-copper-btn-text);
+}
+
+html[data-theme="concrete-copper"] #sec-notifications .filter-pill.active .badge {
+  background: rgba(18, 12, 8, 0.36);
+  color: var(--cc-copper-btn-text);
+}
+
+html[data-theme="concrete-copper"] #btn-clear-notifs.notif-action-btn {
+  background: var(--cc-recessed);
+  border: 1px solid rgba(201, 59, 59, 0.45);
+  color: #f2a2a2;
+}
+
+html[data-theme="concrete-copper"] #btn-clear-notifs.notif-action-btn:hover {
+  background: rgba(122, 35, 43, 0.25);
+  border-color: #c93b3b;
+}
+
 /* Переключатель темы в Настройках */
 html[data-theme="concrete-copper"] .theme-segmented {
   display: grid;

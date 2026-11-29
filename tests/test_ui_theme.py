@@ -50,7 +50,7 @@ def test_ui_theme_css_strictly_isolated():
 
 def test_sw_version_updated():
     sw = Path("web/static/sw.js").read_text(encoding="utf-8")
-    assert "prisonbot-assets-v45" in sw
+    assert "prisonbot-assets-v46" in sw
 
 
 def test_ui_theme_js_runtime_switching():
@@ -202,3 +202,44 @@ def test_ui_theme_webp_assets_and_palette():
     assert "clamp(" in css
     assert "#7a232b" in css and "#56161c" in css
     assert "#a25a2e" in css and "#7a3e1c" in css
+
+
+def test_zero_emoji_new_game_icons_and_notifications_toolbar():
+    """Проверяет отсутствие Unicode Emoji (вне бокового меню), новые игровые иконки и панель уведомлений."""
+    emoji_re = re.compile(r"[\U0001F300-\U0001FAFF\u2600-\u27BF\u23F0-\u23FF\u2B50]")
+
+    html = Path("web/static/index.html").read_text(encoding="utf-8")
+    m_drawer = re.search(r'<aside id="drawer"[\s\S]*?</aside>', html)
+    assert m_drawer
+    drawer_html = m_drawer.group(0)
+    outside_drawer = html[:m_drawer.start()] + html[m_drawer.end():]
+    assert not emoji_re.findall(outside_drawer), f"Найдены emoji в index.html: {emoji_re.findall(outside_drawer)[:10]}"
+
+    # Боковое меню сохраняет свои оригинальные иконки без изменений
+    assert "assets/icons/poker_icon.webp" in drawer_html
+    assert "assets/icons/fartovy_icon.webp" in drawer_html
+    assert "assets/icons/wheel_icon.webp" in drawer_html
+
+    js = Path("web/static/app.js").read_text(encoding="utf-8")
+    assert not emoji_re.findall(js), f"Найдены emoji в app.js: {emoji_re.findall(js)[:10]}"
+
+    app = create_app()
+    client = TestClient(app)
+    for icon_name in (
+        "stashed_gear.webp",
+        "game_biceps.webp",
+        "game_poker.webp",
+        "game_fartovy.webp",
+        "game_wheel.webp",
+        "game_signet.webp",
+        "game_ore.webp",
+        "game_menyala_van.webp",
+    ):
+        p = Path("web/static/assets/icons") / icon_name
+        assert p.exists(), f"Отсутствует иконка {p}"
+        assert client.get(f"/static/assets/icons/{icon_name}").status_code == 200
+
+    # Проверка панели уведомлений
+    assert 'class="notif-toolbar-actions"' in html
+    assert 'id="btn-read-all-notifs"' in html and "notif-action-btn" in html
+    assert 'id="btn-clear-notifs"' in html

@@ -315,6 +315,7 @@ async def init_db(engine: Optional[AsyncEngine] = None) -> None:
                     match_green INTEGER DEFAULT NULL,
                     match_blue INTEGER DEFAULT NULL,
                     wheel_tickets INTEGER DEFAULT NULL,
+                    poker_chips INTEGER DEFAULT NULL,
                     weapon_poison INTEGER DEFAULT NULL,
                     weapon_gunshot INTEGER DEFAULT NULL,
                     weapon_knife INTEGER DEFAULT NULL,
@@ -327,15 +328,7 @@ async def init_db(engine: Optional[AsyncEngine] = None) -> None:
         existing_snapshot_cols = {row[1] for row in res_cols.fetchall()}
         if "stew" not in existing_snapshot_cols:
             await conn.execute(text("ALTER TABLE daily_resource_snapshots ADD COLUMN stew INTEGER NOT NULL DEFAULT 0"))
-        for extra_col in (
-            "match_red",
-            "match_green",
-            "match_blue",
-            "wheel_tickets",
-            "weapon_poison",
-            "weapon_gunshot",
-            "weapon_knife",
-        ):
+        for extra_col in _OPTIONAL_DAILY_EXTRA_KEYS:
             if extra_col not in existing_snapshot_cols:
                 await conn.execute(text(f"ALTER TABLE daily_resource_snapshots ADD COLUMN {extra_col} INTEGER DEFAULT NULL"))
         await conn.execute(text("CREATE INDEX IF NOT EXISTS idx_player_snapshots_acc_created ON player_snapshots (account_id, created_at);"))
@@ -578,6 +571,7 @@ _OPTIONAL_DAILY_EXTRA_KEYS = (
     "match_green",
     "match_blue",
     "wheel_tickets",
+    "poker_chips",
     "weapon_poison",
     "weapon_gunshot",
     "weapon_knife",
@@ -593,6 +587,7 @@ def _extract_optional_daily_extras(resources: object) -> Dict[str, int]:
         "match_green": ("match_green", "fartovy_green", "green_matches", "black_matches"),
         "match_blue": ("match_blue", "wheel_blue_matches", "blue_matches"),
         "wheel_tickets": ("wheel_tickets", "fortune_tickets"),
+        "poker_chips": ("poker_chips", "pokerChips", "chips"),
         "weapon_poison": ("weapon_poison", "poison_count", "poison"),
         "weapon_gunshot": ("weapon_gunshot", "gunshot_count", "gunshot"),
         "weapon_knife": ("weapon_knife", "knife_count", "knife"),
@@ -643,10 +638,15 @@ async def get_daily_resource_baseline(
 ) -> Optional[dict]:
     """Возвращает сохранённый базовый снимок ресурсов за указанную московскую дату (YYYY-MM-DD)."""
     async with get_session(engine) as session:
+        cols_res = await session.execute(text("PRAGMA table_info(daily_resource_snapshots)"))
+        existing_cols = {row[1] for row in cols_res.fetchall()}
+        for extra_col in _OPTIONAL_DAILY_EXTRA_KEYS:
+            if extra_col not in existing_cols:
+                await session.execute(text(f"ALTER TABLE daily_resource_snapshots ADD COLUMN {extra_col} INTEGER DEFAULT NULL"))
         res = await session.execute(
             text(
                 "SELECT day_msk, cigarettes, sugar, rubles, paper, soap, stew, "
-                "match_red, match_green, match_blue, wheel_tickets, "
+                "match_red, match_green, match_blue, wheel_tickets, poker_chips, "
                 "weapon_poison, weapon_gunshot, weapon_knife, captured_at "
                 "FROM daily_resource_snapshots WHERE day_msk = :day_msk"
             ),
@@ -667,10 +667,11 @@ async def get_daily_resource_baseline(
             "match_green": int(row[8]) if row[8] is not None else None,
             "match_blue": int(row[9]) if row[9] is not None else None,
             "wheel_tickets": int(row[10]) if row[10] is not None else None,
-            "weapon_poison": int(row[11]) if row[11] is not None else None,
-            "weapon_gunshot": int(row[12]) if row[12] is not None else None,
-            "weapon_knife": int(row[13]) if row[13] is not None else None,
-            "captured_at": str(row[14]),
+            "poker_chips": int(row[11]) if row[11] is not None else None,
+            "weapon_poison": int(row[12]) if row[12] is not None else None,
+            "weapon_gunshot": int(row[13]) if row[13] is not None else None,
+            "weapon_knife": int(row[14]) if row[14] is not None else None,
+            "captured_at": str(row[15]),
         }
 
 
@@ -697,14 +698,19 @@ async def ensure_daily_resource_baseline(
     cutoff_day = (datetime.now(MSK_TZ) - timedelta(days=90)).strftime("%Y-%m-%d")
 
     async with get_session(engine) as session:
+        cols_res = await session.execute(text("PRAGMA table_info(daily_resource_snapshots)"))
+        existing_cols = {row[1] for row in cols_res.fetchall()}
+        for extra_col in _OPTIONAL_DAILY_EXTRA_KEYS:
+            if extra_col not in existing_cols:
+                await session.execute(text(f"ALTER TABLE daily_resource_snapshots ADD COLUMN {extra_col} INTEGER DEFAULT NULL"))
         await session.execute(
             text(
                 "INSERT OR IGNORE INTO daily_resource_snapshots "
                 "(day_msk, cigarettes, sugar, rubles, paper, soap, stew, "
-                "match_red, match_green, match_blue, wheel_tickets, "
+                "match_red, match_green, match_blue, wheel_tickets, poker_chips, "
                 "weapon_poison, weapon_gunshot, weapon_knife, captured_at) "
                 "VALUES (:day_msk, :cigarettes, :sugar, :rubles, :paper, :soap, :stew, "
-                ":match_red, :match_green, :match_blue, :wheel_tickets, "
+                ":match_red, :match_green, :match_blue, :wheel_tickets, :poker_chips, "
                 ":weapon_poison, :weapon_gunshot, :weapon_knife, :captured_at)"
             ),
             {
@@ -719,6 +725,7 @@ async def ensure_daily_resource_baseline(
                 "match_green": valid.get("match_green"),
                 "match_blue": valid.get("match_blue"),
                 "wheel_tickets": valid.get("wheel_tickets"),
+                "poker_chips": valid.get("poker_chips"),
                 "weapon_poison": valid.get("weapon_poison"),
                 "weapon_gunshot": valid.get("weapon_gunshot"),
                 "weapon_knife": valid.get("weapon_knife"),
@@ -829,6 +836,11 @@ async def upsert_monthly_tasks(
     now_ts = _time.time()
     count = 0
     async with get_session(engine) as session:
+        cols_res = await session.execute(text("PRAGMA table_info(daily_resource_snapshots)"))
+        existing_cols = {row[1] for row in cols_res.fetchall()}
+        for extra_col in _OPTIONAL_DAILY_EXTRA_KEYS:
+            if extra_col not in existing_cols:
+                await session.execute(text(f"ALTER TABLE daily_resource_snapshots ADD COLUMN {extra_col} INTEGER DEFAULT NULL"))
         await session.execute(
             text("DELETE FROM monthly_tasks_schedule WHERE year_month != :year_month"),
             {"year_month": year_month},

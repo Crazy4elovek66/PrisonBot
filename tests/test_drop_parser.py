@@ -384,3 +384,25 @@ def test_back_tattoo_is_back_zone_and_camera_drop():
     assert cam["kind"] == "room"
     assert cam["cameraId"] == 15
     assert cam["isOwned"] is True
+
+
+def test_stash_vs_stashed_gear_strict_separation():
+    payload = {
+        "success": True,
+        "status": "claimed",
+        "rewards": {
+            "mode": "pacansky",
+            "title": "Хирург",
+            "result": "victory",
+            "stashes": [{"itemId": 101, "name": "Шайтан"}],
+            "stashedGear": [{"id": 22, "name": "Паяльник", "count": 1}],
+        },
+    }
+    parsed = DropParser.parse_boss_claim(payload, boss_name="Хирург", mode="pacansky")
+    stashes = [d for d in parsed["drops"] if d.get("kind") == "stash"]
+    gears = [d for d in parsed["drops"] if d.get("kind") == "stashed_gear"]
+    assert len(stashes) == 1
+    assert stashes[0]["icon"] == "/static/assets/icons/stash.webp"
+    assert len(gears) == 1
+    assert gears[0]["icon"] == "/static/assets/icons/stashed_gear.webp"
+    assert "Паяльник" in gears[0]["title"]

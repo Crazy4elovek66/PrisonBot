@@ -570,6 +570,26 @@ async def get_system_ping() -> Dict[str, Any]:
     }
 
 
+def _finalize_resource_deltas(rd: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """Добавляет camelCase-алиасы ресурсов и исключает зеленые спички из дельт."""
+    if not isinstance(rd, dict):
+        return rd
+    deltas = dict(rd.get("deltas") or {})
+    baseline = dict(rd.get("baseline") or {})
+    deltas.pop("match_green", None)
+    deltas.pop("greenMatches", None)
+    baseline.pop("match_green", None)
+    if "match_red" in deltas:
+        deltas["redMatches"] = deltas["match_red"]
+    if "poker_chips" in deltas:
+        deltas["pokerChips"] = deltas["poker_chips"]
+    if "wheel_tickets" in deltas:
+        deltas["wheelTickets"] = deltas["wheel_tickets"]
+    if "match_blue" in deltas:
+        deltas["blueMatches"] = deltas["match_blue"]
+    return {**rd, "deltas": deltas, "baseline": baseline}
+
+
 @api_router.get("/state")
 async def get_state(account_id: int = 1, force: bool = Query(False)) -> Dict[str, Any]:
     """Возвращает текущее состояние персонажа, конфиг, статус планировщика и счетчики уведомлений."""
@@ -709,10 +729,13 @@ async def get_state(account_id: int = 1, force: bool = Query(False)) -> Dict[str
                 ("fartovy_green", "match_green"),
                 ("wheel_blue_matches", "match_blue"),
                 ("wheel_tickets", "wheel_tickets"),
+                ("poker_chips", "poker_chips"),
             ):
                 if game_res_data.get(gr_k) is not None:
                     delta_input[dst_k] = game_res_data[gr_k]
-            resource_deltas = await compute_daily_resource_deltas(delta_input, engine=engine)
+            resource_deltas = _finalize_resource_deltas(
+                await compute_daily_resource_deltas(delta_input, engine=engine)
+            )
         except Exception as rd_err:
             logger.debug("compute_daily_resource_deltas in get_state failed: %s", rd_err)
 
@@ -1776,12 +1799,16 @@ async def get_live_profile(account_id: int = 1, force: bool = Query(False)) -> D
         currencies_payload["match_red"] = game_res_data.get("fartovy_red")
     if game_res_data.get("fartovy_green") is not None:
         currencies_payload["match_green"] = game_res_data.get("fartovy_green")
+    if game_res_data.get("poker_chips") is not None:
+        currencies_payload["poker_chips"] = game_res_data.get("poker_chips")
     resource_deltas = None
     is_valid_player = bool(player_data.get("id") or int(player_data.get("level") or 0) > 0)
     if is_valid_player:
         try:
             from core.database import compute_daily_resource_deltas
-            resource_deltas = await compute_daily_resource_deltas(currencies_payload, engine=engine)
+            resource_deltas = _finalize_resource_deltas(
+                await compute_daily_resource_deltas(currencies_payload, engine=engine)
+            )
         except Exception as rd_err:
             logger.debug("compute_daily_resource_deltas in get_live_profile failed: %s", rd_err)
 
@@ -2833,6 +2860,8 @@ async def action_boss_claim(payload: Optional[Dict[str, Any]] = Body(None), acco
                         await notifier.notify(tg_msg)
         except Exception as tg_err:
             logger.warning("Ошибка отправки Telegram-уведомления при ручном сборе босса: %s", tg_err)
+        _flight_cache.invalidate("wardrobe_overview")
+        _flight_cache.invalidate(f"profile:{account_id}")
         _get_hub().notify_mutation(account_id, "boss_claimed", extra_domains=["boss", "profile", "notifications", "wardrobe"])
         await _log_action(account_id, "manual_boss_claim", "/api/boss/claim", 200, True, {
             "result": res, "parsed": parsed
@@ -4548,84 +4577,121 @@ async def action_wardrobe_equip(
     expected_zones: Dict[str, Dict[str, Any]] = {}
     expected_count = 1
     try:
-        if kind == "tattoo":
-            zone = int(payload.get("zone", 1))
-            image_url = payload.get("rawImageUrl") or payload.get("imageUrl", "")
-            if action == "unequip":
-                res = await player_api.unequip_tattoo(zone)
-            else:
+        async def _execute_equip() -> Any:
+            nonlocal expected_count
+            expected_zones.clear()
+            if kind == "tattoo":
+                zone = int(payload.get("zone", 1))
+                image_url = payload.get("rawImageUrl") or payload.get("imageUrl", "")
+                if action == "unequip":
+                    return await player_api.unequip_tattoo(zone)
                 tid = int(item_id or 0)
                 expected_zones[str(zone)] = {"id": tid, "imageUrl": image_url}
-                res = await player_api.equip_tattoo(zone, tid, image_url)
-        elif kind == "tattoo_set":
-            zones_map = payload.get("zonesMap", {})
-            if not isinstance(zones_map, dict) or not zones_map:
-                return {
-                    "ok": False,
-                    "success": False,
-                    "applied_count": 0,
-                    "expected_count": 0,
-                    "failed_items": [],
-                    "message": "Нет собранных частей комплекта татуировок для надевания",
-                }
-            for zk, zv in zones_map.items():
-                if isinstance(zv, dict):
-                    zid = int(zv.get("tattooId") or zv.get("id") or zv.get("item_id") or 0)
-                    zurl = str(zv.get("rawImageUrl") or zv.get("imageUrl") or "")
-                    if zid > 0:
-                        expected_zones[str(zk)] = {"id": zid, "imageUrl": zurl}
-            expected_count = len(expected_zones)
-            if expected_count == 0:
-                return {
-                    "ok": False,
-                    "success": False,
-                    "applied_count": 0,
-                    "expected_count": 0,
-                    "failed_items": [],
-                    "message": "В комплекте нет валидных наколок для надевания",
-                }
-            res = await player_api.equip_tattoo_set(zones_map)
-        elif kind == "clothing":
-            zone = int(payload.get("zone", 1))
-            image_url = payload.get("rawImageUrl") or payload.get("imageUrl", "")
-            if action == "unequip":
-                res = await player_api.unequip_clothing(zone)
-            else:
+                return await player_api.equip_tattoo(zone, tid, image_url)
+            if kind == "tattoo_set":
+                zones_map = payload.get("zonesMap", {})
+                if not isinstance(zones_map, dict) or not zones_map:
+                    return {
+                        "__early__": True,
+                        "ok": False,
+                        "success": False,
+                        "applied_count": 0,
+                        "expected_count": 0,
+                        "failed_items": [],
+                        "message": "Нет собранных частей комплекта татуировок для надевания",
+                    }
+                for zk, zv in zones_map.items():
+                    if isinstance(zv, dict):
+                        zid = int(zv.get("tattooId") or zv.get("id") or zv.get("item_id") or 0)
+                        zurl = str(zv.get("rawImageUrl") or zv.get("imageUrl") or "")
+                        if zid > 0:
+                            expected_zones[str(zk)] = {"id": zid, "imageUrl": zurl}
+                expected_count = len(expected_zones)
+                if expected_count == 0:
+                    return {
+                        "__early__": True,
+                        "ok": False,
+                        "success": False,
+                        "applied_count": 0,
+                        "expected_count": 0,
+                        "failed_items": [],
+                        "message": "В комплекте нет валидных наколок для надевания",
+                    }
+                return await player_api.equip_tattoo_set(zones_map)
+            if kind == "clothing":
+                zone = int(payload.get("zone", 1))
+                image_url = payload.get("rawImageUrl") or payload.get("imageUrl", "")
+                if action == "unequip":
+                    return await player_api.unequip_clothing(zone)
                 cid = int(item_id or 0)
                 expected_zones[str(zone)] = {"id": cid, "imageUrl": image_url}
-                res = await player_api.equip_clothing(zone, cid, image_url)
-        elif kind == "clothing_set":
-            zones_map = payload.get("zonesMap", {})
-            if not isinstance(zones_map, dict) or not zones_map:
-                return {
-                    "ok": False,
-                    "success": False,
-                    "applied_count": 0,
-                    "expected_count": 0,
-                    "failed_items": [],
-                    "message": "Нет собранных вещей комплекта одежды для надевания",
-                }
-            for zk, zv in zones_map.items():
-                if isinstance(zv, dict):
-                    zid = int(zv.get("clothingId") or zv.get("id") or zv.get("item_id") or 0)
-                    zurl = str(zv.get("rawImageUrl") or zv.get("imageUrl") or "")
-                    if zid > 0:
-                        expected_zones[str(zk)] = {"id": zid, "imageUrl": zurl}
-            expected_count = len(expected_zones)
-            if expected_count == 0:
-                return {
-                    "ok": False,
-                    "success": False,
-                    "applied_count": 0,
-                    "expected_count": 0,
-                    "failed_items": [],
-                    "message": "В комплекте нет валидных вещей для надевания",
-                }
-            res = await player_api.equip_clothing_set(zones_map)
-        elif kind == "camera":
-            res = await player_api.select_camera(int(item_id))
-        else:
+                return await player_api.equip_clothing(zone, cid, image_url)
+            if kind == "clothing_set":
+                zones_map = payload.get("zonesMap", {})
+                if not isinstance(zones_map, dict) or not zones_map:
+                    return {
+                        "__early__": True,
+                        "ok": False,
+                        "success": False,
+                        "applied_count": 0,
+                        "expected_count": 0,
+                        "failed_items": [],
+                        "message": "Нет собранных вещей комплекта одежды для надевания",
+                    }
+                for zk, zv in zones_map.items():
+                    if isinstance(zv, dict):
+                        zid = int(zv.get("clothingId") or zv.get("id") or zv.get("item_id") or 0)
+                        zurl = str(zv.get("rawImageUrl") or zv.get("imageUrl") or "")
+                        if zid > 0:
+                            expected_zones[str(zk)] = {"id": zid, "imageUrl": zurl}
+                expected_count = len(expected_zones)
+                if expected_count == 0:
+                    return {
+                        "__early__": True,
+                        "ok": False,
+                        "success": False,
+                        "applied_count": 0,
+                        "expected_count": 0,
+                        "failed_items": [],
+                        "message": "В комплекте нет валидных вещей для надевания",
+                    }
+                return await player_api.equip_clothing_set(zones_map)
+            if kind == "camera":
+                return await player_api.select_camera(int(item_id))
             raise HTTPException(status_code=400, detail=f"Неизвестный kind: {kind}")
+
+        async def _refresh_wardrobe_ownership() -> None:
+            _flight_cache.invalidate("wardrobe_overview")
+            if hasattr(player_api, "get_wardrobe_inventory"):
+                try:
+                    await player_api.get_wardrobe_inventory()
+                except Exception:
+                    pass
+            if hasattr(player_api, "init_player"):
+                try:
+                    await player_api.init_player()
+                except Exception:
+                    pass
+
+        try:
+            res = await _execute_equip()
+        except Exception as first_err:
+            if isinstance(first_err, HTTPException):
+                raise
+            logger.info("Первая попытка equip(%s, %s) не удалась (%s) - обновляем инвентарь и повторяем", kind, item_id, first_err)
+            await _refresh_wardrobe_ownership()
+            res = await _execute_equip()
+
+        if isinstance(res, dict) and res.pop("__early__", False):
+            return res
+
+        if isinstance(res, dict) and res.get("success") is False and action == "equip":
+            logger.info("equip(%s, %s) вернул success=False (%s) - обновляем гардероб и повторяем", kind, item_id, res.get("message"))
+            await _refresh_wardrobe_ownership()
+            res = await _execute_equip()
+
+        _flight_cache.invalidate("wardrobe_overview")
+        _flight_cache.invalidate(f"profile:{account_id}")
 
         if isinstance(res, dict) and res.get("success") is False:
             err_msg = res.get("message") or res.get("error") or "Сервер игры отклонил изменение гардероба"

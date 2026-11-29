@@ -347,6 +347,20 @@ class DropParser:
         cls.load_cosmetic_catalog()
         kind = str(drop.get("kind") or drop.get("type") or "").lower()
         if kind not in ("clothing", "clothing_set", "complect", "tattoo", "tattoo_set", "room", "camera"):
+            if kind in ("stashed_gear", "stash_gear"):
+                return {
+                    **drop,
+                    "kind": "stashed_gear",
+                    "type": "stashed_gear",
+                    "icon": "/static/assets/icons/stashed_gear.webp",
+                }
+            if kind in ("stash", "nycka"):
+                return {
+                    **drop,
+                    "kind": "stash",
+                    "type": "stash",
+                    "icon": "/static/assets/icons/stash.webp",
+                }
             return drop
 
         rebuilt = cls._build_cosmetic_drop(drop, kind)
@@ -796,6 +810,7 @@ class DropParser:
                         "title": s_name if str(s_name).startswith("Нычка") else f"Нычка: {s_name}",
                         "subtitle": f"Коллекция «{col_lbl}»" if col_lbl else "Предмет коллекции",
                         "itemId": sid,
+                        "icon": "/static/assets/icons/stash.webp",
                         "imageUrl": s_img or None,
                     })
 
@@ -814,6 +829,7 @@ class DropParser:
                             "type": "stashed_gear",
                             "title": f"{prefix}: {g_name}",
                             "subtitle": f"x{g_cnt}" if int(g_cnt or 1) > 1 else prefix,
+                            "icon": "/static/assets/icons/stashed_gear.webp",
                             "itemId": gr.get("id") or gr.get("itemId"),
                         })
                     elif isinstance(gr, (str, int)):
@@ -822,6 +838,7 @@ class DropParser:
                             "type": "stashed_gear",
                             "title": f"Заныканный шмот: {gr}",
                             "subtitle": "Заныканный шмот",
+                            "icon": "/static/assets/icons/stashed_gear.webp",
                         })
 
         # 4. Разбор дропов татуировок, шмота и хат по всем контейнерам (с дедупликацией)

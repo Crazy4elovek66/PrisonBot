@@ -5,10 +5,10 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
   <title>PrisonBot — Панель управления</title>
-  <link rel="icon" type="image/png" sizes="32x32" href="assets/icons/favicon-32x32.png?v=20261129_06">
-  <link rel="icon" type="image/png" sizes="16x16" href="assets/icons/favicon-16x16.png?v=20261129_06">
-  <link rel="icon" href="favicon.ico?v=20261129_06" sizes="any">
-  <link rel="apple-touch-icon" sizes="180x180" href="assets/icons/apple-touch-icon.png?v=20261129_06">
+  <link rel="icon" type="image/png" sizes="32x32" href="assets/icons/favicon-32x32.png?v=20261129_07">
+  <link rel="icon" type="image/png" sizes="16x16" href="assets/icons/favicon-16x16.png?v=20261129_07">
+  <link rel="icon" href="favicon.ico?v=20261129_07" sizes="any">
+  <link rel="apple-touch-icon" sizes="180x180" href="assets/icons/apple-touch-icon.png?v=20261129_07">
   <!-- Telegram WebApp SDK -->
   <script src="https://telegram.org/js/telegram-web-app.js"></script>
   <script>
@@ -23,8 +23,8 @@
       document.documentElement.setAttribute("data-theme", theme);
     })();
   </script>
-  <link rel="stylesheet" href="styles.css?v=20261129_06">
-  <link rel="stylesheet" href="theme_concrete_copper.css?v=20261129_06">
+  <link rel="stylesheet" href="styles.css?v=20261129_07">
+  <link rel="stylesheet" href="theme_concrete_copper.css?v=20261129_07">
   <style>
     html[data-theme="stock"] .theme-cc-only,
     html[data-theme="stock"] .nav-icon-metal { display: none !important; }
@@ -86,8 +86,8 @@
        ======================================================================== -->
   <header class="hud-header">
     <div class="hud-left">
-      <button id="btn-drawer-open" class="btn-menu-toggle" aria-label="Меню">☰</button>
-      <span id="hud-status-badge" class="hud-status-badge">🟢 Активен</span>
+      <button id="btn-drawer-open" class="btn-menu-toggle" aria-label="Меню"><svg class="ui-svg-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" x2="20" y1="12" y2="12"/><line x1="4" x2="20" y1="6" y2="6"/><line x1="4" x2="20" y1="18" y2="18"/></svg></button>
+      <span id="hud-status-badge" class="hud-status-badge"><svg class="ui-svg-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="5" fill="currentColor"/></svg> Активен</span>
     </div>
 
     <div class="hud-center">
@@ -103,7 +103,7 @@
     <div class="hud-right">
       <span id="hud-ping" class="hud-ping" title="Задержка API">-- мс</span>
       <button id="btn-bell" class="hud-bell" aria-label="Уведомления" title="Центр уведомлений">
-        <span class="nav-icon-stock">🔔</span>
+        <span class="nav-icon-stock"><svg class="ui-svg-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>
         <span class="nav-icon-metal" aria-hidden="true">
           <svg viewBox="0 0 24 24" class="cc-hud-svg"><path d="M12 2a2 2 0 0 0-2 2v.34A7 7 0 0 0 5 11v4.29L3.29 17A1 1 0 0 0 4 19h16a1 1 0 0 0 .71-1.71L19 15.29V11a7 7 0 0 0-5-6.66V4a2 2 0 0 0-2-2Zm-2.5 18a2.5 2.5 0 0 0 5 0h-5Z"/></svg>
         </span>
@@ -120,7 +120,7 @@
     <div class="drawer-header">
       <div class="drawer-brand">
         <div class="drawer-logo theme-stock-only">
-          <img src="assets/icons/bot_logo_128.webp?v=20261129_06" alt="PrisonBot" class="brand-logo-img" width="40" height="40">
+          <img src="assets/icons/bot_logo_128.webp?v=20261129_07" alt="PrisonBot" class="brand-logo-img" width="40" height="40">
         </div>
         <div class="drawer-brand-text">
           <div class="drawer-title">
@@ -131,11 +131,11 @@
         </div>
       </div>
       <div class="theme-cc-only cc-header-stamp" aria-hidden="true">
-        <img src="assets/ui/stamp_wire.webp?v=20261129_06" alt="" class="cc-stamp-img" draggable="false">
+        <img src="assets/ui/stamp_wire.webp?v=20261129_07" alt="" class="cc-stamp-img" draggable="false">
       </div>
       <button id="btn-drawer-close" class="drawer-close" aria-label="Закрыть">✕</button>
       <div class="theme-cc-only cc-barbed-wire" aria-hidden="true">
-        <img src="assets/ui/barbed_wire.webp?v=20261129_06" alt="" class="cc-wire-img" draggable="false">
+        <img src="assets/ui/barbed_wire.webp?v=20261129_07" alt="" class="cc-wire-img" draggable="false">
       </div>
     </div>
 
@@ -149,63 +149,63 @@
       </div>
       <div class="drawer-item" data-sec="bosses">
         <span class="item-icon">
-          <span class="nav-icon-stock"><img class="nav-icon-img" src="assets/icons/boss.webp?v=20261129_06" alt="" loading="eager"></span>
+          <span class="nav-icon-stock"><img class="nav-icon-img" src="assets/icons/boss.webp?v=20261129_07" alt="" loading="eager"></span>
           <span class="nav-icon-metal" aria-hidden="true"><svg viewBox="0 0 24 24" class="cc-nav-svg"><path d="M12 2C7.58 2 4 5.36 4 9.5c0 2.52 1.33 4.74 3.35 6.08L7 19.5A1.5 1.5 0 0 0 8.5 21h7a1.5 1.5 0 0 0 1.5-1.5l-.35-3.92C18.67 14.24 20 12.02 20 9.5 20 5.36 16.42 2 12 2Zm-3 9.5a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3Zm6 0a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3Zm-4.5 5.5v2h1v-2h1v2h1v-2h1v2h-5v-2h1Z"/></svg></span>
         </span>
         <span>Боссы</span>
       </div>
       <div class="drawer-item" data-sec="prisons">
         <span class="item-icon">
-          <span class="nav-icon-stock"><img class="nav-icon-img" src="assets/icons/room_reward.webp?v=20261129_06" alt="" loading="eager"></span>
+          <span class="nav-icon-stock"><img class="nav-icon-img" src="assets/icons/room_reward.webp?v=20261129_07" alt="" loading="eager"></span>
           <span class="nav-icon-metal" aria-hidden="true"><svg viewBox="0 0 24 24" class="cc-nav-svg"><path d="M3 3h18v3H3V3Zm2 4h2v10H5V7Zm4 0h2v10H9V7Zm4 0h2v10h-2V7Zm4 0h2v10h-2V7ZM3 18h18v3H3v-3Z"/></svg></span>
         </span>
         <span>Ходки и Мастера</span>
       </div>
       <div class="drawer-item" data-sec="wardrobe">
         <span class="item-icon">
-          <span class="nav-icon-stock"><img class="nav-icon-img" src="assets/icons/complect.webp?v=20261129_06" alt="" loading="eager"></span>
+          <span class="nav-icon-stock"><img class="nav-icon-img" src="assets/icons/complect.webp?v=20261129_07" alt="" loading="eager"></span>
           <span class="nav-icon-metal" aria-hidden="true"><svg viewBox="0 0 24 24" class="cc-nav-svg"><path d="M16.5 3 21 6.5l-2.5 3.5-2-1.2V21h-9V8.8l-2 1.2L3 6.5 7.5 3h2.2a2.5 2.5 0 0 0 4.6 0h2.2Z"/></svg></span>
         </span>
         <span>Тату и Шмот</span>
       </div>
       <div class="drawer-item" data-sec="routine">
         <span class="item-icon">
-          <span class="nav-icon-stock"><img class="nav-icon-img" src="assets/icons/podogrev.webp?v=20261129_06" alt="" loading="eager"></span>
+          <span class="nav-icon-stock"><img class="nav-icon-img" src="assets/icons/podogrev.webp?v=20261129_07" alt="" loading="eager"></span>
           <span class="nav-icon-metal" aria-hidden="true"><svg viewBox="0 0 24 24" class="cc-nav-svg"><path d="M9 2h6l1 2h3a2 2 0 0 1 2 2v3H3V6a2 2 0 0 1 2-2h3l1-2Zm1 3v1h4V5h-4ZM3 10h18v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-9Zm7 2v2h4v-2h-4Z"/></svg></span>
         </span>
         <span>Делюги</span>
       </div>
       <div class="drawer-item" data-sec="poker">
         <span class="item-icon">
-          <span class="nav-icon-stock"><img class="nav-icon-img" src="assets/icons/poker_icon.webp?v=20261129_06" alt="" loading="eager"></span>
+          <span class="nav-icon-stock"><img class="nav-icon-img" src="assets/icons/poker_icon.webp?v=20261129_07" alt="" loading="eager"></span>
           <span class="nav-icon-metal" aria-hidden="true"><svg viewBox="0 0 24 24" class="cc-nav-svg"><path d="M12 2C9.5 5.2 4 9 4 13.5A4.5 4.5 0 0 0 8.5 18c1.1 0 2-.4 2.7-1.1-.1 1.6-.7 3.1-1.7 4.1h5c-1-1-1.6-2.5-1.7-4.1.7.7 1.6 1.1 2.7 1.1A4.5 4.5 0 0 0 20 13.5C20 9 14.5 5.2 12 2Z"/></svg></span>
         </span>
         <span>Покер</span>
       </div>
       <div class="drawer-item" data-sec="fartovy">
         <span class="item-icon">
-          <span class="nav-icon-stock"><img class="nav-icon-img" src="assets/icons/fartovy_icon.webp?v=20261129_06" alt="" loading="eager"></span>
+          <span class="nav-icon-stock"><img class="nav-icon-img" src="assets/icons/fartovy_icon.webp?v=20261129_07" alt="" loading="eager"></span>
           <span class="nav-icon-metal" aria-hidden="true"><svg viewBox="0 0 24 24" class="cc-nav-svg"><path d="M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Zm3 4a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3Zm8 0a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3Zm-4 3.5a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3ZM8 14a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3Zm8 0a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3Z"/></svg></span>
         </span>
         <span>Фартовый</span>
       </div>
       <div class="drawer-item" data-sec="wheel">
         <span class="item-icon">
-          <span class="nav-icon-stock"><img class="nav-icon-img" src="assets/icons/wheel_icon.webp?v=20261129_06" alt="" loading="eager"></span>
+          <span class="nav-icon-stock"><img class="nav-icon-img" src="assets/icons/wheel_icon.webp?v=20261129_07" alt="" loading="eager"></span>
           <span class="nav-icon-metal" aria-hidden="true"><svg viewBox="0 0 24 24" class="cc-nav-svg"><path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Zm1 2.08A8 8 0 0 1 19.37 9H14.5l-1.5-4.92ZM11 4.08 9.5 9H4.63A8 8 0 0 1 11 4.08ZM4.08 11h4.66l1.1 3.38-4.13 2.38A7.96 7.96 0 0 1 4.08 11Zm3.1 7.36L11 16.15V19.9a7.95 7.95 0 0 1-3.82-1.54ZM13 19.9v-3.75l3.82 2.21A7.95 7.95 0 0 1 13 19.9Zm5.29-3.14-4.13-2.38L15.26 11h4.66a7.96 7.96 0 0 1-1.63 5.76Z"/></svg></span>
         </span>
         <span>Колесо фортуны</span>
       </div>
       <div class="drawer-item" data-sec="zaruby">
         <span class="item-icon">
-          <span class="nav-icon-stock"><img class="nav-icon-img" src="assets/icons/zaruby_icon.webp?v=20261129_06" alt="" loading="eager"></span>
+          <span class="nav-icon-stock"><img class="nav-icon-img" src="assets/icons/zaruby_icon.webp?v=20261129_07" alt="" loading="eager"></span>
           <span class="nav-icon-metal" aria-hidden="true"><svg viewBox="0 0 24 24" class="cc-nav-svg"><path d="M20.5 3.5 14 4.5l-4.5 4.5 1.8 1.8L6 16.1l-1.9-.6-1.6 1.6 2.1 2.1 2.1 2.1 1.6-1.6-.6-1.9 5.3-5.3 1.8 1.8L19.3 10l1.2-6.5ZM3.5 3.5 4.7 10l3.1 3.1 2.1-2.1-1.4-1.4L10 8l-2-2L3.5 3.5Zm11.7 12.3-2.1 2.1 2.4 2.4-1 1 2 2 1.8-1.8 1.8-1.8-2-2-1 1-1.9-2.9Z"/></svg></span>
         </span>
         <span>Зарубы</span>
       </div>
       <div class="drawer-item" data-sec="friends">
         <span class="item-icon">
-          <span class="nav-icon-stock"><img class="nav-icon-img" src="assets/icons/authority.webp?v=20261129_06" alt="" loading="eager"></span>
+          <span class="nav-icon-stock"><img class="nav-icon-img" src="assets/icons/authority.webp?v=20261129_07" alt="" loading="eager"></span>
           <span class="nav-icon-metal" aria-hidden="true"><svg viewBox="0 0 24 24" class="cc-nav-svg"><path d="M9 4a3.5 3.5 0 1 1 0 7 3.5 3.5 0 0 1 0-7Zm7 1.5a3 3 0 1 1 0 6 3 3 0 0 1 0-6ZM9 13c3.59 0 6.5 1.85 6.5 4.5V20h-13v-2.5C2.5 14.85 5.41 13 9 13Zm7.5.5c2.76 0 5 1.48 5 3.7V20H17v-2.5c0-1.5-.6-2.8-1.6-3.75.36-.16.73-.25 1.1-.25Z"/></svg></span>
         </span>
         <span>Кореша</span>
@@ -267,7 +267,7 @@
               style="font-size: 10px; background: rgba(255,255,255,0.1); padding: 2px 6px; border-radius: 4px; font-weight: 600;">Ур.
               -</span>
           </div>
-          <button id="btn-refresh-profile" class="btn btn-secondary btn-sm" title="Обновить профиль">🔄</button>
+          <button id="btn-refresh-profile" class="btn btn-secondary btn-sm" title="Обновить профиль"><svg class="ui-svg-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg></button>
         </div>
 
         <div
@@ -275,14 +275,14 @@
           <div style="background: var(--secondary); padding: 8px; border-radius: 6px; text-align: center;">
             <div
               style="color: var(--muted-foreground); font-size: 10px; display: flex; align-items: center; justify-content: center; gap: 4px;">
-              <img src="/static/assets/icons/authority.webp?v=20261129_06" class="game-icon-sm" alt="Авторитет"> Авторитет
+              <img src="/static/assets/icons/authority.webp?v=20261129_07" class="game-icon-sm" alt="Авторитет"> Авторитет
             </div>
             <div id="stat-authority" style="font-weight: 800; font-size: 13px; color: #fbbf24;">-</div>
           </div>
           <div style="background: var(--secondary); padding: 8px; border-radius: 6px; text-align: center;">
             <div
               style="color: var(--muted-foreground); font-size: 10px; display: flex; align-items: center; justify-content: center; gap: 4px;">
-              <img src="/static/assets/icons/biceps.webp?v=2" class="game-icon-sm" alt="Бицуха"> Бицуха
+              <img src="/static/assets/icons/game_biceps.webp?v=2" class="game-icon-sm" alt="Бицуха"> Бицуха
             </div>
             <div id="stat-biceps" style="font-weight: 800; font-size: 13px; color: #f97316;">-</div>
           </div>
@@ -314,11 +314,11 @@
       <div class="card">
         <div class="card-header-row">
           <div class="card-title" style="display: flex; align-items: center; gap: 6px;"><img
-              src="/static/assets/icons/rubles.webp?v=20261129_06" class="game-icon-sm" alt="Валюты"> Валюты и Ресурсы</div>
+              src="/static/assets/icons/rubles.webp?v=20261129_07" class="game-icon-sm" alt="Валюты"> Валюты и Ресурсы</div>
         </div>
         <div class="currencies-grid">
           <div class="currency-item">
-            <span class="currency-icon"><img src="/static/assets/icons/cigarettes.webp?v=20261129_06" class="game-icon"
+            <span class="currency-icon"><img src="/static/assets/icons/cigarettes.webp?v=20261129_07" class="game-icon"
                 alt="Папиросы"></span>
             <div class="currency-details">
               <div class="currency-value-row">
@@ -329,7 +329,7 @@
             </div>
           </div>
           <div class="currency-item">
-            <span class="currency-icon"><img src="/static/assets/icons/sugar.webp?v=20261129_06" class="game-icon" alt="Сахар"></span>
+            <span class="currency-icon"><img src="/static/assets/icons/sugar.webp?v=20261129_07" class="game-icon" alt="Сахар"></span>
             <div class="currency-details">
               <div class="currency-value-row">
                 <span id="cur-sugar" class="currency-value">-</span>
@@ -339,7 +339,7 @@
             </div>
           </div>
           <div class="currency-item">
-            <span class="currency-icon"><img src="/static/assets/icons/rubles.webp?v=20261129_06" class="game-icon"
+            <span class="currency-icon"><img src="/static/assets/icons/rubles.webp?v=20261129_07" class="game-icon"
                 alt="Рубли"></span>
             <div class="currency-details">
               <div class="currency-value-row">
@@ -361,7 +361,7 @@
             </div>
           </div>
           <div class="currency-item">
-            <span class="currency-icon"><img src="/static/assets/icons/soap.webp?v=20261129_06" class="game-icon" alt="Мыло"></span>
+            <span class="currency-icon"><img src="/static/assets/icons/soap.webp?v=20261129_07" class="game-icon" alt="Мыло"></span>
             <div class="currency-details">
               <div class="currency-value-row">
                 <span id="cur-soap" class="currency-value" style="color: #f472b6;">-</span>
@@ -371,7 +371,7 @@
             </div>
           </div>
           <div class="currency-item">
-            <span class="currency-icon"><img src="/static/assets/icons/stew.webp?v=20261129_06" class="game-icon" alt="Тушенка"></span>
+            <span class="currency-icon"><img src="/static/assets/icons/stew.webp?v=20261129_07" class="game-icon" alt="Тушенка"></span>
             <div class="currency-details">
               <div class="currency-value-row">
                 <span id="cur-stew" class="currency-value" style="color: #fb923c;">-</span>
@@ -381,26 +381,26 @@
             </div>
           </div>
           <div class="currency-item">
-            <span class="currency-icon"><img src="/static/assets/icons/poker_chip_red.webp?v=20261129_06" class="game-icon" alt="Красные фишки"></span>
+            <span class="currency-icon"><img src="/static/assets/icons/poker_chip_red.webp?v=20261129_07" class="game-icon" alt="Красные фишки"></span>
             <div class="currency-details">
               <div class="currency-value-row">
                 <span id="home-poker-chips" class="currency-value" style="color: #fb7185;">0</span>
+                <span id="res-poker_chips-delta" class="resource-delta is-empty"></span>
               </div>
               <span class="currency-name">Фишки покера</span>
             </div>
           </div>
           <div class="currency-item">
-            <span class="currency-icon"><img src="/static/assets/icons/match_green.webp?v=20261129_06" class="game-icon" alt="Зелёные спички"></span>
+            <span class="currency-icon"><img src="/static/assets/icons/match_green.webp?v=20261129_07" class="game-icon" alt="Зелёные спички"></span>
             <div class="currency-details">
               <div class="currency-value-row">
                 <span id="home-fartovy-green" class="currency-value" style="color: #4ade80;">0/15</span>
-                <span id="res-match_green-delta" class="resource-delta is-empty"></span>
               </div>
               <span id="home-fartovy-green-timer" class="currency-name" style="color: #86efac;">Зелёные спички</span>
             </div>
           </div>
           <div class="currency-item">
-            <span class="currency-icon"><img src="/static/assets/icons/match_red.webp?v=20261129_06" class="game-icon" alt="Красные спички"></span>
+            <span class="currency-icon"><img src="/static/assets/icons/match_red.webp?v=20261129_07" class="game-icon" alt="Красные спички"></span>
             <div class="currency-details">
               <div class="currency-value-row">
                 <span id="home-fartovy-red" class="currency-value" style="color: #f87171;">0</span>
@@ -410,7 +410,7 @@
             </div>
           </div>
           <div class="currency-item">
-            <span class="currency-icon"><img src="/static/assets/icons/wheel_ticket.webp?v=20261129_06" class="game-icon" alt="Билеты колеса"></span>
+            <span class="currency-icon"><img src="/static/assets/icons/wheel_ticket.webp?v=20261129_07" class="game-icon" alt="Билеты колеса"></span>
             <div class="currency-details">
               <div class="currency-value-row">
                 <span id="home-wheel-tickets" class="currency-value" style="color: #38bdf8;">0</span>
@@ -426,7 +426,7 @@
       <div class="card" id="home-menyala-card">
         <div class="card-header-row" style="margin-bottom: 8px;">
           <div style="display:flex;align-items:center;gap:8px;min-width:0;">
-            <img src="/static/assets/icons/smuggling_van.webp?v=20261129_06" class="game-icon" alt="Меняла">
+            <img src="/static/assets/icons/game_menyala_van.webp?v=20261129_07" class="game-icon" alt="Меняла">
             <div>
               <div class="card-title" style="margin:0;">Меняла и акции</div>
               <div class="card-subtitle" id="menyala-subtitle">Приезд каждую пятницу</div>
@@ -434,7 +434,7 @@
           </div>
           <div style="display:flex;align-items:center;gap:6px;">
             <span id="menyala-timer" class="badge" style="background:rgba(245,158,11,0.16);color:#fbbf24;font-family:monospace;">—</span>
-            <button id="btn-refresh-menyala" class="btn btn-secondary btn-sm" title="Обновить Менялу">🔄</button>
+            <button id="btn-refresh-menyala" class="btn btn-secondary btn-sm" title="Обновить Менялу"><svg class="ui-svg-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg></button>
           </div>
         </div>
         <div id="menyala-waiting-box" style="font-size:12px;color:var(--muted-foreground);padding:6px 0;">
@@ -450,14 +450,14 @@
       <div class="card" id="home-parcels-card">
         <div class="card-header-row" style="margin-bottom: 8px;">
           <div class="card-title" style="display: flex; align-items: center; gap: 6px;"><img
-              src="/static/assets/icons/stew.webp?v=20261129_06" class="game-icon-sm" alt="Посылки"> Посылки и достижения</div>
+              src="/static/assets/icons/stew.webp?v=20261129_07" class="game-icon-sm" alt="Посылки"> Посылки и достижения</div>
           <div class="card-subtitle">Прогресс до следующей тушенки и гарантированной вещи</div>
         </div>
         <div class="parcels-progress-list">
           <div class="parcel-progress-row">
             <div class="parcel-progress-top">
               <span class="parcel-progress-label">
-                <img src="/static/assets/icons/achievement.png?v=20261129_06" class="game-icon-sm" alt="Достижения">
+                <img src="/static/assets/icons/achievement.png?v=20261129_07" class="game-icon-sm" alt="Достижения">
                 Достижения (до +1 тушенки)
               </span>
               <span class="parcel-progress-val">
@@ -471,7 +471,7 @@
           <div class="parcel-progress-row">
             <div class="parcel-progress-top">
               <span class="parcel-progress-label">
-                <img src="/static/assets/icons/parcel_cloth.webp?v=20261129_06" class="game-icon-sm" alt="Гарантированная вещь">
+                <img src="/static/assets/icons/parcel_cloth.webp?v=20261129_07" class="game-icon-sm" alt="Гарантированная вещь">
                 До гарантированной вещи
               </span>
               <span class="parcel-progress-val">
@@ -537,7 +537,7 @@
             </div>
           </div>
           <div style="display: flex; align-items: center; gap: 6px;">
-            <button id="btn-refresh-talents" class="btn btn-secondary btn-sm" title="Обновить таланты">🔄</button>
+            <button id="btn-refresh-talents" class="btn btn-secondary btn-sm" title="Обновить таланты"><svg class="ui-svg-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg></button>
             <button id="btn-toggle-talents" class="accordion-toggle-btn" aria-label="Свернуть">▾</button>
           </div>
         </div>
@@ -562,7 +562,7 @@
         <div class="card-header-row">
           <div style="flex: 1; min-width: 0;">
             <div class="card-title" style="display: flex; align-items: center; gap: 6px;">
-              <img src="/static/assets/icons/stash.webp?v=20261129_06" class="game-icon" alt="Нычки">
+              <img src="/static/assets/icons/stash.webp?v=20261129_07" class="game-icon" alt="Нычки">
               <span>Нычки</span>
               <span id="collections-summary-chip" class="accordion-summary-chip" style="display: none;">Нычек: 0 |
                 Готово к обмену: 0</span>
@@ -571,7 +571,7 @@
                 id="collections-stashes-count" style="color: #fbbf24;">0</b></div>
           </div>
           <div style="display: flex; align-items: center; gap: 6px;">
-            <button id="btn-refresh-collections" class="btn btn-secondary btn-sm" title="Обновить коллекции">🔄</button>
+            <button id="btn-refresh-collections" class="btn btn-secondary btn-sm" title="Обновить коллекции"><svg class="ui-svg-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg></button>
             <button id="btn-toggle-collections" class="accordion-toggle-btn" aria-label="Свернуть">▾</button>
           </div>
         </div>
@@ -595,14 +595,14 @@
     <section id="sec-bosses" class="section-pane">
       <div id="boss-night-mode-banner" class="card" style="display: none; border-color: rgba(129, 140, 248, 0.45); background: rgba(49, 46, 129, 0.25); padding: 10px 14px; margin-bottom: 12px;">
         <div id="boss-night-mode-text" style="font-size: 12px; color: #c7d2fe; font-weight: 600;">
-          🌙 Ночной режим активен (автобой боссов на паузе)
+          <svg class="ui-svg-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg> Ночной режим активен (автобой боссов на паузе)
         </div>
       </div>
       <!-- Active Boss Card -->
       <div id="boss-active-card" class="card card-accent">
         <div class="card-header-row">
           <div>
-            <div class="card-title" id="boss-title"><img class="boss-battle-icon" src="assets/icons/boss.webp?v=20261129_06" alt="Босс"> <span id="boss-title-text">Поиск активного рейда...</span></div>
+            <div class="card-title" id="boss-title"><img class="boss-battle-icon" src="assets/icons/boss.webp?v=20261129_07" alt="Босс"> <span id="boss-title-text">Поиск активного рейда...</span></div>
             <div class="card-subtitle" id="boss-mode-badge" style="display: inline-block; margin-top: 2px;">Режим: -
             </div>
           </div>
@@ -628,7 +628,7 @@
           style="display: flex; justify-content: space-between; align-items: center; font-size: 12px; margin-top: 8px;">
           <span>Личный урон: <b id="boss-personal-damage" style="color: #f87171;">0</b></span>
           <div style="display: flex; gap: 6px;">
-            <button id="btn-boss-claim" class="btn btn-primary btn-sm" style="display: none;">🏆 Забрать
+            <button id="btn-boss-claim" class="btn btn-primary btn-sm" style="display: none;"><svg class="ui-svg-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9H4.5a2.5 2.5 0 0 1 0-5H6"/><path d="M18 9h1.5a2.5 2.5 0 0 0 0-5H18"/><path d="M4 22h16"/><path d="M10 14.66V17c0 .55-.47.98-.97 1.21C7.85 18.75 7 20.24 7 22"/><path d="M14 14.66V17c0 .55.47.98.97 1.21C16.15 18.75 17 20.24 17 22"/><path d="M18 2H6v7a6 6 0 0 0 12 0V2Z"/></svg> Забрать
               награду</button>
           </div>
         </div>
@@ -680,7 +680,7 @@
       <div class="card">
         <div class="card-header-row" style="align-items: center;">
           <div>
-            <div class="card-title"><span class="ui-emoji-stock">🥊 </span>Рукопашные удары</div>
+            <div class="card-title"><svg class="ui-svg-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8V6a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h8"/><path d="M10 19v-4"/><path d="M14 19v-4"/><path d="M8 22h8"/></svg>Рукопашные удары</div>
             <div class="card-subtitle">Бесплатные атаки с таймером отката</div>
           </div>
           <div style="display: flex; align-items: center; gap: 8px;">
@@ -722,7 +722,7 @@
       <!-- Paid Weapons Attacks -->
       <div class="card">
         <div class="card-header-row">
-          <div class="card-title"><span class="ui-emoji-stock">💣 </span>Платное оружие</div>
+          <div class="card-title"><svg class="ui-svg-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="13" r="9"/><path d="M14.35 4.65 16.3 2.7a2.41 2.41 0 0 1 3.4 0l1.6 1.6a2.4 2.4 0 0 1 0 3.4l-1.95 1.95"/></svg>Платное оружие</div>
           <div class="card-subtitle">Расход яда, самопалов и финок</div>
         </div>
         <div class="weapons-grid">
@@ -731,7 +731,7 @@
             <span class="weapon-name">Яд</span>
             <div class="weapon-stats-row">
               <span id="boss-poison-count" class="weapon-count">0 шт.</span>
-              <span id="boss-poison-damage" class="boss-weapon-damage" title="Урон за 1 удар"><span class="ui-emoji-stock">⚔️ </span>250</span>
+              <span id="boss-poison-damage" class="boss-weapon-damage" title="Урон за 1 удар"><svg class="ui-svg-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="14.5 17.5 3 6 3 3 6 3 17.5 14.5"/><line x1="13" x2="19" y1="19" y2="13"/><line x1="16" x2="20" y1="16" y2="20"/><line x1="19" x2="21" y1="21" y2="19"/></svg>250</span>
             </div>
             <button class="btn btn-destructive btn-sm btn-weapon-hit" data-weapon="poison"
               style="width: 100%; margin-top: 4px;">Ударить</button>
@@ -742,7 +742,7 @@
             <span class="weapon-name">Самопал</span>
             <div class="weapon-stats-row">
               <span id="boss-gunshot-count" class="weapon-count">0 шт.</span>
-              <span id="boss-gunshot-damage" class="boss-weapon-damage" title="Урон за 1 удар"><span class="ui-emoji-stock">⚔️ </span>60</span>
+              <span id="boss-gunshot-damage" class="boss-weapon-damage" title="Урон за 1 удар"><svg class="ui-svg-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="14.5 17.5 3 6 3 3 6 3 17.5 14.5"/><line x1="13" x2="19" y1="19" y2="13"/><line x1="16" x2="20" y1="16" y2="20"/><line x1="19" x2="21" y1="21" y2="19"/></svg>60</span>
             </div>
             <button class="btn btn-destructive btn-sm btn-weapon-hit" data-weapon="gunshot"
               style="width: 100%; margin-top: 4px;">Ударить</button>
@@ -752,7 +752,7 @@
             <span class="weapon-name">Финка</span>
             <div class="weapon-stats-row">
               <span id="boss-knife-count" class="weapon-count">0 шт.</span>
-              <span id="boss-knife-damage" class="boss-weapon-damage" title="Урон за 1 удар"><span class="ui-emoji-stock">⚔️ </span>30</span>
+              <span id="boss-knife-damage" class="boss-weapon-damage" title="Урон за 1 удар"><svg class="ui-svg-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="14.5 17.5 3 6 3 3 6 3 17.5 14.5"/><line x1="13" x2="19" y1="19" y2="13"/><line x1="16" x2="20" y1="16" y2="20"/><line x1="19" x2="21" y1="21" y2="19"/></svg>30</span>
             </div>
             <button class="btn btn-destructive btn-sm btn-weapon-hit" data-weapon="knife"
               style="width: 100%; margin-top: 4px;">Ударить</button>
@@ -764,7 +764,7 @@
       <div class="card">
         <div class="card-header-row" style="align-items: center;">
           <div>
-            <div class="card-title"><img class="boss-battle-icon" src="assets/icons/boss.webp?v=20261129_06" alt="Босс"> Автоатака боссов</div>
+            <div class="card-title"><img class="boss-battle-icon" src="assets/icons/boss.webp?v=20261129_07" alt="Босс"> Автоатака боссов</div>
             <div class="card-subtitle">Полный цикл: авто-призыв из очереди, бесплатные удары и сбор наград</div>
           </div>
           <label class="toggle-switch">
@@ -775,7 +775,7 @@
         <div style="margin-top: 12px; display: flex; align-items: center; justify-content: space-between; gap: 8px;">
           <button id="btn-open-boss-menu" class="btn btn-primary"
             style="flex: 1; display: flex; align-items: center; justify-content: center; gap: 8px;">
-            <img src="/static/assets/icons/boss.webp?v=20261129_06" class="game-icon-sm" alt="Боссы">
+            <img src="/static/assets/icons/boss.webp?v=20261129_07" class="game-icon-sm" alt="Боссы">
             <span>Меню боссов</span>
             <span id="badge-boss-queue-count" class="badge"
               style="background: rgba(255,255,255,0.2); padding: 2px 6px; border-radius: 10px; font-size: 11px;">выбрано:
@@ -789,7 +789,7 @@
         <div class="boss-auto-buy-keys-box" id="boss-auto-buy-keys-box">
           <div class="boss-auto-buy-keys-header">
             <div style="display: flex; align-items: center; gap: 8px;">
-              <img src="/static/assets/icons/keys.webp?v=20261129_06" class="game-icon-sm" alt="Ключи">
+              <img src="/static/assets/icons/keys.webp?v=20261129_07" class="game-icon-sm" alt="Ключи">
               <div>
                 <div style="font-size: 13px; font-weight: 600;">Автодокуп ключей</div>
                 <div style="font-size: 11px; color: var(--muted-foreground);">Покупка недостающих ключей до Лютого (рубли) и до Беса (бумага)</div>
@@ -803,33 +803,33 @@
           <div id="boss-auto-buy-keys-body" class="boss-auto-buy-keys-body">
             <div class="boss-buy-group">
               <div class="boss-buy-group-title">
-                <img src="/static/assets/icons/rubles.webp?v=20261129_06" class="game-icon-xs" alt="Рубли">
+                <img src="/static/assets/icons/rubles.webp?v=20261129_07" class="game-icon-xs" alt="Рубли">
                 <span>Беспредельщики (до Лютого · Рубли)</span>
               </div>
               <div class="boss-buy-chips" id="boss-buy-chips-cat1">
-                <label class="boss-buy-chip"><input type="checkbox" class="boss-buy-key-cb" value="2"><span>Сизый</span><small>3 / 9</small><img src="/static/assets/icons/rubles.webp?v=20261129_06" class="game-icon-xs" alt=""></label>
-                <label class="boss-buy-chip"><input type="checkbox" class="boss-buy-key-cb" value="3"><span>Махно</span><small>6 / 18</small><img src="/static/assets/icons/rubles.webp?v=20261129_06" class="game-icon-xs" alt=""></label>
-                <label class="boss-buy-chip"><input type="checkbox" class="boss-buy-key-cb" value="4"><span>Лютый</span><small>18 / 54</small><img src="/static/assets/icons/rubles.webp?v=20261129_06" class="game-icon-xs" alt=""></label>
+                <label class="boss-buy-chip"><input type="checkbox" class="boss-buy-key-cb" value="2"><span>Сизый</span><small>3 / 9</small><img src="/static/assets/icons/rubles.webp?v=20261129_07" class="game-icon-xs" alt=""></label>
+                <label class="boss-buy-chip"><input type="checkbox" class="boss-buy-key-cb" value="3"><span>Махно</span><small>6 / 18</small><img src="/static/assets/icons/rubles.webp?v=20261129_07" class="game-icon-xs" alt=""></label>
+                <label class="boss-buy-chip"><input type="checkbox" class="boss-buy-key-cb" value="4"><span>Лютый</span><small>18 / 54</small><img src="/static/assets/icons/rubles.webp?v=20261129_07" class="game-icon-xs" alt=""></label>
               </div>
             </div>
             <div class="boss-buy-group">
               <div class="boss-buy-group-title">
-                <img src="/static/assets/icons/paper.webp?v=20261129_06" class="game-icon-xs" alt="Бумага">
+                <img src="/static/assets/icons/paper.webp?v=20261129_07" class="game-icon-xs" alt="Бумага">
                 <span>Надзиратели (до Беса · Бумага)</span>
               </div>
               <div class="boss-buy-chips" id="boss-buy-chips-cat2">
-                <label class="boss-buy-chip"><input type="checkbox" class="boss-buy-key-cb" value="10"><span>Циклоп</span><small>3 / 9</small><img src="/static/assets/icons/paper.webp?v=20261129_06" class="game-icon-xs" alt=""></label>
-                <label class="boss-buy-chip"><input type="checkbox" class="boss-buy-key-cb" value="11"><span>Раиса</span><small>6 / 6</small><img src="/static/assets/icons/paper.webp?v=20261129_06" class="game-icon-xs" alt=""></label>
-                <label class="boss-buy-chip"><input type="checkbox" class="boss-buy-key-cb" value="12"><span>Бес</span><small>18 / 54</small><img src="/static/assets/icons/paper.webp?v=20261129_06" class="game-icon-xs" alt=""></label>
+                <label class="boss-buy-chip"><input type="checkbox" class="boss-buy-key-cb" value="10"><span>Циклоп</span><small>3 / 9</small><img src="/static/assets/icons/paper.webp?v=20261129_07" class="game-icon-xs" alt=""></label>
+                <label class="boss-buy-chip"><input type="checkbox" class="boss-buy-key-cb" value="11"><span>Раиса</span><small>6 / 6</small><img src="/static/assets/icons/paper.webp?v=20261129_07" class="game-icon-xs" alt=""></label>
+                <label class="boss-buy-chip"><input type="checkbox" class="boss-buy-key-cb" value="12"><span>Бес</span><small>18 / 54</small><img src="/static/assets/icons/paper.webp?v=20261129_07" class="game-icon-xs" alt=""></label>
               </div>
             </div>
             <div class="boss-buy-reserves">
               <label class="boss-buy-reserve-field">
-                <span><img src="/static/assets/icons/rubles.webp?v=20261129_06" class="game-icon-xs" alt=""> Несгораемый остаток (рубли)</span>
+                <span><img src="/static/assets/icons/rubles.webp?v=20261129_07" class="game-icon-xs" alt=""> Несгораемый остаток (рубли)</span>
                 <input type="number" id="cfg-boss_auto_buy_min_rubles" min="0" step="1" value="0" class="input-sm">
               </label>
               <label class="boss-buy-reserve-field">
-                <span><img src="/static/assets/icons/paper.webp?v=20261129_06" class="game-icon-xs" alt=""> Несгораемый остаток (бумага)</span>
+                <span><img src="/static/assets/icons/paper.webp?v=20261129_07" class="game-icon-xs" alt=""> Несгораемый остаток (бумага)</span>
                 <input type="number" id="cfg-boss_auto_buy_min_paper" min="0" step="1" value="0" class="input-sm">
               </label>
             </div>
@@ -844,12 +844,12 @@
       <div class="card" id="boss-manual-attack-card">
         <div class="card-header-row" style="align-items: center;">
           <div>
-            <div class="card-title"><img class="boss-battle-icon" src="assets/icons/boss.webp?v=20261129_06" alt="Босс"> Атака босса</div>
+            <div class="card-title"><img class="boss-battle-icon" src="assets/icons/boss.webp?v=20261129_07" alt="Босс"> Атака босса</div>
             <div class="card-subtitle">Ручной запуск боя с выбором режима (включая «В одного»)</div>
           </div>
           <button id="btn-open-single-boss-attack" class="btn btn-primary"
             style="display: flex; align-items: center; gap: 6px; padding: 6px 14px;">
-            <img src="/static/assets/icons/boss.webp?v=20261129_06" class="game-icon-sm" alt="Атака">
+            <img src="/static/assets/icons/boss.webp?v=20261129_07" class="game-icon-sm" alt="Атака">
             <span>Выбрать босса</span>
           </button>
         </div>
@@ -859,7 +859,7 @@
       <div class="card" id="boss-presets-card">
         <div class="card-header-row" style="align-items: center;">
           <div>
-            <div class="card-title"><span class="ui-emoji-stock">📋 </span>Пресеты боссов</div>
+            <div class="card-title"><svg class="ui-svg-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="8" height="4" x="8" y="2" rx="1" ry="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/></svg>Пресеты боссов</div>
             <div class="card-subtitle">Сохранение наборов боссов и ежедневный автозапуск по МСК (UTC+3)</div>
           </div>
           <button id="btn-create-preset" class="btn btn-primary btn-sm"
@@ -874,19 +874,19 @@
         </div>
       </div>
 
-      <!-- Boss Buffs Card (🔥 Усиления) -->
+      <!-- Boss Buffs Card (<svg class="ui-svg-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.072-2.143-.224-4.054 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.153.433-2.294 1-3a2.5 2.5 0 0 0 2.5 2.5z"/></svg> Усиления) -->
       <div class="card collapsible-card collapsed" id="boss-buffs-card">
         <div class="card-header-row">
           <div style="flex: 1; min-width: 0;">
             <div class="card-title" style="display: flex; align-items: center; gap: 8px;">
-              <span>🔥 Усиления</span>
+              <span><svg class="ui-svg-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.072-2.143-.224-4.054 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.153.433-2.294 1-3a2.5 2.5 0 0 0 2.5 2.5z"/></svg> Усиления</span>
               <span id="buffs-summary-chip" class="accordion-summary-chip" style="display: none;">Активно: 0 | Доступно:
                 0</span>
             </div>
             <div class="card-subtitle" id="buffs-header-subtitle">Личные и бригадные усиления урона и энергии</div>
           </div>
           <div style="display: flex; align-items: center; gap: 6px;">
-            <button id="btn-refresh-buffs" class="btn btn-secondary btn-sm" title="Обновить баффы">🔄</button>
+            <button id="btn-refresh-buffs" class="btn btn-secondary btn-sm" title="Обновить баффы"><svg class="ui-svg-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg></button>
             <button id="btn-toggle-buffs" class="accordion-toggle-btn" aria-label="Свернуть">▾</button>
           </div>
         </div>
@@ -924,15 +924,15 @@
       <div class="card card-accent">
         <div class="card-header-row">
           <div>
-            <div class="card-title" id="current-prison-name">⛓️ Выбор тюрьмы...</div>
+            <div class="card-title" id="current-prison-name"><svg class="ui-svg-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg> Выбор тюрьмы...</div>
             <div class="card-subtitle" id="current-prison-info">Прогресс чекпоинтов</div>
           </div>
           <div style="display: flex; align-items: center; gap: 8px;">
             <!-- Day / Night Switch -->
             <div
               style="display: flex; background: var(--secondary); border: 1px solid var(--border); border-radius: 6px; padding: 2px;">
-              <button id="btn-shift-day" class="btn btn-sm btn-primary" style="padding: 3px 8px;">☀️ День</button>
-              <button id="btn-shift-night" class="btn btn-sm btn-secondary" style="padding: 3px 8px; border: none;">🌙
+              <button id="btn-shift-day" class="btn btn-sm btn-primary" style="padding: 3px 8px;"><svg class="ui-svg-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg> День</button>
+              <button id="btn-shift-night" class="btn btn-sm btn-secondary" style="padding: 3px 8px; border: none;"><svg class="ui-svg-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
                 Ночь</button>
             </div>
             <!-- Auto Prison Toggle -->
@@ -959,8 +959,8 @@
 
         <!-- Action Buttons -->
         <div class="prison-actions-row" style="display: flex; gap: 8px;">
-          <button id="btn-prison-work-one" class="btn btn-primary" style="flex: 1;">Выполнить 1 действие (⚡ 5)</button>
-          <button id="btn-prison-work-all" class="btn btn-secondary" style="flex: 1;">⚡️ Слить всю энергию</button>
+          <button id="btn-prison-work-one" class="btn btn-primary" style="flex: 1;">Выполнить 1 действие (<svg class="ui-svg-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg> 5)</button>
+          <button id="btn-prison-work-all" class="btn btn-secondary" style="flex: 1;"><svg class="ui-svg-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg> Слить всю энергию</button>
         </div>
 
         <!-- Synced Energy Bar -->
@@ -981,7 +981,7 @@
       <!-- Prisons Grid -->
       <div class="card">
         <div class="card-header-row">
-          <div class="card-title">🏛 Все тюрьмы игры</div>
+          <div class="card-title"><svg class="ui-svg-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="3" x2="21" y1="22" y2="22"/><line x1="6" x2="6" y1="18" y2="11"/><line x1="10" x2="10" y1="18" y2="11"/><line x1="14" x2="14" y1="18" y2="11"/><line x1="18" x2="18" y1="18" y2="11"/><polygon points="12 2 20 7 4 7"/></svg> Все тюрьмы игры</div>
           <div class="card-subtitle">Кликните по открытой для выбора цели</div>
         </div>
         <div id="prisons-catalog-grid" class="prisons-grid">
@@ -993,7 +993,7 @@
       <div class="card">
         <div class="card-header-row" style="align-items: center;">
           <div>
-            <div class="card-title" id="current-master-name">🥋 Мастер #1</div>
+            <div class="card-title" id="current-master-name"><svg class="ui-svg-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.38 3.46 16 2a4 4 0 0 1-8 0L3.62 3.46a2 2 0 0 0-1.34 2.23l.58 3.47a1 1 0 0 0 .99.84H6v10c0 1.1.9 2 2 2h8a2 2 0 0 0 2-2V10h2.15a1 1 0 0 0 .99-.84l.58-3.47a2 2 0 0 0-1.34-2.23z"/></svg> Мастер #1</div>
             <div class="card-subtitle" id="current-master-subtitle">Тренировка характеристик у мастера</div>
           </div>
           <div class="auto-toggle-wrap" title="Авто-тренировка у выбранного мастера">
@@ -1020,15 +1020,15 @@
 
         <!-- Master Action Buttons -->
         <div class="prison-actions-row" style="display: flex; gap: 8px;">
-          <button id="btn-master-train" class="btn btn-primary" style="flex: 1;">Тренироваться (⚡ 2)</button>
-          <button id="btn-master-drain" class="btn btn-secondary" style="flex: 1;">⚡️ Слить всю энергию</button>
+          <button id="btn-master-train" class="btn btn-primary" style="flex: 1;">Тренироваться (<svg class="ui-svg-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg> 2)</button>
+          <button id="btn-master-drain" class="btn btn-secondary" style="flex: 1;"><svg class="ui-svg-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg> Слить всю энергию</button>
         </div>
       </div>
 
       <!-- Masters Grid -->
       <div class="card">
         <div class="card-header-row">
-          <div class="card-title">🥋 Все мастера игры</div>
+          <div class="card-title"><svg class="ui-svg-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.38 3.46 16 2a4 4 0 0 1-8 0L3.62 3.46a2 2 0 0 0-1.34 2.23l.58 3.47a1 1 0 0 0 .99.84H6v10c0 1.1.9 2 2 2h8a2 2 0 0 0 2-2V10h2.15a1 1 0 0 0 .99-.84l.58-3.47a2 2 0 0 0-1.34-2.23z"/></svg> Все мастера игры</div>
           <div class="card-subtitle">Кликните по открытому для выбора цели</div>
         </div>
         <div id="masters-catalog-grid" class="masters-grid prisons-grid">
@@ -1061,14 +1061,14 @@
         </div>
         <button id="btn-show-character" class="btn btn-secondary btn-sm"
           style="display: flex; align-items: center; gap: 5px;">
-          👤 <span>Показать персонажа</span>
+          <svg class="ui-svg-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg> <span>Показать персонажа</span>
         </button>
       </div>
 
       <!-- Filters Block (Visible for Tattoos & Clothing) -->
       <div class="card wardrobe-filters-card" id="wardrobe-filters-pane">
         <div class="card-header-row" style="margin-bottom: 8px;">
-          <div class="card-title" style="font-size: 13px;">🔍 Фильтры и Поиск</div>
+          <div class="card-title" style="font-size: 13px;"><svg class="ui-svg-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg> Фильтры и Поиск</div>
           <button id="btn-toggle-filters" class="btn btn-secondary btn-sm"
             style="padding: 2px 8px; font-size: 11px;">Свернуть</button>
         </div>
@@ -1114,10 +1114,10 @@
                 <img src="/static/assets/icons/energy.webp" class="game-icon-sm" alt="Энергия"> Энергия
               </button>
               <button class="bonus-filter-btn" data-wbonus="biceps" title="Бицуха">
-                <img src="/static/assets/icons/biceps.webp?v=2" class="game-icon-sm" alt="Бицуха"> Бицуха
+                <img src="/static/assets/icons/game_biceps.webp?v=2" class="game-icon-sm" alt="Бицуха"> Бицуха
               </button>
               <button class="bonus-filter-btn" data-wbonus="authority" title="Авторитет">
-                <img src="/static/assets/icons/authority.webp?v=20261129_06" class="game-icon-sm" alt="Авторитет"> Авторитет
+                <img src="/static/assets/icons/authority.webp?v=20261129_07" class="game-icon-sm" alt="Авторитет"> Авторитет
               </button>
               <button class="bonus-filter-btn" data-wbonus="special" title="Особые">
                 <img src="/static/assets/icons/combo.webp" class="game-icon-sm" alt="Особые"> Особые
@@ -1203,23 +1203,23 @@
             характеристики:</div>
           <div style="display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 6px;">
             <div class="stat-chip">
-              <div class="stat-chip-lbl">💪 Бицуха</div>
+              <div class="stat-chip-lbl"><svg class="ui-svg-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14.4 14.4 9.6 9.6"/><path d="M18.657 21.485a2 2 0 1 1-2.829-2.828l-1.767 1.768a2 2 0 1 1-2.829-2.829l6.364-6.364a2 2 0 1 1 2.829 2.829l-1.768 1.767a2 2 0 1 1 2.828 2.829z"/><path d="m21.5 21.5-1.4-1.4"/><path d="M3.9 3.9 2.5 2.5"/><path d="M6.404 12.768a2 2 0 1 1-2.829-2.829l1.768-1.767a2 2 0 1 1-2.828-2.829l2.828-2.828a2 2 0 1 1 2.829 2.828l1.767-1.768a2 2 0 1 1 2.829 2.829z"/></svg> Бицуха</div>
               <div class="stat-chip-val" id="summ-det-biceps">+0 / 0</div>
             </div>
             <div class="stat-chip">
-              <div class="stat-chip-lbl">👊 В грудь</div>
+              <div class="stat-chip-lbl"><svg class="ui-svg-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M8 12h8"/></svg> В грудь</div>
               <div class="stat-chip-val" id="summ-det-punch">+0 / 0</div>
             </div>
             <div class="stat-chip">
-              <div class="stat-chip-lbl">🦶 В пах</div>
+              <div class="stat-chip-lbl"><svg class="ui-svg-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 16v-2.38C4 11.5 2.97 10.5 3 8c.03-2.72 1.49-6 4.5-6C9.37 2 10 3.8 10 5.5c0 3.11-2 5.66-2 8.68V16a2 2 0 1 1-4 0Z"/></svg> В пах</div>
               <div class="stat-chip-val" id="summ-det-kick">+0 / 0</div>
             </div>
             <div class="stat-chip">
-              <div class="stat-chip-lbl">👀 В глаз</div>
+              <div class="stat-chip-lbl"><svg class="ui-svg-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg> В глаз</div>
               <div class="stat-chip-val" id="summ-det-poke">+0 / 0</div>
             </div>
             <div class="stat-chip">
-              <div class="stat-chip-lbl">🦵 Коленом</div>
+              <div class="stat-chip-lbl"><svg class="ui-svg-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2v20"/><path d="m8 18 4 4 4-4"/></svg> Коленом</div>
               <div class="stat-chip-val" id="summ-det-knee">+0 / 0</div>
             </div>
           </div>
@@ -1236,7 +1236,7 @@
         <div class="card" style="margin-bottom: 10px;">
           <div class="card-header-row">
             <div>
-              <div class="card-title"><img src="assets/icons/room_reward.webp?v=20261129_06" class="game-icon-sm" alt="Хаты"> Хаты (Камеры арестанта)</div>
+              <div class="card-title"><img src="assets/icons/room_reward.webp?v=20261129_07" class="game-icon-sm" alt="Хаты"> Хаты (Камеры арестанта)</div>
               <div class="card-subtitle">Собрано: <b id="cameras-progress-text" style="color: #34d399;">0 / 0</b></div>
             </div>
           </div>
@@ -1261,7 +1261,7 @@
       <div class="card card-accent" id="biz-collect-card">
         <div class="card-header-row">
           <div>
-            <div class="card-title">🏬 Прибыль с бизнесов</div>
+            <div class="card-title"><svg class="ui-svg-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m2 7 4.41-4.41A2 2 0 0 1 7.83 2h8.34a2 2 0 0 1 1.42.59L22 7"/><path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8"/><path d="M15 22v-4a2 2 0 0 0-2-2h-2a2 2 0 0 0-2 2v4"/><path d="M2 7h20"/></svg> Прибыль с бизнесов</div>
             <div class="card-subtitle">Сбор накопленных ресурсов</div>
           </div>
           <div style="text-align: right;">
@@ -1275,7 +1275,7 @@
         <div id="biz-pending-container" class="biz-pending-container">
           <span style="font-size: 11px; color: var(--muted-foreground); margin-right: 4px;">К сбору:</span>
           <div id="biz-pending-pills" style="display: inline-flex; flex-wrap: wrap; gap: 4px;">
-            <span class="biz-pending-pill"><img src="/static/assets/icons/cigarettes.webp?v=20261129_06" class="res-icon" alt="Папиросы"> 0</span>
+            <span class="biz-pending-pill"><img src="/static/assets/icons/cigarettes.webp?v=20261129_07" class="res-icon" alt="Папиросы"> 0</span>
           </div>
         </div>
 
@@ -1297,7 +1297,7 @@
 
         <div
           style="display: flex; justify-content: space-between; align-items: center; border-top: 1px solid var(--border); margin-top: 8px; padding-top: 8px;">
-          <button id="btn-collect-business" class="btn btn-primary btn-sm"><img src="/static/assets/icons/rubles.webp?v=20261129_06" class="game-icon-sm" alt="Рубли"> Собрать прибыль сейчас</button>
+          <button id="btn-collect-business" class="btn btn-primary btn-sm"><img src="/static/assets/icons/rubles.webp?v=20261129_07" class="game-icon-sm" alt="Рубли"> Собрать прибыль сейчас</button>
           <div class="auto-toggle-wrap">
             <span class="auto-toggle-label">Авто</span>
             <label class="toggle-switch">
@@ -1311,7 +1311,7 @@
       <!-- Daily Activities List -->
       <div class="card">
         <div class="card-header-row">
-          <div class="card-title">☀️ Ежедневка и Рутина</div>
+          <div class="card-title"><svg class="ui-svg-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg> Ежедневка и Рутина</div>
           <div class="card-subtitle">Сбор ресурсов и регулярные активности</div>
         </div>
 
@@ -1321,7 +1321,7 @@
             <div class="routine-action-title"><img src="/static/assets/icons/paper.webp?v=2" class="game-icon-sm"
                 alt="Бумага"> Туалетная бумага</div>
             <div class="routine-action-desc">Ежедневный бесплатный рулон (сброс в 00:00 МСК)</div>
-            <div id="toilet-paper-timer-badge" class="tp-timer-badge">⏱️ Проверка статуса...</div>
+            <div id="toilet-paper-timer-badge" class="tp-timer-badge"><svg class="ui-svg-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2 2"/><path d="M9 2h6"/></svg> Проверка статуса...</div>
           </div>
           <div class="routine-action-controls">
             <button class="btn btn-secondary btn-sm btn-routine-action" data-target="toilet_paper">Щипануть
@@ -1339,7 +1339,7 @@
         <!-- 2. Бритье бороды -->
         <div class="routine-action-row">
           <div class="routine-action-info">
-            <div class="routine-action-title">🪒 Бритье бороды</div>
+            <div class="routine-action-title"><svg class="ui-svg-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 21h10"/><path d="M12 3v18"/><path d="M5 7h14"/></svg> Бритье бороды</div>
             <div class="routine-action-desc">Своевременное бритье арестанта</div>
           </div>
           <div class="routine-action-controls">
@@ -1391,7 +1391,7 @@
           <div class="routine-action-info">
             <div class="routine-action-title">🃏 Катала (Карты)</div>
             <div class="routine-action-desc">Ежедневная бесплатная партия с умной шульмовкой (строго 1 раз в день, без траты рублей)</div>
-            <div id="katala-free-status-badge" style="font-size: 11px; margin-top: 3px; color: var(--muted-foreground);">⏳ Проверяем статус бесплатной игры...</div>
+            <div id="katala-free-status-badge" style="font-size: 11px; margin-top: 3px; color: var(--muted-foreground);"><svg class="ui-svg-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 22h14"/><path d="M5 2h14"/><path d="M17 22v-4.172a2 2 0 0 0-.586-1.414L12 12l-4.414 4.414A2 2 0 0 0 7 17.828V22"/></svg> Проверяем статус бесплатной игры...</div>
           </div>
           <div class="routine-action-controls">
             <button id="btn-katala-play" class="btn btn-secondary btn-sm btn-routine-action" data-target="katala" disabled>Сыграть партию</button>
@@ -1409,7 +1409,7 @@
         <div class="routine-action-row">
           <div class="routine-action-info">
             <div class="routine-action-title" style="display:flex;align-items:center;gap:6px;">
-              <img src="/static/assets/icons/poker_icon.webp?v=20261129_06" class="game-icon-sm" alt="Покер">
+              <img src="/static/assets/icons/game_poker.webp?v=20261129_07" class="game-icon-sm" alt="Покер">
               <span>Покер</span>
             </div>
             <div class="routine-action-desc">Авто-игра строго за бесплатные красные фишки (мыло и рубли не тратятся)</div>
@@ -1431,7 +1431,7 @@
         <div class="routine-action-row">
           <div class="routine-action-info">
             <div class="routine-action-title" style="display:flex;align-items:center;gap:6px;">
-              <img src="/static/assets/icons/fartovy_icon.webp?v=20261129_06" class="game-icon-sm" alt="Фартовый">
+              <img src="/static/assets/icons/game_fartovy.webp?v=20261129_07" class="game-icon-sm" alt="Фартовый">
               <span>Фартовый</span>
             </div>
             <div class="routine-action-desc">Крутить слоты строго за зелёные спички и фриспины (без траты рублей)</div>
@@ -1453,7 +1453,7 @@
         <div class="routine-action-row">
           <div class="routine-action-info">
             <div class="routine-action-title" style="display:flex;align-items:center;gap:6px;">
-              <img src="/static/assets/icons/zaruby_icon.webp?v=20261129_06" class="game-icon-sm" alt="Зарубы">
+              <img src="/static/assets/icons/zaruby_icon.webp?v=20261129_07" class="game-icon-sm" alt="Зарубы">
               <span>Зарубы</span>
             </div>
             <div class="routine-action-desc">Авто-старт и безопасные бесплатные задания (без урона и конфликта энергии)</div>
@@ -1479,10 +1479,10 @@
 
         <!-- 4.1. Авто-взаимодействия (до суточного лимита) -->
         <div style="margin: 10px 0; padding: 10px 12px; border: 1px solid rgba(255,255,255,0.08); border-radius: 10px; background: rgba(255,255,255,0.02);">
-          <div style="font-size: 12px; font-weight: 700; color: var(--muted-foreground); margin-bottom: 8px; text-transform: uppercase; letter-spacing: 0.4px;">⚡ Авто-взаимодействия (до лимита)</div>
+          <div style="font-size: 12px; font-weight: 700; color: var(--muted-foreground); margin-bottom: 8px; text-transform: uppercase; letter-spacing: 0.4px;"><svg class="ui-svg-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg> Авто-взаимодействия (до лимита)</div>
           <div class="routine-action-row" style="padding: 6px 0;">
             <div class="routine-action-info">
-              <div class="routine-action-title"><img src="/static/assets/icons/biceps.webp?v=2" class="game-icon-sm" alt="Бицуха"> Качать бицуху</div>
+              <div class="routine-action-title"><img src="/static/assets/icons/game_biceps.webp?v=2" class="game-icon-sm" alt="Бицуха"> Качать бицуху</div>
               <div class="routine-action-desc">Автоматически качает бицуху по пулу игроков до суточного лимита</div>
             </div>
             <div class="routine-action-controls">
@@ -1497,7 +1497,7 @@
           </div>
           <div class="routine-action-row" style="padding: 6px 0;">
             <div class="routine-action-info">
-              <div class="routine-action-title">🍲 Плевать в баланду</div>
+              <div class="routine-action-title"><svg class="ui-svg-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 21a9 9 0 0 0 9-9H3a9 9 0 0 0 9 9Z"/><path d="M7 21h10"/></svg> Плевать в баланду</div>
               <div class="routine-action-desc">Автоматически харкает в баланду по пулу игроков до суточного лимита</div>
             </div>
             <div class="routine-action-controls">
@@ -1512,7 +1512,7 @@
           </div>
           <div class="routine-action-row" style="padding: 6px 0; border-bottom: none;">
             <div class="routine-action-info">
-              <div class="routine-action-title">🧪 Кидать дрожжи</div>
+              <div class="routine-action-title"><svg class="ui-svg-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14.5 2v17.5c0 1.4-1.1 2.5-2.5 2.5s-2.5-1.1-2.5-2.5V2"/><path d="M8.5 2h7"/></svg> Кидать дрожжи</div>
               <div class="routine-action-desc">Автоматически подкидывает дрожжи по пулу игроков до суточного лимита</div>
             </div>
             <div class="routine-action-controls">
@@ -1530,7 +1530,7 @@
         <!-- 5. Посылки / Подарки -->
         <div class="routine-action-row">
           <div class="routine-action-info">
-            <div class="routine-action-title">🎁 Входящие посылки</div>
+            <div class="routine-action-title"><svg class="ui-svg-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="8" width="18" height="4" rx="1"/><path d="M12 8v13"/><path d="M19 12v7a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2v-7"/></svg> Входящие посылки</div>
             <div class="routine-action-desc">Сбор подарков от игроков</div>
           </div>
           <div class="routine-action-controls">
@@ -1558,7 +1558,7 @@
               </label>
               <label class="kolsik-currency-option">
                 <input type="radio" name="kolsik_currency" value="rubles" id="kolsik-cur-rubles">
-                <span><img src="/static/assets/icons/rubles.webp?v=20261129_06" class="game-icon-sm" alt="Рубли"> Рубли (15)</span>
+                <span><img src="/static/assets/icons/rubles.webp?v=20261129_07" class="game-icon-sm" alt="Рубли"> Рубли (15)</span>
               </label>
             </div>
           </div>
@@ -1578,7 +1578,7 @@
         <div class="routine-action-row" style="border-bottom: none; flex-direction: column; align-items: stretch; gap: 10px;">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
             <div class="routine-action-info">
-              <div class="routine-action-title">📅 Месячные делюги</div>
+              <div class="routine-action-title"><svg class="ui-svg-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="18" height="18" x="3" y="4" rx="2"/><line x1="16" x2="16" y1="2" y2="6"/><line x1="8" x2="8" y1="2" y2="6"/><line x1="3" x2="21" y1="10" y2="10"/></svg> Месячные делюги</div>
               <div class="routine-action-desc">Ежемесячные задания и этапы наград</div>
               <div id="monthly-progress-text" style="font-size: 11px; color: var(--primary); margin-top: 4px;">
                 Загрузка состояния делюг...
@@ -1636,7 +1636,7 @@
               Уровень: <b id="baul-level-text" style="color: #fbbf24;">Ур. -/-</b>
             </div>
           </div>
-          <button id="btn-refresh-bauls" class="btn btn-secondary btn-sm" title="Обновить баулы">🔄</button>
+          <button id="btn-refresh-bauls" class="btn btn-secondary btn-sm" title="Обновить баулы"><svg class="ui-svg-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg></button>
         </div>
         <!-- EXP Bar -->
         <div style="margin-bottom: 12px;">
@@ -1657,7 +1657,7 @@
         </div>
         <!-- Action Buttons -->
         <div style="display: flex; gap: 8px;">
-          <button id="btn-open-baul" class="btn btn-primary" style="flex: 1;">🧳 Открыть баул</button>
+          <button id="btn-open-baul" class="btn btn-primary" style="flex: 1;"><svg class="ui-svg-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/></svg> Открыть баул</button>
         </div>
       </div>
     </section>
@@ -1680,14 +1680,14 @@
           <div id="friends-baseline-info" class="text-xs text-muted" style="font-size: 11px;">
             База 24ч: 0
           </div>
-          <button id="btn-refresh-friends-summary" class="btn btn-secondary btn-sm" title="Обновить сводку">🔄</button>
+          <button id="btn-refresh-friends-summary" class="btn btn-secondary btn-sm" title="Обновить сводку"><svg class="ui-svg-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg></button>
         </div>
 
         <!-- Sources Conversion Table -->
         <div style="margin-top: 12px; border-top: 1px solid var(--border-color, #383838); padding-top: 10px;">
           <div
             style="font-size: 12px; font-weight: 600; margin-bottom: 6px; display: flex; align-items: center; justify-content: space-between;">
-            <span>📊 Аналитика конверсии источников</span>
+            <span><svg class="ui-svg-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/></svg> Аналитика конверсии источников</span>
             <span id="friends-sources-count" class="text-xs text-muted"></span>
           </div>
           <div class="table-container" style="overflow-x: auto; max-height: 160px;">
@@ -1714,7 +1714,7 @@
       <!-- Friend Auto-Accept Settings Card -->
       <div class="card card-accent">
         <div class="card-header-row">
-          <div class="card-title">🤝 Настройки авто-приема заявок</div>
+          <div class="card-title"><svg class="ui-svg-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/></svg> Настройки авто-приема заявок</div>
           <div class="card-subtitle">Гибкие фильтры по характеристикам</div>
         </div>
 
@@ -1797,7 +1797,7 @@
       <!-- Incoming Friend Requests List Card -->
       <div class="card">
         <div class="card-header-row" style="flex-wrap:wrap;gap:8px;">
-          <div class="card-title">📥 Входящие заявки (<span id="friend-requests-count">0</span>)</div>
+          <div class="card-title"><svg class="ui-svg-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/></svg> Входящие заявки (<span id="friend-requests-count">0</span>)</div>
           <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
             <button type="button" id="fr-filter-all" class="btn btn-primary btn-sm">Все</button>
             <button type="button" id="fr-filter-obshak" class="btn btn-secondary btn-sm">С общаком (<span id="friend-requests-obshak-count">0</span>)</button>
@@ -1805,7 +1805,7 @@
               <option value="default">По порядку</option>
               <option value="obshak_desc">Сначала с общаком</option>
             </select>
-            <button id="btn-refresh-friends" class="btn btn-secondary btn-sm" title="Обновить заявки">🔄</button>
+            <button id="btn-refresh-friends" class="btn btn-secondary btn-sm" title="Обновить заявки"><svg class="ui-svg-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg></button>
           </div>
         </div>
         <div id="friend-requests-list" style="display: flex; flex-direction: column; gap: 8px;">
@@ -1817,11 +1817,11 @@
       <div class="card" style="margin-top: 12px;">
         <div class="card-header-row" style="flex-wrap: wrap; gap: 8px;">
           <div>
-            <div class="card-title">🛡️ Аудит урона и чистка корешей</div>
+            <div class="card-title"><svg class="ui-svg-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/></svg> Аудит урона и чистка корешей</div>
             <div id="audit-context-line" style="font-size: 11px; color: var(--muted-foreground); margin-top: 2px;">Загрузка данных аудита...</div>
           </div>
           <div style="display: flex; gap: 6px; align-items: center; flex-wrap: wrap;">
-            <button id="btn-refresh-audit" class="btn btn-secondary btn-sm" title="Синхронизировать с игрой">🔄 Синхронизировать с игрой</button>
+            <button id="btn-refresh-audit" class="btn btn-secondary btn-sm" title="Синхронизировать с игрой"><svg class="ui-svg-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg> Синхронизировать с игрой</button>
           </div>
         </div>
 
@@ -1885,9 +1885,9 @@
             </div>
           </div>
           <div style="display: flex; gap: 6px; flex-wrap: wrap; margin-top: 10px;">
-            <button id="btn-audit-select-candidates" type="button" class="btn btn-secondary btn-sm">☑️ Выбрать кандидатов (0)</button>
+            <button id="btn-audit-select-candidates" type="button" class="btn btn-secondary btn-sm"><svg class="ui-svg-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/></svg> Выбрать кандидатов (0)</button>
             <button id="btn-audit-clear-selection" type="button" class="btn btn-secondary btn-sm">Снять выбор</button>
-            <button id="btn-run-cleanup" type="button" class="btn btn-danger btn-sm" disabled>🗑️ Удалить выбранных (0)</button>
+            <button id="btn-run-cleanup" type="button" class="btn btn-danger btn-sm" disabled><svg class="ui-svg-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg> Удалить выбранных (0)</button>
           </div>
           <div id="cleanup-preview-info"
             style="display: none; margin-top: 8px; font-size: 11px; color: var(--muted-foreground);">
@@ -1918,13 +1918,13 @@
         <div class="tg-channels-panel">
           <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px;">
             <div style="display: flex; align-items: center; gap: 6px;">
-              <span style="font-size: 14px;">📡</span>
+              <span style="font-size: 14px;"><svg class="ui-svg-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/></svg>
               <span style="font-weight: 600; font-size: 13px;">Публичные TG-каналы с рейдами</span>
               <span class="badge" id="badge-tg-count" style="font-size: 10px;">0</span>
             </div>
             <div style="display: flex; align-items: center; gap: 6px;">
               <button id="btn-scan-channels" class="btn btn-primary btn-sm" title="Проверить каналы">
-                🔍 Проверить каналы <span id="badge-tg-cooldown"
+                <svg class="ui-svg-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg> Проверить каналы <span id="badge-tg-cooldown"
                   style="display: none; font-size: 10px; margin-left: 4px;"></span>
               </button>
             </div>
@@ -1940,8 +1940,8 @@
         </div>
 
         <div class="card-header-row" style="margin-bottom: 8px;">
-          <div class="card-title">🚩 Активные бригадные рейды</div>
-          <button id="btn-refresh-raids" class="btn btn-secondary btn-sm" title="Обновить рейды">🔄</button>
+          <div class="card-title"><svg class="ui-svg-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/></svg> Активные бригадные рейды</div>
+          <button id="btn-refresh-raids" class="btn btn-secondary btn-sm" title="Обновить рейды"><svg class="ui-svg-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg></button>
         </div>
 
         <div id="raids-list-container" class="raids-list-container">
@@ -1968,7 +1968,7 @@
           <div id="outreach-criteria-accordion" class="outreach-criteria-panel" data-expanded="false">
             <button type="button" id="outreach-criteria-toggle" class="outreach-criteria-head">
               <div style="min-width: 0; text-align: left;">
-                <div style="font-weight: 700; font-size: 12px; color: #fff;">⚙️ Критерии авто-рассылки</div>
+                <div style="font-weight: 700; font-size: 12px; color: #fff;"><svg class="ui-svg-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/></svg> Критерии авто-рассылки</div>
                 <div id="outreach-criteria-summary" style="font-size: 10px; color: var(--muted-foreground);">Лимит: 50/24ч • Урон: любой • Все источники</div>
               </div>
               <span id="outreach-criteria-arrow" style="font-size: 12px; color: var(--muted-foreground);">▾</span>
@@ -2043,7 +2043,7 @@
                 <input type="text" id="outreach-exclude-keywords" class="text-input text-input-sm" placeholder="Например: ОПГ, ЧС">
               </div>
               <div style="display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap;">
-                <button type="button" id="btn-save-outreach-criteria" class="btn btn-primary btn-sm" style="flex: 1;">💾 Сохранить критерии <span id="outreach-dirty-badge" class="outreach-dirty-badge" style="display: none;">• Есть изменения</span></button>
+                <button type="button" id="btn-save-outreach-criteria" class="btn btn-primary btn-sm" style="flex: 1;"><svg class="ui-svg-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/></svg> Сохранить критерии <span id="outreach-dirty-badge" class="outreach-dirty-badge" style="display: none;">• Есть изменения</span></button>
                 <button type="button" id="btn-run-outreach-now" class="btn btn-secondary btn-sm" style="flex: 1;">▶ Прогнать цикл сейчас</button>
               </div>
             </div>
@@ -2077,9 +2077,9 @@
                 <input type="checkbox" id="raids-apply-criteria" checked>
                 <span>По критериям</span>
               </label>
-              <button type="button" id="btn-scan-brigades-top" class="btn btn-secondary btn-sm" title="Собрать активных игроков из топа бригад">🏴 Из топа бригад</button>
-              <button type="button" id="btn-check-obshak" class="btn btn-secondary btn-sm" title="Проверить общак у кандидатов">🛡 Проверить общак</button>
-              <button id="btn-refresh-unified-players" class="btn btn-secondary btn-sm" title="Обновить список">🔄</button>
+              <button type="button" id="btn-scan-brigades-top" class="btn btn-secondary btn-sm" title="Собрать активных игроков из топа бригад"><svg class="ui-svg-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/></svg> Из топа бригад</button>
+              <button type="button" id="btn-check-obshak" class="btn btn-secondary btn-sm" title="Проверить общак у кандидатов"><svg class="ui-svg-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/></svg> Проверить общак</button>
+              <button id="btn-refresh-unified-players" class="btn btn-secondary btn-sm" title="Обновить список"><svg class="ui-svg-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg></button>
             </div>
             <div id="raids-status-tabs" class="raids-status-tabs">
               <button type="button" class="raids-status-tab active" data-status-filter="all">Все</button>
@@ -2099,8 +2099,8 @@
       <!-- SUBVIEW 2: НОВОСТИ -->
       <div id="raids-view-news" class="raids-subview" style="display: none;">
         <div class="card-header-row" style="margin-bottom: 8px;">
-          <div class="card-title">📰 Новости и объявления</div>
-          <button id="btn-refresh-news" class="btn btn-secondary btn-sm" title="Обновить новости">🔄</button>
+          <div class="card-title"><svg class="ui-svg-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/></svg> Новости и объявления</div>
+          <button id="btn-refresh-news" class="btn btn-secondary btn-sm" title="Обновить новости"><svg class="ui-svg-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg></button>
         </div>
         <div id="news-list-container" class="news-list-container">
           <!-- Rendered by JS -->
@@ -2112,19 +2112,19 @@
         <div class="card" style="margin-bottom: 12px; padding: 12px;">
           <div class="card-header-row" style="margin-bottom: 10px; flex-wrap: wrap; gap: 8px;">
             <div>
-              <div class="card-title">🎯 Радар активных дамагеров</div>
+              <div class="card-title"><svg class="ui-svg-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/></svg> Радар активных дамагеров</div>
               <div class="card-subtitle" id="radar-db-stats">База: 0 кандидатов (0 активных)</div>
             </div>
             <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
               <button id="btn-sync-top" class="btn btn-secondary btn-sm"
-                title="Обновить еженедельный топ и достижения">🏆 Обновить Топ</button>
-              <button id="btn-scan-news" class="btn btn-secondary btn-sm" title="Спарсить свежие посты новостей">📰
+                title="Обновить еженедельный топ и достижения"><svg class="ui-svg-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9H4.5a2.5 2.5 0 0 1 0-5H6"/><path d="M18 9h1.5a2.5 2.5 0 0 0 0-5H18"/><path d="M4 22h16"/><path d="M10 14.66V17c0 .55-.47.98-.97 1.21C7.85 18.75 7 20.24 7 22"/><path d="M14 14.66V17c0 .55.47.98.97 1.21C16.15 18.75 17 20.24 17 22"/><path d="M18 2H6v7a6 6 0 0 0 12 0V2Z"/></svg> Обновить Топ</button>
+              <button id="btn-scan-news" class="btn btn-secondary btn-sm" title="Спарсить свежие посты новостей"><svg class="ui-svg-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/></svg>
                 Парсить Новости</button>
               <button id="btn-scan-guilds" class="btn btn-primary btn-sm">
-                🔍 Сканировать бригады <span id="badge-guild-cooldown"
+                <svg class="ui-svg-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg> Сканировать бригады <span id="badge-guild-cooldown"
                   style="display: none; font-size: 10px; margin-left: 4px;"></span>
               </button>
-              <button id="btn-refresh-radar" class="btn btn-secondary btn-sm" title="Обновить радар">🔄</button>
+              <button id="btn-refresh-radar" class="btn btn-secondary btn-sm" title="Обновить радар"><svg class="ui-svg-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg></button>
             </div>
           </div>
           <div style="display: flex; justify-content: flex-end; margin-bottom: 8px;">
@@ -2144,7 +2144,7 @@
               <label class="radar-filter-label">Источник:</label>
               <select id="radar-filter-source" class="select-input select-input-sm">
                 <option value="all" selected>Все</option>
-                <option value="active">🔥 Активные 24ч</option>
+                <option value="active"><svg class="ui-svg-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.072-2.143-.224-4.054 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.153.433-2.294 1-3a2.5 2.5 0 0 0 2.5 2.5z"/></svg> Активные 24ч</option>
                 <option value="guild">Из бригад</option>
                 <option value="weekly_top">Топ недели</option>
               </select>
@@ -2201,7 +2201,7 @@
           <div class="outreach-accordion" style="margin-top: 12px;">
             <div class="outreach-accordion-header" id="btn-toggle-outreach-accordion">
               <div style="display: flex; align-items: center; gap: 6px; font-weight: 600; font-size: 13px;">
-                <span>🤖</span>
+                <span><svg class="ui-svg-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/></svg>
                 <span>Безопасный авто-набор друзей</span>
                 <span id="badge-outreach-status" class="badge" style="font-size: 10px;">Выкл</span>
               </div>
@@ -2244,7 +2244,7 @@
                   24ч)</label>
               </div>
               <div style="display: flex; justify-content: flex-end;">
-                <button id="btn-save-outreach-cfg" class="btn btn-primary btn-sm">💾 Сохранить настройки
+                <button id="btn-save-outreach-cfg" class="btn btn-primary btn-sm"><svg class="ui-svg-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/></svg> Сохранить настройки
                   авто-набора</button>
               </div>
             </div>
@@ -2256,8 +2256,8 @@
             <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;">
               <div id="radar-stats-text" class="text-xs text-muted">Загрузка дамагеров...</div>
               <div style="display: flex; gap: 8px;">
-                <button id="btn-radar-add-batch" class="btn btn-primary btn-sm">➕ Добавить всех подходящих</button>
-                <button id="btn-radar-stop-batch" class="btn btn-danger btn-sm" style="display: none;">⏹ Стоп</button>
+                <button id="btn-radar-add-batch" class="btn btn-primary btn-sm"><svg class="ui-svg-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/></svg> Добавить всех подходящих</button>
+                <button id="btn-radar-stop-batch" class="btn btn-danger btn-sm" style="display: none;"><svg class="ui-svg-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/></svg> Стоп</button>
               </div>
             </div>
             <!-- Progress bar -->
@@ -2279,7 +2279,7 @@
       <!-- SUBVIEW 4: ИМПОРТ РЕЙДА -->
       <div id="raids-view-import" class="raids-subview" style="display: none;">
         <div class="card" style="padding: 12px; margin-bottom: 12px;">
-          <div class="card-title" style="margin-bottom: 8px;">📋 Импорт списка рейда из Telegram</div>
+          <div class="card-title" style="margin-bottom: 8px;"><svg class="ui-svg-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="8" height="4" x="8" y="2" rx="1" ry="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/></svg> Импорт списка рейда из Telegram</div>
           <div class="text-xs text-muted" style="margin-bottom: 10px;">
             Скопируйте и вставьте текст поста рейда бригады с перечнем участников и ID. Парсер автоматически распознает
             64-битные игровые ID, заявленный урон и сформирует карточку с кнопками добавления.
@@ -2287,7 +2287,7 @@
           <textarea id="import-raid-text" class="text-area-input" rows="5"
             placeholder="Вставьте текст рейда сюда, например:&#10;Рейд ОПГ ХМАО&#10;1. 9000000000141538 Барс 600кк&#10;2. 9000000000466709 Дым 500кк&#10;vk.com/id437225657 1ккк"></textarea>
           <div style="display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px;">
-            <button id="btn-parse-raid-text" class="btn btn-primary btn-sm">🔍 Распознать участников</button>
+            <button id="btn-parse-raid-text" class="btn btn-primary btn-sm"><svg class="ui-svg-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg> Распознать участников</button>
           </div>
         </div>
 
@@ -2305,7 +2305,7 @@
         <div class="card-header-row">
           <div>
             <div class="card-title" style="display:flex;align-items:center;gap:8px;">
-              <img src="/static/assets/icons/poker_icon.webp?v=20261129_06" class="game-icon" alt="Покер">
+              <img src="/static/assets/icons/game_poker.webp?v=20261129_07" class="game-icon" alt="Покер">
               <span>Покер</span>
             </div>
             <div class="card-subtitle" id="poker-subtitle">Уровень: <b id="poker-level">0</b> • Розыгрышей: <b id="poker-total-hands">0</b></div>
@@ -2315,21 +2315,21 @@
 
         <div class="game-resources-grid" style="margin-top: 10px;">
           <div class="currency-item">
-            <span class="currency-icon"><img src="/static/assets/icons/poker_chip_red.webp?v=20261129_06" class="game-icon" alt="Красные фишки"></span>
+            <span class="currency-icon"><img src="/static/assets/icons/poker_chip_red.webp?v=20261129_07" class="game-icon" alt="Красные фишки"></span>
             <div class="currency-details">
               <div class="currency-value-row"><span id="poker-chips" class="currency-value" style="color:#fb7185;">0</span></div>
               <span class="currency-name">Красные фишки</span>
             </div>
           </div>
           <div class="currency-item">
-            <span class="currency-icon"><img src="/static/assets/icons/match_red.webp?v=20261129_06" class="game-icon" alt="Розовые спички"></span>
+            <span class="currency-icon"><img src="/static/assets/icons/match_red.webp?v=20261129_07" class="game-icon" alt="Розовые спички"></span>
             <div class="currency-details">
               <div class="currency-value-row"><span id="poker-pink-matches" class="currency-value" style="color:#f472b6;">0</span></div>
               <span class="currency-name">Розовые спички</span>
             </div>
           </div>
           <div class="currency-item">
-            <span class="currency-icon"><img src="/static/assets/icons/soap.webp?v=20261129_06" class="game-icon" alt="Игры за мыло"></span>
+            <span class="currency-icon"><img src="/static/assets/icons/soap.webp?v=20261129_07" class="game-icon" alt="Игры за мыло"></span>
             <div class="currency-details">
               <div class="currency-value-row"><span id="poker-soap-used" class="currency-value">0/25</span></div>
               <span class="currency-name">За мыло сегодня (5 м.)</span>
@@ -2365,7 +2365,7 @@
         <div class="card-header-row">
           <div>
             <div class="card-title" style="display:flex;align-items:center;gap:8px;">
-              <img src="/static/assets/icons/fartovy_icon.webp?v=20261129_06" class="game-icon" alt="Фартовый">
+              <img src="/static/assets/icons/game_fartovy.webp?v=20261129_07" class="game-icon" alt="Фартовый">
               <span>Фартовый</span>
             </div>
             <div class="card-subtitle">Уровень: <b id="fartovy-level">1</b> • Ставка: <b id="fartovy-bet">1</b></div>
@@ -2375,21 +2375,21 @@
 
         <div class="game-resources-grid" style="margin-top: 10px;">
           <div class="currency-item">
-            <span class="currency-icon"><img src="/static/assets/icons/match_green.webp?v=20261129_06" class="game-icon" alt="Зелёные спички"></span>
+            <span class="currency-icon"><img src="/static/assets/icons/match_green.webp?v=20261129_07" class="game-icon" alt="Зелёные спички"></span>
             <div class="currency-details">
               <div class="currency-value-row"><span id="fartovy-green-matches" class="currency-value" style="color:#4ade80;">0/15</span></div>
               <span id="fartovy-regen-timer" class="currency-name" style="color:#86efac;">Ожидание...</span>
             </div>
           </div>
           <div class="currency-item">
-            <span class="currency-icon"><img src="/static/assets/icons/match_red.webp?v=20261129_06" class="game-icon" alt="Красные спички"></span>
+            <span class="currency-icon"><img src="/static/assets/icons/match_red.webp?v=20261129_07" class="game-icon" alt="Красные спички"></span>
             <div class="currency-details">
               <div class="currency-value-row"><span id="fartovy-red-matches" class="currency-value" style="color:#f87171;">0</span></div>
               <span class="currency-name">Красные спички</span>
             </div>
           </div>
           <div class="currency-item">
-            <span class="currency-icon"><img src="/static/assets/icons/fartovy_icon.webp?v=20261129_06" class="game-icon" alt="Фриспины"></span>
+            <span class="currency-icon"><img src="/static/assets/icons/game_fartovy.webp?v=20261129_07" class="game-icon" alt="Фриспины"></span>
             <div class="currency-details">
               <div class="currency-value-row"><span id="fartovy-free-spins" class="currency-value" style="color:#fbbf24;">0</span></div>
               <span class="currency-name">Фриспины (Колокол)</span>
@@ -2420,7 +2420,7 @@
         <div class="card-header-row">
           <div>
             <div class="card-title" style="display:flex;align-items:center;gap:8px;">
-              <img src="/static/assets/icons/wheel_icon.webp?v=20261129_06" class="game-icon" alt="Колесо фортуны">
+              <img src="/static/assets/icons/game_wheel.webp?v=20261129_07" class="game-icon" alt="Колесо фортуны">
               <span>Колесо фортуны</span>
             </div>
             <div class="card-subtitle">Уровень: <b id="wheel-level">1</b> (<span id="wheel-xp">0/100</span>) • Джекпот: <b id="wheel-jackpot" style="color:#fbbf24;">0</b></div>
@@ -2430,14 +2430,14 @@
 
         <div class="game-resources-grid" style="margin-top: 10px;">
           <div class="currency-item">
-            <span class="currency-icon"><img src="/static/assets/icons/wheel_ticket.webp?v=20261129_06" class="game-icon" alt="Билеты"></span>
+            <span class="currency-icon"><img src="/static/assets/icons/wheel_ticket.webp?v=20261129_07" class="game-icon" alt="Билеты"></span>
             <div class="currency-details">
               <div class="currency-value-row"><span id="wheel-tickets" class="currency-value" style="color:#38bdf8;">0</span></div>
               <span class="currency-name">Билеты колеса</span>
             </div>
           </div>
           <div class="currency-item">
-            <span class="currency-icon"><img src="/static/assets/icons/match_blue.webp?v=20261129_06" class="game-icon" alt="Синие спички"></span>
+            <span class="currency-icon"><img src="/static/assets/icons/match_blue.webp?v=20261129_07" class="game-icon" alt="Синие спички"></span>
             <div class="currency-details">
               <div class="currency-value-row"><span id="wheel-blue-matches" class="currency-value" style="color:#60a5fa;">0</span></div>
               <span class="currency-name">Синие спички</span>
@@ -2465,15 +2465,15 @@
         <div class="card-header-row">
           <div>
             <div class="card-title" style="display:flex;align-items:center;gap:8px;">
-              <img src="/static/assets/icons/zaruby_icon.webp?v=20261129_06" class="game-icon" alt="Зарубы">
+              <img src="/static/assets/icons/zaruby_icon.webp?v=20261129_07" class="game-icon" alt="Зарубы">
               <span>Зарубы</span>
             </div>
             <div class="card-subtitle" id="zaruby-subtitle" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
               <span>Уровень: <b id="zaruby-level">0</b></span>
               <span>•</span>
-              <span style="display:inline-flex;align-items:center;gap:4px;"><img src="/static/assets/icons/signet.webp?v=20261129_06" class="game-icon-xs" alt="Перстни"> Перстни: <b id="zaruby-signets">0</b></span>
+              <span style="display:inline-flex;align-items:center;gap:4px;"><img src="/static/assets/icons/game_signet.webp?v=20261129_07" class="game-icon-xs" alt="Перстни"> Перстни: <b id="zaruby-signets">0</b></span>
               <span>•</span>
-              <span style="display:inline-flex;align-items:center;gap:4px;"><img src="/static/assets/icons/ore_signet.webp?v=20261129_06" class="game-icon-xs" alt="Руда"> Руда: <b id="zaruby-ore">0</b></span>
+              <span style="display:inline-flex;align-items:center;gap:4px;"><img src="/static/assets/icons/game_ore.webp?v=20261129_07" class="game-icon-xs" alt="Руда"> Руда: <b id="zaruby-ore">0</b></span>
             </div>
           </div>
           <div style="display:flex;align-items:center;gap:8px;">
@@ -2511,7 +2511,7 @@
             <div class="zaruby-reward-pill" title="Награда за победу">
               <span>Награда:</span>
               <b id="zaruby-reward-signets">10</b>
-              <img src="/static/assets/icons/signet.webp?v=20261129_06" class="game-icon-xs" alt="Перстни">
+              <img src="/static/assets/icons/game_signet.webp?v=20261129_07" class="game-icon-xs" alt="Перстни">
             </div>
           </div>
           <div id="zaruby-leaderboard-list" class="zaruby-leaderboard-list"></div>
@@ -2536,10 +2536,9 @@
           </div>
         </div>
 
-        <div style="display: flex; gap: 8px; justify-content: flex-end;">
-          <button id="btn-read-all-notifs" class="btn btn-secondary btn-sm">✓ Прочитать все</button>
-          <button id="btn-clear-notifs" class="btn btn-secondary btn-sm" style="color: var(--destructive);">🗑
-            Очистить</button>
+        <div class="notif-toolbar-actions">
+          <button id="btn-read-all-notifs" class="btn btn-secondary btn-sm notif-action-btn"><svg class="ui-svg-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 7 17l-5-5"/><path d="m22 10-7.5 7.5L13 16"/></svg><span>Прочитать все</span></button>
+          <button id="btn-clear-notifs" class="btn btn-secondary btn-sm notif-action-btn"><svg class="ui-svg-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/><line x1="10" x2="10" y1="11" y2="17"/><line x1="14" x2="14" y1="11" y2="17"/></svg><span>Очистить</span></button>
         </div>
       </div>
 
@@ -2568,14 +2567,14 @@
 
       <div class="card">
         <div class="card-header-row">
-          <div class="card-title"><span class="ui-emoji-stock">🧠 </span>Управление ботом и расписанием</div>
+          <div class="card-title"><svg class="ui-svg-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v3"/><path d="M12 19v3"/><path d="M2 12h3"/><path d="M19 12h3"/></svg>Управление ботом и расписанием</div>
           <div class="card-subtitle">Реактивная конфигурация в SQLite</div>
         </div>
 
         <!-- Global Pause -->
         <label class="switch-label" style="border-bottom: 1px solid var(--border); padding-bottom: 10px;">
           <div class="switch-info">
-            <span class="switch-title">⏸ Глобальная пауза планировщика</span>
+            <span class="switch-title"><svg class="ui-svg-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="4" height="16" x="6" y="4"/><rect width="4" height="16" x="14" y="4"/></svg> Глобальная пауза планировщика</span>
             <span class="switch-desc">Полная приостановка фоновых циклов воркеров</span>
           </div>
           <span class="toggle-switch">
@@ -2587,7 +2586,7 @@
         <!-- Sleep Mode -->
         <label class="switch-label" style="margin-top: 10px;">
           <div class="switch-info">
-            <span class="switch-title">🌙 Ночной режим (только боссы)</span>
+            <span class="switch-title"><svg class="ui-svg-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg> Ночной режим (только боссы)</span>
             <span class="switch-desc">Отключает автопризыв и автоатаку боссов в указанные часы (МСК). Ходки, рутина, социалка и сбор наград за завершенные бои продолжают работать.</span>
           </div>
           <span class="toggle-switch">
@@ -2613,7 +2612,7 @@
         <!-- Full Cycle Trigger -->
         <div style="border-top: 1px solid var(--border); padding-top: 12px; margin-top: 10px;">
           <button id="btn-run-all-workers" class="btn btn-primary" style="width: 100%;">
-            🚀 Запустить полный внеочередной цикл всех воркеров
+            <svg class="ui-svg-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/></svg> Запустить полный внеочередной цикл всех воркеров
           </button>
         </div>
       </div>
@@ -2621,7 +2620,7 @@
       <!-- Token Management -->
       <div class="card">
         <div class="card-header-row">
-          <div class="card-title">🔑 Ключ доступа администратора</div>
+          <div class="card-title"><svg class="ui-svg-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/></svg> Ключ доступа администратора</div>
           <div class="card-subtitle">WEB_ADMIN_TOKEN для работы через веб-браузер</div>
         </div>
         <div style="display: flex; gap: 8px;">
@@ -2642,7 +2641,7 @@
         <div style="min-width: 0; flex: 1;">
           <div class="card-title">
             <span style="display: inline-flex; align-items: center; gap: 6px;">
-              <img src="/static/assets/icons/boss.webp?v=20261129_06" class="game-icon-sm" alt="Боссы"> Меню боссов
+              <img src="/static/assets/icons/boss.webp?v=20261129_07" class="game-icon-sm" alt="Боссы"> Меню боссов
             </span>
             <span id="boss-menu-header-badge" class="badge"
               style="background: var(--primary); color: #000; font-size: 11px;">В очереди: 0</span>
@@ -2650,7 +2649,7 @@
           </div>
           <div class="card-subtitle">Выбор боссов, режимов, лимитов побед и приоритета автоатаки</div>
         </div>
-        <button id="btn-close-boss-menu" class="btn btn-secondary btn-sm" aria-label="Закрыть">✕</button>
+        <button id="btn-close-boss-menu" class="btn btn-secondary btn-sm" aria-label="Закрыть"><svg class="ui-svg-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button>
       </div>
 
       <!-- Search & Category Filters -->
@@ -2702,14 +2701,14 @@
         <div style="min-width: 0; flex: 1;">
           <div class="card-title">
             <span style="display: inline-flex; align-items: center; gap: 6px;">
-              <img src="/static/assets/icons/boss.webp?v=20261129_06" class="game-icon-sm" alt="Атака"> Атака босса
+              <img src="/static/assets/icons/boss.webp?v=20261129_07" class="game-icon-sm" alt="Атака"> Атака босса
             </span>
             <span id="single-boss-selected-badge" class="badge"
               style="background: var(--primary); color: #000; font-size: 11px;">Выберите босса</span>
           </div>
           <div class="card-subtitle">Одиночный бой: выбор босса, режима (включая «В одного») и немедленная атака</div>
         </div>
-        <button id="btn-close-single-boss-attack" class="btn btn-secondary btn-sm" aria-label="Закрыть">✕</button>
+        <button id="btn-close-single-boss-attack" class="btn btn-secondary btn-sm" aria-label="Закрыть"><svg class="ui-svg-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button>
       </div>
 
       <!-- Search & Category Filters -->
@@ -2737,7 +2736,7 @@
         <button id="btn-cancel-single-boss-attack" class="btn btn-secondary btn-sm">Отмена</button>
         <button id="btn-execute-single-boss-attack" class="btn btn-primary btn-sm" disabled
           style="display: flex; align-items: center; gap: 6px;">
-          <span><img class="boss-battle-icon" src="assets/icons/boss.webp?v=20261129_06" alt=""> Атаковать</span>
+          <span><img class="boss-battle-icon" src="assets/icons/boss.webp?v=20261129_07" alt=""> Атаковать</span>
         </button>
       </div>
     </div>
@@ -2750,10 +2749,10 @@
     <div class="modal-card" style="max-width: 520px; width: 95%;">
       <div class="card-header-row" style="margin-bottom: 8px;">
         <div style="min-width: 0; flex: 1;">
-          <div class="card-title" id="preset-modal-title"><span class="ui-emoji-stock">📋 </span>Пресет боссов</div>
+          <div class="card-title" id="preset-modal-title"><svg class="ui-svg-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="8" height="4" x="8" y="2" rx="1" ry="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/></svg>Пресет боссов</div>
           <div class="card-subtitle">Настройка очереди атак и ежедневного расписания по МСК</div>
         </div>
-        <button id="btn-close-preset-modal" class="btn btn-secondary btn-sm" aria-label="Закрыть">✕</button>
+        <button id="btn-close-preset-modal" class="btn btn-secondary btn-sm" aria-label="Закрыть"><svg class="ui-svg-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button>
       </div>
 
       <div style="margin-bottom: 12px;">
@@ -2768,7 +2767,7 @@
         style="display: flex; gap: 12px; align-items: center; margin-bottom: 14px; flex-wrap: wrap; background: rgba(0,0,0,0.2); padding: 8px 12px; border-radius: 8px; border: 1px solid var(--border);">
         <div style="flex: 1; min-width: 130px;">
           <label
-            style="font-size: 11px; font-weight: 600; color: var(--muted-foreground); display: block; margin-bottom: 4px;">⏰
+            style="font-size: 11px; font-weight: 600; color: var(--muted-foreground); display: block; margin-bottom: 4px;"><svg class="ui-svg-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2 2"/></svg>
             Время атаки (МСК)</label>
           <input type="time" id="preset-input-time" class="btn btn-secondary" value="09:00"
             style="padding: 6px 10px; font-size: 13px; font-weight: 700; width: 100%; text-align: center;">
@@ -2818,7 +2817,7 @@
           </div>
           <div class="card-subtitle" id="fitting-item-desc">Визуальный предпросмотр одежды и татуировок</div>
         </div>
-        <button id="btn-close-fitting" class="btn btn-secondary btn-sm" aria-label="Закрыть">✕</button>
+        <button id="btn-close-fitting" class="btn btn-secondary btn-sm" aria-label="Закрыть"><svg class="ui-svg-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button>
       </div>
 
       <!-- Stage Frame -->
@@ -2868,7 +2867,7 @@
     style="display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.8); z-index: 110; align-items: center; justify-content: center; padding: 16px;">
     <div class="card" style="max-width: 400px; width: 100%;">
       <div class="card-title" style="margin-bottom: 6px; display:flex;align-items:center;gap:6px;">
-        <img src="/static/assets/icons/soap.webp?v=20261129_06" class="game-icon-sm" alt="Мыло">
+        <img src="/static/assets/icons/soap.webp?v=20261129_07" class="game-icon-sm" alt="Мыло">
         <span>Подтверждение траты мыла</span>
       </div>
       <div style="font-size: 12px; color: var(--muted-foreground); margin-bottom: 12px;">
@@ -2885,7 +2884,7 @@
   <div id="friends-cleanup-modal"
     style="display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.8); z-index: 110; align-items: center; justify-content: center; padding: 16px;">
     <div class="card" style="max-width: 440px; width: 100%;">
-      <div class="card-title" style="margin-bottom: 6px;">🗑️ Подтверждение чистки корешей</div>
+      <div class="card-title" style="margin-bottom: 6px;"><svg class="ui-svg-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg> Подтверждение чистки корешей</div>
       <div id="cleanup-modal-summary" style="font-size: 12px; color: var(--muted-foreground); margin-bottom: 10px;"></div>
       <div id="cleanup-modal-list" style="max-height: 220px; overflow-y: auto; font-size: 12px; background: rgba(255,255,255,0.03); border-radius: 6px; padding: 8px; margin-bottom: 12px;"></div>
       <div style="display: flex; gap: 8px; justify-content: flex-end;">
@@ -2898,7 +2897,7 @@
   <div id="auth-modal"
     style="display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.85); z-index: 100; align-items: center; justify-content: center; padding: 16px;">
     <div class="card" style="max-width: 380px; width: 100%;">
-      <div class="card-title" style="margin-bottom: 8px;">🔒 Требуется авторизация</div>
+      <div class="card-title" style="margin-bottom: 8px;"><svg class="ui-svg-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg> Требуется авторизация</div>
       <p style="font-size: 12px; color: var(--muted-foreground); margin-bottom: 12px;">
         Для доступа к API управления PrisonBot введите секретный WEB_ADMIN_TOKEN или откройте Mini App внутри Telegram.
       </p>
@@ -2913,7 +2912,7 @@
     <div class="card version-modal-card" style="max-width: 440px; width: 100%; max-height: 85vh; overflow-y: auto;">
       <div class="card-header-row" style="align-items: center; margin-bottom: 10px;">
         <div class="card-title">О версии и обновлениях</div>
-        <button type="button" id="btn-version-modal-close" class="drawer-close" aria-label="Закрыть">✕</button>
+        <button type="button" id="btn-version-modal-close" class="drawer-close" aria-label="Закрыть"><svg class="ui-svg-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button>
       </div>
       <div id="version-modal-body" class="version-modal-body">
         <div style="font-size: 12px; color: var(--muted-foreground);">Загрузка метаданных версии...</div>
@@ -2926,8 +2925,8 @@
 
   <script src="vendor/bundle-codec.js?v=20261124_03"></script>
   <script src="vendor/spine-runtime.js?v=20261124_03"></script>
-  <script src="spine_room_player.js?v=20261129_06"></script>
-  <script src="app.js?v=20261129_06"></script>
+  <script src="spine_room_player.js?v=20261129_07"></script>
+  <script src="app.js?v=20261129_07"></script>
 </body>
 
 </html>

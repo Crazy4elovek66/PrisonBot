@@ -1535,10 +1535,17 @@ class BossWorker:
                     ev_type = "boss_finished" if outcome == "victory" else "boss_claimed"
                     extra = ["profile", "talents", "notifications", "friends", "friends_stats"]
                     if isinstance(parsed, dict) and any(
-                        str(d.get("kind") or d.get("type") or "").lower() in ("tattoo", "clothing", "room", "complect")
+                        str(d.get("kind") or d.get("type") or "").lower()
+                        in ("tattoo", "tattoo_set", "clothing", "clothing_set", "room", "camera", "complect")
                         for d in (parsed.get("drops") or [])
                     ):
                         extra.append("wardrobe")
+                        try:
+                            from web.routes import _flight_cache
+                            _flight_cache.invalidate("wardrobe_overview")
+                            _flight_cache.invalidate(f"profile:{self.account_id}")
+                        except Exception:
+                            pass
                     state_hub.notify_mutation(
                         self.account_id,
                         ev_type,

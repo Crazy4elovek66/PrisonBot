@@ -189,7 +189,7 @@ def test_resolve_app_asset_url_idempotency_and_sw_v7():
     sw = (root / "web" / "static" / "sw.js").read_text(encoding="utf-8")
 
     # Проверка sw.js
-    assert "prisonbot-assets-v45" in sw
+    assert "prisonbot-assets-v46" in sw
     assert "skipWaiting" in sw
     assert "clients.claim" in sw
     assert "isCacheableAssetResponse" in sw
@@ -197,20 +197,20 @@ def test_resolve_app_asset_url_idempotency_and_sw_v7():
 
     # Синхронность версий в index.html, app.js и sw.js
     index_html = (root / "web" / "static" / "index.html").read_text(encoding="utf-8")
-    assert 'const ASSET_VERSION = "20261129_06";' in js
+    assert 'const ASSET_VERSION = "20261129_07";' in js
     assert "Ночной режим (только боссы)" in index_html
     assert "katala-free-status-badge" in index_html
     for icon_name in ("cigarettes.webp", "rubles.webp", "sugar.webp", "soap.webp"):
-        assert f"/static/assets/icons/{icon_name}?v=20261129_06" in index_html
+        assert f"/static/assets/icons/{icon_name}?v=20261129_07" in index_html
 
     # Проверка меню навигации и блока активного боя в index.html
     for expected_snippet in (
-        'src="assets/icons/boss.webp?v=20261129_06"',
-        'src="assets/icons/room_reward.webp?v=20261129_06"',
-        'src="assets/icons/complect.webp?v=20261129_06"',
-        'src="assets/icons/podogrev.webp?v=20261129_06"',
-        'src="assets/icons/authority.webp?v=20261129_06"',
-        'id="boss-title"><img class="boss-battle-icon" src="assets/icons/boss.webp?v=20261129_06"',
+        'src="assets/icons/boss.webp?v=20261129_07"',
+        'src="assets/icons/room_reward.webp?v=20261129_07"',
+        'src="assets/icons/complect.webp?v=20261129_07"',
+        'src="assets/icons/podogrev.webp?v=20261129_07"',
+        'src="assets/icons/authority.webp?v=20261129_07"',
+        'id="boss-title"><img class="boss-battle-icon" src="assets/icons/boss.webp?v=20261129_07"',
     ):
         assert expected_snippet in index_html
     assert "⚔️ Поиск активного рейда" not in index_html
@@ -758,7 +758,7 @@ def test_katala_fail_closed_ui_and_node_runtime():
 
     # 1. В исходном HTML нет ложного зеленого статуса и кнопка изначально disabled
     badge_idx = index_html.index('id="katala-free-status-badge"')
-    badge_snippet = index_html[badge_idx:badge_idx + 180]
+    badge_snippet = index_html[badge_idx:badge_idx + 500]
     assert "Бесплатная игра доступна (0 ₽)" not in badge_snippet
     assert "Проверяем статус" in badge_snippet
     assert 'id="btn-katala-play"' in index_html
@@ -1463,7 +1463,7 @@ for (const id of [
 
 const sandbox = {{
   console, Math, Date, JSON, Array, Object, String, Number, Boolean, Set, Map, RegExp, Promise, URL, URLSearchParams,
-  ASSET_VERSION: '20261129_06',
+  ASSET_VERSION: '20261129_07',
   currentPrisonId: 1,
   liveSlices: {{ data: {{}} }},
   domainRevisions: {{}},
@@ -2530,7 +2530,7 @@ const resolveAppAssetUrl = (u) => u;
 const proxyAssetUrl = (u) => u;
 const formatNum = (n) => String(n);
 const resolveResourceMeta = (k, l) => ({{ src: null, label: l || k }});
-const ASSET_VERSION = '20261129_06';
+const ASSET_VERSION = '20261129_07';
 {m_ver.group(0)}
 {m_drop.group(0)}
 const verHtml = renderVersionChangelogModalHtml({{
@@ -2733,3 +2733,60 @@ const wardrobeData = {{
     res = subprocess.run(["node"], input=script, capture_output=True, text=True, encoding="utf-8")
     assert res.returncode == 0, res.stderr
     assert "SINGLE_DROP_FITTING_OK" in res.stdout
+
+
+def test_green_match_timer_resource_deltas_and_non_clickable_stash_node():
+    from pathlib import Path
+    import re
+    import subprocess
+
+    js = Path("web/static/app.js").read_text(encoding="utf-8")
+    assert "(+1 скоро)" not in js
+
+    m_fmt = re.search(r"function formatGreenMatchTimer\(secondsLeft\)\s*\{[\s\S]*?\n\}", js)
+    m_upd = re.search(r"function updateFartovyCountdownDom\(\)\s*\{[\s\S]*?\n\}", js)
+    m_del = re.search(r"function renderResourceDeltas\(resourceDeltas, currentCurrencies = null\)\s*\{[\s\S]*?\n\}", js)
+    assert m_fmt and m_upd and m_del
+
+    script = f"""
+const els = {{
+  'home-fartovy-green': {{ textContent: '0/15' }},
+  'home-fartovy-green-timer': {{ textContent: '' }},
+  'fartovy-regen-timer': {{ textContent: '' }},
+  'res-poker_chips-delta': {{ className: '', textContent: '', title: '' }},
+  'res-match_red-delta': {{ className: '', textContent: '', title: '' }},
+  'res-wheel_tickets-delta': {{ className: '', textContent: '', title: '' }},
+  'res-match_green-delta': {{ className: 'untouched', textContent: 'untouched', title: '' }},
+}};
+const document = {{ getElementById: (id) => els[id] || null }};
+const setTextIfChanged = (el, t) => {{ if (el) el.textContent = String(t ?? ''); }};
+const formatNum = (n) => String(n);
+const formatMoscowTime = () => '12:00';
+const formatResourceDelta = (v) => v == null ? {{ cls: 'is-empty', text: '' }} : (v > 0 ? {{ cls: 'is-pos', text: '+' + v }} : {{ cls: 'is-neg', text: String(v) }});
+const FARTOVY_REGEN_INTERVAL_SEC = 5760;
+let _fartovyCurrentGreen = 0;
+let _fartovyCapGreen = 15;
+let _fartovyNextMatchAtMs = Date.now() - 1000;
+let _fartovyZeroSyncAtMs = 0;
+let syncCalled = 0;
+function loadProfile() {{ syncCalled += 1; return Promise.resolve(); }}
+{m_fmt.group(0)}
+{m_upd.group(0)}
+{m_del.group(0)}
+
+updateFartovyCountdownDom();
+if (els['home-fartovy-green'].textContent !== '1/15') throw new Error('Expected optimistic 1/15');
+if (els['home-fartovy-green-timer'].textContent.includes('скоро')) throw new Error('Leaked скоро');
+if (!els['home-fartovy-green-timer'].textContent.includes('(+1 через')) throw new Error('Expected restarted timer');
+if (syncCalled !== 1) throw new Error('Expected background loadProfile sync');
+
+renderResourceDeltas({{ deltas: {{ poker_chips: 2, match_red: -1, wheel_tickets: 3, match_green: 4 }}, baseline: {{ poker_chips: 5 }} }});
+if (els['res-poker_chips-delta'].textContent !== '+2') throw new Error('poker_chips delta failed');
+if (els['res-match_red-delta'].textContent !== '-1') throw new Error('match_red delta failed');
+if (els['res-wheel_tickets-delta'].textContent !== '+3') throw new Error('wheel_tickets delta failed');
+if (els['res-match_green-delta'].textContent !== 'untouched') throw new Error('greenMatches should not render delta');
+console.log('TIMERS_AND_DELTAS_OK');
+"""
+    res = subprocess.run(["node"], input=script, capture_output=True, text=True, encoding="utf-8")
+    assert res.returncode == 0, res.stderr
+    assert "TIMERS_AND_DELTAS_OK" in res.stdout

@@ -18,6 +18,7 @@ from core.version import (
     classify_bump_level,
     compute_next_version,
     get_version_info,
+    humanize_release_summary,
     invalidate_version_cache,
 )
 
@@ -215,11 +216,31 @@ def ci_release(
                 major, minor, patch = compute_next_version(base_dict, bump_type)
 
             subjects = [m.splitlines()[0].strip() for m in msgs if m.strip()]
-            summary = " | ".join(subjects[:3]) if subjects else head_subject
+            raw_joined = " | ".join(subjects[:5]) if subjects else head_subject
+            summary = ""
+            release_notes_path = repo / "RELEASE_NOTES.md"
+            if release_notes_path.exists() and any(f.replace("\\", "/") == "RELEASE_NOTES.md" for f in changed_files):
+                note_lines = [
+                    ln.strip().lstrip("-* ").strip()
+                    for ln in release_notes_path.read_text(encoding="utf-8").splitlines()
+                    if ln.strip() and not ln.strip().startswith("#")
+                ]
+                if note_lines:
+                    summary = " ".join(note_lines[:3]).replace("—", "-").strip()
+            if not summary:
+                summary = humanize_release_summary(raw_joined, changed_files=changed_files)
             tag_needed = True
             history = tag_history
 
     new_ver = f"{major}.{minor}.{patch}"
+    summary = humanize_release_summary(summary, version=new_ver)
+    history = [
+        {
+            **h,
+            "summary": humanize_release_summary(str(h.get("summary") or ""), version=str(h.get("version") or "")),
+        }
+        for h in history
+    ]
     if tag_needed:
         history = [h for h in history if h.get("version") != new_ver]
         history.insert(0, {

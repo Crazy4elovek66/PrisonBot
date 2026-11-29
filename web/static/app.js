@@ -4,7 +4,7 @@
  */
 
 const API_BASE = "/api/v1";
-const ASSET_VERSION = "20261129_06";
+const ASSET_VERSION = "20261129_07";
 
 function escapeHtml(str) {
   if (str === null || str === undefined) return "";
@@ -71,7 +71,7 @@ const GAME_ICONS = {
   authority: `/static/assets/icons/authority.webp?v=${ASSET_VERSION}`,
   respect: "/static/assets/icons/respect.webp",
   rating: "/static/assets/icons/respect.webp",
-  biceps: "/static/assets/icons/biceps.webp?v=2",
+  biceps: `/static/assets/icons/game_biceps.webp?v=${ASSET_VERSION}`,
   keys: "/static/assets/icons/keys.webp",
   talents: "/static/assets/icons/talents.webp?v=2",
   boss: `/static/assets/icons/boss.webp?v=${ASSET_VERSION}`,
@@ -83,28 +83,69 @@ const GAME_ICONS = {
   kolsik: "/static/assets/icons/kolsik.webp",
   baul: "/static/assets/icons/baul.webp",
   stash: `/static/assets/icons/stash.webp?v=${ASSET_VERSION}`,
-  stashed_gear: `/static/assets/icons/stash.webp?v=${ASSET_VERSION}`,
+  stashed_gear: `/static/assets/icons/stashed_gear.webp?v=${ASSET_VERSION}`,
   complect: `/static/assets/icons/complect.webp?v=${ASSET_VERSION}`,
   room_reward: `/static/assets/icons/room_reward.webp?v=${ASSET_VERSION}`,
   podogrev: `/static/assets/icons/podogrev.webp?v=${ASSET_VERSION}`,
   combo: "/static/assets/icons/combo.webp",
 };
 
+const UI_SVG_PATHS = {
+  check: '<path d="M20 6 9 17l-5-5"/>',
+  checkDouble: '<path d="M18 6 7 17l-5-5"/><path d="m22 10-7.5 7.5L13 16"/>',
+  trash: '<path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/>',
+  clock: '<circle cx="12" cy="13" r="8"/><path d="M12 9v4l2 2"/><path d="M9 2h6"/>',
+  bell: '<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/>',
+  lock: '<rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
+  unlock: '<rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 9.9-1"/>',
+  alert: '<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><path d="M12 9v4"/><path d="M12 17h.01"/>',
+  gift: '<rect x="3" y="8" width="18" height="4" rx="1"/><path d="M12 8v13"/><path d="M19 12v7a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2v-7"/>',
+  dice: '<rect width="12" height="12" x="2" y="10" rx="2"/><path d="m17.92 14 3.5-3.5a2.24 2.24 0 0 0 0-3l-5-4.92a2.24 2.24 0 0 0-3 0L10 6"/>',
+  cards: '<rect width="12" height="16" x="4" y="4" rx="2"/><path d="m16 6 4 2-3 12-4-1"/>',
+  flame: '<path d="M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.072-2.143-.224-4.054 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.153.433-2.294 1-3a2.5 2.5 0 0 0 2.5 2.5z"/>',
+  trophy: '<path d="M6 9H4.5a2.5 2.5 0 0 1 0-5H6"/><path d="M18 9h1.5a2.5 2.5 0 0 0 0-5H18"/><path d="M4 22h16"/><path d="M18 2H6v7a6 6 0 0 0 12 0V2Z"/>',
+  shield: '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10"/>',
+  crown: '<path d="m2 4 3 12h14l3-12-6 7-4-7-4 7-6-7zm3 16h14"/>',
+  zap: '<polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>',
+  sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="M2 12h2"/><path d="M20 12h2"/>',
+  moon: '<path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>',
+  sword: '<polyline points="14.5 17.5 3 6 3 3 6 3 17.5 14.5"/><line x1="13" x2="19" y1="19" y2="13"/><line x1="16" x2="20" y1="16" y2="20"/>',
+  clipboard: '<rect width="8" height="4" x="8" y="2" rx="1" ry="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/>',
+  pause: '<rect width="4" height="16" x="6" y="4"/><rect width="4" height="16" x="14" y="4"/>',
+  dot: '<circle cx="12" cy="12" r="5" fill="currentColor"/>',
+  chain: '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>',
+  radar: '<path d="M19.07 4.93A10 10 0 0 0 6.99 3.34"/><path d="M4 6h.01"/><path d="M2.29 9.62A10 10 0 1 0 21.31 8.35"/><circle cx="12" cy="12" r="2"/>',
+  castle: '<path d="M22 20v-9H2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2Z"/><path d="M18 11V4H6v7"/>',
+  news: '<path d="M4 22h16a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2H8a2 2 0 0 0-2 2v16a2 2 0 0 1-2 2Zm0 0a2 2 0 0 1-2-2v-9c0-1.1.9-2 2-2h2"/>',
+  ban: '<circle cx="12" cy="12" r="10"/><path d="m4.9 4.9 14.2 14.2"/>',
+  user: '<path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/>',
+  search: '<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>',
+  calendar: '<rect width="18" height="18" x="3" y="4" rx="2"/><line x1="3" x2="21" y1="10" y2="10"/>',
+};
+
+function renderUiIcon(name, size = 14) {
+  const paths = UI_SVG_PATHS[name] || '<circle cx="12" cy="12" r="4"/>';
+  return `<svg class="ui-svg-icon" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths}</svg>`;
+}
+
 function getDropIconHtml(drop) {
   const k = String((drop && (drop.kind || drop.type)) || "").toLowerCase();
-  if (k === "stash" || k === "collection" || k === "stashed_gear" || k === "stash_gear") {
-    return gameIcon("stash", "📦", "game-icon-sm");
+  if (k === "stashed_gear" || k === "stash_gear") {
+    return gameIcon("stashed_gear", "Заныканный шмот", "game-icon-sm");
+  }
+  if (k === "stash" || k === "collection" || k === "nycka") {
+    return gameIcon("stash", "Нычка", "game-icon-sm");
   }
   if (k === "tattoo" || k === "tattoo_set") {
-    return gameIcon("kolsik", "🧩", "game-icon-sm");
+    return gameIcon("kolsik", "Наколка", "game-icon-sm");
   }
   if (k === "clothing" || k === "clothing_set" || k === "complect") {
-    return gameIcon("complect", "🧩", "game-icon-sm");
+    return gameIcon("complect", "Шмот", "game-icon-sm");
   }
   if (k === "room" || k === "camera") {
-    return gameIcon("room_reward", "🏠", "game-icon-sm");
+    return gameIcon("room_reward", "Хата", "game-icon-sm");
   }
-  return "<span>🎁</span>";
+  return renderUiIcon("gift", 14);
 }
 
 function getAppBasePrefix() {
@@ -187,14 +228,15 @@ const RESOURCE_ICON_MAP = {
   hides: { src: null, label: "Нычки" },
   armband_5: { src: null, label: "Повязки" },
   energy: { src: "/static/assets/icons/energy.webp", label: "Энергия" },
-  biceps: { src: "/static/assets/icons/biceps.webp?v=2", label: "Бицепс" },
+  biceps: { src: `/static/assets/icons/game_biceps.webp?v=${ASSET_VERSION}`, label: "Бицепс" },
   talents: { src: "/static/assets/icons/talents.webp?v=2", label: "Таланты" },
   intellect: { src: "/static/assets/icons/talents.webp?v=2", label: "Интеллект" },
   keys: { src: "/static/assets/icons/keys.webp", label: "Ключи" },
   stash: { src: `/static/assets/icons/stash.webp?v=${ASSET_VERSION}`, label: "Нычка" },
   stashes: { src: `/static/assets/icons/stash.webp?v=${ASSET_VERSION}`, label: "Нычка" },
-  signet: { src: "/static/assets/icons/signet.webp", label: "Перстень" },
-  ore_signet: { src: "/static/assets/icons/ore_signet.webp", label: "Перстень рудный" },
+  stashed_gear: { src: `/static/assets/icons/stashed_gear.webp?v=${ASSET_VERSION}`, label: "Заныканный шмот" },
+  signet: { src: `/static/assets/icons/game_signet.webp?v=${ASSET_VERSION}`, label: "Перстень" },
+  ore_signet: { src: `/static/assets/icons/game_ore.webp?v=${ASSET_VERSION}`, label: "Руда" },
   knife: { src: "/static/assets/icons/knife.webp", label: "Финка" },
   poison: { src: "/static/assets/icons/poison.webp", label: "Яд" },
   gunshot: { src: "/static/assets/icons/gunshot.webp", label: "Самопал" },
@@ -785,14 +827,44 @@ function renderAppVersionBadge(verInfo) {
   window._lastAppVersionInfo = verInfo;
 }
 
+function formatVersionDateMsk(isoString) {
+  const raw = String(isoString || "").trim();
+  if (!raw) return "—";
+  const parsed = new Date(raw);
+  if (Number.isNaN(parsed.getTime())) return raw;
+  const msk = new Date(parsed.getTime() + 3 * 3600 * 1000);
+  const pad = (n) => String(n).padStart(2, "0");
+  const dd = pad(msk.getUTCDate());
+  const mm = pad(msk.getUTCMonth() + 1);
+  const yyyy = msk.getUTCFullYear();
+  const hh = pad(msk.getUTCHours());
+  const mi = pad(msk.getUTCMinutes());
+  const ss = pad(msk.getUTCSeconds());
+  return `${dd},${mm},${yyyy} ${hh}.${mi}.${ss} МСК`;
+}
+
 function renderVersionChangelogModalHtml(info) {
   if (!info || typeof info !== "object") {
     return '<div style="font-size: 12px; color: var(--muted-foreground);">Нет данных о версии</div>';
   }
   const ver = escapeHtml(info.version || "3.0.0");
   const bump = escapeHtml(String(info.last_bump_type || "patch").toUpperCase());
-  const sha = escapeHtml(info.git_sha || "—");
-  const deployed = escapeHtml(info.deployed_at || "—");
+  const deployedMsk = escapeHtml(
+    typeof formatVersionDateMsk === "function"
+      ? formatVersionDateMsk(info.deployed_at)
+      : String(info.deployed_at || "—")
+  );
+  const _fmtMsk = (iso) => {
+    if (typeof formatVersionDateMsk === "function") return formatVersionDateMsk(iso);
+    const raw = String(iso || "").trim();
+    if (!raw) return "—";
+    const d = new Date(raw);
+    if (Number.isNaN(d.getTime())) return raw;
+    const m = new Date(d.getTime() + 3 * 3600 * 1000);
+    const p = (n) => String(n).padStart(2, "0");
+    return `${p(m.getUTCDate())},${p(m.getUTCMonth() + 1)},${m.getUTCFullYear()} ${p(m.getUTCHours())}.${p(m.getUTCMinutes())}.${p(m.getUTCSeconds())} МСК`;
+  };
+  const deployedMskFinal = escapeHtml(_fmtMsk(info.deployed_at));
   const history = Array.isArray(info.history) ? info.history : [];
   const histHtml = history.length
     ? history.map(h => `
@@ -800,7 +872,7 @@ function renderVersionChangelogModalHtml(info) {
           <div class="version-history-top">
             <span class="version-history-ver">v${escapeHtml(h.version || "")}</span>
             <span class="version-bump-tag version-bump-${escapeHtml(String(h.type || "patch").toLowerCase())}">${escapeHtml(String(h.type || "patch").toUpperCase())}</span>
-            <span class="version-history-meta">${h.git_sha ? "#" + escapeHtml(String(h.git_sha).slice(0, 7)) : ""} · ${escapeHtml(String(h.date || "").slice(0, 19).replace("T", " "))}</span>
+            <span class="version-history-meta">${escapeHtml(_fmtMsk(h.date))}</span>
           </div>
           <div class="version-history-summary">${escapeHtml(h.summary || "")}</div>
         </div>
@@ -809,7 +881,7 @@ function renderVersionChangelogModalHtml(info) {
   return `
     <div class="version-current-box">
       <div><strong>Текущая версия:</strong> v${ver} <span class="version-bump-tag version-bump-${escapeHtml(String(info.last_bump_type || "patch").toLowerCase())}">${bump}</span></div>
-      <div style="font-size: 11px; color: var(--muted-foreground); margin-top: 4px;">Коммит: <code>${sha}</code> · Деплой: ${deployed}</div>
+      <div style="font-size: 11px; color: var(--muted-foreground); margin-top: 4px;">Обновлено: ${deployedMskFinal}</div>
       <div class="version-semver-hint">SemVer: <b>MAJOR</b> (крупные изменения) · <b>MINOR</b> (новые фичи/режимы) · <b>PATCH</b> (фиксы)</div>
     </div>
     <div class="version-history-title">История релизов</div>
@@ -888,7 +960,7 @@ function applyStateData(data) {
   const badge = document.getElementById("hud-status-badge");
   const drawerState = document.getElementById("drawer-scheduler-state");
   if (badge) {
-    setTextIfChanged(badge, isPaused ? "⏸ Пауза" : "🟢 Активен");
+    setTextIfChanged(badge, isPaused ? "Пауза" : "Активен");
     badge.classList.toggle("paused", Boolean(isPaused));
   }
   if (drawerState) {
@@ -942,7 +1014,7 @@ function updateNightModeBanner(cfg, scheduler) {
   }
   const endHour = Number(cfg?.sleep_end_hour ?? 7) % 24;
   const endStr = String(endHour).padStart(2, "0") + ":00";
-  setTextIfChanged(textEl, `🌙 Ночной режим до ${endStr} МСК (автобой боссов на паузе)`);
+  setTextIfChanged(textEl, `Ночной режим до ${endStr} МСК (автобой боссов на паузе)`);
   banner.style.display = "block";
 }
 
@@ -1085,17 +1157,17 @@ function renderKatalaFreeStatus(statusData) {
   let title = "";
 
   if (!statusData || statusData.success === false) {
-    text = "⚠️ Статус Каталы не проверен (запуск заблокирован)";
+    text = "Статус Каталы не проверен (запуск заблокирован)";
     color = "#fbbf24";
     disabled = true;
     title = statusData && statusData.error ? String(statusData.error) : "";
   } else if (statusData.guard_tripped === true) {
-    text = "🛑 Авто-Катала остановлена защитой рублей";
+    text = "Авто-Катала остановлена защитой рублей";
     color = "#f87171";
     disabled = true;
     title = (statusData.guard && statusData.guard.guard_reason) ? String(statusData.guard.guard_reason) : "";
   } else if (statusData.free_available === true) {
-    text = "🟢 Бесплатная игра доступна (0 ₽)";
+    text = "Бесплатная игра доступна (0 ₽)";
     color = "#34d399";
     disabled = false;
   } else {
@@ -1103,9 +1175,9 @@ function renderKatalaFreeStatus(statusData) {
     color = "#f59e0b";
     const waitStr = formatKatalaWaitTime(statusData.seconds_left);
     if (waitStr) {
-      text = `⚪ Бесплатная игра использована · следующая через ${waitStr}`;
+      text = `Бесплатная игра использована · следующая через ${waitStr}`;
     } else {
-      text = "⚪ Бесплатная игра сегодня уже использована";
+      text = "Бесплатная игра сегодня уже использована";
     }
     title = [statusData.next_free_at_msk, statusData.reason].filter(Boolean).join(" · ");
   }
@@ -1326,29 +1398,31 @@ function renderParcelsProgress(parcels) {
 
 function renderResourceDeltas(resourceDeltas, currentCurrencies = null) {
   const keys = [
-    "cigarettes",
-    "sugar",
-    "rubles",
-    "paper",
-    "soap",
-    "stew",
-    "match_red",
-    "match_green",
-    "match_blue",
-    "wheel_tickets",
-    "weapon_poison",
-    "weapon_gunshot",
-    "weapon_knife",
+    ["cigarettes", "cigarettes"],
+    ["sugar", "sugar"],
+    ["rubles", "rubles"],
+    ["paper", "paper"],
+    ["soap", "soap"],
+    ["stew", "stew"],
+    ["poker_chips", "pokerChips"],
+    ["match_red", "redMatches"],
+    ["match_blue", "blueMatches"],
+    ["wheel_tickets", "wheelTickets"],
+    ["weapon_poison", "weapon_poison"],
+    ["weapon_gunshot", "weapon_gunshot"],
+    ["weapon_knife", "weapon_knife"],
   ];
   const deltas = (resourceDeltas && resourceDeltas.deltas) || {};
   const baseline = (resourceDeltas && resourceDeltas.baseline) || {};
   const capturedAt = resourceDeltas && resourceDeltas.captured_at ? formatMoscowTime(resourceDeltas.captured_at) : "";
   const timePrefix = capturedAt ? `с ${capturedAt}` : "за сутки";
 
-  for (const key of keys) {
+  for (const [key, aliasKey] of keys) {
     const el = document.getElementById(`res-${key}-delta`);
     if (!el) continue;
-    const rawVal = Object.prototype.hasOwnProperty.call(deltas, key) ? deltas[key] : null;
+    const rawVal = Object.prototype.hasOwnProperty.call(deltas, key)
+      ? deltas[key]
+      : (Object.prototype.hasOwnProperty.call(deltas, aliasKey) ? deltas[aliasKey] : null);
     const formatted = formatResourceDelta(rawVal);
     el.className = `resource-delta ${formatted.cls}`;
     setTextIfChanged(el, formatted.text);
@@ -1357,7 +1431,7 @@ function renderResourceDeltas(resourceDeltas, currentCurrencies = null) {
       const curVal = currentCurrencies && currentCurrencies[key] !== undefined
         ? Number(currentCurrencies[key])
         : baseVal + Number(rawVal || 0);
-      el.title = `Суточная дельта (МСК, ${timePrefix}): было ${formatNum(baseVal)} → стало ${formatNum(curVal)} (${formatted.text})`;
+      el.title = `Суточная дельта (МСК, ${timePrefix}): было ${formatNum(baseVal)} -> стало ${formatNum(curVal)} (${formatted.text})`;
     } else {
       el.title = "";
     }
@@ -1397,13 +1471,13 @@ function updateToiletPaperTimer() {
 
   if (!toiletPaperResetState) {
     badge.className = "tp-timer-badge";
-    badge.textContent = "⏱️ Загрузка статуса...";
+    badge.textContent = "Загрузка статуса...";
     return;
   }
 
   if (toiletPaperResetState.canClaim) {
     badge.className = "tp-timer-badge tp-timer-ready";
-    badge.textContent = "✅ Доступно сейчас";
+    badge.textContent = "Доступно сейчас";
     if (btn) btn.disabled = false;
     return;
   }
@@ -1422,7 +1496,7 @@ function updateToiletPaperTimer() {
 
   if (remSec <= 0) {
     badge.className = "tp-timer-badge tp-timer-ready";
-    badge.textContent = "✅ Сброс наступил — обновление...";
+    badge.textContent = "Сброс наступил — обновление...";
     if (!_tpRefreshTriggered) {
       _tpRefreshTriggered = true;
       loadProfile();
@@ -1431,7 +1505,7 @@ function updateToiletPaperTimer() {
   }
 
   badge.className = "tp-timer-badge tp-timer-wait";
-  badge.textContent = `⏱️ Сброс через ${formatCountdown(remSec)}`;
+  badge.textContent = `Сброс через ${formatCountdown(remSec)}`;
 }
 
 function updateEnergyTimer() {
@@ -1588,7 +1662,7 @@ function renderBossData(data) {
   const setDmg = (id, val) => {
     const el = document.getElementById(id);
     if (!el) return;
-    const html = `<span class="ui-emoji-stock">⚔️ </span>${val}`;
+    const html = `${renderUiIcon('sword', 13)} ${val}`;
     if (el.innerHTML !== html) el.innerHTML = html;
   };
   setDmg("boss-poison-damage", wepDmgs.poison || 250);
@@ -1690,7 +1764,7 @@ function renderPrisonsData(data) {
 
   const currentPrison = (data.prisons || []).find(p => p.id === currentPrisonId);
   const pName = currentPrison?.name || `Тюрьма #${currentPrisonId}`;
-  setTextIfChanged(document.getElementById("current-prison-name"), `⛓️ ${pName}`);
+  setTextIfChanged(document.getElementById("current-prison-name"), ` ${pName}`);
 
   const cps = data.checkpoints || [];
   const stateObj = (data.state && typeof data.state === "object" && data.state.data) ? data.state.data : (data.state || {});
@@ -1736,7 +1810,7 @@ function renderPrisonsData(data) {
 
   const workOneBtn = document.getElementById("btn-prison-work-one");
   if (workOneBtn) {
-    setTextIfChanged(workOneBtn, `Выполнить 1 действие (⚡ ${energyCost})`);
+    setTextIfChanged(workOneBtn, `Выполнить 1 действие ( ${energyCost})`);
   }
 
   if (!_masterTargetPending && data.targetMasterId) {
@@ -1818,18 +1892,18 @@ function renderPrisonsGrid(prisons) {
     tile.className = `prison-tile ${isSelected ? 'selected' : ''} ${!isUnlocked ? 'locked' : ''}`;
     tile.setAttribute("data-prison-id", String(p.id));
     setTextIfChanged(tile.querySelector(".prison-tile-name"), p.name || `Тюрьма #${p.id}`);
-    setTextIfChanged(tile.querySelector(".prison-tile-lock"), isUnlocked ? "🔓" : "🔒");
+    setTextIfChanged(tile.querySelector(".prison-tile-lock"), isUnlocked ? "" : "");
     const unlockReq = p.unlockRequirement || p.unlock_requirement || (p.requiredLevel ? `Требуется ур. ${p.requiredLevel}` : "Пройдите предыдущую тюрьму");
     const runsInfo = isUnlocked
-      ? `☀️ День: ${p.dayRuns || 0}  |  🌙 Ночь: ${p.nightRuns || 0}`
-      : `🔒 ${unlockReq}`;
+      ? `День: ${p.dayRuns || 0}  |   Ночь: ${p.nightRuns || 0}`
+      : ` ${unlockReq}`;
     setTextIfChanged(tile.querySelector(".prison-tile-meta"), runsInfo);
     const energyEl = tile.querySelector(".prison-tile-energy");
     if (energyEl) {
       if (isUnlocked && (p.day_full_energy > 0 || p.night_full_energy > 0)) {
         const dTxt = p.day_full_energy > 0 ? `День: ${formatNum(p.day_full_energy)}` : "День: -";
         const nTxt = p.night_full_energy > 0 ? `Ночь: ${formatNum(p.night_full_energy)}` : "Ночь: -";
-        energyEl.innerHTML = `${gameIcon("energy", "⚡", "game-icon-sm")} <span>${dTxt} / ${nTxt}</span>`;
+        energyEl.innerHTML = `${gameIcon("energy", "${renderUiIcon('zap', 14)}", "game-icon-sm")} <span>${dTxt} / ${nTxt}</span>`;
         energyEl.title = `Полный круг: День ${p.day_full_energy || 0} (осталось ${p.day_remaining_energy || 0}), Ночь ${p.night_full_energy || 0} (осталось ${p.night_remaining_energy || 0})`;
         energyEl.style.display = "flex";
       } else {
@@ -1911,7 +1985,7 @@ function updateSelectedMasterCard() {
   const pct = Number(m.progress_pct || 0);
   const isLocked = Boolean(m.locked);
 
-  setTextIfChanged(nameEl, `🥋 ${m.name || 'Мастер #' + m.id} (ур. ${lvl})`);
+  setTextIfChanged(nameEl, ` ${m.name || 'Мастер #' + m.id} (ур. ${lvl})`);
   if (subEl) {
     setTextIfChanged(subEl, m.description || (isLocked ? (m.unlock_requirement || "Мастер закрыт") : "Тренировка характеристик у мастера"));
   }
@@ -1920,7 +1994,7 @@ function updateSelectedMasterCard() {
   setWidthIfChanged(progFillEl, `${pct}%`);
 
   if (trainBtn) {
-    setTextIfChanged(trainBtn, `Тренироваться (⚡ ${stepE})`);
+    setTextIfChanged(trainBtn, `Тренироваться ( ${stepE})`);
     trainBtn.disabled = isLocked;
   }
   const drainBtn = document.getElementById("btn-master-drain");
@@ -1929,10 +2003,10 @@ function updateSelectedMasterCard() {
   if (infoEl) {
     if (fullE > 0) {
       const remPart = remE < fullE ? ` (осталось ${formatNum(remE)})` : "";
-      infoEl.innerHTML = `${gameIcon("energy", "⚡", "game-icon-sm")} <span>Полный круг: <b>${formatNum(fullE)}</b> эн.${remPart}</span>`;
+      infoEl.innerHTML = `${gameIcon("energy", "${renderUiIcon('zap', 14)}", "game-icon-sm")} <span>Полный круг: <b>${formatNum(fullE)}</b> эн.${remPart}</span>`;
       infoEl.style.display = "flex";
     } else if (isLocked) {
-      infoEl.innerHTML = `<span style="color: var(--muted-foreground);">🔒 ${m.unlock_requirement || "Мастер пока закрыт"}</span>`;
+      infoEl.innerHTML = `<span style="color: var(--muted-foreground);">${renderUiIcon('lock', 14)} ${m.unlock_requirement || "Мастер пока закрыт"}</span>`;
       infoEl.style.display = "flex";
     } else {
       infoEl.style.display = "none";
@@ -1956,18 +2030,18 @@ function renderMastersGrid(masters) {
     tile.className = `master-tile ${isSelected ? 'selected' : ''} ${!isUnlocked ? 'locked' : ''}`;
     tile.setAttribute("data-master-id", String(m.id));
     setTextIfChanged(tile.querySelector(".master-tile-name"), m.name || `Мастер #${m.id}`);
-    setTextIfChanged(tile.querySelector(".master-tile-lock"), isUnlocked ? "🔓" : "🔒");
+    setTextIfChanged(tile.querySelector(".master-tile-lock"), isUnlocked ? "" : "");
 
     const metaTxt = isUnlocked
       ? `Ур. ${lvl} • ${pct}%`
-      : `🔒 ${unlockReq}`;
+      : ` ${unlockReq}`;
     setTextIfChanged(tile.querySelector(".master-tile-meta"), metaTxt);
 
     const energyEl = tile.querySelector(".master-tile-energy");
     if (energyEl) {
       if (fullE > 0) {
         const stepPart = stepE > 0 ? ` • шаг: ${stepE}` : "";
-        energyEl.innerHTML = `${gameIcon("energy", "⚡", "game-icon-sm")} <span>Полный круг: ${formatNum(fullE)}${stepPart}</span>`;
+        energyEl.innerHTML = `${gameIcon("energy", "${renderUiIcon('zap', 14)}", "game-icon-sm")} <span>Полный круг: ${formatNum(fullE)}${stepPart}</span>`;
         energyEl.title = `Полный круг: ${fullE} эн. (осталось ${m.remaining_cycle_energy || 0})`;
         energyEl.style.display = "flex";
       } else {
@@ -2274,7 +2348,7 @@ function renderMonthlyStateData(data) {
           let cls = "";
           if (rw.status === "claimed") {
             cls = "is-claimed";
-            statusHtml = `<span style="color:#4ade80;font-weight:700;">✓ Получено</span>`;
+            statusHtml = `<span style="color:#4ade80;font-weight:700;">${renderUiIcon('check', 14)} Получено</span>`;
           } else if (rw.claimable || rw.status === "claimable") {
             cls = "is-claimable";
             statusHtml = `<button type="button" class="btn btn-primary btn-sm btn-monthly-claim-tier" data-tier="${escapeHtml(String(rw.tier ?? rw.reward_id))}" style="padding:2px 8px;font-size:10px;">Забрать</button>`;
@@ -2349,7 +2423,7 @@ function renderMonthlyStateData(data) {
             : `<span style="color:var(--muted-foreground);font-style:italic;">Откроется ${escapeHtml(row.date_label || "")}</span>`;
 
           let statusBadge = `<span style="color:var(--muted-foreground);">Ожидается</span>`;
-          if (stCode === "completed") statusBadge = `<span style="color:#4ade80;font-weight:700;">✓ Выполнено</span>`;
+          if (stCode === "completed") statusBadge = `<span style="color:#4ade80;font-weight:700;">${renderUiIcon('check', 14)} Выполнено</span>`;
           else if (stCode === "missed") statusBadge = `<span style="color:#f87171;">Пропущено</span>`;
           else if (stCode === "today") statusBadge = `<span style="color:#fbbf24;font-weight:700;">Активно</span>`;
 
@@ -2415,7 +2489,7 @@ function updateBusinessCountdown() {
     if (card) card.classList.add("business-cooldown-locked");
     if (collectBtn) {
       collectBtn.disabled = true;
-      setTextIfChanged(collectBtn, `⏳ Доступно через ${cdStr}`);
+      setTextIfChanged(collectBtn, `Доступно через ${cdStr}`);
     }
   }
 }
@@ -2439,15 +2513,15 @@ async function loadNotifications(category = "all") {
       const activeAutos = autoConfigKeys.filter(k => botConfig && botConfig[k]).length;
       container.innerHTML = `
         <div class="card" style="text-align: center; color: var(--muted-foreground); padding: 32px 16px;">
-          <div style="font-size: 28px; margin-bottom: 8px;">🔔</div>
+          <div style="font-size: 28px; margin-bottom: 8px;"></div>
           <div style="font-weight: 700; font-size: 14px; color: #fff; margin-bottom: 4px;">
-            ${isPaused ? '⏸️ Бот на паузе' : '🟢 Бот активен'}
+            ${isPaused ? 'Бот на паузе' : 'Бот активен'}
           </div>
           <div style="font-size: 11px; margin-bottom: 12px; color: var(--muted-foreground);">
             Включено авто-функций: <b style="color: var(--primary);">${activeAutos}</b>. Лента наполняется при выполнении действий и завершении циклов.
           </div>
           <button id="btn-check-events-now" class="btn btn-primary btn-sm" style="display: inline-flex; align-items: center; gap: 6px; margin: 0 auto;">
-            ⚡ Проверить события сейчас
+             Проверить события сейчас
           </button>
         </div>
       `;
@@ -2456,7 +2530,7 @@ async function loadNotifications(category = "all") {
         const btn = document.getElementById("btn-check-events-now");
         if (btn) {
           btn.disabled = true;
-          btn.textContent = "⏳ Проверка событий...";
+          btn.textContent = "Проверка событий...";
         }
         try {
           const res = await apiFetch("/actions/run-now", { method: "POST" });
@@ -2469,7 +2543,7 @@ async function loadNotifications(category = "all") {
         } finally {
           if (btn) {
             btn.disabled = false;
-            btn.textContent = "⚡ Проверить события сейчас";
+            btn.textContent = "Проверить события сейчас";
           }
         }
       });
@@ -2505,7 +2579,7 @@ function buildNotificationCard(n) {
         `;
   }
   const durationBadgeHtml = (!isDefeat && meta.duration_formatted)
-    ? `<div style="font-size: 10px; color: var(--muted-foreground); margin-top: 2px;">⏱️ Бой продлился: ${meta.duration_formatted}</div>`
+    ? `<div style="font-size: 10px; color: var(--muted-foreground); margin-top: 2px;">${renderUiIcon('clock', 14)} Бой продлился: ${meta.duration_formatted}</div>`
     : "";
 
   let defeatBarHtml = "";
@@ -2554,7 +2628,6 @@ function buildNotificationCard(n) {
 
   let dropsHtml = "";
   const clickableDrops = [];
-  const infoDrops = [];
   if (rawDrops.length > 0) {
     dropsHtml = `
           <div style="display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px;">
@@ -2563,11 +2636,8 @@ function buildNotificationCard(n) {
       const isRare = ["tattoo", "tattoo_set", "clothing", "clothing_set", "complect", "room", "camera"].includes(dropKind);
       const hasPreviewTarget = Boolean(d.itemId || d.id || d.clothingId || d.tattooId || d.cameraId || d.setId);
       const isCosmetic = isRare && hasPreviewTarget;
-      const isStashedGear = dropKind === "stashed_gear";
       if (isCosmetic) {
         clickableDrops.push({ idx, drop: d });
-      } else if (isStashedGear) {
-        infoDrops.push({ idx, drop: d });
       }
       const iconHtml = getDropIconHtml(d);
       const rawTitle = String(d.title || d.name || "Дроп").replace(/\s*—\s*/g, " - ");
@@ -2575,11 +2645,9 @@ function buildNotificationCard(n) {
       const normTitle = normalizeSetName ? normalizeSetName(rawTitle) : rawTitle.toLowerCase();
       const normSub = normalizeSetName ? normalizeSetName(rawSub) : rawSub.toLowerCase();
       const showSub = rawSub && normSub && normSub !== normTitle && !normTitle.endsWith(normSub);
-      const pillTooltip = isCosmetic
-        ? "Нажмите, чтобы примерить выпавший предмет"
-        : (isStashedGear ? "Заныканный шмот (используется в нычке)" : "");
+      const pillTooltip = isCosmetic ? "Нажмите, чтобы примерить выпавший предмет" : "";
       return `
-                <span class="drop-pill ${isRare ? 'drop-pill-rare ' : ''}${isCosmetic ? 'drop-pill-clickable' : ''}" ${(isCosmetic || isStashedGear) ? `data-drop-idx="${idx}" title="${escapeHtml(pillTooltip)}"` : ''}>
+                <span class="drop-pill ${isRare ? 'drop-pill-rare ' : ''}${isCosmetic ? 'drop-pill-clickable' : ''}" ${isCosmetic ? `data-drop-idx="${idx}" title="${escapeHtml(pillTooltip)}"` : ''}>
                   <span style="display:inline-flex;align-items:center;gap:4px;">${iconHtml} ${escapeHtml(rawTitle)}</span>
                   ${showSub ? `<span style="font-size: 9px; opacity: 0.85;">(${escapeHtml(rawSub)})</span>` : ''}
                 </span>
@@ -2610,16 +2678,6 @@ function buildNotificationCard(n) {
     pillEl?.addEventListener("click", () => {
       openNotificationDropPreview(drop);
     });
-  });
-
-  infoDrops.forEach(({ idx, drop }) => {
-    const pillEl = card.querySelector(`.drop-pill[data-drop-idx="${idx}"]`);
-    if (pillEl) {
-      pillEl.style.cursor = "pointer";
-      pillEl.addEventListener("click", () => {
-        showToast(`${drop.title || drop.name || "Заныканный шмот"} — используется в заначке`, "info");
-      });
-    }
   });
 
   return card;
@@ -2697,20 +2755,20 @@ document.getElementById("btn-clear-notifs")?.addEventListener("click", async () 
 });
 
 const SOURCE_LABELS = {
-  radar: "📡 Радар",
-  radar_batch: "📡 Радар (пакет)",
-  guild: "🏰 Из бригад",
-  weekly_top: "🏆 Топ недели",
-  achievements: "🎖️ Достижения",
-  news_ad: "📰 Новости",
-  tg_channel: "📡 ТГ-каналы",
-  auto_outreach: "🤖 Авто-набор",
-  raid: "⚔️ Рейд",
-  import: "📋 Импорт",
-  manual: "✋ Вручную",
-  search: "🔍 Поиск",
-  top: "🏆 Топ",
-  accessible: "👥 Доступные",
+  radar: "Радар",
+  radar_batch: "Радар (пакет)",
+  guild: "Из бригад",
+  weekly_top: "Топ недели",
+  achievements: "Достижения",
+  news_ad: "Новости",
+  tg_channel: "ТГ-каналы",
+  auto_outreach: "Авто-набор",
+  raid: "Рейд",
+  import: "Импорт",
+  manual: "Вручную",
+  search: "Поиск",
+  top: "Топ",
+  accessible: "Доступные",
 };
 
 // --- 4.8.1 Friends Summary (Счетчик, Дельта 24ч, Конверсия) ---
@@ -2864,7 +2922,7 @@ function filterAndSortAuditFriends(friends, filterStatus, searchText, sortKey) {
 function updateAuditSelectionButtons() {
   const candidatesCount = auditAllFriends.filter(f => f.status === "candidate" && !f.isWhitelisted).length;
   const selBtn = document.getElementById("btn-audit-select-candidates");
-  if (selBtn) selBtn.textContent = `☑️ Выбрать кандидатов (${candidatesCount})`;
+  if (selBtn) selBtn.textContent = `Выбрать кандидатов (${candidatesCount})`;
 
   const validSet = new Set(auditAllFriends.filter(f => !f.isWhitelisted).map(f => Number(f.userId)));
   for (const id of Array.from(auditSelectedIds)) {
@@ -2873,7 +2931,7 @@ function updateAuditSelectionButtons() {
 
   const runBtn = document.getElementById("btn-run-cleanup");
   if (runBtn) {
-    runBtn.textContent = `🗑️ Удалить выбранных (${auditSelectedIds.size})`;
+    runBtn.textContent = `Удалить выбранных (${auditSelectedIds.size})`;
     runBtn.disabled = auditSelectedIds.size === 0;
   }
 }
@@ -2943,7 +3001,7 @@ function renderFriendsAuditData(data) {
     setTextIfChanged(card.querySelector(".fa-nick"), f.nickname);
     const lvlTxt = f.level > 0 ? `Ур. ${f.level}` : "Ур. —";
     const authTxt = f.authority > 0 ? formatNum(f.authority) : "—";
-    setTextIfChanged(card.querySelector(".fa-meta"), `ID: ${uid} · ${lvlTxt} · 👑 ${authTxt}`);
+    setTextIfChanged(card.querySelector(".fa-meta"), `ID: ${uid} · ${lvlTxt} ·  ${authTxt}`);
 
     const stEl = card.querySelector(".fa-status-badge");
     if (stEl) {
@@ -2958,7 +3016,7 @@ function renderFriendsAuditData(data) {
       btnWl.setAttribute("data-whitelisted", String(isWl));
       btnWl.disabled = false;
       btnWl.title = isWl ? "Убрать из белого списка" : "Защитить от чистки";
-      setTextIfChanged(btnWl, isWl ? "🛡️" : "⭐");
+      setTextIfChanged(btnWl, isWl ? "" : "");
     }
     const btnDel = card.querySelector(".btn-audit-remove-one");
     if (btnDel) {
@@ -3007,7 +3065,7 @@ function renderFriendsAuditData(data) {
           </div>
           <div style="display: flex; gap: 4px; align-items: center;">
             <button type="button" class="btn btn-xs btn-toggle-whitelist" data-user-id="${f.userId}"></button>
-            <button type="button" class="btn btn-xs btn-secondary btn-audit-remove-one" data-user-id="${f.userId}" style="color: #f87171;">🗑️</button>
+            <button type="button"class="btn btn-xs btn-secondary btn-audit-remove-one"data-user-id="${f.userId}"style="color: #f87171;"></button>
           </div>
         </div>
         <div class="audit-metrics-grid" style="display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-top: 2px;">
@@ -3175,8 +3233,8 @@ function renderFriendRequestsData(data) {
           <div class="stat-chip"><div class="stat-chip-lbl">${gameIcon('gunshot', '', 'game-icon-sm')} Самопал</div><div class="stat-chip-val" style="color: #fbbf24;">${formatNum(gunshot)}</div></div>
         </div>
         <div class="friend-actions">
-          <button class="btn btn-primary btn-sm btn-accept-friend" data-user-id="${uId}" style="flex: 1;">✓ Принять</button>
-          <button class="btn btn-secondary btn-sm btn-decline-friend" data-user-id="${uId}" style="flex: 1; color: var(--destructive);">✕ Отклонить</button>
+          <button class="btn btn-primary btn-sm btn-accept-friend"data-user-id="${uId}"style="flex: 1;"> Принять</button>
+          <button class="btn btn-secondary btn-sm btn-decline-friend"data-user-id="${uId}"style="flex: 1; color: var(--destructive);"> Отклонить</button>
         </div>
       `;
 
@@ -3279,7 +3337,7 @@ async function loadFriendRequests() {
   }
 }
 
-// --- 4.9 Boss Buffs (🔥 Усиления: Обычные и Бригадные) ---
+// --- 4.9 Boss Buffs ( Усиления: Обычные и Бригадные) ---
 let currentBuffsTab = "ordinary";
 
 async function loadBossBuffs() {
@@ -3342,7 +3400,7 @@ async function loadBossBuffs() {
           <div class="boss-buff-footer">
             ${priceHtml}
             ${b.isActive
-            ? '<button class="btn btn-secondary btn-sm" disabled style="background: rgba(52, 211, 153, 0.15); color: #34d399; border-color: rgba(52, 211, 153, 0.3);">✓ Активен</button>'
+            ? '<button class="btn btn-secondary btn-sm"disabled style="background: rgba(52, 211, 153, 0.15); color: #34d399; border-color: rgba(52, 211, 153, 0.3);"> Активен</button>'
             : `<button class="btn btn-primary btn-sm btn-activate-buff" data-buff-id="${b.id}">Активировать</button>`
           }
           </div>
@@ -3385,15 +3443,15 @@ async function loadBossBuffs() {
 
             if (b.isActive) {
               itemClass += " buff-active";
-              statusBadge = '<span class="badge badge-active">✓ Активно</span>';
-              btnHtml = '<button class="btn btn-secondary btn-sm" disabled style="background: rgba(52, 211, 153, 0.15); color: #34d399;">✓ Активен</button>';
+              statusBadge = '<span class="badge badge-active"> Активно</span>';
+              btnHtml = '<button class="btn btn-secondary btn-sm"disabled style="background: rgba(52, 211, 153, 0.15); color: #34d399;"> Активен</button>';
             } else if (b.isLocked) {
               itemClass += " buff-locked";
-              statusBadge = `<span class="badge badge-locked">🔒 ${b.unlockReason || 'Закрыто'}</span>`;
-              btnHtml = `<button class="btn btn-secondary btn-sm" disabled style="opacity: 0.5;">🔒 ${b.requirement || 'Закрыто'}</button>`;
+              statusBadge = `<span class="badge badge-locked">${renderUiIcon('lock', 14)} ${b.unlockReason || 'Закрыто'}</span>`;
+              btnHtml = `<button class="btn btn-secondary btn-sm" disabled style="opacity: 0.5;">${renderUiIcon('lock', 14)} ${b.requirement || 'Закрыто'}</button>`;
             } else if (b.cooldownEndsAt) {
               itemClass += " buff-cooldown";
-              statusBadge = '<span class="badge badge-cooldown">⏳ Откат</span>';
+              statusBadge = '<span class="badge badge-cooldown"> Откат</span>';
               btnHtml = '<button class="btn btn-secondary btn-sm" disabled>Откат</button>';
             } else if (b.canActivate) {
               itemClass += " buff-available";
@@ -3422,7 +3480,7 @@ async function loadBossBuffs() {
 
           groupCard.innerHTML = `
             <div class="brigade-group-header">
-              <div class="brigade-group-title">⚡ ${group.categoryTitle || group.category}</div>
+              <div class="brigade-group-title"> ${group.categoryTitle || group.category}</div>
               <div class="brigade-group-subtitle">${group.description || ''}</div>
             </div>
             <div class="brigade-group-items">
@@ -3459,7 +3517,7 @@ async function loadBossBuffs() {
   }
 }
 
-// Subtabs inside 🔥 Усиления
+// Subtabs inside  Усиления
 document.getElementById("btn-buffs-tab-ordinary")?.addEventListener("click", () => {
   currentBuffsTab = "ordinary";
   document.getElementById("btn-buffs-tab-ordinary")?.classList.add("active");
@@ -3707,7 +3765,7 @@ function renderCollectionsData(data) {
     }).join("");
 
     const prisonLabel = c.prisonName ? `<span class="badge" style="background: rgba(255,255,255,0.08); font-size: 10px; margin-right: 6px;">${c.prisonName}</span>` : "";
-    const readyBadge = isComplete ? `<span class="badge-can-exchange">⚡️ Готово к обмену</span>` : "";
+    const readyBadge = isComplete ? `<span class="badge-can-exchange">${renderUiIcon('zap', 14)} Готово к обмену</span>` : "";
 
     card.innerHTML = `
       <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
@@ -3911,7 +3969,7 @@ document.getElementById("btn-prison-work-all")?.addEventListener("click", async 
   const origHtml = btnAll ? btnAll.innerHTML : "";
   if (btnAll) {
     btnAll.disabled = true;
-    btnAll.textContent = "⏳ Сливаем энергию...";
+    btnAll.textContent = "Сливаем энергию...";
   }
   if (btnOne) btnOne.disabled = true;
 
@@ -3931,9 +3989,9 @@ document.getElementById("btn-prison-work-all")?.addEventListener("click", async 
       }
 
       if (runs > 0) {
-        showToast(`⚡ Выполнено ходок: ${runs} • Остаток энергии: ${remEn}`, "success");
+        showToast(`Выполнено ходок: ${runs} • Остаток энергии: ${remEn}`, "success");
       } else {
-        showToast(`Недостаточно энергии: ${remEn}/${stCost} ⚡`, "info");
+        showToast(`Недостаточно энергии: ${remEn}/${stCost} `, "info");
       }
       loadPrisons({ force: true });
       loadProfile();
@@ -3946,7 +4004,7 @@ document.getElementById("btn-prison-work-all")?.addEventListener("click", async 
   } finally {
     if (btnAll) {
       btnAll.disabled = false;
-      btnAll.innerHTML = origHtml || "⚡ Слить всю энергию";
+      btnAll.innerHTML = origHtml || "Слить всю энергию";
     }
     if (btnOne) btnOne.disabled = false;
   }
@@ -4501,7 +4559,7 @@ document.getElementById("btn-kolsik-roll")?.addEventListener("click", async () =
     });
     if (res.success) {
       const dropTitle = res.parsed?.drops?.[0]?.title || "Наколка набита!";
-      showToast(`🎨 Кольщик: ${dropTitle}`, "success");
+      showToast(`Кольщик: ${dropTitle}`, "success");
       loadNotifications(currentCatFilter);
       loadProfile();
       refreshState();
@@ -4843,7 +4901,7 @@ function renderWardrobeSets() {
           <div class="set-title-group">
             <div class="set-name">
               <span>${s.setName || 'Сет'}</span>
-              ${s.isComplete ? '<span style="color: #34d399; font-size: 11px;">✓</span>' : ''}
+              ${s.isComplete ? '<span style="color: #34d399; font-size: 11px;"></span>' : ''}
             </div>
             ${s.sourceText ? `<span class="set-source-pill">${s.sourceText}</span>` : ''}
           </div>
@@ -4863,7 +4921,7 @@ function renderWardrobeSets() {
             </button>
             ${hasAnyEquipped ? '<button class="btn btn-secondary btn-sm btn-unequip-set">Снять</button>' : ''}
             <button class="btn btn-secondary btn-sm btn-preview-set" title="Примерить весь сет">
-              🪞 Примерка
+               Примерка
             </button>
           </div>
           <button class="btn btn-secondary btn-sm btn-toggle-parts" style="font-size: 11px;">
@@ -4966,7 +5024,7 @@ function renderLazySetParts(partsCont, s) {
         <div class="set-part-card ${!p.owned ? 'dim' : ''}" data-part-id="${p.id}">
           <div class="part-thumb-wrap" title="Нажмите для примерки">
             ${p.cardPreviewUrl || p.imageUrl ? `<img src="${p.cardPreviewUrl || p.imageUrl}" class="part-thumb-img" alt="${p.name}" loading="lazy" decoding="async" referrerpolicy="no-referrer">` : ''}
-            ${p.equipped ? '<span class="part-status-badge equipped">★</span>' : (p.owned ? '<span class="part-status-badge owned">✓</span>' : '')}
+            ${p.equipped ? '<span class="part-status-badge equipped"></span>' : (p.owned ? '<span class="part-status-badge owned"></span>' : '')}
           </div>
           <div class="part-name" title="${p.name}">${p.name}</div>
           <div class="part-bonus-text">
@@ -7883,7 +7941,7 @@ async function flushBossQueueSave() {
           if (!bossQueuePendingSave) {
             bossTargetsWorkingCopy = JSON.parse(JSON.stringify(savedTargets));
             updateBossQueueUI(bossTargetsWorkingCopy);
-            setBossQueueSyncStatus("saved", "Сохранено ✓");
+            setBossQueueSyncStatus("saved", "Сохранено ");
           }
         }
       } catch (err) {
@@ -8040,7 +8098,7 @@ function renderBossDropHtml(b, mode) {
       const detailLines = Array.isArray(it.itemsDetail) && it.itemsDetail.length
         ? it.itemsDetail.map(d => `${d.name || "#" + d.id}: ${d.owned ? "Получено" : "Не получено"}`).join("\n")
         : "Кликните для примерки в Примерочной";
-      const checkBadge = isOwned ? '<span class="boss-loot-owned-badge">✓</span>' : '';
+      const checkBadge = isOwned ? '<span class="boss-loot-owned-badge"></span>' : '';
       return `
             <div class="boss-loot-item-chip ${isOwned ? 'owned' : ''}" data-boss-id="${b.id}" data-item-idx="${idx}" title="${escapeHtml(detailLines)}">
               <img src="${thumb}" class="boss-loot-item-thumb" onerror="this.src='${fallbackIcon}'">
@@ -8174,10 +8232,10 @@ function renderBossMenuList() {
             <div style="font-weight: 700; font-size: 13px; color: #fff; display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
               <span>${b.name}</span>
               <span style="font-size: 10px; padding: 1px 6px; border-radius: 4px; background: rgba(255,255,255,0.08); color: var(--muted-foreground);">${b.categoryName || 'Категория ' + b.categoryId}</span>
-              ${isLocked ? `<span class="boss-locked-badge">🔒 Закрыт</span>` : ''}
+              ${isLocked ? `<span class="boss-locked-badge">${renderUiIcon('lock', 14)} Закрыт</span>` : ''}
               ${isLocked && b.progressText ? `<span class="boss-progress-pill">${b.progressText}</span>` : ''}
             </div>
-            ${isLocked && b.unlockReason ? `<div class="boss-locked-reason"><span>⚠️</span> <span>${b.unlockReason}</span></div>` : ''}
+            ${isLocked && b.unlockReason ? `<div class="boss-locked-reason"><span>${renderUiIcon('alert', 14)}</span> <span>${b.unlockReason}</span></div>` : ''}
             <div style="font-size: 11px; color: var(--muted-foreground); margin-top: 2px;">
               <span>HP: <b class="boss-hp-val" style="color: #f87171;">${formatNum(currentHp)}</b></span>
               <span style="margin: 0 4px;">•</span>
@@ -8507,7 +8565,7 @@ function renderSingleBossAttackList() {
             <div style="font-weight: 700; font-size: 13px; color: #fff; display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
               <span>${b.name}</span>
               <span style="font-size: 10px; padding: 1px 6px; border-radius: 4px; background: rgba(255,255,255,0.08); color: var(--muted-foreground);">${b.categoryName || 'Категория ' + b.categoryId}</span>
-              ${isLocked ? `<span class="boss-locked-badge">🔒 Закрыт</span>` : ''}
+              ${isLocked ? `<span class="boss-locked-badge">${renderUiIcon('lock', 14)} Закрыт</span>` : ''}
               ${isLocked && b.progressText ? `<span class="boss-progress-pill">${b.progressText}</span>` : ''}
             </div>
             <div style="font-size: 11px; color: var(--muted-foreground); margin-top: 2px;">
@@ -8518,7 +8576,7 @@ function renderSingleBossAttackList() {
           </div>
         </div>
         <div style="text-align: right;">
-          <div style="font-size: 13px; font-weight: 700; color: #f87171;" class="boss-hp-display">❤️ ${formatNum(currentHp)}</div>
+          <div style="font-size: 13px; font-weight: 700; color: #f87171;"class="boss-hp-display"> ${formatNum(currentHp)}</div>
           <div style="font-size: 10px; color: var(--muted-foreground);" class="boss-keys-info">
             ${keyReq > 0 ? `Ключи: <b style="color: ${heldKeys >= keyReq ? '#34d399' : '#f87171'};">${heldKeys}/${keyReq}</b>` : '<span style="color: #34d399;">Без ключей</span>'}
           </div>
@@ -8527,7 +8585,7 @@ function renderSingleBossAttackList() {
 
       ${isLocked && b.unlockReason ? `
         <div class="boss-locked-reason">
-          <span>⚠️</span> <span>${b.unlockReason}</span>
+          <span></span> <span>${b.unlockReason}</span>
         </div>
       ` : ''}
 
@@ -8687,19 +8745,19 @@ function renderBossPresets() {
       <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap;">
         <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
           <span style="font-weight: 700; font-size: 13px; color: #fff;">${preset.name || 'Без названия'}</span>
-          <span class="preset-time-badge">⏰ ${preset.schedule_time_msk || '09:00'} МСК</span>
+          <span class="preset-time-badge"> ${preset.schedule_time_msk || '09:00'} МСК</span>
           ${preset.daily_enabled ? `<span class="badge" style="background: rgba(52, 211, 153, 0.15); color: #34d399; font-size: 10px;">Ежедневно</span>` : '<span class="badge" style="background: rgba(255, 255, 255, 0.08); color: var(--muted-foreground); font-size: 10px;">По вызову</span>'}
           ${isRunning ? `<span class="badge" style="background: rgba(239, 68, 68, 0.2); color: #f87171; font-size: 10px; font-weight: 700;">${gameIcon("boss", "Босс", "boss-battle-icon")} В процессе (${displayStep}/${totalSteps})</span>` : ''}
           ${preset.last_status ? `<span style="font-size: 10px; color: var(--muted-foreground); max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" title="${preset.last_status}">${preset.last_status}</span>` : ''}
         </div>
         <div style="display: flex; gap: 6px; align-items: center;">
           ${isRunning ? `
-            <button class="btn btn-danger btn-sm btn-stop-preset" data-preset-id="${preset.id}" style="padding: 4px 8px; font-size: 11px;">⏹️ Стоп</button>
+            <button class="btn btn-danger btn-sm btn-stop-preset"data-preset-id="${preset.id}"style="padding: 4px 8px; font-size: 11px;"> Стоп</button>
           ` : `
             <button class="btn btn-primary btn-sm btn-run-preset" data-preset-id="${preset.id}" style="padding: 4px 8px; font-size: 11px;">▶️ Запустить</button>
           `}
-          <button class="btn btn-secondary btn-sm btn-edit-preset" data-preset-id="${preset.id}" title="Редактировать" style="padding: 4px 8px; font-size: 11px;">✏️</button>
-          <button class="btn btn-secondary btn-sm btn-delete-preset" data-preset-id="${preset.id}" title="Удалить" style="padding: 4px 8px; font-size: 11px; color: #f87171;">🗑️</button>
+          <button class="btn btn-secondary btn-sm btn-edit-preset"data-preset-id="${preset.id}"title="Редактировать"style="padding: 4px 8px; font-size: 11px;"></button>
+          <button class="btn btn-secondary btn-sm btn-delete-preset"data-preset-id="${preset.id}"title="Удалить"style="padding: 4px 8px; font-size: 11px; color: #f87171;"></button>
         </div>
       </div>
       <div style="display: flex; gap: 4px; flex-wrap: wrap; margin-top: 8px;">
@@ -8747,7 +8805,7 @@ function openPresetModal(preset = null) {
 
   if (preset) {
     editingPresetId = preset.id;
-    if (titleEl) titleEl.textContent = "✏️ Редактирование пресета";
+    if (titleEl) titleEl.textContent = "Редактирование пресета";
     if (nameInput) nameInput.value = preset.name || "";
     if (timeInput) timeInput.value = preset.schedule_time_msk || "09:00";
     if (dailyInput) dailyInput.checked = Boolean(preset.daily_enabled);
@@ -8758,7 +8816,7 @@ function openPresetModal(preset = null) {
     }));
   } else {
     editingPresetId = null;
-    if (titleEl) titleEl.innerHTML = '<span class="ui-emoji-stock">📋 </span>Новый пресет боссов';
+    if (titleEl) titleEl.innerHTML = `${renderUiIcon("clipboard", 14)} Новый пресет боссов`;
     if (nameInput) nameInput.value = "";
     if (timeInput) timeInput.value = "09:00";
     if (dailyInput) dailyInput.checked = true;
@@ -8796,7 +8854,7 @@ function renderPresetModalSteps() {
     // Boss options
     const bossOpts = bossesList.map(b => {
       const isSel = String(b.id) === String(step.boss_id);
-      const lockMark = b.isLocked ? " 🔒" : "";
+      const lockMark = b.isLocked ? " " : "";
       return `<option value="${b.id}" ${isSel ? 'selected' : ''}>${b.name}${lockMark}</option>`;
     }).join("");
 
@@ -8814,7 +8872,7 @@ function renderPresetModalSteps() {
       <input type="number" min="1" max="100" class="btn btn-secondary btn-sm preset-step-count-input" value="${step.count || 1}" title="Количество боев" style="width: 48px; text-align: center; padding: 4px; font-size: 11px;">
       <button class="btn btn-secondary btn-sm preset-step-up" title="Вверх" ${idx === 0 ? 'disabled' : ''} style="padding: 2px 6px; font-size: 10px;">▲</button>
       <button class="btn btn-secondary btn-sm preset-step-down" title="Вниз" ${idx === presetWorkingSteps.length - 1 ? 'disabled' : ''} style="padding: 2px 6px; font-size: 10px;">▼</button>
-      <button class="btn btn-secondary btn-sm preset-step-del" title="Удалить" style="padding: 2px 6px; font-size: 10px; color: #f87171;">✕</button>
+      <button class="btn btn-secondary btn-sm preset-step-del"title="Удалить"style="padding: 2px 6px; font-size: 10px; color: #f87171;"></button>
     `;
 
     row.querySelector(".preset-step-boss-select")?.addEventListener("change", (e) => {
@@ -9525,7 +9583,7 @@ async function loadRaids() {
     if (allRaidsToRender.length === 0) {
       container.innerHTML = `
         <div style="text-align: center; padding: 20px 16px; color: var(--muted-foreground);">
-          <div style="font-size: 28px; margin-bottom: 6px;">🚩</div>
+          <div style="font-size: 28px; margin-bottom: 6px;"></div>
           <div style="font-weight: 700; color: #fff; font-size: 13px; margin-bottom: 4px;">Нет свежих рейдов из TG-каналов</div>
           <div style="font-size: 11px; max-width: 420px; margin: 0 auto; line-height: 1.4;">
             Нажмите «Проверить каналы» выше для сканирования Telegram-каналов или используйте блок «Активные игроки (единый поиск)» ниже.
@@ -9560,9 +9618,9 @@ function renderRaidsList(raids, container) {
     participants.forEach(p => {
       let actionBtn = "";
       if (p.friendStatus === "friend") {
-        actionBtn = '<button class="btn btn-sm btn-friend-added" disabled>✓ В друзьях</button>';
+        actionBtn = '<button class="btn btn-sm btn-friend-added"disabled> В друзьях</button>';
       } else if (p.friendStatus === "sent") {
-        actionBtn = '<button class="btn btn-sm btn-friend-sent" disabled>✓ Заявка</button>';
+        actionBtn = '<button class="btn btn-sm btn-friend-sent"disabled> Заявка</button>';
       } else {
         actionBtn = `<button class="btn btn-primary btn-sm btn-add-friend" data-user-id="${p.userId}" data-nickname="${p.nickname || ''}">+ В друзья</button>`;
       }
@@ -9574,7 +9632,7 @@ function renderRaidsList(raids, container) {
           <div style="display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1;">
             <div style="font-size: 12px; font-weight: 600; color: #fff;">${p.nickname || 'Игрок'}</div>
             <div style="font-size: 10px; color: var(--muted-foreground); font-family: monospace;">${p.userId}</div>
-            <div style="font-size: 11px; color: #fbbf24; font-weight: 700;">${dmgDisplay ? '💥 ' + dmgDisplay : ''}</div>
+            <div style="font-size: 11px; color: #fbbf24; font-weight: 700;">${dmgDisplay ? ' ' + dmgDisplay : ''}</div>
           </div>
           <div>${actionBtn}</div>
         </div>
@@ -9583,7 +9641,7 @@ function renderRaidsList(raids, container) {
 
     const isTg = r.isTelegram;
     const badgeHtml = isTg
-      ? `<span class="badge" style="background: rgba(99, 102, 241, 0.2); color: #818cf8;">📡 TG @${r.channelUsername || ''}</span>`
+      ? `<span class="badge" style="background: rgba(99, 102, 241, 0.2); color: #818cf8;">${renderUiIcon('radar', 14)} TG @${r.channelUsername || ''}</span>`
       : `<span class="badge" style="background: rgba(52, 211, 153, 0.2); color: #34d399;">${r.status || 'Активен'}</span>`;
 
     card.innerHTML = `
@@ -9696,7 +9754,7 @@ function renderNewsPostCard(p) {
   }
 
   const dateStr = p.published_at ? (formatMoscowTime(p.published_at) || p.published_at) : "";
-  const viewsHtml = p.views ? `<span>👁 ${escapeHtml(p.views)}</span>` : "";
+  const viewsHtml = p.views ? `<span>${renderUiIcon('dot', 14)} ${escapeHtml(p.views)}</span>` : "";
   const linkUrl = p.url ? escapeHtml(p.url) : "https://t.me/itheprison";
 
   card.innerHTML = `
@@ -10183,7 +10241,7 @@ function renderOutreachPlayersTableFromCache() {
       container.innerHTML = `
         <div style="text-align: center; padding: 16px; color: var(--muted-foreground); font-size: 12px;">
           <div style="margin-bottom: 8px;">В источнике «TG-каналы» пока нет игроков</div>
-          <button type="button" id="btn-empty-scan-tg" class="btn btn-primary btn-sm">🔍 Проверить TG-каналы сейчас</button>
+          <button type="button"id="btn-empty-scan-tg"class="btn btn-primary btn-sm"> Проверить TG-каналы сейчас</button>
         </div>
       `;
       document.getElementById("btn-empty-scan-tg")?.addEventListener("click", async () => {
@@ -10424,7 +10482,7 @@ document.getElementById("raids-players-obshak")?.addEventListener("change", (e) 
 });
 document.getElementById("btn-scan-brigades-top")?.addEventListener("click", async () => {
   const btn = document.getElementById("btn-scan-brigades-top");
-  if (btn) { btn.disabled = true; btn.textContent = "🏴 Сбор..."; }
+  if (btn) { btn.disabled = true; btn.textContent = "Сбор..."; }
   try {
     const res = await apiFetch("/raids/brigades/scan", { method: "POST", body: JSON.stringify({ top_brigades_limit: 15 }) });
     showToast(`Бригады: обработано ${res.guilds_scanned || 0}, добавлено/обновлено ${res.players_saved || 0}`, "success");
@@ -10432,12 +10490,12 @@ document.getElementById("btn-scan-brigades-top")?.addEventListener("click", asyn
   } catch (err) {
     showToast(`Ошибка сбора из бригад: ${err.message}`, "error");
   } finally {
-    if (btn) { btn.disabled = false; btn.textContent = "🏴 Из топа бригад"; }
+    if (btn) { btn.disabled = false; btn.textContent = "Из топа бригад"; }
   }
 });
 document.getElementById("btn-check-obshak")?.addEventListener("click", async () => {
   const btn = document.getElementById("btn-check-obshak");
-  if (btn) { btn.disabled = true; btn.textContent = "🛡 Проверка..."; }
+  if (btn) { btn.disabled = true; btn.textContent = "Проверка..."; }
   try {
     const uids = (_outreachAllPlayersCache || []).slice(0, 15).map(p => Number(p.userId)).filter(Boolean);
     const res = await apiFetch("/raids/players/check-obshak", { method: "POST", body: JSON.stringify({ user_ids: uids, max_profiles: 15 }) });
@@ -10446,7 +10504,7 @@ document.getElementById("btn-check-obshak")?.addEventListener("click", async () 
   } catch (err) {
     showToast(`Ошибка проверки общака: ${err.message}`, "error");
   } finally {
-    if (btn) { btn.disabled = false; btn.textContent = "🛡 Проверить общак"; }
+    if (btn) { btn.disabled = false; btn.textContent = "Проверить общак"; }
   }
 });
 document.getElementById("raids-players-source")?.addEventListener("change", (e) => {
@@ -10547,7 +10605,7 @@ async function loadActivePlayersRadar(opts = {}) {
     container.innerHTML = '<div style="color: var(--muted-foreground); text-align: center; padding: 24px; font-size: 12px;"><div class="spinner-sm" style="margin: 0 auto 8px auto;"></div>Сканирование кандидатов и активных игроков...</div>';
     if (statsText) statsText.textContent = "Загрузка игроков...";
   } else if (hasRows && !opts.silent && statsText) {
-    statsText.innerHTML = `Найдено активных игроков: ${radarPlayers.length} <span class="radar-sync-pill">🔄 Синхронизация...</span>`;
+    statsText.innerHTML = `Найдено активных игроков: ${radarPlayers.length} <span class="radar-sync-pill">${renderUiIcon('dot', 14)} Синхронизация...</span>`;
   }
 
   const source = document.getElementById("radar-filter-source")?.value || "all";
@@ -10607,7 +10665,7 @@ function _buildRadarRowData(p, idx) {
 
   const isAct = p.isActiveRecently || (p.authorityDelta && p.authorityDelta > 0);
   const deltaStr = p.authorityDelta && p.authorityDelta > 0 ? ` (+${formatNum(p.authorityDelta)})` : "";
-  const activeBadge = isAct ? `<span class="radar-badge-active">🔥 Активен${deltaStr}</span>` : "";
+  const activeBadge = isAct ? `<span class="radar-badge-active">${renderUiIcon('flame', 14)} Активен${deltaStr}</span>` : "";
 
   const dmgDeltaBadge = (p.damageDelta && p.damageDelta > 0)
     ? `<span class="radar-badge-delta" style="color: #22c55e; font-weight: 700; font-size: 11px; background: rgba(34, 197, 94, 0.15); padding: 1px 5px; border-radius: 4px;">+Δ ${formatNum(p.damageDelta)}</span>`
@@ -10617,15 +10675,15 @@ function _buildRadarRowData(p, idx) {
   const srcBadge = srcLabel ? `<span class="radar-badge-source" style="background: rgba(59, 130, 246, 0.2); color: #93c5fd; padding: 1px 5px; border-radius: 4px; font-size: 10px;">${srcLabel}</span>` : "";
 
   const scoreBadge = (p.score !== undefined && p.score !== null)
-    ? `<span class="radar-badge-score" style="background: rgba(168, 85, 247, 0.2); color: #c084fc; font-weight: 700; padding: 1px 6px; border-radius: 4px; font-size: 11px;">⚡ Score ${p.score}</span>`
+    ? `<span class="radar-badge-score" style="background: rgba(168, 85, 247, 0.2); color: #c084fc; font-weight: 700; padding: 1px 6px; border-radius: 4px; font-size: 11px;">${renderUiIcon('zap', 14)} Score ${p.score}</span>`
     : "";
 
   const talentsBadge = (p.talents && p.talents > 0)
-    ? `<span class="radar-stat-badge radar-stat-talents">⭐ ${p.talents} тал.</span>`
+    ? `<span class="radar-stat-badge radar-stat-talents">${renderUiIcon('dot', 14)} ${p.talents} тал.</span>`
     : "";
 
   const guildBadge = p.guildName
-    ? `<span class="radar-badge-guild" title="Бригада">🏰 ${p.guildName}</span>`
+    ? `<span class="radar-badge-guild" title="Бригада">${renderUiIcon('castle', 14)} ${p.guildName}</span>`
     : "";
 
   const poisonVal = p.poisonDamage > 0 ? formatNum(p.poisonDamage) : "—";
@@ -10634,9 +10692,9 @@ function _buildRadarRowData(p, idx) {
 
   let actionBtn = "";
   if (p.friendStatus === "friend") {
-    actionBtn = '<button class="btn btn-sm btn-friend-added" disabled>✓ В друзьях</button>';
+    actionBtn = '<button class="btn btn-sm btn-friend-added"disabled> В друзьях</button>';
   } else if (p.friendStatus === "sent") {
-    actionBtn = '<button class="btn btn-sm btn-friend-sent" disabled>✓ Заявка</button>';
+    actionBtn = '<button class="btn btn-sm btn-friend-sent"disabled> Заявка</button>';
   } else {
     actionBtn = `<button class="btn btn-primary btn-sm btn-add-friend" data-user-id="${p.userId}" data-nickname="${p.nickname || ''}">+ В друзья</button>`;
   }
@@ -10698,7 +10756,7 @@ function renderRadarPlayers(players, container) {
         const existingTal = statsWrap.querySelector(".radar-stat-talents");
         if (d.talentsBadge) {
           if (existingTal) {
-            const nextTxt = `⭐ ${p.talents} тал.`;
+            const nextTxt = ` ${p.talents} тал.`;
             if (existingTal.textContent !== nextTxt) existingTal.textContent = nextTxt;
           } else {
             statsWrap.insertAdjacentHTML("beforeend", d.talentsBadge);
@@ -10745,7 +10803,7 @@ function renderRadarPlayers(players, container) {
           </div>
           <div class="radar-player-id">ID: ${p.userId}</div>
           <div class="radar-player-stats">
-            <span class="radar-stat-badge radar-stat-damage" title="Боевой урон">💥 <span class="radar-val-damage">${d.dmgStr}</span></span>
+            <span class="radar-stat-badge radar-stat-damage"title="Боевой урон"> <span class="radar-val-damage">${d.dmgStr}</span></span>
             <span class="radar-stat-badge radar-stat-auth" title="Авторитет"><img src="/static/assets/icons/authority.webp" class="radar-stat-icon" alt="Авторитет"> <span class="radar-val-auth">${d.authStr}</span></span>
             <span class="radar-stat-badge radar-stat-weapon" title="Урон ядом"><img src="/static/assets/icons/poison.webp" class="radar-weapon-icon" alt="Яд"> <span class="radar-val-poison">${d.poisonVal}</span></span>
             <span class="radar-stat-badge radar-stat-weapon" title="Урон самопалом"><img src="/static/assets/icons/gunshot.webp" class="radar-weapon-icon" alt="Самопал"> <span class="radar-val-gunshot">${d.gunshotVal}</span></span>
@@ -10789,7 +10847,7 @@ async function sendFriendRequestSingle(userId, nickname, btnEl) {
 
     if (res.success) {
       btnEl.className = "btn btn-sm btn-friend-sent";
-      btnEl.textContent = "✓ Отправлено";
+      btnEl.textContent = "Отправлено";
       showToast(`Заявка отправлена игроку ${nickname || userId}!`, "success");
       await loadSafetyStatus();
     } else {
@@ -10864,7 +10922,7 @@ async function startRadarBatchAdd() {
         p.friendStatus = "sent";
         if (btn) {
           btn.className = "btn btn-sm btn-friend-sent";
-          btn.textContent = "✓ Отправлено";
+          btn.textContent = "Отправлено";
         }
       } else {
         failedCount++;
@@ -10924,7 +10982,7 @@ async function parseRaidText() {
   }
 
   btn.disabled = true;
-  btn.textContent = "🔍 Распознавание...";
+  btn.textContent = "Распознавание...";
 
   try {
     const res = await apiFetch("/raids/parse-text", {
@@ -10946,9 +11004,9 @@ async function parseRaidText() {
     participants.forEach(p => {
       let actionBtn = "";
       if (p.friendStatus === "friend") {
-        actionBtn = '<button class="btn btn-sm btn-friend-added" disabled>✓ В друзьях</button>';
+        actionBtn = '<button class="btn btn-sm btn-friend-added"disabled> В друзьях</button>';
       } else if (p.friendStatus === "sent") {
-        actionBtn = '<button class="btn btn-sm btn-friend-sent" disabled>✓ Заявка</button>';
+        actionBtn = '<button class="btn btn-sm btn-friend-sent"disabled> Заявка</button>';
       } else {
         actionBtn = `<button class="btn btn-primary btn-sm btn-add-friend" data-user-id="${escapeHtml(p.userId)}" data-nickname="${escapeHtml(p.nickname || '')}">+ В друзья</button>`;
       }
@@ -10960,7 +11018,7 @@ async function parseRaidText() {
           <div style="display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1;">
             <div style="font-size: 12px; font-weight: 600; color: #fff;">${escapeHtml(p.nickname || 'Участник')}</div>
             <div style="font-size: 10px; color: var(--muted-foreground); font-family: monospace;">${p.userId}</div>
-            <div style="font-size: 11px; color: #fbbf24; font-weight: 700;">💥 ${dmgStr}</div>
+            <div style="font-size: 11px; color: #fbbf24; font-weight: 700;"> ${dmgStr}</div>
           </div>
           <div>${actionBtn}</div>
         </div>
@@ -10974,7 +11032,7 @@ async function parseRaidText() {
             <div class="card-title">${parsed.title || "Распознанный рейд"}</div>
             <div class="card-subtitle">Распознано участников: ${participants.length}</div>
           </div>
-          <button id="btn-import-add-all" class="btn btn-primary btn-sm">➕ Добавить всех подходящих</button>
+          <button id="btn-import-add-all"class="btn btn-primary btn-sm"> Добавить всех подходящих</button>
         </div>
         <div class="raid-participants-list">
           ${partHtml}
@@ -11004,7 +11062,7 @@ async function parseRaidText() {
         });
         container.querySelectorAll(".btn-add-friend").forEach(b => {
           b.className = "btn btn-sm btn-friend-sent";
-          b.textContent = "✓ Заявка";
+          b.textContent = "Заявка";
         });
         await loadSafetyStatus();
       } catch (err) {
@@ -11016,7 +11074,7 @@ async function parseRaidText() {
     showToast(`Ошибка парсинга: ${err.message}`, "error");
   } finally {
     btn.disabled = false;
-    btn.textContent = "🔍 Распознавать участников";
+    btn.textContent = "Распознавать участников";
   }
 }
 
@@ -11034,7 +11092,7 @@ async function parseRaidText() {
   }
 
   btn.disabled = true;
-  btn.textContent = "🔍 Распознавание...";
+  btn.textContent = "Распознавание...";
 
   try {
     const res = await apiFetch("/raids/parse-text", {
@@ -11056,9 +11114,9 @@ async function parseRaidText() {
     participants.forEach(p => {
       let actionBtn = "";
       if (p.friendStatus === "friend") {
-        actionBtn = '<button class="btn btn-sm btn-friend-added" disabled>✓ В друзьях</button>';
+        actionBtn = '<button class="btn btn-sm btn-friend-added"disabled> В друзьях</button>';
       } else if (p.friendStatus === "sent") {
-        actionBtn = '<button class="btn btn-sm btn-friend-sent" disabled>✓ Заявка</button>';
+        actionBtn = '<button class="btn btn-sm btn-friend-sent"disabled> Заявка</button>';
       } else {
         actionBtn = `<button class="btn btn-primary btn-sm btn-add-friend" data-user-id="${escapeHtml(p.userId)}" data-nickname="${escapeHtml(p.nickname || '')}">+ В друзья</button>`;
       }
@@ -11070,7 +11128,7 @@ async function parseRaidText() {
           <div style="display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1;">
             <div style="font-size: 12px; font-weight: 600; color: #fff;">${escapeHtml(p.nickname || 'Участник')}</div>
             <div style="font-size: 10px; color: var(--muted-foreground); font-family: monospace;">${p.userId}</div>
-            <div style="font-size: 11px; color: #fbbf24; font-weight: 700;">💥 ${dmgStr}</div>
+            <div style="font-size: 11px; color: #fbbf24; font-weight: 700;"> ${dmgStr}</div>
           </div>
           <div>${actionBtn}</div>
         </div>
@@ -11084,7 +11142,7 @@ async function parseRaidText() {
             <div class="card-title">${parsed.title || "Распознанный рейд"}</div>
             <div class="card-subtitle">Распознано участников: ${participants.length}</div>
           </div>
-          <button id="btn-import-add-all" class="btn btn-primary btn-sm">➕ Добавить всех подходящих</button>
+          <button id="btn-import-add-all"class="btn btn-primary btn-sm"> Добавить всех подходящих</button>
         </div>
         <div class="raid-participants-list">
           ${partHtml}
@@ -11115,7 +11173,7 @@ async function parseRaidText() {
         });
         container.querySelectorAll(".btn-add-friend").forEach(b => {
           b.className = "btn btn-sm btn-friend-sent";
-          b.textContent = "✓ Заявка";
+          b.textContent = "Заявка";
         });
       } catch (err) {
         showToast(`Ошибка пакетной отправки: ${err.message}`, "error");
@@ -11126,7 +11184,7 @@ async function parseRaidText() {
     showToast(`Ошибка парсинга: ${err.message}`, "error");
   } finally {
     btn.disabled = false;
-    btn.textContent = "🔍 Распознать участников";
+    btn.textContent = "Распознать участников";
   }
 }
 
@@ -11147,6 +11205,7 @@ let _fartovyNextMatchAtMs = null;
 let _fartovyCurrentGreen = 0;
 let _fartovyCapGreen = 15;
 let _fartovyCountdownTimer = null;
+let _fartovyZeroSyncAtMs = 0;
 
 function formatGreenMatchTimer(secondsLeft) {
   const s = Math.max(0, Math.floor(Number(secondsLeft) || 0));
@@ -11169,8 +11228,28 @@ function updateFartovyCountdownDom() {
     setTextIfChanged(secTimerEl, "Ожидание...");
     return;
   }
-  const leftSec = Math.max(0, Math.floor((_fartovyNextMatchAtMs - getSyncedNowMs()) / 1000));
-  const formatted = leftSec > 0 ? formatGreenMatchTimer(leftSec) : "(+1 скоро)";
+  const nowMs = typeof getSyncedNowMs === "function" ? getSyncedNowMs() : Date.now();
+  let leftSec = Math.floor((_fartovyNextMatchAtMs - nowMs) / 1000);
+  if (leftSec <= 0) {
+    _fartovyCurrentGreen = Math.min(_fartovyCapGreen, _fartovyCurrentGreen + 1);
+    setTextIfChanged(document.getElementById("home-fartovy-green"), `${_fartovyCurrentGreen}/${_fartovyCapGreen}`);
+    if (_fartovyCurrentGreen < _fartovyCapGreen) {
+      _fartovyNextMatchAtMs = nowMs + FARTOVY_REGEN_INTERVAL_SEC * 1000;
+      leftSec = FARTOVY_REGEN_INTERVAL_SEC;
+    } else {
+      _fartovyNextMatchAtMs = null;
+      setTextIfChanged(homeTimerEl, "Максимум");
+      setTextIfChanged(secTimerEl, "Максимум (15/15)");
+    }
+    if (Date.now() - _fartovyZeroSyncAtMs > 2500) {
+      _fartovyZeroSyncAtMs = Date.now();
+      if (typeof loadProfile === "function") {
+        Promise.resolve(loadProfile({ force: true })).catch(() => { });
+      }
+    }
+    if (_fartovyCurrentGreen >= _fartovyCapGreen) return;
+  }
+  const formatted = formatGreenMatchTimer(leftSec);
   setTextIfChanged(homeTimerEl, formatted);
   setTextIfChanged(secTimerEl, formatted);
 }
@@ -11227,7 +11306,7 @@ function formatPokerCardLabel(card) {
   if (!card) return "?";
   if (typeof card === "string") return card;
   const ranks = { 11: "J", 12: "Q", 13: "K", 14: "A", 1: "A" };
-  const suits = { spades: "♠", hearts: "♥", diamonds: "♦", clubs: "♣", S: "♠", H: "♥", D: "♦", C: "♣" };
+  const suits = { spades: "", hearts: "", diamonds: "", clubs: "", S: "", H: "", D: "", C: "" };
   const r = ranks[card.rank] || card.rank || card.value || "?";
   const s = suits[card.suit] || card.suit || "";
   return `${r}${s}`;
@@ -11507,7 +11586,7 @@ function renderZarubyState(data) {
         const iconFile = t.icon || "zaruba_i_avtoritet.webp";
         return `
           <div class="zaruby-task-tile ${done ? "is-done" : ""} ${isSel ? "is-selected" : ""}" data-task-id="${escapeHtml(String(t.taskId ?? idx))}" title="${escapeHtml(t.title || "")}">
-            ${done ? `<img src="${resolveAppAssetUrl("/static/assets/icons/zaruba_winIcon.webp")}" class="zaruby-task-done-badge" alt="✓">` : ""}
+            ${done ? `<img src="${resolveAppAssetUrl("/static/assets/icons/zaruba_winIcon.webp")}" class="zaruby-task-done-badge" alt="${renderUiIcon('check', 14)}">` : ""}
             <img src="${resolveAppAssetUrl(`/static/assets/icons/${iconFile}`)}" class="zaruby-task-tile-icon" alt="">
             <div style="font-size:10px;color:${done ? "#4ade80" : "#e5e7eb"};font-weight:700;">${formatNum(cur)}/${formatNum(need)}</div>
             <div class="zaruby-mini-bar"><div class="zaruby-mini-bar-fill" style="width:${tPct}%;"></div></div>
@@ -11600,443 +11679,4 @@ document.getElementById("btn-poker-soap-cancel")?.addEventListener("click", () =
 document.getElementById("btn-poker-soap-confirm")?.addEventListener("click", async () => {
   const modal = document.getElementById("poker-soap-modal");
   if (modal) modal.style.display = "none";
-  try {
-    const res = await apiFetch("/poker/play", { method: "POST", body: JSON.stringify({ mode: "soap", confirm_paid: true }) });
-    showToast(res.message || "Партия за мыло завершена", res.success ? "success" : "error");
-    await loadPokerState();
-  } catch (e) {
-    showToast(`Ошибка покера: ${e.message}`, "error");
-  }
-});
-
-document.getElementById("btn-fartovy-spin")?.addEventListener("click", async () => {
-  try {
-    const res = await apiFetch("/fartovy/spin", { method: "POST", body: JSON.stringify({}) });
-    showToast(res.message || "Спин выполнен", res.success ? "success" : "error");
-    const reelsEl = document.getElementById("fartovy-reels");
-    if (reelsEl && Array.isArray(res.reels)) {
-      reelsEl.innerHTML = res.reels.map(r => `<div class="slot-reel-cell">${escapeHtml(String(r))}</div>`).join("");
-    }
-    await loadFartovyState();
-  } catch (e) {
-    showToast(`Ошибка Фартового: ${e.message}`, "error");
-  }
-});
-
-document.getElementById("btn-wheel-spin")?.addEventListener("click", async () => {
-  try {
-    const res = await apiFetch("/wheel/spin", { method: "POST", body: JSON.stringify({}) });
-    showToast(res.message || "Колесо прокручено", res.success ? "success" : "error");
-    setTextIfChanged(document.getElementById("wheel-last-result"), res.message || "");
-    await loadWheelState();
-  } catch (e) {
-    showToast(`Ошибка колеса: ${e.message}`, "error");
-  }
-});
-
-document.getElementById("btn-zaruby-start")?.addEventListener("click", async () => {
-  const tier = document.getElementById("zaruby-start-tier")?.value || "pacan";
-  try {
-    const res = await apiFetch("/zaruby/start", { method: "POST", body: JSON.stringify({ tier }) });
-    showToast(res.message || "Заруба запущена", res.success ? "success" : "error");
-    await loadZarubyState();
-  } catch (e) {
-    showToast(`Ошибка Заруб: ${e.message}`, "error");
-  }
-});
-
-document.getElementById("btn-zaruby-claim")?.addEventListener("click", async () => {
-  try {
-    const res = await apiFetch("/zaruby/claim", { method: "POST", body: JSON.stringify({}) });
-    showToast(res.message || "Награда получена", res.success ? "success" : "error");
-    await loadZarubyState();
-  } catch (e) {
-    showToast(`Ошибка получения награды: ${e.message}`, "error");
-  }
-});
-
-let _menyalaLastState = null;
-let _menyalaZeroRefetchAtMs = 0;
-
-function _formatMenyalaCountdown(targetTsSec) {
-  const target = Number(targetTsSec || 0);
-  if (!target) return "—";
-  const nowSec = typeof getSyncedNowSec === "function" ? getSyncedNowSec() : Math.floor(Date.now() / 1000);
-  const diff = Math.max(0, target - nowSec);
-  if (typeof formatCountdown === "function") return formatCountdown(diff);
-  const d = Math.floor(diff / 86400);
-  const rem = diff % 86400;
-  const h = Math.floor(rem / 3600);
-  const m = Math.floor((rem % 3600) / 60);
-  const s = rem % 60;
-  const hms = `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
-  return d > 0 ? `${d}д ${hms}` : hms;
-}
-
-function _formatMskDateTooltip(tsSec) {
-  const ts = Number(tsSec || 0);
-  if (!ts) return "";
-  try {
-    const dt = new Date(ts * 1000 + 3 * 3600 * 1000);
-    const dd = String(dt.getUTCDate()).padStart(2, "0");
-    const mm = String(dt.getUTCMonth() + 1).padStart(2, "0");
-    const hh = String(dt.getUTCHours()).padStart(2, "0");
-    const min = String(dt.getUTCMinutes()).padStart(2, "0");
-    return `${dd}.${mm} ${hh}:${min} МСК`;
-  } catch (e) {
-    return "";
-  }
-}
-
-function _updateMenyalaTimerDom() {
-  const timerEl = document.getElementById("menyala-timer");
-  if (!timerEl || !_menyalaLastState) return;
-  const nowSec = typeof getSyncedNowSec === "function" ? getSyncedNowSec() : Math.floor(Date.now() / 1000);
-  const fmt = (sec) => {
-    if (typeof formatCountdown === "function") return formatCountdown(sec);
-    const s = Math.max(0, Math.floor(Number(sec) || 0));
-    const d = Math.floor(s / 86400);
-    const r = s % 86400;
-    const hms = `${String(Math.floor(r / 3600)).padStart(2, "0")}:${String(Math.floor((r % 3600) / 60)).padStart(2, "0")}:${String(r % 60).padStart(2, "0")}`;
-    return d > 0 ? `${d}д ${hms}` : hms;
-  };
-  if (_menyalaLastState.is_active && _menyalaLastState.departure_ts) {
-    const left = Math.max(0, Number(_menyalaLastState.departure_ts) - nowSec);
-    setTextIfChanged(timerEl, `До отъезда: ${fmt(left)}`);
-    const mskLabel = _menyalaLastState.departure_msk || _formatMskDateTooltip(_menyalaLastState.departure_ts);
-    if (mskLabel) timerEl.title = `Отъезд: ${mskLabel} (в игре на иконке дни округляются вниз)`;
-    if (left <= 0 && (Date.now() - _menyalaZeroRefetchAtMs) > 15000 && typeof loadMenyalaState === "function") {
-      _menyalaZeroRefetchAtMs = Date.now();
-      loadMenyalaState();
-    }
-  } else if (!_menyalaLastState.is_active && _menyalaLastState.next_arrival_ts) {
-    const left = Math.max(0, Number(_menyalaLastState.next_arrival_ts) - nowSec);
-    setTextIfChanged(timerEl, `Через: ${fmt(left)}`);
-    const mskLabel = _menyalaLastState.next_arrival_msk || _formatMskDateTooltip(_menyalaLastState.next_arrival_ts);
-    if (mskLabel) timerEl.title = `Приезд: ${mskLabel}`;
-    if (left <= 0 && (Date.now() - _menyalaZeroRefetchAtMs) > 15000 && typeof loadMenyalaState === "function") {
-      _menyalaZeroRefetchAtMs = Date.now();
-      loadMenyalaState();
-    }
-  } else {
-    setTextIfChanged(timerEl, "—");
-    timerEl.title = "";
-  }
-}
-
-function renderMenyalaState(data) {
-  if (!data || typeof data !== "object") return;
-  if (data.server_now_ts) syncServerClock(data.server_now_ts);
-  const st = data.state && typeof data.state.is_active !== "undefined" ? data.state : data;
-  _menyalaLastState = st;
-
-  const waitBox = document.getElementById("menyala-waiting-box");
-  const activeBox = document.getElementById("menyala-active-box");
-  const subEl = document.getElementById("menyala-subtitle");
-  const promosGrid = document.getElementById("menyala-promos-grid");
-  const exBox = document.getElementById("menyala-exchange-box");
-
-  _updateMenyalaTimerDom();
-
-  if (!st.is_active) {
-    if (subEl) setTextIfChanged(subEl, "Ожидание приезда (каждую пятницу)");
-    if (waitBox) {
-      waitBox.style.display = "block";
-      waitBox.innerHTML = `Фургон Менялы ещё в пути. До следующего приезда: <b style="color:#fbbf24;">${escapeHtml(_formatMenyalaCountdown(st.next_arrival_ts))}</b>`;
-    }
-    if (activeBox) activeBox.style.display = "none";
-    return;
-  }
-
-  if (subEl) setTextIfChanged(subEl, `Меняла в зоне (${st.variant === "Cigarettes" ? "папиросы" : "сахар"})`);
-  if (waitBox) waitBox.style.display = "none";
-  if (activeBox) activeBox.style.display = "block";
-
-  const promos = Array.isArray(st.promos) ? st.promos : [];
-  if (promosGrid) {
-    promosGrid.innerHTML = promos.map(p => {
-      const claimed = Boolean(p.claimed);
-      const isFree = Boolean(p.is_free || Number(p.price_rubles || 0) <= 0);
-      const priceHtml = isFree
-        ? `<span style="color:#4ade80;font-weight:700;">Бесплатно</span>`
-        : `<span style="display:inline-flex;align-items:center;gap:4px;font-weight:700;color:#fde68a;">${formatNum(p.price_rubles)} <img src="${resolveAppAssetUrl("/static/assets/icons/rubles.webp")}" class="game-icon-xs" alt="руб."></span>`;
-      const itemsHtml = (Array.isArray(p.items) ? p.items : []).map(it => {
-        const iconPath = String(it.icon || "assets/icons/stash.webp").replace(/^\/+/, "");
-        const iconUrl = resolveAppAssetUrl(`/static/${iconPath}`);
-        return `<span class="menyala-loot-chip" title="${escapeHtml(it.label || it.key || "")}"><img src="${iconUrl}" class="game-icon-xs" alt="">+${formatNum(it.amount)}</span>`;
-      }).join("");
-      const btnLabel = claimed ? "Получено" : (isFree ? "Забрать" : "Купить");
-      const btnCls = claimed ? "btn-secondary" : (isFree ? "btn-primary" : "btn-secondary");
-      return `
-        <div class="menyala-promo-card ${claimed ? "is-claimed" : ""}">
-          <div>
-            <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:6px;">
-              <b style="font-size:12px;color:#fff;">${escapeHtml(p.title || p.id)}</b>
-              <span style="font-size:11px;">${priceHtml}</span>
-            </div>
-            <div class="menyala-promo-items">${itemsHtml}</div>
-          </div>
-          <button type="button" class="btn ${btnCls} btn-sm btn-menyala-promo" data-promo-id="${escapeHtml(p.id)}" data-price="${Number(p.price_rubles || 0)}" data-title="${escapeHtml(p.title || p.id)}" ${claimed ? "disabled" : ""}>${btnLabel}</button>
-        </div>
-      `;
-    }).join("");
-
-    promosGrid.querySelectorAll(".btn-menyala-promo").forEach(btn => {
-      btn.addEventListener("click", async () => {
-        const promoId = btn.getAttribute("data-promo-id");
-        const price = Number(btn.getAttribute("data-price") || 0);
-        const title = btn.getAttribute("data-title") || promoId;
-        if (price > 0 && typeof confirm === "function") {
-          if (!confirm(`Купить набор «${title}» за ${price} руб.?`)) return;
-        }
-        btn.disabled = true;
-        try {
-          const res = await apiFetch("/menyala/promo/claim", {
-            method: "POST",
-            body: JSON.stringify({ promo_id: promoId }),
-          });
-          showToast(`Набор «${title}» получен!`, "success");
-          if (res && res.state) renderMenyalaState(res.state);
-          else await loadMenyalaState();
-          refreshState();
-        } catch (err) {
-          showToast(`Ошибка Менялы: ${err.message}`, "error");
-          btn.disabled = false;
-        }
-      });
-    });
-  }
-
-  const exchanges = Array.isArray(st.exchanges) ? st.exchanges : [];
-  if (exBox) {
-    if (!exchanges.length) {
-      exBox.innerHTML = "";
-    } else {
-      const fromLabels = { sugar: "сахара", cigarettes: "папирос" };
-      const toLabels = { rubles: "Рубли", paper: "Бумага" };
-      const toIcons = { rubles: "rubles.webp", paper: "paper.webp" };
-      exBox.innerHTML = `
-        <div style="font-size:12px;font-weight:700;color:#fff;margin-bottom:8px;">Обмен (Меняла)</div>
-        <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
-          <select id="menyala-exchange-select" class="btn btn-secondary btn-sm" style="padding:5px 8px;">
-            ${exchanges.map(ex => `<option value="${escapeHtml(ex.id)}" data-rate="${Number(ex.rate_from || 1)}" data-from="${escapeHtml(ex.from_resource)}">${escapeHtml(toLabels[ex.to_resource] || ex.to_resource)} (1 = ${formatNum(ex.rate_from)} ${escapeHtml(fromLabels[ex.from_resource] || ex.from_resource)})</option>`).join("")}
-          </select>
-          <input id="menyala-exchange-amount" type="number" min="1" value="1" class="btn btn-secondary btn-sm" style="width:76px;text-align:center;" />
-          <span id="menyala-exchange-cost" style="font-size:11px;color:var(--muted-foreground);"></span>
-          <button id="btn-menyala-exchange" type="button" class="btn btn-primary btn-sm">Обменять</button>
-        </div>
-      `;
-      const selEl = document.getElementById("menyala-exchange-select");
-      const amtEl = document.getElementById("menyala-exchange-amount");
-      const costEl = document.getElementById("menyala-exchange-cost");
-      const updateCost = () => {
-        const opt = selEl?.selectedOptions?.[0];
-        const rate = Number(opt?.getAttribute("data-rate") || 1);
-        const fromKey = opt?.getAttribute("data-from") || "sugar";
-        const amt = Math.max(1, parseInt(amtEl?.value || "1", 10) || 1);
-        if (costEl) costEl.textContent = `Цена: ${formatNum(amt * rate)} ${fromLabels[fromKey] || fromKey}`;
-      };
-      selEl?.addEventListener("change", updateCost);
-      amtEl?.addEventListener("input", updateCost);
-      updateCost();
-
-      document.getElementById("btn-menyala-exchange")?.addEventListener("click", async () => {
-        const exId = selEl?.value;
-        const amt = Math.max(1, parseInt(amtEl?.value || "1", 10) || 1);
-        try {
-          const res = await apiFetch("/menyala/exchange", {
-            method: "POST",
-            body: JSON.stringify({ exchange_id: exId, amount: amt }),
-          });
-          showToast("Обмен выполнен!", "success");
-          if (res && res.state) renderMenyalaState(res.state);
-          else await loadMenyalaState();
-          refreshState();
-        } catch (err) {
-          showToast(`Ошибка обмена: ${err.message}`, "error");
-        }
-      });
-    }
-  }
-}
-
-async function loadMenyalaState() {
-  try {
-    const data = await apiFetch("/menyala/state");
-    if (data && data.success) renderMenyalaState(data);
-  } catch (e) {
-    console.warn("loadMenyalaState error:", e);
-  }
-}
-
-document.getElementById("btn-refresh-menyala")?.addEventListener("click", loadMenyalaState);
-
-if (typeof module !== "undefined" && module.exports) {
-  module.exports = {
-    formatGreenMatchTimer,
-    renderHomeGameResources,
-    renderPokerState,
-    renderFartovyState,
-    renderWheelState,
-    renderZarubyState,
-    renderMenyalaState,
-    syncServerClock: typeof syncServerClock !== "undefined" ? syncServerClock : undefined,
-    getSyncedNowMs: typeof getSyncedNowMs !== "undefined" ? getSyncedNowMs : undefined,
-    getSyncedNowSec: typeof getSyncedNowSec !== "undefined" ? getSyncedNowSec : undefined,
-    formatCountdown: typeof formatCountdown !== "undefined" ? formatCountdown : undefined,
-    renderResourceDeltas: typeof renderResourceDeltas !== "undefined" ? renderResourceDeltas : undefined,
-    renderNewsPostCard: typeof renderNewsPostCard !== "undefined" ? renderNewsPostCard : undefined,
-    prependRealtimeNotification: typeof prependRealtimeNotification !== "undefined" ? prependRealtimeNotification : undefined,
-    liveSyncClient: typeof liveSyncClient !== "undefined" ? liveSyncClient : undefined,
-    renderRoutineGameBadges,
-    handleDomainRevisionsSync,
-  };
-}
-
-let _lastDomainRevisions = {};
-
-function handleDomainRevisionsSync(nextRevs) {
-  if (!nextRevs || typeof nextRevs !== "object") return { refreshed: [] };
-  const refreshed = [];
-  const changed = (dom) => {
-    const nxt = Number(nextRevs[dom] || 0);
-    const prev = Number(_lastDomainRevisions[dom] || 0);
-    return nxt > 0 && prev > 0 && nxt > prev;
-  };
-
-  if (changed("prisons") || changed("boss")) {
-    refreshed.push("boss", "prisons");
-    if (typeof loadBoss === "function") loadBoss();
-    if (typeof loadPrisons === "function") loadPrisons();
-    if (typeof loadCatalogs === "function") {
-      const bossModal = document.getElementById("modal-boss-menu");
-      if (activeSection === "bosses" || (bossModal && bossModal.style.display === "flex")) {
-        loadCatalogs();
-      }
-    }
-  }
-  if (changed("poker") && activeSection === "poker" && typeof loadPokerState === "function") {
-    refreshed.push("poker");
-    loadPokerState();
-  }
-  if (changed("fartovy") && activeSection === "fartovy" && typeof loadFartovyState === "function") {
-    refreshed.push("fartovy");
-    loadFartovyState();
-  }
-  if (changed("wheel") && activeSection === "wheel" && typeof loadWheelState === "function") {
-    refreshed.push("wheel");
-    loadWheelState();
-  }
-  if (changed("zaruby") && (activeSection === "zaruby" || activeSection === "routine") && typeof loadZarubyState === "function") {
-    refreshed.push("zaruby");
-    loadZarubyState();
-  }
-  if (changed("menyala") && typeof loadMenyalaState === "function") {
-    refreshed.push("menyala");
-    loadMenyalaState();
-  }
-  if (changed("social")) {
-    refreshed.push("social");
-    if (typeof loadFriendsSummary === "function") loadFriendsSummary({ force: true });
-    if (activeSection === "friends") {
-      if (typeof loadFriendRequests === "function") loadFriendRequests();
-      if (typeof loadFriendsAudit === "function") loadFriendsAudit();
-    }
-  }
-
-  _lastDomainRevisions = { ..._lastDomainRevisions, ...nextRevs };
-  return { refreshed };
-}
-
-
-// ============================================================================
-// UI THEME MANAGER ("Бетон и Медь" <-> "Сток")
-// ============================================================================
-const UI_THEME_STORAGE_KEY = "prisonbot_ui_theme";
-const UI_THEME_DEFAULT = "concrete-copper";
-
-function getUiTheme() {
-  try {
-    if (typeof localStorage !== "undefined") {
-      const saved = localStorage.getItem(UI_THEME_STORAGE_KEY);
-      if (saved === "stock" || saved === "concrete-copper") {
-        return saved;
-      }
-    }
-  } catch (e) {
-    // Ignore storage errors in restricted environments
-  }
-  const attr = typeof document !== "undefined" ? document.documentElement?.getAttribute?.("data-theme") : null;
-  return attr === "stock" || attr === "concrete-copper" ? attr : UI_THEME_DEFAULT;
-}
-
-function syncUiThemeControls(theme) {
-  const quickBtn = typeof document !== "undefined" ? document.getElementById("btn-theme-quick-toggle") : null;
-  if (quickBtn) {
-    quickBtn.textContent = theme === "stock" ? "Тема: Сток" : "Тема: Бетон и Медь";
-  }
-  if (typeof document?.querySelectorAll === "function") {
-    document.querySelectorAll(".theme-seg-btn[data-theme-choice]").forEach((btn) => {
-      const choice = btn.getAttribute("data-theme-choice");
-      btn.classList.toggle("active", choice === theme);
-      btn.setAttribute("aria-pressed", choice === theme ? "true" : "false");
-    });
-  }
-}
-
-function applyUiTheme(theme, persist = true) {
-  const resolved = theme === "stock" ? "stock" : "concrete-copper";
-  if (typeof document !== "undefined" && document.documentElement?.setAttribute) {
-    document.documentElement.setAttribute("data-theme", resolved);
-  }
-  if (persist) {
-    try {
-      if (typeof localStorage !== "undefined") {
-        localStorage.setItem(UI_THEME_STORAGE_KEY, resolved);
-      }
-    } catch (e) {
-      // Ignore storage errors
-    }
-  }
-  syncUiThemeControls(resolved);
-  return resolved;
-}
-
-function initUiThemeControls() {
-  const current = applyUiTheme(getUiTheme(), false);
-  const quickBtn = typeof document !== "undefined" ? document.getElementById("btn-theme-quick-toggle") : null;
-  if (quickBtn && !quickBtn.dataset?.themeBound) {
-    if (!quickBtn.dataset) quickBtn.dataset = {};
-    quickBtn.dataset.themeBound = "1";
-    quickBtn.addEventListener("click", () => {
-      const next = getUiTheme() === "stock" ? "concrete-copper" : "stock";
-      applyUiTheme(next, true);
-    });
-  }
-  if (typeof document?.querySelectorAll === "function") {
-    document.querySelectorAll(".theme-seg-btn[data-theme-choice]").forEach((btn) => {
-      if (btn.dataset?.themeBound) return;
-      if (!btn.dataset) btn.dataset = {};
-      btn.dataset.themeBound = "1";
-      btn.addEventListener("click", () => {
-        const choice = btn.getAttribute("data-theme-choice");
-        applyUiTheme(choice, true);
-      });
-    });
-  }
-  return current;
-}
-
-if (typeof window !== "undefined") {
-  window.getUiTheme = getUiTheme;
-  window.applyUiTheme = applyUiTheme;
-  window.initUiThemeControls = initUiThemeControls;
-}
-
-if (typeof document !== "undefined") {
-  if (document.readyState === "loading" && typeof document.addEventListener === "function") {
-    document.addEventListener("DOMContentLoaded", () => initUiThemeControls());
-  } else {
-    initUiThemeControls();
-  }
-}
+...[truncated for diff preview]

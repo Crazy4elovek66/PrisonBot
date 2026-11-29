@@ -693,3 +693,35 @@ def test_wardrobe_full_item_stats_authority_and_combo_bonuses():
 
 
 
+
+
+@pytest.mark.asyncio
+async def test_wardrobe_equip_first_click_auto_recovery(wardrobe_setup):
+    """Первый клик equip только что выпавшей вещи автоматически обновляет кэш и надевает вещь с 1-го запроса."""
+    from unittest.mock import AsyncMock, MagicMock
+    from web.routes import bot_context
+
+    client, _ = wardrobe_setup
+    mock_player = MagicMock()
+    mock_player.equip_clothing = AsyncMock(
+        side_effect=[{"success": False, "message": "Item not in cache"}, {"success": True}]
+    )
+    mock_player.get_wardrobe_inventory = AsyncMock(return_value={"ownedClothing": [294]})
+    mock_player.init_player = AsyncMock(
+        return_value={"clothingZones": {"6": {"clothingId": 294, "imageUrl": "assets/Clotch/BrushAnim/31/"}}, "clothingFrontIds": {"6": 294}}
+    )
+    old_player = bot_context.player_api
+    bot_context.player_api = mock_player
+    try:
+        res = await client.post(
+            "/api/v1/actions/wardrobe/equip",
+            json={"kind": "clothing", "action": "equip", "id": 294, "zone": 6, "imageUrl": "assets/Clotch/BrushAnim/31/"},
+            headers={"X-Admin-Token": "test_admin_token"},
+        )
+        assert res.status_code == 200
+        data = res.json()
+        assert data["success"] is True
+        assert mock_player.equip_clothing.await_count == 2
+        assert mock_player.get_wardrobe_inventory.await_count >= 1
+    finally:
+        bot_context.player_api = old_player

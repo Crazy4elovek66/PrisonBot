@@ -5892,3 +5892,53 @@ html[data-active-sec="settings"] .section-pane:not(#sec-settings) {
   font-size: 9px;
   color: var(--muted-foreground);
 }
+
+
+/* ==========================================================================
+   UI SVG ICONS & NOTIFICATIONS TOOLBAR POLISH
+   ========================================================================== */
+.ui-svg-icon {
+  display: inline-block;
+  vertical-align: middle;
+  flex-shrink: 0;
+}
+
+#sec-notifications .filter-pill {
+  color: var(--foreground);
+  background: var(--secondary);
+  border: 1px solid var(--border);
+}
+
+#sec-notifications .filter-pill.active {
+  color: #0c0d0f;
+  background: var(--primary);
+  border-color: var(--primary);
+}
+
+.notif-toolbar-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: flex-end;
+}
+
+.notif-action-btn {
+  min-height: 36px;
+  padding: 8px 14px;
+  font-size: clamp(12px, 1.3vw, 14px);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+
+#btn-clear-notifs.notif-action-btn {
+  color: #f87171;
+  background: var(--secondary);
+  border-color: rgba(248, 113, 113, 0.35);
+}
+
+#btn-clear-notifs.notif-action-btn:hover {
+  background: rgba(248, 113, 113, 0.12);
+  border-color: #f87171;
+}

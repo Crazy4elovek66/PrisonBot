@@ -1,7 +1,88 @@
 import json
 import re
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
+
+MSK_TZ = timezone(timedelta(hours=3))
+
+KNOWN_RELEASE_SUMMARIES: Dict[str, str] = {
+    "3.0.0": "Базовая версия автономного клиента PrisonBot",
+    "3.1.0": "Добавлен режим боев с боссами «В одного», точные награды по каждому режиму и автоматический учет версий",
+    "3.1.1": "Исправлен выбор зоны и мастера, поправлена отрисовка комплекта «Разрушитель», добавлено автообновление счетчика друзей и полный показ наград с боссов",
+    "3.1.2": "Добавлена примерка отдельной выпавшей вещи из уведомлений, убраны повторы в названиях наград и усилена отправка уведомлений в Telegram",
+    "3.2.0": "Обновлена основа веб-интерфейса и ускорена загрузка игровых иконок",
+    "3.2.1": "Добавлена обновленная визуальная тема оформления и улучшено кэширование графики",
+    "3.2.2": "Улучшена стабильность оформления и обновлены элементы интерфейса",
+}
+
+
+def format_version_date_msk(iso_str: Optional[str]) -> str:
+    """Конвертирует ISO-дату в часовой пояс МСК (UTC+3) в формате ДД,ММ,ГГГГ ЧЧ.ММ.СС МСК."""
+    raw = str(iso_str or "").strip()
+    if not raw:
+        return "—"
+    try:
+        norm = raw[:-1] + "+00:00" if raw.endswith("Z") else raw
+        dt = datetime.fromisoformat(norm)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        msk = dt.astimezone(MSK_TZ)
+        return msk.strftime("%d,%m,%Y %H.%M.%S МСК")
+    except Exception:
+        return raw
+
+
+def humanize_release_summary(
+    raw_summary: str,
+    version: str = "",
+    changed_files: Optional[List[str]] = None,
+) -> str:
+    """Нормализует техническое описание релиза в понятный игрокам русский текст."""
+    clean_ver = str(version or "").lstrip("vV").strip()
+    if clean_ver in KNOWN_RELEASE_SUMMARIES:
+        return KNOWN_RELEASE_SUMMARIES[clean_ver]
+
+    parts = [p.strip() for p in str(raw_summary or "").split("|") if p.strip()]
+    kept: List[str] = []
+    for part in parts:
+        low = part.lower()
+        if (
+            "update task.md" in low
+            or low.startswith("auto:")
+            or low.startswith("merge ")
+            or re.match(r"^(?:test|ci|chore|build)(?:\([^)]*\))?:", low)
+        ):
+            continue
+        cleaned = re.sub(r"^(?:feat|feature|fix|perf|refactor|style|docs)(?:\([^)]*\))?:\s*", "", part, flags=re.I)
+        cleaned = cleaned.replace("—", "-").strip()
+        if cleaned and re.search(r"[а-яА-ЯёЁ]", cleaned) and not re.search(r"^[a-zA-Z0-9_./:-]+\s", cleaned):
+            kept.append(cleaned)
+
+    if kept:
+        return "; ".join(kept[:3])
+
+    files = [str(f or "").replace("\\", "/").lower() for f in (changed_files or [])]
+    raw_low = str(raw_summary or "").lower()
+    domains: List[str] = []
+    if any("boss" in f for f in files) or "boss" in raw_low:
+        domains.append("Улучшена работа с боссами и наградами")
+    if any(k in f for f in files for k in ("app.js", "styles.css", "theme_concrete_copper.css", "index.html")) or any(
+        k in raw_low for k in ("ui", "theme", "css", "icon", "modal", "button")
+    ):
+        domains.append("Обновлен интерфейс и улучшено отображение разделов")
+    if any("social" in f for f in files) or "friend" in raw_low:
+        domains.append("Улучшена работа с корешами и заявками")
+    if any("prison" in f for f in files) or "prison" in raw_low:
+        domains.append("Улучшена работа ходок и мастеров")
+    if any("notifier" in f or "bot/" in f for f in files) or "telegram" in raw_low:
+        domains.append("Улучшены уведомления и работа Telegram-бота")
+    if any("routine" in f or "player" in f for f in files) or "delta" in raw_low or "wardrobe" in raw_low:
+        domains.append("Улучшен сбор ресурсов и работа профиля")
+
+    if domains:
+        return ", ".join(dict.fromkeys(domains))
+    return "Обновление интерфейса и стабильности работы"
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 VERSION_FILE = PROJECT_ROOT / "version.json"

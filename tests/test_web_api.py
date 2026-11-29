@@ -3590,3 +3590,39 @@ async def test_friendship_accept_returns_friends_count_and_bumps_social_rev(web_
     assert data["success"] is True
     assert data["friendsCount"] == 42
     assert hub.get_domain_state(1, "social").revision > rev_before
+
+
+@pytest.mark.asyncio
+async def test_live_profile_deltas_include_all_home_resources_exclude_green_matches(web_setup):
+    from unittest.mock import AsyncMock, MagicMock
+    from web.routes import bot_context, _flight_cache, _update_game_resources_hub
+
+    client, _ = web_setup
+    headers = {"X-Admin-Token": "test_admin_token"}
+    _flight_cache.invalidate("profile:")
+
+    mock_player = MagicMock()
+    mock_player.init_player = AsyncMock(return_value={
+        "success": True,
+        "id": 123,
+        "level": 30,
+        "nickname": "Тест",
+        "currencies": {
+            "cigarettes": 1000,
+            "sugar": 500,
+            "rubles": 200,
+            "paper": 50,
+            "soap": 10,
+            "fortune_tickets": 3,
+        },
+    })
+    mock_player.get_businesses = AsyncMock(return_value={"businesses": [], "playerBusinesses": []})
+    bot_context.player_api = mock_player
+    _update_game_resources_hub(1, {"poker_chips": 7, "fartovy_red": 5, "fartovy_green": 12, "wheel_tickets": 3})
+
+    res = await client.get("/api/v1/live/profile", headers=headers)
+    assert res.status_code == 200
+    rd = res.json().get("resource_deltas") or {}
+    deltas = rd.get("deltas") or {}
+    assert "pokerChips" in deltas and "redMatches" in deltas and "wheelTickets" in deltas
+    assert "match_green" not in deltas and "greenMatches" not in deltas
