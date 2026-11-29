@@ -44,28 +44,11 @@ html[data-theme="concrete-copper"] {
   --destructive: #c93b3b;
 }
 
-/* Базовый фон с процедурной бетонной микротекстурой */
+/* Базовый фон с процедурной бетонной микротекстурой (напрямую на body без лишнего stacking context) */
 html[data-theme="concrete-copper"] body {
   background-color: var(--cc-bg);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='160' height='160' filter='url(%23n)' opacity='0.04'/%3E%3C/svg%3E");
   color: var(--cc-text);
-  position: relative;
-}
-
-html[data-theme="concrete-copper"] body::before {
-  content: "";
-  position: fixed;
-  inset: 0;
-  pointer-events: none;
-  z-index: 0;
-  opacity: 0.04;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='160' height='160' filter='url(%23n)' opacity='0.85'/%3E%3C/svg%3E");
-}
-
-html[data-theme="concrete-copper"] .app-container,
-html[data-theme="concrete-copper"] .hud-header,
-html[data-theme="concrete-copper"] .drawer {
-  position: relative;
-  z-index: 1;
 }
 
 /* Табулярные цифры для всех таймеров, балансов и счетчиков */
@@ -227,9 +210,27 @@ html[data-theme="concrete-copper"] .switch-control input:checked + .switch-slide
 
 /* ==========================================================================
    БОКОВОЕ МЕНЮ (ШАПКА, ПЕЧАТЬ, КОЛЮЧАЯ ПРОВОЛОКА, ПЛАСТИНЫ С БОЛТАМИ)
+   Иерархия слоев: HUD (40) < #drawer-overlay (50) < .drawer (55) < modals (100..200)
    ========================================================================== */
+html[data-theme="concrete-copper"] .drawer-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  pointer-events: none;
+}
+
+html[data-theme="concrete-copper"] .drawer-overlay.open {
+  pointer-events: auto;
+}
+
 html[data-theme="concrete-copper"] .drawer {
   position: fixed;
+  top: 0;
+  left: 0;
+  bottom: 0;
+  height: 100vh;
+  height: 100dvh;
+  z-index: 55;
   background: linear-gradient(180deg, #161514 0%, #0f0e0d 100%);
   border-right: 1px solid var(--cc-border);
   box-shadow: 8px 0 28px rgba(0, 0, 0, 0.75);
@@ -237,9 +238,10 @@ html[data-theme="concrete-copper"] .drawer {
 
 html[data-theme="concrete-copper"] .drawer-header {
   position: relative;
+  flex-shrink: 0;
   background: linear-gradient(180deg, #252322 0%, #191817 100%);
   border-bottom: none;
-  padding: 14px 14px 20px;
+  padding: calc(14px + env(safe-area-inset-top, 0px)) 14px 20px;
   min-height: 78px;
   display: flex;
   align-items: center;
@@ -381,6 +383,7 @@ html[data-theme="concrete-copper"] .drawer-item .item-badge {
 }
 
 html[data-theme="concrete-copper"] .drawer-footer {
+  flex-shrink: 0;
   background: #11100f;
   border-top: 1px solid var(--cc-border);
   flex-direction: column;
