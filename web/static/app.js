@@ -4,7 +4,7 @@
  */
 
 const API_BASE = "/api/v1";
-const ASSET_VERSION = "20261129_10";
+const ASSET_VERSION = "20261129_12";
 
 function escapeHtml(str) {
   if (str === null || str === undefined) return "";
@@ -809,6 +809,143 @@ function formatCountdown(totalSeconds, opts = {}) {
     return `${mm}:${ss}`;
   }
   return `${hh}:${mm}:${ss}`;
+}
+
+function getSplitFlapUrgency(remainingSec) {
+  if (remainingSec === null || remainingSec === undefined) return "ended";
+  const num = Number(remainingSec);
+  if (!Number.isFinite(num) || num <= 0) return "ended";
+  const sec = Math.floor(num);
+  if (sec <= 600) return "critical";
+  if (sec <= 3600) return "urgent";
+  return "normal";
+}
+
+function formatSplitFlapParts(remainingSec) {
+  if (remainingSec === null || remainingSec === undefined || !Number.isFinite(Number(remainingSec))) {
+    return { days: null, h1: "-", h2: "-", m1: "-", m2: "-", s1: "-", s2: "-", hasDays: false, isEmpty: true };
+  }
+  const sec = Math.max(0, Math.floor(Number(remainingSec)));
+  const d = Math.floor(sec / 86400);
+  const rem = sec % 86400;
+  const h = Math.floor(rem / 3600);
+  const m = Math.floor((rem % 3600) / 60);
+  const s = rem % 60;
+  const hh = String(h).padStart(2, "0");
+  const mm = String(m).padStart(2, "0");
+  const ss = String(s).padStart(2, "0");
+  return {
+    days: d > 0 ? String(d) : null,
+    h1: hh[0],
+    h2: hh[1],
+    m1: mm[0],
+    m2: mm[1],
+    s1: ss[0],
+    s2: ss[1],
+    hasDays: d > 0,
+    isEmpty: false,
+  };
+}
+
+function _triggerSplitFlapTick(slotEl) {
+  if (!slotEl || !slotEl.classList) return;
+  if (slotEl._ccTickTimer) {
+    clearTimeout(slotEl._ccTickTimer);
+    slotEl._ccTickTimer = null;
+  }
+  slotEl.classList.remove("cc-flap-tick");
+  const addTick = () => {
+    if (slotEl.classList) slotEl.classList.add("cc-flap-tick");
+  };
+  if (typeof requestAnimationFrame === "function") {
+    requestAnimationFrame(addTick);
+  } else {
+    setTimeout(addTick, 0);
+  }
+  slotEl._ccTickTimer = setTimeout(() => {
+    if (slotEl.classList) slotEl.classList.remove("cc-flap-tick");
+    slotEl._ccTickTimer = null;
+  }, 200);
+}
+
+function updateSplitFlapTimer(el, label, remainingSec, fallbackText) {
+  if (!el) return;
+  if (el.classList && !el.classList.contains("event-timer-host")) {
+    el.classList.add("event-timer-host");
+  }
+  const urgency = getSplitFlapUrgency(remainingSec);
+  const parts = formatSplitFlapParts(remainingSec);
+  const safeLabel = String(label || "").trim();
+  const safeFallback = String(fallbackText != null ? fallbackText : "—");
+  const sig = parts.hasDays ? "d_hms" : "hms";
+
+  if (el.dataset && el.dataset.urgency !== urgency) {
+    el.dataset.urgency = urgency;
+  }
+
+  let isInitialBuild = false;
+  if (!el._ccSplitBuilt || el._ccSplitSig !== sig) {
+    isInitialBuild = true;
+    el._ccSplitBuilt = true;
+    el._ccSplitSig = sig;
+    const daysHtml = parts.hasDays
+      ? `<span class="cc-flap-group cc-flap-days-group"><span class="cc-flap-digit cc-flap-days" data-slot="days"></span><span class="cc-flap-unit">д</span></span>`
+      : "";
+    el.innerHTML =
+      `<span class="theme-stock-only cc-split-stock-fallback"></span>` +
+      `<span class="theme-cc-only cc-split-timer" aria-label="">` +
+      `<span class="cc-split-label"></span>` +
+      `<span class="cc-split-digits">` +
+      daysHtml +
+      `<span class="cc-flap-group"><span class="cc-flap-digit" data-slot="h1"></span><span class="cc-flap-digit" data-slot="h2"></span></span>` +
+      `<span class="cc-flap-sep">:</span>` +
+      `<span class="cc-flap-group"><span class="cc-flap-digit" data-slot="m1"></span><span class="cc-flap-digit" data-slot="m2"></span></span>` +
+      `<span class="cc-flap-sep">:</span>` +
+      `<span class="cc-flap-group"><span class="cc-flap-digit" data-slot="s1"></span><span class="cc-flap-digit" data-slot="s2"></span></span>` +
+      `</span>` +
+      `</span>`;
+    const fallbackEl = el.querySelector(".cc-split-stock-fallback");
+    const timerEl = el.querySelector(".cc-split-timer");
+    const labelEl = el.querySelector(".cc-split-label");
+    const slots = {};
+    el.querySelectorAll(".cc-flap-digit[data-slot]").forEach((node) => {
+      const k = node.getAttribute("data-slot");
+      if (k) slots[k] = node;
+    });
+    el._ccSplitRefs = { fallbackEl, timerEl, labelEl, slots };
+  }
+
+  const refs = el._ccSplitRefs || {};
+  if (!refs.timerEl && !refs.fallbackEl) {
+    if (el.textContent !== safeFallback) el.textContent = safeFallback;
+    return;
+  }
+  if (refs.fallbackEl && refs.fallbackEl.textContent !== safeFallback) {
+    refs.fallbackEl.textContent = safeFallback;
+  }
+  if (refs.timerEl && refs.timerEl.getAttribute("aria-label") !== safeFallback) {
+    refs.timerEl.setAttribute("aria-label", safeFallback);
+  }
+  if (refs.labelEl) {
+    if (refs.labelEl.textContent !== safeLabel) {
+      refs.labelEl.textContent = safeLabel;
+    }
+    const wantDisplay = safeLabel ? "" : "none";
+    if (refs.labelEl.style && refs.labelEl.style.display !== wantDisplay) {
+      refs.labelEl.style.display = wantDisplay;
+    }
+  }
+  const slots = refs.slots || {};
+  Object.keys(slots).forEach((key) => {
+    const slotEl = slots[key];
+    const nextChar = parts[key] != null ? String(parts[key]) : "";
+    if (slotEl && slotEl.textContent !== nextChar) {
+      slotEl.textContent = nextChar;
+      if (!isInitialBuild) {
+        _triggerSplitFlapTick(slotEl);
+      }
+    }
+  });
 }
 
 // ============================================================================
@@ -2673,6 +2810,35 @@ function buildNotificationCard(n) {
     ? n.drops
     : (Array.isArray(meta.cosmetic_drops) ? meta.cosmetic_drops : []);
 
+  function _cleanStashedGearLabel(raw) {
+    let s = String(raw || "").trim();
+    for (let i = 0; i < 8; i++) {
+      const prev = s;
+      s = s.replace(/^(?:заныканный\s+шмот|заныканый\s+шмот|нычка)\s*[:\-–—]?\s*/i, "").trim();
+      s = s.replace(/\s*\((?:заныканный\s+шмот|заныканый\s+шмот|нычка)\)\s*$/i, "").trim();
+      if (s === prev) break;
+    }
+    if (/^(?:заныканный\s+шмот|заныканый\s+шмот|нычка)$/i.test(s)) s = "";
+    return s || "Предмет";
+  }
+
+  const completedSets = Array.isArray(meta.completed_sets) && meta.completed_sets.length > 0
+    ? meta.completed_sets
+    : rawDrops
+        .filter((d) => d && d.set_completed === true)
+        .map((d) => ({
+          set_id: d.set_id || d.setId || d.set_name || d.setName,
+          set_name: d.set_name || d.setName || d.title || "Комплект",
+          owned_count: d.owned_count ?? d.setOwnedCount,
+          total_parts: d.total_parts ?? d.setTotalCount,
+          bonus_text: d.set_bonus_text || "",
+          kind: d.kind || "tattoo",
+        }));
+
+  if (completedSets.length > 0 && card.classList) {
+    card.classList.add("notif-card-set-completed");
+  }
+
   let dropsHtml = "";
   const clickableDrops = [];
   if (rawDrops.length > 0) {
@@ -2686,11 +2852,37 @@ function buildNotificationCard(n) {
         clickableDrops.push({ idx, drop: d });
       }
       const iconHtml = getDropIconHtml(d);
+      const isStashedGear = dropKind === "stashed_gear" || String(d.icon || "").toLowerCase().includes("stashed_gear.webp");
+      if (isStashedGear) {
+        const gearName = _cleanStashedGearLabel(d.item_name || d.name || d.title || "");
+        return `
+                <span class="drop-pill drop-pill-stashed-gear">
+                  <span style="display:inline-flex;align-items:center;gap:4px;">${iconHtml} Заныканный шмот: ${escapeHtml(gearName)}</span>
+                </span>
+              `;
+      }
+      const isSetPiece = ["tattoo", "tattoo_set", "clothing", "clothing_set", "complect"].includes(dropKind);
+      if (isSetPiece && (d.set_name || d.setName || d.set_progress || d.set_bonus_text)) {
+        const sName = String(d.set_name || d.setName || d.title || d.name || "Комплект").replace(/\s*—\s*/g, " - ");
+        const sProg = d.set_progress || (d.owned_count != null && d.total_parts ? `${d.owned_count}/${d.total_parts}` : (d.total_parts ? `${d.total_parts} шт.` : ""));
+        const sBonus = String(d.set_bonus_text || "").replace(/\s*—\s*/g, " - ").trim();
+        const pillTooltip = isCosmetic ? "Нажмите, чтобы примерить выпавший предмет" : "";
+        return `
+                <span class="drop-pill ${isRare ? 'drop-pill-rare ' : ''}${isCosmetic ? 'drop-pill-clickable' : ''}" ${isCosmetic ? `data-drop-idx="${idx}" title="${escapeHtml(pillTooltip)}"` : ''}>
+                  <span style="display:inline-flex;align-items:center;gap:5px;flex-wrap:wrap;">
+                    ${iconHtml}
+                    <span>${escapeHtml(sName)}</span>
+                    ${sProg ? `<span class="drop-set-progress">${escapeHtml(sProg)}</span>` : ''}
+                    ${sBonus ? `<span class="drop-set-bonus">- ${escapeHtml(sBonus)}</span>` : ''}
+                  </span>
+                </span>
+              `;
+      }
       const rawTitle = String(d.title || d.name || "Дроп").replace(/\s*—\s*/g, " - ");
       const rawSub = d.subtitle ? String(d.subtitle) : "";
       const normTitle = normalizeSetName ? normalizeSetName(rawTitle) : rawTitle.toLowerCase();
       const normSub = normalizeSetName ? normalizeSetName(rawSub) : rawSub.toLowerCase();
-      const showSub = rawSub && normSub && normSub !== normTitle && !normTitle.endsWith(normSub);
+      const showSub = rawSub && normSub && normSub !== normTitle && !normTitle.endsWith(normSub) && !normTitle.startsWith(normSub);
       const pillTooltip = isCosmetic ? "Нажмите, чтобы примерить выпавший предмет" : "";
       return `
                 <span class="drop-pill ${isRare ? 'drop-pill-rare ' : ''}${isCosmetic ? 'drop-pill-clickable' : ''}" ${isCosmetic ? `data-drop-idx="${idx}" title="${escapeHtml(pillTooltip)}"` : ''}>
@@ -2701,6 +2893,18 @@ function buildNotificationCard(n) {
     }).join("")}
           </div>
         `;
+  }
+
+  let completedBannerHtml = "";
+  if (completedSets.length > 0) {
+    const trophySvg = `<svg class="ui-svg-icon notif-set-trophy-svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9H4.5a2.5 2.5 0 0 1 0-5H6"/><path d="M18 9h1.5a2.5 2.5 0 0 0 0-5H18"/><path d="M4 22h16"/><path d="M10 14.66V17c0 .55-.47.98-.97 1.21C7.85 18.75 7 20.24 7 22"/><path d="M14 14.66V17c0 .55.47.98.97 1.21C16.15 18.75 17 20.24 17 22"/><path d="M18 2H6v7a6 6 0 0 0 12 0V2Z"/></svg>`;
+    const bannerRows = completedSets.map((cs) => {
+      const sName = escapeHtml(String(cs.set_name || "Комплект"));
+      const prog = cs.owned_count != null && cs.total_parts ? `(${cs.owned_count}/${cs.total_parts})` : (cs.total_parts ? `(${cs.total_parts}/${cs.total_parts})` : "");
+      const bonus = String(cs.bonus_text || "").replace(/\s*—\s*/g, " - ").trim();
+      return `<div class="notif-set-completed-line">Комплект собран до конца: <b>${sName} ${escapeHtml(prog)}</b>${bonus ? ` - <span>${escapeHtml(bonus)}</span>` : ""}</div>`;
+    }).join("");
+    completedBannerHtml = `<div class="notif-set-completed-banner">${trophySvg}<div class="notif-set-completed-text">${bannerRows}</div></div>`;
   }
 
   const timeStr = formatMoscowTime(n.created_at);
@@ -2717,6 +2921,7 @@ function buildNotificationCard(n) {
         ${durationBadgeHtml}
         ${rewardsHtml}
         ${dropsHtml}
+        ${completedBannerHtml}
       `;
 
   clickableDrops.forEach(({ idx, drop }) => {
@@ -11565,7 +11770,12 @@ function _updateZarubyTimerTick() {
   const nowSec = typeof getSyncedNowSec === "function" ? getSyncedNowSec() : Math.floor(Date.now() / 1000);
   const left = Math.max(0, Number(_zarubyLastState.end_unix) - nowSec);
   timerEl.style.display = "inline-flex";
-  setTextIfChanged(timerEl, _formatZarubyHMS(left));
+  const zarubyText = _formatZarubyHMS(left);
+  if (typeof updateSplitFlapTimer === "function") {
+    updateSplitFlapTimer(timerEl, "До конца", left, zarubyText);
+  } else {
+    setTextIfChanged(timerEl, zarubyText);
+  }
   if (left <= 0 && (Date.now() - _zarubyZeroRefetchAtMs) > 15000 && typeof loadZarubyState === "function") {
     _zarubyZeroRefetchAtMs = Date.now();
     loadZarubyState();
@@ -11854,7 +12064,12 @@ function _updateMenyalaTimerDom() {
   };
   if (_menyalaLastState.is_active && _menyalaLastState.departure_ts) {
     const left = Math.max(0, Number(_menyalaLastState.departure_ts) - nowSec);
-    setTextIfChanged(timerEl, `До отъезда: ${fmt(left)}`);
+    const mText = `До отъезда: ${fmt(left)}`;
+    if (typeof updateSplitFlapTimer === "function") {
+      updateSplitFlapTimer(timerEl, "До отъезда", left, mText);
+    } else {
+      setTextIfChanged(timerEl, mText);
+    }
     const mskLabel = _menyalaLastState.departure_msk || _formatMskDateTooltip(_menyalaLastState.departure_ts);
     if (mskLabel) timerEl.title = `Отъезд: ${mskLabel} (в игре на иконке дни округляются вниз)`;
     if (left <= 0 && (Date.now() - _menyalaZeroRefetchAtMs) > 15000 && typeof loadMenyalaState === "function") {
@@ -11863,7 +12078,12 @@ function _updateMenyalaTimerDom() {
     }
   } else if (!_menyalaLastState.is_active && _menyalaLastState.next_arrival_ts) {
     const left = Math.max(0, Number(_menyalaLastState.next_arrival_ts) - nowSec);
-    setTextIfChanged(timerEl, `Через: ${fmt(left)}`);
+    const mText = `Через: ${fmt(left)}`;
+    if (typeof updateSplitFlapTimer === "function") {
+      updateSplitFlapTimer(timerEl, "Через", left, mText);
+    } else {
+      setTextIfChanged(timerEl, mText);
+    }
     const mskLabel = _menyalaLastState.next_arrival_msk || _formatMskDateTooltip(_menyalaLastState.next_arrival_ts);
     if (mskLabel) timerEl.title = `Приезд: ${mskLabel}`;
     if (left <= 0 && (Date.now() - _menyalaZeroRefetchAtMs) > 15000 && typeof loadMenyalaState === "function") {
@@ -11871,7 +12091,11 @@ function _updateMenyalaTimerDom() {
       loadMenyalaState();
     }
   } else {
-    setTextIfChanged(timerEl, "—");
+    if (typeof updateSplitFlapTimer === "function") {
+      updateSplitFlapTimer(timerEl, "", null, "—");
+    } else {
+      setTextIfChanged(timerEl, "—");
+    }
     timerEl.title = "";
   }
 }

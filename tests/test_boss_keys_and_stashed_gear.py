@@ -243,3 +243,188 @@ async def test_boss_worker_zero_waste_key_guard_all_cases(tmp_path):
     boss_api.start_battle.assert_awaited_once_with(boss_id=2, mode="pacansky")
 
     await engine.dispose()
+
+
+def test_set_catalog_index_progress_and_stashed_gear_dedup():
+    """Проверяет SetCatalogIndex на реальном каталоге, прогресс X/N, эффекты и очистку дублей Заныканного шмота."""
+    from core.drop_parser import (
+        DropParser,
+        SetCatalogIndex,
+        clean_stashed_gear_name,
+        enrich_drops_with_set_progress,
+    )
+
+    idx = SetCatalogIndex.get_instance()
+    uragan = idx.tattoo_sets.get('Комплект "Ураган"')
+    assert uragan is not None
+    assert uragan["total_parts"] == 34
+    assert "Шмальнуть из самопала +70" in uragan["bonus_text"]
+
+    mafia = idx.clothing_sets.get("Мафия")
+    assert mafia is not None
+    assert mafia["total_parts"] == 5
+    assert "Подкинуть яда +50" in mafia["bonus_text"]
+
+    # Частичный сбор тату (13 собрано + выпадает 14-я часть из 34)
+    uragan_ids = sorted(uragan["part_ids"])
+    owned_13 = set(uragan_ids[:13])
+    dropped_14_id = uragan_ids[13]
+    partial_drops = enrich_drops_with_set_progress(
+        [{"kind": "tattoo", "tattooId": dropped_14_id, "zone": 30, "title": 'Комплект "Ураган": Спина (зона 30)', "subtitle": "Часть комплекта (34 шт.)"}],
+        owned_tattoo_ids=owned_13,
+    )
+    assert len(partial_drops) == 1
+    pd = partial_drops[0]
+    assert pd["owned_count"] == 14
+    assert pd["total_parts"] == 34
+    assert pd["set_progress"] == "14/34"
+    assert pd["set_completed"] is False
+    assert "Шмальнуть из самопала +70" in pd["set_bonus_text"]
+    assert "(зона 30)" not in pd["display_name"]
+    assert "Часть комплекта" not in pd["display_name"]
+    assert pd["tattooId"] == dropped_14_id
+    assert pd["previewable"] is True
+
+    # Полный сбор тату (33 собрано + выпадает 34-я)
+    owned_33 = set(uragan_ids[:33])
+    dropped_34_id = uragan_ids[33]
+    full_drops = enrich_drops_with_set_progress(
+        [{"kind": "tattoo", "tattooId": dropped_34_id}],
+        owned_tattoo_ids=owned_33,
+    )
+    assert full_drops[0]["owned_count"] == 34
+    assert full_drops[0]["set_progress"] == "34/34"
+    assert full_drops[0]["set_completed"] is True
+
+    # Полный сбор комплекта одежды (4 собрано + выпадает 5-я)
+    mafia_ids = sorted(mafia["part_ids"])
+    full_cl = enrich_drops_with_set_progress(
+        [{"kind": "clothing", "clothingId": mafia_ids[4]}],
+        owned_clothing_ids=set(mafia_ids[:4]),
+    )
+    assert full_cl[0]["owned_count"] == 5
+    assert full_cl[0]["total_parts"] == 5
+    assert full_cl[0]["set_progress"] == "5/5"
+    assert full_cl[0]["set_completed"] is True
+    assert "Подкинуть яда +50" in full_cl[0]["set_bonus_text"]
+
+    # Очистка дублирования Заныканного шмота
+    assert clean_stashed_gear_name("Заныканный шмот: Гвоздь") == "Гвоздь"
+    assert clean_stashed_gear_name("Заныканный шмот: Заныканный шмот: Гвоздь") == "Гвоздь"
+    assert clean_stashed_gear_name("Заныканный шмот: Камень (Заныканный шмот)") == "Камень"
+
+    norm_sg = DropParser.normalize_drop_item({"kind": "stashed_gear", "title": "Заныканный шмот: Камень (Заныканный шмот)"})
+    assert norm_sg["kind"] == "stashed_gear"
+    assert norm_sg["name"] == "Камень"
+    assert norm_sg["title"] == "Камень"
+    assert norm_sg["previewable"] is False
+
+
+def test_telegram_formatting_set_progress_completed_block_and_no_gear_dup():
+    """Проверяет формат Telegram: нет дубля Заныканного шмота, прогресс X/N, блок полного сбора строго в конце."""
+    from workers.boss_worker import format_boss_outcome_telegram_message
+
+    # 1. Неполный сбор + Заныканный шмот
+    msg_partial = format_boss_outcome_telegram_message(
+        victories=[{
+            "boss_name": "Раис",
+            "mode": "pacansky",
+            "rewards": [{"currency": "sugar", "label": "Сахар", "amount": 500}],
+            "drops": [
+                {
+                    "kind": "tattoo",
+                    "display_name": 'Комплект "Ураган" 14/34 - Шмальнуть из самопала +70',
+                    "set_name": 'Комплект "Ураган"',
+                    "owned_count": 14,
+                    "total_parts": 34,
+                    "set_bonus_text": "Шмальнуть из самопала +70",
+                    "set_completed": False,
+                },
+                {"kind": "stashed_gear", "title": "Заныканный шмот: Гвоздь"},
+            ],
+            "duration_sec": 125,
+            "duration_formatted": "00:02:05",
+        }],
+        defeats=[],
+    )
+    assert "Заныканный шмот: Заныканный шмот" not in msg_partial
+    assert "🎒 Заныканный шмот: Гвоздь" in msg_partial
+    assert '🧩 Наколки: Комплект "Ураган" 14/34 - Шмальнуть из самопала +70' in msg_partial
+    assert "КОМПЛЕКТ СОБРАН ДО КОНЦА" not in msg_partial
+
+    # 2. Полный сбор -> блок строго в самом конце после Бой продлился:
+    msg_full = format_boss_outcome_telegram_message(
+        victories=[{
+            "boss_name": "Раис",
+            "mode": "pacansky",
+            "rewards": [{"currency": "sugar", "label": "Сахар", "amount": 500}],
+            "drops": [
+                {
+                    "kind": "tattoo",
+                    "display_name": 'Комплект "Ураган" 34/34 - Шмальнуть из самопала +70',
+                    "set_name": 'Комплект "Ураган"',
+                    "owned_count": 34,
+                    "total_parts": 34,
+                    "set_bonus_text": "Шмальнуть из самопала +70",
+                    "set_completed": True,
+                },
+            ],
+            "completed_sets": [{
+                "set_id": 'Комплект "Ураган"',
+                "set_name": 'Комплект "Ураган"',
+                "owned_count": 34,
+                "total_parts": 34,
+                "bonus_text": "Шмальнуть из самопала +70",
+                "kind": "tattoo",
+            }],
+            "duration_sec": 125,
+            "duration_formatted": "00:02:05",
+        }],
+        defeats=[],
+    )
+    assert "🏆 <b>КОМПЛЕКТ СОБРАН ДО КОНЦА!</b>" in msg_full
+    assert msg_full.index("⏱️ Бой продлился: 00:02:05") < msg_full.index("🏆 <b>КОМПЛЕКТ СОБРАН ДО КОНЦА!</b>")
+    assert '✨ <b>Комплект "Ураган" (34/34)</b> - Шмальнуть из самопала +70' in msg_full
+
+
+@pytest.mark.asyncio
+async def test_api_notifications_cleans_legacy_stashed_gear_duplicate(tmp_path, monkeypatch):
+    """Проверяет, что GET /api/v1/notifications убирает дубль (Заныканный шмот) у старых записей из БД."""
+    import httpx
+    from sqlalchemy.ext.asyncio import create_async_engine
+    from core.config import settings
+    from core.database import init_db, get_session
+    from core.models import Account, Notification
+    from bot.handlers import bot_context
+    from web.app import app
+
+    db_path = tmp_path / "notif_legacy_sg.db"
+    engine = create_async_engine(f"sqlite+aiosqlite:///{db_path}")
+    await init_db(engine)
+    async with get_session(engine) as session:
+        session.add(Account(id=1, phone="+79990000011", nickname="sg_tester"))
+        session.add(Notification(
+            account_id=1,
+            category="bosses",
+            title="Победа над боссом: Кирпич (Пацанский)",
+            rewards=[{"currency": "sugar", "label": "Сахар", "amount": 100}],
+            drops=[{"kind": "stashed_gear", "title": "Заныканный шмот: Камень (Заныканный шмот)", "subtitle": "Заныканный шмот"}],
+            meta_json={"boss_id": 1, "outcome": "victory"},
+        ))
+
+    monkeypatch.setattr(settings, "WEB_ADMIN_TOKEN", "test_admin_token")
+    orig_engine = bot_context.db_engine
+    bot_context.db_engine = engine
+    try:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            resp = await client.get("/api/v1/notifications", headers={"X-Admin-Token": "test_admin_token"})
+            assert resp.status_code == 200
+            notifs = resp.json().get("notifications") or []
+            assert len(notifs) == 1
+            dr = notifs[0]["drops"][0]
+            assert dr["name"] == "Камень"
+            assert dr["previewable"] is False
+    finally:
+        bot_context.db_engine = orig_engine
+        await engine.dispose()

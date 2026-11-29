@@ -37,6 +37,198 @@ def resolve_zone_label(kind: str, zone: Any) -> str:
     return f"Зона {z}"
 
 
+_STASHED_PREFIX_RE = re.compile(
+    r"^(?:заныканный\s+шмот|заныканый\s+шмот|нычка)\s*[:\-–—]?\s*",
+    re.IGNORECASE,
+)
+_STASHED_SUFFIX_RE = re.compile(
+    r"\s*\((?:заныканный\s+шмот|заныканый\s+шмот|нычка)\)\s*$",
+    re.IGNORECASE,
+)
+
+
+def clean_stashed_gear_name(raw_name: Any) -> str:
+    """Циклически очищает название заныканного шмота от дублирующихся префиксов и суффиксов."""
+    s = str(raw_name or "").strip()
+    if not s:
+        return ""
+    for _ in range(10):
+        prev = s
+        s = _STASHED_PREFIX_RE.sub("", s).strip()
+        s = _STASHED_SUFFIX_RE.sub("", s).strip()
+        if s == prev:
+            break
+    s = re.sub(r"\s+", " ", s).strip(" :-")
+    if s.lower() in ("заныканный шмот", "заныканый шмот", "нычка"):
+        return ""
+    return s
+
+
+def _parse_set_bonuses(set_description: str) -> List[Dict[str, Any]]:
+    """Разбирает строку setDescription из каталога игры в структурированный список бонусов."""
+    desc = str(set_description or "").strip()
+    if not desc or "не даёт боевых преимуществ" in desc.lower() or "не дает боевых преимуществ" in desc.lower():
+        return []
+    bonuses: List[Dict[str, Any]] = []
+    for raw_line in re.split(r"\n+", desc):
+        line = raw_line.strip()
+        if not line:
+            continue
+        m_atk = re.search(r'Увеличивает\s+урон\s+атаки\s+"([^"]+)"\s+на\s+(\d+)', line, re.IGNORECASE)
+        if m_atk:
+            atk_name = m_atk.group(1).strip()
+            val = int(m_atk.group(2))
+            bonuses.append({"stat": atk_name, "value": val, "label": f"{atk_name} +{val}"})
+            continue
+        m_eng = re.search(r"Увеличивает\s+максимальн(?:ую|ый\s+показатель)\s+энерги[ию]\s+на\s+(\d+)", line, re.IGNORECASE)
+        if m_eng:
+            val = int(m_eng.group(1))
+            bonuses.append({"stat": "energy", "value": val, "label": f"Энергия +{val}"})
+            continue
+        m_bic = re.search(r"Увеличивает\s+максимальный\s+показатель\s+бицухи\s+на\s+(\d+)", line, re.IGNORECASE)
+        if m_bic:
+            val = int(m_bic.group(1))
+            bonuses.append({"stat": "biceps", "value": val, "label": f"Бицуха +{val}"})
+            continue
+        m_lim = re.search(r"Увеличивает\s+лимит\s+атаки\s+боссов\s+на\s+(\d+)", line, re.IGNORECASE)
+        if m_lim:
+            val = int(m_lim.group(1))
+            bonuses.append({"stat": "boss_limit", "value": val, "label": f"Лимит боссов +{val}"})
+            continue
+        m_combo = re.search(r"Дает\s+шанс\s+(\d+)%\s+не\s+провалить\s+комбо", line, re.IGNORECASE)
+        if m_combo:
+            val = int(m_combo.group(1))
+            bonuses.append({"stat": "combo_save", "value": val, "label": f"Шанс комбо {val}%"})
+            continue
+        if "без ключей" in line.lower():
+            bonuses.append({"stat": "no_keys", "value": 1, "label": "Боссы без ключей"})
+            continue
+        if "конфиската" in line.lower():
+            bonuses.append({"stat": "confiscate", "value": 1, "label": "Ништяки в Конфискате 1/день"})
+            continue
+        cleaned = re.sub(r"\s*\(эффект\s+за[^)]*\)", "", line, flags=re.IGNORECASE).strip(" .")
+        if cleaned:
+            bonuses.append({"stat": "special", "value": 1, "label": cleaned})
+    return bonuses
+
+
+def format_set_bonus_text(set_description: str) -> str:
+    """Возвращает короткую читаемую строку бонусов сета (например, Подкинуть яда +120)."""
+    bonuses = _parse_set_bonuses(set_description)
+    return ", ".join(b["label"] for b in bonuses if b.get("label"))
+
+
+class SetCatalogIndex:
+    """Единый индекс сетов наколок и комплектов одежды из реального каталога игры."""
+
+    _cached_instance: Optional["SetCatalogIndex"] = None
+
+    def __init__(self, tattoos: List[Dict[str, Any]], clothing: List[Dict[str, Any]]) -> None:
+        self.tattoo_sets: Dict[str, Dict[str, Any]] = {}
+        self.clothing_sets: Dict[str, Dict[str, Any]] = {}
+        self.by_tattoo_id: Dict[int, Dict[str, Any]] = {}
+        self.by_clothing_id: Dict[int, Dict[str, Any]] = {}
+        self.by_name: Dict[tuple, Dict[str, Any]] = {}
+        self._build(tattoos, clothing)
+
+    @classmethod
+    def get_instance(cls) -> "SetCatalogIndex":
+        if cls._cached_instance is None:
+            DropParser.load_cosmetic_catalog()
+            cls._cached_instance = cls(
+                list(DropParser._tattoo_by_id.values()),
+                list(DropParser._clothing_by_id.values()),
+            )
+        return cls._cached_instance
+
+    @classmethod
+    def reset_cache(cls) -> None:
+        cls._cached_instance = None
+
+    def _build(self, tattoos: List[Dict[str, Any]], clothing: List[Dict[str, Any]]) -> None:
+        for kind_key, items, target_sets, id_map in (
+            ("tattoo_set", tattoos, self.tattoo_sets, self.by_tattoo_id),
+            ("clothing_set", clothing, self.clothing_sets, self.by_clothing_id),
+        ):
+            grouped: Dict[str, Dict[str, Any]] = {}
+            for item in items:
+                if not isinstance(item, dict) or item.get("id") is None:
+                    continue
+                sname = str(item.get("setName") or "").strip()
+                if not sname or (kind_key == "tattoo_set" and item.get("isSet") is False):
+                    continue
+                entry = grouped.setdefault(sname, {
+                    "set_id": sname,
+                    "set_name": sname,
+                    "set_kind": kind_key,
+                    "part_ids": set(),
+                    "descriptions": [],
+                })
+                try:
+                    entry["part_ids"].add(int(item["id"]))
+                except (TypeError, ValueError):
+                    pass
+                desc = str(item.get("setDescription") or "").strip()
+                if desc and desc not in entry["descriptions"]:
+                    entry["descriptions"].append(desc)
+
+            for sname, entry in grouped.items():
+                desc = entry["descriptions"][0] if entry["descriptions"] else ""
+                bonuses = _parse_set_bonuses(desc)
+                bonus_text = ", ".join(b["label"] for b in bonuses if b.get("label"))
+                info = {
+                    "set_id": sname,
+                    "set_name": sname,
+                    "set_kind": kind_key,
+                    "part_ids": entry["part_ids"],
+                    "total_parts": len(entry["part_ids"]),
+                    "bonuses": bonuses,
+                    "bonus_text": bonus_text,
+                    "raw_description": desc,
+                }
+                target_sets[sname] = info
+                self.by_name[(kind_key, sname.lower())] = info
+                norm_key = _normalize_set_token(sname)
+                if norm_key:
+                    self.by_name[(kind_key, norm_key)] = info
+                for pid in entry["part_ids"]:
+                    id_map[pid] = info
+
+    def resolve(self, item: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        if not isinstance(item, dict):
+            return None
+        kind = str(item.get("kind") or item.get("type") or "").lower()
+        is_tattoo = kind in ("tattoo", "tattoo_set")
+        is_clothing = kind in ("clothing", "clothing_set", "complect")
+
+        for k in ("tattooId", "clothingId", "itemId", "id"):
+            val = item.get(k)
+            if val is not None:
+                try:
+                    ival = int(val)
+                    if is_tattoo and ival in self.by_tattoo_id:
+                        return self.by_tattoo_id[ival]
+                    if is_clothing and ival in self.by_clothing_id:
+                        return self.by_clothing_id[ival]
+                except (TypeError, ValueError):
+                    pass
+
+        raw_name = str(item.get("setName") or item.get("set_name") or item.get("setId") or "").strip()
+        if not raw_name:
+            raw_title = str(item.get("title") or "").strip()
+            if ":" in raw_title:
+                raw_name = raw_title.split(":", 1)[0].strip()
+            else:
+                raw_name = raw_title
+        if raw_name:
+            set_kind = "tattoo_set" if is_tattoo else ("clothing_set" if is_clothing else "")
+            if set_kind:
+                found = self.by_name.get((set_kind, raw_name.lower())) or self.by_name.get((set_kind, _normalize_set_token(raw_name)))
+                if found:
+                    return found
+        return None
+
+
 def _normalize_set_token(value: Any) -> str:
     raw = str(value or "").lower()
     raw = re.sub(r"\bкомплект\b", "", raw)
@@ -333,6 +525,8 @@ class DropParser:
             "bundleUrl": (meta.get("bundleUrl") if meta else "") or "",
         }
 
+    clean_stashed_gear_name = staticmethod(clean_stashed_gear_name)
+
     @classmethod
     def normalize_drop_item(cls, drop: Dict[str, Any]) -> Dict[str, Any]:
         """
@@ -364,22 +558,20 @@ class DropParser:
             or drop.get("stashItems") is not None
         )
         if is_stashed_gear:
-            clean_title = title
-            if clean_title.lower().startswith("нычка:"):
-                clean_title = "Заныканный шмот:" + clean_title[len("нычка:"):]
-            elif clean_title.lower() == "нычка":
-                clean_title = "Заныканный шмот"
-            elif not clean_title:
-                clean_title = "Заныканный шмот"
-            clean_sub = subtitle
-            if clean_sub.lower() == "нычка":
-                clean_sub = "Заныканный шмот"
+            raw_item_name = drop.get("item_name") or drop.get("name") or title
+            clean_name = clean_stashed_gear_name(raw_item_name)
+            if not clean_name and title:
+                clean_name = clean_stashed_gear_name(title)
+            display_name = clean_name or "Предмет"
             return {
                 **drop,
                 "kind": "stashed_gear",
                 "type": "stashed_gear",
-                "title": clean_title,
-                "subtitle": clean_sub or "Заныканный шмот",
+                "name": display_name,
+                "item_name": display_name,
+                "title": display_name,
+                "label": f"Заныканный шмот: {display_name}",
+                "subtitle": "Заныканный шмот",
                 "icon": "/static/assets/icons/stashed_gear.webp",
                 "previewable": False,
             }
@@ -459,6 +651,127 @@ class DropParser:
             if owned_cameras is not None and cam_id is not None:
                 merged["isOwned"] = int(cam_id) in owned_cameras
         return merged
+
+    @classmethod
+    def enrich_drops_with_set_progress(
+        cls,
+        drops: Any,
+        owned_tattoo_ids: Optional[Set[int]] = None,
+        owned_clothing_ids: Optional[Set[int]] = None,
+        raw_claim_payload: Optional[Dict[str, Any]] = None,
+    ) -> List[Dict[str, Any]]:
+        """Обогащает дропы наколок и одежды точным прогрессом X/N, эффектами сета и флагом полного сбора."""
+        if not isinstance(drops, list):
+            return []
+        idx = SetCatalogIndex.get_instance()
+        payload = raw_claim_payload if isinstance(raw_claim_payload, dict) else {}
+        payload_completed_flag = bool(payload.get("setCompleted") or payload.get("isSetCompleted"))
+        payload_completed_names = {
+            str(x).strip().lower()
+            for x in (payload.get("completedSets") or [])
+            if isinstance(x, (str, int))
+        }
+
+        out: List[Dict[str, Any]] = []
+        for raw_drop in drops:
+            if not isinstance(raw_drop, dict):
+                out.append(raw_drop)
+                continue
+            d = cls.normalize_drop_item(raw_drop)
+            kind = str(d.get("kind") or d.get("type") or "").lower()
+            if kind not in ("tattoo", "tattoo_set", "clothing", "clothing_set", "complect"):
+                out.append(d)
+                continue
+
+            rebuilt = cls._build_cosmetic_drop(d, kind)
+            merged = {**d, **rebuilt} if rebuilt else dict(d)
+            set_info = idx.resolve(merged)
+
+            is_tattoo = kind in ("tattoo", "tattoo_set")
+            raw_id = merged.get("tattooId") if is_tattoo else merged.get("clothingId")
+            if raw_id is None:
+                raw_id = merged.get("itemId") or merged.get("id")
+            try:
+                item_id_int = int(raw_id) if raw_id is not None else None
+            except (TypeError, ValueError):
+                item_id_int = None
+
+            part_ids: Set[int] = set(set_info["part_ids"]) if set_info else set()
+            total_parts = (set_info["total_parts"] if set_info else None) or merged.get("total_parts") or merged.get("setTotalCount") or merged.get("total")
+            try:
+                total_parts = int(total_parts) if total_parts is not None else None
+            except (TypeError, ValueError):
+                total_parts = None
+
+            owned_set_arg = owned_tattoo_ids if is_tattoo else owned_clothing_ids
+            owned_count: Optional[int] = None
+            if owned_set_arg is not None:
+                owned_ints = {int(x) for x in owned_set_arg if x is not None}
+                matched = (owned_ints & part_ids) if part_ids else set()
+                if item_id_int is not None and (not part_ids or item_id_int in part_ids):
+                    matched = matched | {item_id_int}
+                owned_count = min(total_parts, len(matched)) if total_parts else len(matched)
+            else:
+                prev_owned = merged.get("owned_count") if merged.get("owned_count") is not None else merged.get("setOwnedCount")
+                if prev_owned is not None:
+                    try:
+                        owned_count = int(prev_owned)
+                        if total_parts:
+                            owned_count = min(total_parts, max(0, owned_count))
+                    except (TypeError, ValueError):
+                        owned_count = None
+
+            set_name = (
+                (set_info["set_name"] if set_info else None)
+                or merged.get("set_name")
+                or merged.get("setName")
+                or merged.get("name")
+                or "Комплект"
+            )
+            set_id = (set_info["set_id"] if set_info else None) or merged.get("set_id") or merged.get("setId") or set_name
+            set_bonuses = (set_info["bonuses"] if set_info else None) or merged.get("set_bonuses") or []
+            set_bonus_text = (set_info["bonus_text"] if set_info else "") or str(merged.get("set_bonus_text") or "").strip()
+
+            set_progress = f"{owned_count}/{total_parts}" if (owned_count is not None and total_parts) else None
+            set_completed = bool(
+                (total_parts and total_parts > 0 and owned_count is not None and owned_count >= total_parts)
+                or merged.get("set_completed") is True
+                or (payload_completed_flag and len(drops) == 1)
+                or (str(set_name).strip().lower() in payload_completed_names)
+            )
+
+            if set_progress and set_bonus_text:
+                display_name = f"{set_name} {set_progress} - {set_bonus_text}"
+            elif set_progress:
+                display_name = f"{set_name} {set_progress}"
+            elif total_parts and set_bonus_text:
+                display_name = f"{set_name} ({total_parts} шт.) - {set_bonus_text}"
+            elif set_bonus_text:
+                display_name = f"{set_name} - {set_bonus_text}"
+            else:
+                display_name = str(set_name)
+
+            merged.update({
+                "set_id": set_id,
+                "setId": set_id,
+                "set_name": set_name,
+                "setName": set_name,
+                "owned_count": owned_count,
+                "setOwnedCount": owned_count,
+                "total_parts": total_parts,
+                "setTotalCount": total_parts,
+                "set_progress": set_progress,
+                "set_bonus_text": set_bonus_text,
+                "set_bonuses": set_bonuses,
+                "set_completed": set_completed,
+                "display_name": display_name,
+                "part_name": merged.get("part_name") or merged.get("name") or merged.get("zoneLabel") or "",
+                "title": display_name,
+                "subtitle": set_bonus_text or (f"Прогресс {set_progress}" if set_progress else ""),
+                "previewable": bool(item_id_int is not None or merged.get("setId") is not None) if merged.get("previewable") is not False else False,
+            })
+            out.append(merged)
+        return out
 
     @classmethod
     def enrich_drops(
@@ -652,12 +965,19 @@ class DropParser:
                 else ("👕" if kind == "clothing"
                 else ("🧩" if kind in ("tattoo", "complect") else "🎁"))))
             )
-            title = dr.get("title") or dr.get("name") or "Предмет"
-            sub = dr.get("subtitle") or dr.get("set_name")
-            if sub and sub.lower() not in title.lower():
-                lines.append(f"{em} {title} ({sub})")
+            if kind == "stashed_gear":
+                clean_nm = clean_stashed_gear_name(dr.get("item_name") or dr.get("name") or dr.get("title") or "") or "Предмет"
+                lines.append(f"{em} Заныканный шмот: {clean_nm}")
+            elif kind in ("tattoo", "tattoo_set", "clothing", "clothing_set", "complect"):
+                disp = dr.get("display_name") or dr.get("title") or dr.get("name") or "Предмет"
+                lines.append(f"{em} {str(disp).replace('—', '-')}")
             else:
-                lines.append(f"{em} {title}")
+                title = dr.get("title") or dr.get("name") or "Предмет"
+                sub = dr.get("subtitle") or dr.get("set_name")
+                if sub and sub.lower() not in title.lower():
+                    lines.append(f"{em} {title} ({sub})")
+                else:
+                    lines.append(f"{em} {title}")
         return lines
 
     @staticmethod
@@ -669,12 +989,20 @@ class DropParser:
             amt = rw.get("amount") or 0
             parts.append(f"{lbl} +{amt}")
         for dr in parsed.get("drops") or []:
-            title = dr.get("title") or dr.get("name") or "Предмет"
-            sub = dr.get("subtitle")
-            if sub and sub.lower() not in title.lower():
-                parts.append(f"{title} ({sub})")
+            kind = str(dr.get("kind") or dr.get("type") or "").lower()
+            if kind == "stashed_gear":
+                clean_nm = clean_stashed_gear_name(dr.get("item_name") or dr.get("name") or dr.get("title") or "") or "Предмет"
+                parts.append(f"Заныканный шмот: {clean_nm}")
+            elif kind in ("tattoo", "tattoo_set", "clothing", "clothing_set", "complect"):
+                disp = dr.get("display_name") or dr.get("title") or dr.get("name") or "Предмет"
+                parts.append(str(disp).replace("—", "-"))
             else:
-                parts.append(str(title))
+                title = dr.get("title") or dr.get("name") or "Предмет"
+                sub = dr.get("subtitle")
+                if sub and sub.lower() not in title.lower():
+                    parts.append(f"{title} ({sub})")
+                else:
+                    parts.append(str(title))
         return ", ".join(parts)
 
     @classmethod
@@ -1551,3 +1879,5 @@ class DropParser:
                 logger.debug("Ошибка фоновой очистки старых уведомлений: %s", pe)
 
         return notif
+
+enrich_drops_with_set_progress = DropParser.enrich_drops_with_set_progress

@@ -1207,14 +1207,35 @@ async def get_notifications(
         norm_meta = _normalize_notif_meta(getattr(n, "meta_json", None))
         norm_title = _normalize_notif_title(n.title, norm_meta)
         norm_rewards = n.rewards or []
-        norm_drops = DropParser.reclassify_drop_items(
-            DropParser.enrich_drops(
-                n.drops or [],
-                owned_clothing=owned_cl,
-                owned_tattoos=owned_tt,
-                owned_cameras=owned_cm,
-            )
+        enriched_drops = DropParser.enrich_drops(
+            n.drops or [],
+            owned_clothing=owned_cl,
+            owned_tattoos=owned_tt,
+            owned_cameras=owned_cm,
         )
+        norm_drops = DropParser.enrich_drops_with_set_progress(
+            enriched_drops,
+            owned_tattoo_ids=owned_tt,
+            owned_clothing_ids=owned_cl,
+        )
+        if not norm_meta.get("completed_sets"):
+            cs_list = []
+            seen_cs = set()
+            for dr in norm_drops:
+                if isinstance(dr, dict) and dr.get("set_completed") is True:
+                    dk = (str(dr.get("kind") or ""), str(dr.get("set_id") or dr.get("set_name") or "").lower())
+                    if dk not in seen_cs:
+                        seen_cs.add(dk)
+                        cs_list.append({
+                            "set_id": dr.get("set_id") or dr.get("setId") or dr.get("set_name"),
+                            "set_name": dr.get("set_name") or dr.get("setName") or "Комплект",
+                            "owned_count": dr.get("owned_count"),
+                            "total_parts": dr.get("total_parts"),
+                            "bonus_text": dr.get("set_bonus_text") or "",
+                            "kind": str(dr.get("kind") or "tattoo"),
+                        })
+            if cs_list:
+                norm_meta["completed_sets"] = cs_list
         norm_sub = str(n.subtitle or "").replace("Бой продлился: 00:00:00", "").strip() or None
         # Фильтруем полностью пустые старые записи без наград и осмысленного текста
         if not norm_rewards and not norm_drops and (not norm_title or norm_title in ("Уведомление", "Босс", "Событие")) and not norm_sub:

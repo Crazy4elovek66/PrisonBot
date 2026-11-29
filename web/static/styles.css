@@ -6038,3 +6038,40 @@ html[data-active-sec="settings"] .section-pane:not(#sec-settings) {
   background: rgba(248, 113, 113, 0.12);
   border-color: #f87171;
 }
+
+.drop-set-progress {
+  display: inline-block;
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 700;
+  background: rgba(251, 191, 36, 0.16);
+  color: #fbbf24;
+  border: 1px solid rgba(251, 191, 36, 0.3);
+}
+.drop-set-bonus {
+  font-size: 10px;
+  color: #a7f3d0;
+  font-weight: 600;
+}
+.notif-card-set-completed {
+  border-color: rgba(251, 191, 36, 0.55) !important;
+  box-shadow: 0 0 0 1px rgba(251, 191, 36, 0.18);
+}
+.notif-set-completed-banner {
+  margin-top: 8px;
+  padding: 7px 10px;
+  border-radius: 6px;
+  background: rgba(251, 191, 36, 0.12);
+  border: 1px solid rgba(251, 191, 36, 0.38);
+  color: #fde68a;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11px;
+  line-height: 1.35;
+}
+.notif-set-trophy-svg {
+  color: #fbbf24;
+  flex-shrink: 0;
+}

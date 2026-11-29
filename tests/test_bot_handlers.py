@@ -198,6 +198,7 @@ def test_format_boss_outcome_telegram_message_escapes_html():
     )
     assert "<b>Победа над боссом: Пресс &lt;Elite&gt; (Пацанский)</b>" in msg
     assert "👕 Шмот комплекта: Комплект \"Вышибала\": Рука / Кисть" in msg
-    assert "🎒 Заныканный шмот: Заныканный шмот: Паяльник &amp; Ключ" in msg
+    assert "🎒 Заныканный шмот: Паяльник &amp; Ключ" in msg
+    assert "Заныканный шмот: Заныканный шмот" not in msg
     assert "⏱️ Бой продлился: 00:22:33" in msg
     assert "—" not in msg

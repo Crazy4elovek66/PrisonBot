@@ -37,12 +37,12 @@ def format_boss_outcome_telegram_message(
         lines.append(f"🔥 Награды: {safe_rewards}")
         v_drops = vic.get("drops") or []
         cloth_drops = [
-            html.escape(str(d.get("title") or d.get("name") or ""), quote=False).replace("—", "-")
+            html.escape(str(d.get("display_name") or d.get("title") or d.get("name") or ""), quote=False).replace("—", "-")
             for d in v_drops
             if str(d.get("kind") or "").lower() in ("clothing", "clothing_set", "complect")
         ]
         tattoo_drops = [
-            html.escape(str(d.get("title") or d.get("name") or ""), quote=False).replace("—", "-")
+            html.escape(str(d.get("display_name") or d.get("title") or d.get("name") or ""), quote=False).replace("—", "-")
             for d in v_drops
             if str(d.get("kind") or "").lower() in ("tattoo", "tattoo_set")
         ]
@@ -52,7 +52,10 @@ def format_boss_outcome_telegram_message(
             if str(d.get("kind") or "").lower() in ("room", "camera")
         ]
         gear_drops = [
-            html.escape(str(d.get("title") or d.get("name") or ""), quote=False).replace("—", "-")
+            html.escape(
+                DropParser.clean_stashed_gear_name(d.get("item_name") or d.get("name") or d.get("title") or "") or "Предмет",
+                quote=False,
+            ).replace("—", "-")
             for d in v_drops
             if str(d.get("kind") or "").lower() == "stashed_gear"
         ]
@@ -92,6 +95,44 @@ def format_boss_outcome_telegram_message(
             lines.append(f"⚔️ Личный урон: <b>{DropParser.format_space_num(int(df['personal_damage']))}</b>")
         hits_cnt = df.get("melee_hits") if df.get("melee_hits") is not None else default_hits
         lines.append(f"⚔️ Нанесено рукопашных ударов: <b>{hits_cnt}</b>")
+
+    completed_entries: List[Dict[str, Any]] = []
+    seen_completed: set = set()
+    for vic in victories or []:
+        raw_cs = list(vic.get("completed_sets") or [])
+        if not raw_cs:
+            for d in vic.get("drops") or []:
+                if isinstance(d, dict) and d.get("set_completed") is True:
+                    raw_cs.append({
+                        "set_id": d.get("set_id") or d.get("setId") or d.get("set_name") or d.get("setName"),
+                        "set_name": d.get("set_name") or d.get("setName") or d.get("title") or "Комплект",
+                        "owned_count": d.get("owned_count") or d.get("setOwnedCount"),
+                        "total_parts": d.get("total_parts") or d.get("setTotalCount"),
+                        "bonus_text": d.get("set_bonus_text") or "",
+                        "kind": str(d.get("kind") or "tattoo"),
+                    })
+        for cs in raw_cs:
+            if not isinstance(cs, dict):
+                continue
+            dedup = (str(cs.get("kind") or ""), str(cs.get("set_id") or cs.get("set_name") or "").lower())
+            if dedup in seen_completed:
+                continue
+            seen_completed.add(dedup)
+            completed_entries.append(cs)
+
+    if completed_entries:
+        lines.append("")
+        lines.append("🏆 <b>КОМПЛЕКТ СОБРАН ДО КОНЦА!</b>")
+        for cs in completed_entries:
+            s_name = html.escape(str(cs.get("set_name") or "Комплект"), quote=False)
+            owned_c = cs.get("owned_count")
+            total_c = cs.get("total_parts")
+            prog = f" ({owned_c}/{total_c})" if (owned_c is not None and total_c) else (f" ({total_c}/{total_c})" if total_c else "")
+            bonus = html.escape(str(cs.get("bonus_text") or "").replace("—", "-").strip(), quote=False)
+            if bonus:
+                lines.append(f"✨ <b>{s_name}{prog}</b> - {bonus}")
+            else:
+                lines.append(f"✨ <b>{s_name}{prog}</b>")
 
     return "\n".join(lines)
 
@@ -1457,9 +1498,44 @@ class BossWorker:
                         after_prof_retry = await self._fetch_profile_snapshot_safe()
                         self._merge_profile_delta_rewards(parsed, before_prof, after_prof_retry)
 
+                after_inv = None
                 if outcome == "victory" and before_inv is not None:
                     after_inv = await self._fetch_wardrobe_inventory_safe()
                     self._merge_wardrobe_diff_drops(parsed, before_inv, after_inv)
+
+                if outcome == "victory" and any(
+                    isinstance(d, dict) and str(d.get("kind") or d.get("type") or "").lower()
+                    in ("tattoo", "tattoo_set", "clothing", "clothing_set", "complect")
+                    for d in (parsed.get("drops") or [])
+                ):
+                    if after_inv is None:
+                        after_inv = await self._fetch_wardrobe_inventory_safe()
+                    inv_tt = set(after_inv.get("tattoos") or []) if isinstance(after_inv, dict) else None
+                    inv_cl = set(after_inv.get("clothing") or []) if isinstance(after_inv, dict) else None
+                    parsed["drops"] = DropParser.enrich_drops_with_set_progress(
+                        parsed.get("drops") or [],
+                        owned_tattoo_ids=inv_tt,
+                        owned_clothing_ids=inv_cl,
+                        raw_claim_payload=claim_res if isinstance(claim_res, dict) else None,
+                    )
+                    completed_sets_meta = []
+                    seen_cs_meta = set()
+                    for d in parsed.get("drops") or []:
+                        if isinstance(d, dict) and d.get("set_completed") is True:
+                            dk = (str(d.get("kind") or ""), str(d.get("set_id") or d.get("set_name") or "").lower())
+                            if dk not in seen_cs_meta:
+                                seen_cs_meta.add(dk)
+                                completed_sets_meta.append({
+                                    "set_id": d.get("set_id") or d.get("setId") or d.get("set_name"),
+                                    "set_name": d.get("set_name") or d.get("setName") or "Комплект",
+                                    "owned_count": d.get("owned_count"),
+                                    "total_parts": d.get("total_parts"),
+                                    "bonus_text": d.get("set_bonus_text") or "",
+                                    "kind": str(d.get("kind") or "tattoo"),
+                                })
+                    if completed_sets_meta:
+                        parsed.setdefault("meta_json", {})["completed_sets"] = completed_sets_meta
+                        parsed.setdefault("meta", {})["completed_sets"] = completed_sets_meta
 
                 if outcome == "victory" and not (parsed.get("rewards") or parsed.get("drops")):
                     logger.warning(
@@ -1577,6 +1653,7 @@ class BossWorker:
                             "mode": resolved_mode,
                             "rewards": parsed.get("rewards") or [],
                             "drops": parsed.get("drops") or [],
+                            "completed_sets": meta_j.get("completed_sets") or [],
                             "duration_sec": meta_j.get("duration_sec"),
                             "duration_formatted": meta_j.get("duration_formatted"),
                             "event_key": event_key,
