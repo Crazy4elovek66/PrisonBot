@@ -4,7 +4,7 @@
  */
 
 const API_BASE = "/api/v1";
-const ASSET_VERSION = "20261129_12";
+const ASSET_VERSION = "20261129_13";
 
 function escapeHtml(str) {
   if (str === null || str === undefined) return "";
@@ -90,28 +90,36 @@ const GAME_ICONS = {
   combo: "/static/assets/icons/combo.webp",
 };
 
-const UI_SVG_PATHS = {
+const UI_SVG_ICONS = {
   check: '<path d="M20 6 9 17l-5-5"/>',
   checkDouble: '<path d="M18 6 7 17l-5-5"/><path d="m22 10-7.5 7.5L13 16"/>',
-  trash: '<path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/>',
+  x: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
+  trash: '<path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/><line x1="10" x2="10" y1="11" y2="17"/><line x1="14" x2="14" y1="11" y2="17"/>',
   clock: '<circle cx="12" cy="13" r="8"/><path d="M12 9v4l2 2"/><path d="M9 2h6"/>',
   bell: '<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/>',
   lock: '<rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
   unlock: '<rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 9.9-1"/>',
   alert: '<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><path d="M12 9v4"/><path d="M12 17h.01"/>',
+  "alert-triangle": '<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><path d="M12 9v4"/><path d="M12 17h.01"/>',
   gift: '<rect x="3" y="8" width="18" height="4" rx="1"/><path d="M12 8v13"/><path d="M19 12v7a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2v-7"/>',
   dice: '<rect width="12" height="12" x="2" y="10" rx="2"/><path d="m17.92 14 3.5-3.5a2.24 2.24 0 0 0 0-3l-5-4.92a2.24 2.24 0 0 0-3 0L10 6"/>',
   cards: '<rect width="12" height="16" x="4" y="4" rx="2"/><path d="m16 6 4 2-3 12-4-1"/>',
   flame: '<path d="M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.072-2.143-.224-4.054 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.153.433-2.294 1-3a2.5 2.5 0 0 0 2.5 2.5z"/>',
   trophy: '<path d="M6 9H4.5a2.5 2.5 0 0 1 0-5H6"/><path d="M18 9h1.5a2.5 2.5 0 0 0 0-5H18"/><path d="M4 22h16"/><path d="M18 2H6v7a6 6 0 0 0 12 0V2Z"/>',
-  shield: '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10"/>',
+  shield: '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>',
+  "shield-check": '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/>',
   crown: '<path d="m2 4 3 12h14l3-12-6 7-4-7-4 7-6-7zm3 16h14"/>',
+  authority: '<path d="m2 4 3 12h14l3-12-6 7-4-7-4 7-6-7zm3 16h14"/>',
   zap: '<polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>',
+  bolt: '<polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>',
   sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="M2 12h2"/><path d="M20 12h2"/>',
   moon: '<path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>',
   sword: '<polyline points="14.5 17.5 3 6 3 3 6 3 17.5 14.5"/><line x1="13" x2="19" y1="19" y2="13"/><line x1="16" x2="20" y1="16" y2="20"/>',
+  swords: '<polyline points="14.5 17.5 3 6 3 3 6 3 17.5 14.5"/><line x1="13" x2="19" y1="19" y2="13"/><line x1="16" x2="20" y1="16" y2="20"/>',
   clipboard: '<rect width="8" height="4" x="8" y="2" rx="1" ry="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/>',
+  play: '<polygon points="6 3 20 12 6 21 6 3"/>',
   pause: '<rect width="4" height="16" x="6" y="4"/><rect width="4" height="16" x="14" y="4"/>',
+  square: '<rect width="14" height="14" x="5" y="5" rx="2"/>',
   dot: '<circle cx="12" cy="12" r="5" fill="currentColor"/>',
   chain: '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>',
   radar: '<path d="M19.07 4.93A10 10 0 0 0 6.99 3.34"/><path d="M4 6h.01"/><path d="M2.29 9.62A10 10 0 1 0 21.31 8.35"/><circle cx="12" cy="12" r="2"/>',
@@ -119,13 +127,45 @@ const UI_SVG_PATHS = {
   news: '<path d="M4 22h16a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2H8a2 2 0 0 0-2 2v16a2 2 0 0 1-2 2Zm0 0a2 2 0 0 1-2-2v-9c0-1.1.9-2 2-2h2"/>',
   ban: '<circle cx="12" cy="12" r="10"/><path d="m4.9 4.9 14.2 14.2"/>',
   user: '<path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/>',
+  "user-minus": '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><line x1="22" x2="16" y1="11" y2="11"/>',
+  "user-plus": '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><line x1="19" x2="19" y1="8" y2="14"/><line x1="22" x2="16" y1="11" y2="11"/>',
+  "user-check": '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><polyline points="16 11 18 13 22 9"/>',
+  eye: '<path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/>',
   search: '<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>',
+  filter: '<polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/>',
+  refresh: '<path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/>',
+  pin: '<line x1="12" x2="12" y1="17" y2="22"/><path d="M5 17h14v-1.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6h1a2 2 0 0 0 0-4H8a2 2 0 0 0 0 4h1v4.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24Z"/>',
+  star: '<polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/>',
+  edit: '<path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/><path d="m15 5 4 4"/>',
+  save: '<path d="M15.2 3a2 2 0 0 1 1.4.6l3.8 3.8a2 2 0 0 1 .6 1.4V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z"/><path d="M17 21v-7a1 1 0 0 0-1-1H8a1 1 0 0 0-1 1v7"/><path d="M7 3v4a1 1 0 0 0 1 1h7"/>',
+  copy: '<rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>',
+  "external-link": '<path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>',
   calendar: '<rect width="18" height="18" x="3" y="4" rx="2"/><line x1="3" x2="21" y1="10" y2="10"/>',
+  settings: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>',
+  info: '<circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/>',
+  "chevron-down": '<path d="m6 9 6 6 6-6"/>',
+  "chevron-right": '<path d="m9 18 6-6-6-6"/>',
 };
+const UI_SVG_PATHS = UI_SVG_ICONS;
+
+function renderUiSvgIcon(name, options = {}) {
+  const opts = typeof options === "number" ? { size: options } : (options || {});
+  const size = Number(opts.size) > 0 ? Number(opts.size) : 15;
+  const className = opts.className ? `ui-svg-icon ${String(opts.className).trim()}` : "ui-svg-icon";
+  const filled = Boolean(opts.filled);
+  let paths = UI_SVG_ICONS[name];
+  if (!paths) {
+    if (typeof console !== "undefined" && typeof console.warn === "function") {
+      console.warn("[UI_SVG_ICONS] Unknown icon:", name);
+    }
+    paths = '<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="2" fill="currentColor"/>';
+  }
+  const fillAttr = filled ? "currentColor" : "none";
+  return `<svg class="${className}" width="${size}" height="${size}" viewBox="0 0 24 24" fill="${fillAttr}" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths}</svg>`;
+}
 
 function renderUiIcon(name, size = 14) {
-  const paths = UI_SVG_PATHS[name] || '<circle cx="12" cy="12" r="4"/>';
-  return `<svg class="ui-svg-icon" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths}</svg>`;
+  return renderUiSvgIcon(name, { size });
 }
 
 function getDropIconHtml(drop) {
@@ -2072,7 +2112,11 @@ function renderPrisonsGrid(prisons) {
     tile.className = `prison-tile ${isSelected ? 'selected' : ''} ${!isUnlocked ? 'locked' : ''}`;
     tile.setAttribute("data-prison-id", String(p.id));
     setTextIfChanged(tile.querySelector(".prison-tile-name"), p.name || `Тюрьма #${p.id}`);
-    setTextIfChanged(tile.querySelector(".prison-tile-lock"), isUnlocked ? "" : "");
+    const pLockEl = tile.querySelector(".prison-tile-lock");
+    if (pLockEl) {
+      const pLockHtml = isUnlocked ? "" : (typeof renderUiSvgIcon === "function" ? renderUiSvgIcon("lock", { size: 12 }) : "");
+      if (pLockEl.innerHTML !== pLockHtml) pLockEl.innerHTML = pLockHtml;
+    }
     const unlockReq = p.unlockRequirement || p.unlock_requirement || (p.requiredLevel ? `Требуется ур. ${p.requiredLevel}` : "Пройдите предыдущую тюрьму");
     const runsInfo = isUnlocked
       ? `День: ${p.dayRuns || 0}  |   Ночь: ${p.nightRuns || 0}`
@@ -2210,7 +2254,11 @@ function renderMastersGrid(masters) {
     tile.className = `master-tile ${isSelected ? 'selected' : ''} ${!isUnlocked ? 'locked' : ''}`;
     tile.setAttribute("data-master-id", String(m.id));
     setTextIfChanged(tile.querySelector(".master-tile-name"), m.name || `Мастер #${m.id}`);
-    setTextIfChanged(tile.querySelector(".master-tile-lock"), isUnlocked ? "" : "");
+    const mLockEl = tile.querySelector(".master-tile-lock");
+    if (mLockEl) {
+      const mLockHtml = isUnlocked ? "" : (typeof renderUiSvgIcon === "function" ? renderUiSvgIcon("lock", { size: 12 }) : "");
+      if (mLockEl.innerHTML !== mLockHtml) mLockEl.innerHTML = mLockHtml;
+    }
 
     const metaTxt = isUnlocked
       ? `Ур. ${lvl} • ${pct}%`
@@ -3250,9 +3298,14 @@ function renderFriendsAuditData(data) {
       cb.checked = !isWl && auditSelectedIds.has(uid);
     }
     setTextIfChanged(card.querySelector(".fa-nick"), f.nickname);
-    const lvlTxt = f.level > 0 ? `Ур. ${f.level}` : "Ур. —";
-    const authTxt = f.authority > 0 ? formatNum(f.authority) : "—";
-    setTextIfChanged(card.querySelector(".fa-meta"), `ID: ${uid} · ${lvlTxt} ·  ${authTxt}`);
+    const lvlTxt = f.level > 0 ? `Ур. ${f.level}` : "Ур. -";
+    const authTxt = f.authority > 0 ? formatNum(f.authority) : "-";
+    const metaEl = card.querySelector(".fa-meta");
+    if (metaEl) {
+      const authIcon = typeof gameIcon === "function" ? gameIcon("authority", "Авторитет", "game-icon-xs") : "Авт.";
+      const metaHtml = `ID: ${uid} · ${escapeHtml(lvlTxt)} · <span class="fa-meta-auth">${authIcon} ${escapeHtml(authTxt)}</span>`;
+      if (metaEl.innerHTML !== metaHtml) metaEl.innerHTML = metaHtml;
+    }
 
     const stEl = card.querySelector(".fa-status-badge");
     if (stEl) {
@@ -3263,16 +3316,25 @@ function renderFriendsAuditData(data) {
 
     const btnWl = card.querySelector(".btn-toggle-whitelist");
     if (btnWl) {
-      btnWl.className = `btn btn-xs ${isWl ? "btn-warning btn-whitelist-active" : "btn-secondary"} btn-toggle-whitelist`;
+      btnWl.className = `btn btn-xs btn-icon ${isWl ? "btn-warning btn-whitelist-active is-whitelisted is-active" : "btn-secondary"} btn-toggle-whitelist`;
       btnWl.setAttribute("data-whitelisted", String(isWl));
       btnWl.disabled = false;
-      btnWl.title = isWl ? "Убрать из белого списка" : "Защитить от чистки";
-      setTextIfChanged(btnWl, isWl ? "" : "");
+      const wlLabel = isWl ? "Убрать из белого списка" : "Защитить от чистки";
+      btnWl.title = wlLabel;
+      btnWl.setAttribute("aria-label", wlLabel);
+      const wlIconHtml = isWl
+        ? renderUiSvgIcon("shield-check", { size: 14, filled: true })
+        : renderUiSvgIcon("shield", { size: 14 });
+      if (btnWl.innerHTML !== wlIconHtml) btnWl.innerHTML = wlIconHtml;
     }
     const btnDel = card.querySelector(".btn-audit-remove-one");
     if (btnDel) {
       btnDel.disabled = isWl;
-      btnDel.title = isWl ? "Сначала снимите защиту белого списка" : "Удалить кореша";
+      const delLabel = isWl ? "Сначала снимите защиту белого списка" : "Удалить кореша";
+      btnDel.title = delLabel;
+      btnDel.setAttribute("aria-label", delLabel);
+      const delIconHtml = renderUiSvgIcon("trash", { size: 14 });
+      if (btnDel.innerHTML !== delIconHtml) btnDel.innerHTML = delIconHtml;
     }
 
     setTextIfChanged(card.querySelector(".fa-dmgtot"), f.totalDamageToMyBosses > 0 ? formatNum(f.totalDamageToMyBosses) : "0");
@@ -3315,8 +3377,8 @@ function renderFriendsAuditData(data) {
             </div>
           </div>
           <div style="display: flex; gap: 4px; align-items: center;">
-            <button type="button" class="btn btn-xs btn-toggle-whitelist" data-user-id="${f.userId}"></button>
-            <button type="button"class="btn btn-xs btn-secondary btn-audit-remove-one"data-user-id="${f.userId}"style="color: #f87171;"></button>
+            <button type="button" class="btn btn-xs btn-icon btn-toggle-whitelist" data-user-id="${f.userId}" aria-label="Защитить от чистки">${renderUiSvgIcon("shield", { size: 14 })}</button>
+            <button type="button" class="btn btn-xs btn-icon btn-secondary btn-danger-icon btn-audit-remove-one" data-user-id="${f.userId}" aria-label="Удалить кореша">${renderUiSvgIcon("trash", { size: 14 })}</button>
           </div>
         </div>
         <div class="audit-metrics-grid" style="display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-top: 2px;">
@@ -3484,8 +3546,8 @@ function renderFriendRequestsData(data) {
           <div class="stat-chip"><div class="stat-chip-lbl">${gameIcon('gunshot', '', 'game-icon-sm')} Самопал</div><div class="stat-chip-val" style="color: #fbbf24;">${formatNum(gunshot)}</div></div>
         </div>
         <div class="friend-actions">
-          <button class="btn btn-primary btn-sm btn-accept-friend"data-user-id="${uId}"style="flex: 1;"> Принять</button>
-          <button class="btn btn-secondary btn-sm btn-decline-friend"data-user-id="${uId}"style="flex: 1; color: var(--destructive);"> Отклонить</button>
+          <button class="btn btn-primary btn-sm btn-accept-friend" data-user-id="${uId}" style="flex: 1;">${typeof renderUiSvgIcon === "function" ? renderUiSvgIcon("check", { size: 13 }) : ""} Принять</button>
+          <button class="btn btn-secondary btn-sm btn-decline-friend" data-user-id="${uId}" style="flex: 1; color: var(--destructive);">${typeof renderUiSvgIcon === "function" ? renderUiSvgIcon("x", { size: 13 }) : ""} Отклонить</button>
         </div>
       `;
 
@@ -9030,12 +9092,12 @@ function renderBossPresets() {
         </div>
         <div style="display: flex; gap: 6px; align-items: center;">
           ${isRunning ? `
-            <button class="btn btn-danger btn-sm btn-stop-preset"data-preset-id="${preset.id}"style="padding: 4px 8px; font-size: 11px;"> Стоп</button>
+            <button class="btn btn-danger btn-sm btn-stop-preset" data-preset-id="${preset.id}" style="padding: 4px 8px; font-size: 11px;">${renderUiSvgIcon("square", { size: 12 })} Стоп</button>
           ` : `
-            <button class="btn btn-primary btn-sm btn-run-preset" data-preset-id="${preset.id}" style="padding: 4px 8px; font-size: 11px;">▶️ Запустить</button>
+            <button class="btn btn-primary btn-sm btn-run-preset" data-preset-id="${preset.id}" style="padding: 4px 8px; font-size: 11px;">${renderUiSvgIcon("play", { size: 12 })} Запустить</button>
           `}
-          <button class="btn btn-secondary btn-sm btn-edit-preset"data-preset-id="${preset.id}"title="Редактировать"style="padding: 4px 8px; font-size: 11px;"></button>
-          <button class="btn btn-secondary btn-sm btn-delete-preset"data-preset-id="${preset.id}"title="Удалить"style="padding: 4px 8px; font-size: 11px; color: #f87171;"></button>
+          <button class="btn btn-secondary btn-sm btn-icon btn-edit-preset" data-preset-id="${preset.id}" title="Редактировать" aria-label="Редактировать" style="padding: 4px 8px; font-size: 11px;">${renderUiSvgIcon("edit", { size: 13 })}</button>
+          <button class="btn btn-secondary btn-sm btn-icon btn-danger-icon btn-delete-preset" data-preset-id="${preset.id}" title="Удалить" aria-label="Удалить" style="padding: 4px 8px; font-size: 11px; color: #f87171;">${renderUiSvgIcon("trash", { size: 13 })}</button>
         </div>
       </div>
       <div style="display: flex; gap: 4px; flex-wrap: wrap; margin-top: 8px;">
@@ -9150,7 +9212,7 @@ function renderPresetModalSteps() {
       <input type="number" min="1" max="100" class="btn btn-secondary btn-sm preset-step-count-input" value="${step.count || 1}" title="Количество боев" style="width: 48px; text-align: center; padding: 4px; font-size: 11px;">
       <button class="btn btn-secondary btn-sm preset-step-up" title="Вверх" ${idx === 0 ? 'disabled' : ''} style="padding: 2px 6px; font-size: 10px;">▲</button>
       <button class="btn btn-secondary btn-sm preset-step-down" title="Вниз" ${idx === presetWorkingSteps.length - 1 ? 'disabled' : ''} style="padding: 2px 6px; font-size: 10px;">▼</button>
-      <button class="btn btn-secondary btn-sm preset-step-del"title="Удалить"style="padding: 2px 6px; font-size: 10px; color: #f87171;"></button>
+      <button class="btn btn-secondary btn-sm btn-icon btn-danger-icon preset-step-del" title="Удалить шаг" aria-label="Удалить шаг" style="padding: 2px 6px; font-size: 10px; color: #f87171;">${renderUiSvgIcon("x", { size: 12 })}</button>
     `;
 
     row.querySelector(".preset-step-boss-select")?.addEventListener("change", (e) => {
@@ -10018,7 +10080,7 @@ function renderNewsPostCard(p) {
             ${bgHtml}
             <video class="news-gif-video" loop muted playsinline preload="none" ${pUrl ? `poster="${escapeHtml(pUrl)}"` : ""} data-src="${escapeHtml(mUrl)}"></video>
             <span class="news-gif-badge" style="z-index: 2;">GIF</span>
-            ${slowNet ? `<button type="button" class="news-gif-play-btn" style="z-index: 2;" title="Воспроизвести GIF">▶ GIF</button>` : ""}
+            ${slowNet ? `<button type="button" class="news-gif-play-btn" style="z-index: 2;" title="Воспроизвести GIF" aria-label="Воспроизвести GIF">${typeof renderUiSvgIcon === "function" ? renderUiSvgIcon("play", { size: 13, filled: true }) : ""} GIF</button>` : ""}
           </div>
         `;
       }

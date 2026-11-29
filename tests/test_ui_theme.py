@@ -50,7 +50,7 @@ def test_ui_theme_css_strictly_isolated():
 
 def test_sw_version_updated():
     sw = Path("web/static/sw.js").read_text(encoding="utf-8")
-    assert "prisonbot-assets-v51" in sw
+    assert "prisonbot-assets-v52" in sw
 
 
 def test_ui_theme_js_runtime_switching():
@@ -382,6 +382,7 @@ def test_notification_drop_pills_and_completed_set_banner_js():
 
     script = f"""
 function escapeHtml(s) {{ return String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }}
+function gameIcon(k, a, c) {{ return '<img src="/static/assets/icons/' + k + '.webp" class="' + (c || '') + '" alt="' + (a || '') + '">'; }}
 function formatNum(n) {{ return String(n ?? 0); }}
 function formatMoscowTime() {{ return '12:00'; }}
 function normalizeSetName(s) {{ return String(s || '').toLowerCase(); }}
@@ -411,6 +412,7 @@ console.log("NOTIF_DROP_PILLS_READY");
 
     script2 = f"""
 function escapeHtml(s) {{ return String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }}
+function gameIcon(k, a, c) {{ return '<img src="/static/assets/icons/' + k + '.webp" class="' + (c || '') + '" alt="' + (a || '') + '">'; }}
 function normalizeSetName(s) {{ return String(s || '').toLowerCase(); }}
 function getDropIconHtml(d) {{ return '<img src="' + (d.icon || '') + '">'; }}
 function isDropItemPreviewable(d) {{
@@ -441,3 +443,171 @@ console.log("NOTIF_DROP_PILLS_OK");
     assert "notif-card-set-completed" in js
     assert "notif-set-completed-banner" in js
     assert "drop-pill-stashed-gear" in js
+
+
+def test_html_no_empty_buttons_valid_svgs_and_assets():
+    """Статический аудит index.html и app.js: нет пустых кнопок, битых SVG, битых путей ассетов и Emoji."""
+    html = Path("web/static/index.html").read_text(encoding="utf-8")
+    js = Path("web/static/app.js").read_text(encoding="utf-8")
+
+    # 1. Все <button> в index.html непустые
+    for m in re.finditer(r"<button([^>]*)>(.*?)</button>", html, re.S | re.I):
+        body = re.sub(r"<span[^>]*>\s*</span>", "", m.group(2)).strip()
+        assert body, f"Пустая кнопка в index.html: {m.group(0)[:120]}"
+
+    # 2. Все <svg> в index.html имеют viewBox и геометрические примитивы
+    for m in re.finditer(r"<svg([^>]*)>(.*?)</svg>", html, re.S | re.I):
+        attrs, body = m.group(1), m.group(2)
+        if "pb-metal-defs" in attrs:
+            continue
+        assert "viewBox" in attrs, f"SVG без viewBox в index.html: {m.group(0)[:120]}"
+        assert re.search(r"<(path|circle|rect|line|polyline|polygon|use)\b", body, re.I), (
+            f"SVG без фигур в index.html: {m.group(0)[:120]}"
+        )
+
+    # 3. В app.js нет пустых <button></button>
+    assert not re.search(r"<button[^>]*>\s*</button>", js, re.I), "Найдена пустая <button></button> в app.js"
+
+    # 4. Все ссылки assets/icons/... реально существуют на диске
+    disk_icons = {p.name for p in Path("web/static/assets/icons").glob("*")}
+    for fname, src in (("index.html", html), ("app.js", js)):
+        for m in re.finditer(r"assets/icons/([a-zA-Z0-9_.-]+\.(?:webp|png|svg|ico))", src):
+            assert m.group(1) in disk_icons, f"Битый путь иконки в {fname}: {m.group(0)}"
+
+    # 5. Ноль Unicode Emoji (включая ▶) вне #drawer в index.html и во всем app.js
+    emoji_re = re.compile(r"[\U0001F300-\U0001FAFF\u2600-\u27BF\u23F0-\u23FF\u2B50\u25B6]")
+    m_drawer = re.search(r'<aside id="drawer"[\s\S]*?</aside>', html)
+    assert m_drawer
+    outside_drawer = html[:m_drawer.start()] + html[m_drawer.end():]
+    assert not emoji_re.findall(outside_drawer), f"Emoji в index.html: {emoji_re.findall(outside_drawer)}"
+    assert not emoji_re.findall(js), f"Emoji в app.js: {emoji_re.findall(js)}"
+
+
+def test_ui_svg_registry_and_friends_audit_buttons_node():
+    """Node-тест реестра UI_SVG_ICONS, fallback-защиты и рендера кнопок в блоке аудита друзей."""
+    js = Path("web/static/app.js").read_text(encoding="utf-8")
+
+    icon_start = js.index("const ASSET_VERSION =")
+    icon_end = js.index("function getAppBasePrefix(")
+    icon_block = js[icon_start:icon_end]
+
+    audit_start = js.index("function getAuditStatusMeta(")
+    audit_end = js.index("async function loadFriendsAudit(")
+    audit_block = js[audit_start:audit_end]
+
+    script = f"""
+function escapeHtml(s) {{ return String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }}
+function gameIcon(k, a, c) {{ return '<img src="/static/assets/icons/' + k + '.webp" class="' + (c || '') + '" alt="' + (a || '') + '">'; }}
+function formatNum(n) {{ return String(n ?? 0); }}
+function setTextIfChanged(el, v) {{ if (el) el.textContent = String(v ?? ''); }}
+function resolveAppAssetUrl(u) {{ return u; }}
+function getAuditSelectedIds() {{ return new Set(); }}
+const auditSelectedIds = new Set();
+let auditAllFriends = [];
+let currentAuditFilter = 'all';
+let currentAuditSearch = '';
+let currentAuditSort = 'damage_desc';
+const liveSlices = {{ data: {{}} }};
+function updateAuditSelectionButtons() {{}}
+function toggleFriendWhitelist() {{ return Promise.resolve(); }}
+function removeSingleAuditFriend() {{ return Promise.resolve(); }}
+
+function makeEl(tag) {{
+  const el = {{
+    tagName: (tag || 'DIV').toUpperCase(),
+    _innerHTML: '',
+    textContent: '',
+    className: '',
+    style: {{}},
+    attrs: {{}},
+    children: [],
+    setAttribute(k, v) {{ this.attrs[k] = String(v); }},
+    getAttribute(k) {{ return this.attrs[k] || null; }},
+    addEventListener() {{}},
+    appendChild(c) {{ this.children.push(c); return c; }},
+    querySelector(sel) {{
+      if (sel.startsWith('.')) {{
+        const cls = sel.slice(1);
+        const m = this._innerHTML.match(new RegExp('<[^>]+class="[^"]*\\\\b' + cls + '\\\\b[^"]*"[^>]*>', 'i'));
+        if (!this._subEls) this._subEls = {{}};
+        if (!this._subEls[cls]) this._subEls[cls] = makeEl('SPAN');
+        return this._subEls[cls];
+      }}
+      return null;
+    }},
+    set innerHTML(v) {{ this._innerHTML = String(v); this.children = []; }},
+    get innerHTML() {{ return this._innerHTML; }},
+  }};
+  return el;
+}}
+
+const listEl = makeEl('DIV');
+const summaryEl = makeEl('DIV');
+const document = {{
+  getElementById: (id) => {{
+    if (id === 'friends-audit-list') return listEl;
+    if (id === 'friends-audit-summary') return summaryEl;
+    return makeEl('DIV');
+  }},
+  createElement: (tag) => makeEl(tag),
+}};
+function reconcileKeyedList(container, items, keyFn, sigFn, createFn, patchFn) {{
+  container.children = [];
+  items.forEach((it) => {{
+    const card = createFn(it);
+    patchFn(card, it);
+    container.appendChild(card);
+  }});
+}}
+
+{icon_block}
+{audit_block}
+
+// 1. Все ключи UI_SVG_ICONS возвращают валидный <svg>
+for (const key of Object.keys(UI_SVG_ICONS)) {{
+  const svg = renderUiSvgIcon(key);
+  if (!svg.includes('viewBox="0 0 24 24"') || !/<(path|circle|rect|line|polyline|polygon)\\b/.test(svg)) {{
+    throw new Error('Invalid SVG for key: ' + key);
+  }}
+}}
+// 2. Fallback для неизвестного ключа
+const origWarn = console.warn;
+let warned = false;
+console.warn = () => {{ warned = true; }};
+const fb = renderUiSvgIcon('__unknown_icon_xyz__');
+console.warn = origWarn;
+if (!warned || !fb.includes('viewBox="0 0 24 24"') || !fb.includes('<circle')) {{
+  throw new Error('Fallback SVG failed');
+}}
+
+// 3. Рендер карточек аудита друзей (обычный новичок wick_mode и друг в белом списке)
+renderFriendsAuditData({{
+  summary: {{ total: 2, active: 1, inactive: 0, candidates: 0, whitelisted: 1 }},
+  friends: [
+    {{ userId: 9000000000497706, nickname: 'wick_mode', level: 1, authority: 60, totalDamageToMyBosses: 0, avgDamage: 0, bossHitsCount: 0, daysInactive: 0, status: 'newbie_protected', isWhitelisted: false }},
+    {{ userId: 123456, nickname: 'bro_wl', level: 12, authority: 5000, totalDamageToMyBosses: 1000, avgDamage: 500, bossHitsCount: 2, daysInactive: 1, status: 'active', isWhitelisted: true }},
+  ],
+}});
+if (listEl.children.length !== 2) throw new Error('Expected 2 rendered friend cards');
+for (const card of listEl.children) {{
+  const wlBtn = card.querySelector('.btn-toggle-whitelist');
+  const delBtn = card.querySelector('.btn-audit-remove-one');
+  const metaEl = card.querySelector('.fa-meta');
+  if (!wlBtn.innerHTML.includes('<svg') || !wlBtn.innerHTML.includes('viewBox="0 0 24 24"')) {{
+    throw new Error('Whitelist button missing SVG: ' + wlBtn.innerHTML);
+  }}
+  if (!delBtn.innerHTML.includes('<svg') || !delBtn.innerHTML.includes('viewBox="0 0 24 24"')) {{
+    throw new Error('Delete button missing SVG: ' + delBtn.innerHTML);
+  }}
+  if (!wlBtn.getAttribute('aria-label') || !delBtn.getAttribute('aria-label')) {{
+    throw new Error('Missing aria-label on audit action buttons');
+  }}
+  if (!metaEl.innerHTML.includes('authority.webp')) {{
+    throw new Error('Missing authority icon in fa-meta: ' + metaEl.innerHTML);
+  }}
+}}
+console.log('AUDIT_ICONS_OK');
+"""
+    res = subprocess.run(["node"], input=script, capture_output=True, text=True, encoding="utf-8")
+    assert res.returncode == 0, res.stderr
+    assert "AUDIT_ICONS_OK" in res.stdout

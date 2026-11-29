@@ -1025,3 +1025,43 @@ html[data-theme="concrete-copper"] .notif-set-completed-banner {
 html[data-theme="concrete-copper"] .notif-set-trophy-svg {
   color: #e29d67;
 }
+
+html[data-theme="concrete-copper"] svg.ui-svg-icon {
+  display: inline-block;
+  flex-shrink: 0;
+  vertical-align: middle;
+  pointer-events: none;
+}
+
+html[data-theme="concrete-copper"] .btn-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 32px;
+  min-height: 30px;
+  color: #d4cdc4;
+}
+
+html[data-theme="concrete-copper"] .btn-toggle-whitelist {
+  color: #a89f94;
+}
+
+html[data-theme="concrete-copper"] .btn-toggle-whitelist:hover:not(:disabled) {
+  color: #e4a373;
+  border-color: rgba(210, 136, 84, 0.55);
+}
+
+html[data-theme="concrete-copper"] .btn-toggle-whitelist.is-whitelisted,
+html[data-theme="concrete-copper"] .btn-toggle-whitelist.btn-whitelist-active {
+  color: #e6a978;
+  border-color: rgba(210, 136, 84, 0.65);
+  background: rgba(162, 90, 46, 0.22);
+}
+
+html[data-theme="concrete-copper"] .btn-danger-icon:hover:not(:disabled),
+html[data-theme="concrete-copper"] .btn-audit-remove-one:hover:not(:disabled) {
+  color: #ef8d96;
+  border-color: rgba(150, 52, 62, 0.7);
+  background: rgba(122, 35, 43, 0.26);
+}

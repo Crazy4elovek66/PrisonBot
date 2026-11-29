@@ -6075,3 +6075,49 @@ html[data-active-sec="settings"] .section-pane:not(#sec-settings) {
   color: #fbbf24;
   flex-shrink: 0;
 }
+
+svg.ui-svg-icon {
+  display: inline-block;
+  flex-shrink: 0;
+  vertical-align: middle;
+  pointer-events: none;
+}
+.btn-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 32px;
+  min-height: 30px;
+  padding: 4px 8px;
+  color: var(--foreground, #e4e4e7);
+}
+.btn-toggle-whitelist {
+  color: #a1a1aa;
+}
+.btn-toggle-whitelist:hover:not(:disabled) {
+  color: #fbbf24;
+  border-color: rgba(251, 191, 36, 0.5);
+}
+.btn-toggle-whitelist.is-whitelisted,
+.btn-toggle-whitelist.btn-whitelist-active {
+  color: #fbbf24;
+  border-color: rgba(251, 191, 36, 0.6);
+  background: rgba(251, 191, 36, 0.14);
+}
+.btn-danger-icon,
+.btn-audit-remove-one {
+  color: #fca5a5;
+}
+.btn-danger-icon:hover:not(:disabled),
+.btn-audit-remove-one:hover:not(:disabled) {
+  color: #ef4444;
+  border-color: rgba(239, 68, 68, 0.55);
+  background: rgba(239, 68, 68, 0.14);
+}
+.fa-meta-auth {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  vertical-align: middle;
+}
