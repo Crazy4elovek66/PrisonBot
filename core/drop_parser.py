@@ -161,6 +161,7 @@ class DropParser:
                 "id": item_id,
                 "itemId": item_id,
                 "set_name": set_name,
+                "setName": set_name,
                 "setId": obj.get("setId") or set_name,
                 "name": name,
                 "title": title,
@@ -174,7 +175,10 @@ class DropParser:
             meta = cls._clothing_by_id.get(item_id) if item_id is not None else None
             name = obj.get("name") or obj.get("title") or (meta.get("name") if meta else None) or (f"Шмотка #{item_id}" if item_id is not None else "Шмот")
             set_name = obj.get("setName") or obj.get("set") or (meta.get("setName") if meta else None)
-            title = f"Шмот: {name}" if not str(name).lower().startswith("шмот") else str(name)
+            if set_name and str(set_name).lower() not in str(name).lower():
+                title = f"{set_name} — {name}"
+            else:
+                title = f"Шмот: {name}" if not str(name).lower().startswith("шмот") else str(name)
             img = obj.get("imageUrl") or obj.get("previewUrl") or (meta.get("cardPreviewUrl") or meta.get("imageUrl") if meta else "") or ""
             return {
                 "kind": "clothing",
@@ -182,6 +186,7 @@ class DropParser:
                 "id": item_id,
                 "itemId": item_id,
                 "set_name": set_name,
+                "setName": set_name,
                 "setId": obj.get("setId") or set_name,
                 "name": name,
                 "title": title,
@@ -192,7 +197,10 @@ class DropParser:
             }
 
         meta = cls._camera_by_id.get(item_id) if item_id is not None else None
-        name = obj.get("name") or obj.get("title") or (meta.get("name") if meta else None) or (f"Камера #{item_id}" if item_id is not None else "Хата")
+        raw_cam_name = obj.get("name") or obj.get("title") or (meta.get("title") or meta.get("name") if meta else None)
+        if not raw_cam_name or str(raw_cam_name).startswith("Можно получить"):
+            raw_cam_name = f"Камера #{item_id}" if item_id is not None else "Хата"
+        name = raw_cam_name
         title = f"Хата «{name}»" if not str(name).lower().startswith("хата") else str(name)
         img = obj.get("imageUrl") or obj.get("previewUrl") or (meta.get("imageUrl") if meta else "") or ""
         return {
@@ -207,6 +215,48 @@ class DropParser:
             "icon": "/prison/assets/icons/room_reward.webp",
             "imageUrl": img,
         }
+
+    @classmethod
+    def merge_inventory_diff_drops(
+        cls,
+        parsed: Dict[str, Any],
+        new_clothing_ids: Any = (),
+        new_tattoo_ids: Any = (),
+        new_camera_ids: Any = (),
+    ) -> int:
+        """
+        Страховочный Pre/Post-Claim Inventory Diff: добавляет выпавшие вещи комплекта,
+        наколки и хаты в parsed['drops'] без дубликатов по (kind, itemId).
+        """
+        drops = parsed.setdefault("drops", [])
+        existing_keys = {
+            (str(d.get("kind") or d.get("type") or "").lower(), str(d.get("itemId") or d.get("id") or ""))
+            for d in drops
+            if isinstance(d, dict) and (d.get("itemId") is not None or d.get("id") is not None)
+        }
+        added = 0
+        for kind_name, id_pool in (
+            ("clothing", new_clothing_ids or ()),
+            ("tattoo", new_tattoo_ids or ()),
+            ("room", new_camera_ids or ()),
+        ):
+            for raw_id in id_pool:
+                try:
+                    iid = int(raw_id)
+                except (TypeError, ValueError):
+                    continue
+                if (kind_name, str(iid)) in existing_keys:
+                    continue
+                built = cls._build_cosmetic_drop(iid, kind_name)
+                if built:
+                    drops.append(built)
+                    existing_keys.add((kind_name, str(iid)))
+                    added += 1
+
+        if added > 0:
+            meta_j = parsed.setdefault("meta_json", {})
+            meta_j["reward_lines"] = cls.format_boss_rewards_lines(parsed)
+        return added
 
     @staticmethod
     def _resolve_boss_name(payload: Dict[str, Any], boss_name: Optional[str] = None) -> str:
@@ -625,11 +675,13 @@ class DropParser:
 
             for key_name, default_kind in (
                 ("tattoo", "tattoo"), ("tattoos", "tattoo"), ("newTattoos", "tattoo"),
-                ("tattooId", "tattoo"), ("tattooIds", "tattoo"),
+                ("droppedTattoos", "tattoo"), ("tattooId", "tattoo"), ("tattooIds", "tattoo"),
                 ("clothing", "clothing"), ("clothes", "clothing"), ("cloth", "clothing"),
-                ("newClothes", "clothing"), ("clothingId", "clothing"), ("clothingIds", "clothing"),
+                ("newClothes", "clothing"), ("droppedClothing", "clothing"), ("setItem", "clothing"),
+                ("clothingId", "clothing"), ("clothingIds", "clothing"),
                 ("room", "room"), ("rooms", "room"), ("newRooms", "room"),
-                ("camera", "room"), ("cameras", "room"), ("cameraId", "room"), ("roomId", "room"),
+                ("camera", "room"), ("cameras", "room"), ("droppedCamera", "room"),
+                ("cameraId", "room"), ("roomId", "room"), ("roomCameraId", "room"),
             ):
                 raw_cos = c_src.get(key_name)
                 if not raw_cos:
@@ -638,7 +690,7 @@ class DropParser:
                 for entry in cos_list:
                     _push_cosmetic(cls._build_cosmetic_drop(entry, default_kind))
 
-            for list_key in ("rewards", "items", "drops", "droppedItems", "newItems"):
+            for list_key in ("rewards", "reward", "items", "drops", "droppedItems", "newItems"):
                 raw_items = c_src.get(list_key)
                 if not isinstance(raw_items, list):
                     continue

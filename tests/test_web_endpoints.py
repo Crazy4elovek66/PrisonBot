@@ -189,7 +189,7 @@ def test_resolve_app_asset_url_idempotency_and_sw_v7():
     sw = (root / "web" / "static" / "sw.js").read_text(encoding="utf-8")
 
     # Проверка sw.js
-    assert "prisonbot-assets-v40" in sw
+    assert "prisonbot-assets-v41" in sw
     assert "skipWaiting" in sw
     assert "clients.claim" in sw
     assert "isCacheableAssetResponse" in sw
@@ -197,20 +197,20 @@ def test_resolve_app_asset_url_idempotency_and_sw_v7():
 
     # Синхронность версий в index.html, app.js и sw.js
     index_html = (root / "web" / "static" / "index.html").read_text(encoding="utf-8")
-    assert 'const ASSET_VERSION = "20261129_01";' in js
+    assert 'const ASSET_VERSION = "20261129_02";' in js
     assert "Ночной режим (только боссы)" in index_html
     assert "katala-free-status-badge" in index_html
     for icon_name in ("cigarettes.webp", "rubles.webp", "sugar.webp", "soap.webp"):
-        assert f"/static/assets/icons/{icon_name}?v=20261129_01" in index_html
+        assert f"/static/assets/icons/{icon_name}?v=20261129_02" in index_html
 
     # Проверка меню навигации и блока активного боя в index.html
     for expected_snippet in (
-        'src="assets/icons/boss.webp?v=20261129_01"',
-        'src="assets/icons/room_reward.webp?v=20261129_01"',
-        'src="assets/icons/complect.webp?v=20261129_01"',
-        'src="assets/icons/podogrev.webp?v=20261129_01"',
-        'src="assets/icons/authority.webp?v=20261129_01"',
-        'id="boss-title"><img class="boss-battle-icon" src="assets/icons/boss.webp?v=20261129_01"',
+        'src="assets/icons/boss.webp?v=20261129_02"',
+        'src="assets/icons/room_reward.webp?v=20261129_02"',
+        'src="assets/icons/complect.webp?v=20261129_02"',
+        'src="assets/icons/podogrev.webp?v=20261129_02"',
+        'src="assets/icons/authority.webp?v=20261129_02"',
+        'id="boss-title"><img class="boss-battle-icon" src="assets/icons/boss.webp?v=20261129_02"',
     ):
         assert expected_snippet in index_html
     assert "⚔️ Поиск активного рейда" not in index_html
@@ -1463,7 +1463,7 @@ for (const id of [
 
 const sandbox = {{
   console, Math, Date, JSON, Array, Object, String, Number, Boolean, Set, Map, RegExp, Promise, URL, URLSearchParams,
-  ASSET_VERSION: '20261129_01',
+  ASSET_VERSION: '20261129_02',
   currentPrisonId: 1,
   liveSlices: {{ data: {{}} }},
   domainRevisions: {{}},
@@ -2530,7 +2530,7 @@ const resolveAppAssetUrl = (u) => u;
 const proxyAssetUrl = (u) => u;
 const formatNum = (n) => String(n);
 const resolveResourceMeta = (k, l) => ({{ src: null, label: l || k }});
-const ASSET_VERSION = '20261129_01';
+const ASSET_VERSION = '20261129_02';
 {m_ver.group(0)}
 {m_drop.group(0)}
 const verHtml = renderVersionChangelogModalHtml({{
@@ -2561,3 +2561,49 @@ console.log('UI_VERSION_AND_SHAYBA_OK');
     res = subprocess.run(["node"], input=script, capture_output=True, text=True, encoding="utf-8")
     assert res.returncode == 0, f"Node failed: {res.stderr}\n{res.stdout}"
     assert "UI_VERSION_AND_SHAYBA_OK" in res.stdout
+
+
+def test_destroyer_preview_parts_and_ui_sync_runtime_js():
+    import subprocess
+    import re
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parent.parent
+    js = (root / "web" / "static" / "app.js").read_text(encoding="utf-8")
+    m_drop_icon = re.search(r"function getDropIconHtml\(drop\)\s*\{[\s\S]*?\n\}", js)
+    assert m_drop_icon
+
+    # Проверяем что в routes.py _enrich_boss_mode_rewards заполняет kind/zone/imageUrl для Разрушителя (Крест, Блатной)
+    from core.catalog_cache import clear_catalog_cache
+    from client.api.boss import _load_bosses_catalog
+    from web.routes import _enrich_boss_mode_rewards
+    clear_catalog_cache()
+    krest = next(dict(b) for b in _load_bosses_catalog() if b["id"] == 18)
+    _enrich_boss_mode_rewards(krest, set(), set(), set())
+    dest = next(i for i in krest["modes"]["blotnoy"]["items"] if i["kind"] == "clothing_set")
+    assert len(dest["previewParts"]) == 4
+    assert all(p.get("kind") == "clothing" and p.get("zone") and p.get("imageUrl") for p in dest["previewParts"])
+    assert any(p["zone"] == 6 and "BrushAnim/29" in p["imageUrl"] for p in dest["previewParts"])
+    assert any(p["zone"] == 4 and "C/_Zone4.png" in p["imageUrl"] for p in dest["previewParts"])
+
+    script = f"""
+const GAME_ICONS = {{
+  stash: '/static/assets/icons/stash.webp',
+  kolsik: '/static/assets/icons/kolsik.webp',
+  complect: '/static/assets/icons/complect.webp',
+  room_reward: '/static/assets/icons/room_reward.webp',
+}};
+const gameIcon = (k, alt) => `<img data-icon="${{k}}" src="${{GAME_ICONS[k]}}" alt="${{alt}}">`;
+{m_drop_icon.group(0)}
+const h1 = getDropIconHtml({{ kind: 'clothing_set' }});
+const h2 = getDropIconHtml({{ kind: 'tattoo_set' }});
+const h3 = getDropIconHtml({{ kind: 'room' }});
+const h4 = getDropIconHtml({{ kind: 'stashed_gear' }});
+if (!h1.includes('complect') || !h2.includes('kolsik') || !h3.includes('room_reward') || !h4.includes('stash')) {{
+  throw new Error('drop icon mismatch');
+}}
+console.log('DROP_ICONS_OK');
+"""
+    res = subprocess.run(["node"], input=script, capture_output=True, text=True, encoding="utf-8")
+    assert res.returncode == 0, res.stderr
+    assert "DROP_ICONS_OK" in res.stdout

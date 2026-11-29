@@ -285,3 +285,33 @@ def test_unknown_currency_preserved_not_rubles():
     assert "mystery_token" in by_cur
     assert by_cur["mystery_token"]["amount"] == 7
     assert "rubles" not in by_cur
+
+
+def test_parse_boss_claim_nested_reward_list_and_diff_dedup():
+    # Реальный формат ответа POST /api/boss/claim с Хирурга
+    payload = {
+        "success": True,
+        "status": "claimed",
+        "rewards": {
+            "mode": "pacansky",
+            "title": "Хирург",
+            "bossId": 8,
+            "result": "victory",
+            "reward": [
+                {"type": "clothing", "clothingId": 68, "previewUrl": "assets/Clotch/BrushAnim/6/prev_brash6.webp"},
+            ],
+            "rubles": 100,
+        },
+    }
+    parsed = DropParser.parse_boss_claim(payload, boss_name="Хирург", mode="pacansky")
+    cloth_drops = [d for d in parsed["drops"] if d.get("kind") == "clothing"]
+    assert len(cloth_drops) == 1
+    assert cloth_drops[0]["itemId"] == 68
+    assert "Опасный" in (cloth_drops[0].get("setName") or cloth_drops[0].get("title") or "")
+
+    # Inventory Diff с дедупликацией: 68 уже есть, добавляется только 67 и хата 15
+    added = DropParser.merge_inventory_diff_drops(parsed, new_clothing_ids=[68, 67], new_tattoo_ids=[], new_camera_ids=[15])
+    assert added == 2
+    assert len([d for d in parsed["drops"] if d.get("itemId") == 68]) == 1
+    assert any(d.get("itemId") == 67 and d.get("kind") == "clothing" for d in parsed["drops"])
+    assert any(d.get("itemId") == 15 and d.get("kind") == "room" for d in parsed["drops"])

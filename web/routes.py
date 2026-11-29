@@ -991,6 +991,14 @@ async def update_config(payload: Dict[str, Any] = Body(...), account_id: int = 1
     _flight_cache.invalidate("state", "config")
 
     hub = _get_hub()
+    prison_cfg_keys = {
+        "prison_target_id", "master_target_id", "prison_prefer_night", "auto_prison", "auto_masters",
+    }
+    if any(k in updates for k in prison_cfg_keys):
+        _flight_cache.invalidate("prisons", f"prisons:{account_id}")
+        hub.invalidate_slice(account_id, "prisons")
+        hub.notify_mutation(account_id, "prisons_config_updated", extra_domains=["prisons"])
+
     boss_cfg_keys = {
         "boss_targets", "auto_boss_enabled", "auto_boss_hits",
         "auto_boss_summon", "boss_auto_melee", "boss_allow_paid_weapons",
@@ -1245,6 +1253,32 @@ def _enrich_boss_mode_rewards(
                     for dt in item.get("itemsDetail") or []:
                         if isinstance(dt, dict) and dt.get("id") is not None and str(dt["id"]).isdigit():
                             dt["owned"] = int(dt["id"]) in owned_pool
+
+                    # Обогащаем previewParts реальными спрайтами, zone и kind для Примерочной
+                    DropParser.load_cosmetic_catalog()
+                    cos_map = DropParser._clothing_by_id if pool_type == "clothing" else DropParser._tattoo_by_id
+                    enriched_parts = []
+                    for pid in mode_ids:
+                        cmeta = cos_map.get(pid) or {}
+                        p_url = cmeta.get("cardPreviewUrl") or cmeta.get("previewUrl") or ""
+                        img_url = cmeta.get("imageUrl") or p_url
+                        part_obj = {
+                            "id": pid,
+                            "kind": pool_type,
+                            "zone": int(cmeta.get("zone") or 1),
+                            "name": cmeta.get("name") or f"{'Вещь' if pool_type == 'clothing' else 'Наколка'} #{pid}",
+                            "previewUrl": p_url,
+                            "imageUrl": img_url,
+                            "imageBackUrl": cmeta.get("imageBackUrl") or "",
+                            "owned": pid in owned_pool,
+                        }
+                        if pool_type == "clothing":
+                            part_obj["clothingId"] = pid
+                        else:
+                            part_obj["tattooId"] = pid
+                        enriched_parts.append(part_obj)
+                    if enriched_parts:
+                        item["previewParts"] = enriched_parts
                 else:
                     is_owned = (int(item_id) in owned_pool) if item_id is not None and str(item_id).isdigit() else False
                     item["owned"] = is_owned
@@ -2736,11 +2770,28 @@ async def action_boss_claim(payload: Optional[Dict[str, Any]] = Body(None), acco
                 mode = mode or b_obj.get("mode")
             except Exception:
                 pass
+        before_inv = None
+        if bot_context.player_api and hasattr(bot_context.player_api, "get_wardrobe_inventory"):
+            try:
+                before_inv = await bot_context.player_api.get_wardrobe_inventory()
+            except Exception:
+                before_inv = None
         res = await boss_api.claim_reward(claim_id)
         parsed = DropParser.parse_boss_claim(res, boss_name=boss_name, mode=mode)
+        if isinstance(before_inv, dict) and bot_context.player_api and hasattr(bot_context.player_api, "get_wardrobe_inventory"):
+            try:
+                after_inv = await bot_context.player_api.get_wardrobe_inventory()
+                if isinstance(after_inv, dict):
+                    new_cl = {int(x) for x in after_inv.get("ownedClothing", []) if str(x).isdigit()} - {int(x) for x in before_inv.get("ownedClothing", []) if str(x).isdigit()}
+                    new_tt = {int(x) for x in after_inv.get("ownedTattoos", []) if str(x).isdigit()} - {int(x) for x in before_inv.get("ownedTattoos", []) if str(x).isdigit()}
+                    new_cm = {int(x) for x in after_inv.get("ownedCameras", []) if str(x).isdigit()} - {int(x) for x in before_inv.get("ownedCameras", []) if str(x).isdigit()}
+                    DropParser.merge_inventory_diff_drops(parsed, new_cl, new_tt, new_cm)
+            except Exception:
+                pass
         engine = bot_context.db_engine
         if engine:
             await DropParser.save_notification(account_id, parsed, engine)
+        _get_hub().notify_mutation(account_id, "boss_claimed", extra_domains=["boss", "profile", "notifications", "wardrobe"])
         await _log_action(account_id, "manual_boss_claim", "/api/boss/claim", 200, True, {
             "result": res, "parsed": parsed
         })
@@ -3379,6 +3430,8 @@ def _sync_social_request_decision(account_id: int, target_uid: int, accepted: bo
         hub.update_slice(account_id, "friend_requests", new_payload, source_tag=tag)
     if accepted:
         hub.invalidate_slice(account_id, "friends")
+    _flight_cache.invalidate("friends", "social", f"friends:{account_id}")
+    hub.notify_mutation(account_id, "social_changed", extra_domains=["social", "player"])
     social_patch: Dict[str, Any] = {
         "accepted_ids": [int(target_uid)] if accepted else [],
         "rejected_ids": [] if accepted else [int(target_uid)],
@@ -3451,14 +3504,26 @@ async def _handle_friendship_decision(
         await _log_action(account_id, action_type, endpoint, 200, True, res)
         _sync_social_request_decision(account_id, int(from_user_id), accepted=accepted)
         friends_count = await _get_current_friends_count(account_id)
-        if accepted and friends_count is not None:
-            friends_count += 1
+        if accepted:
+            if bot_context.social_api and hasattr(bot_context.social_api, "get_friends"):
+                try:
+                    fr_res = await bot_context.social_api.get_friends(page=1, page_size=1)
+                    if isinstance(fr_res, dict):
+                        live_total = fr_res.get("total") or fr_res.get("totalCount") or fr_res.get("count")
+                        if live_total is not None:
+                            friends_count = int(live_total)
+                except Exception:
+                    if friends_count is not None:
+                        friends_count += 1
+            elif friends_count is not None:
+                friends_count += 1
         return {
             "success": True,
             "code": "ok",
             "message": "Заявка принята" if accepted else "Заявка отклонена",
             "remove_from_list": True,
             "friends_count": friends_count,
+            "friendsCount": friends_count,
             "result": res,
         }
     except Exception as e:

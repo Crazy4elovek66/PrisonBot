@@ -3530,3 +3530,63 @@ async def test_raids_players_server_filtering_source_counts_and_reasons(web_setu
     p1 = r_ign.json()["players"][0]
     assert p1["outreach_status"] == "ignored"
     assert "проигнорирована" in p1["filter_reason"].lower()
+
+
+@pytest.mark.asyncio
+async def test_prison_master_target_persists_and_invalidates_slice(web_setup):
+    from unittest.mock import AsyncMock, MagicMock
+    from web.routes import bot_context
+
+    client, _ = web_setup
+    headers = {"X-Admin-Token": "test_admin_token"}
+
+    bot_context.prison_api = MagicMock()
+    bot_context.prison_api.get_all_prisons = AsyncMock(return_value={
+        "prisons": [{"id": 1, "name": "Бутырка", "isUnlocked": True}, {"id": 5, "name": "В.Централ", "isUnlocked": True}]
+    })
+    bot_context.prison_api.get_masters = AsyncMock(return_value={"masters": [{"id": 1, "name": "Мастер 1"}, {"id": 3, "name": "Мастер 3"}]})
+    bot_context.prison_api.get_prison_state = AsyncMock(return_value={"data": {"dayCurrentCheckpoint": 0}})
+    bot_context.prison_api.get_checkpoints = AsyncMock(return_value={"data": []})
+
+    # Прогреваем кэш на Бутырке (1)
+    r0 = await client.get("/api/v1/live/prisons", headers=headers)
+    assert r0.status_code == 200
+
+    # Меняем на В.Централ (5) и Мастера (3)
+    p_res = await client.patch("/api/v1/config", json={"prison_target_id": 5, "master_target_id": 3}, headers=headers)
+    assert p_res.status_code == 200
+    assert p_res.json()["config"]["prison_target_id"] == 5
+    assert p_res.json()["config"]["master_target_id"] == 3
+
+    # Без force=1 должен вернуть новые значения (кэш инвалидирован!)
+    r1 = await client.get("/api/v1/live/prisons", headers=headers)
+    assert r1.status_code == 200
+    assert r1.json()["targetId"] == 5
+    assert r1.json()["targetMasterId"] == 3
+
+    st = await client.get("/api/v1/state", headers=headers)
+    assert st.status_code == 200
+    assert st.json()["config"]["prison_target_id"] == 5
+    assert st.json()["config"]["master_target_id"] == 3
+
+
+@pytest.mark.asyncio
+async def test_friendship_accept_returns_friends_count_and_bumps_social_rev(web_setup):
+    from unittest.mock import AsyncMock, MagicMock
+    from web.routes import bot_context, _get_hub
+
+    client, _ = web_setup
+    headers = {"X-Admin-Token": "test_admin_token"}
+    hub = _get_hub()
+    rev_before = hub.get_domain_state(1, "social").revision
+
+    bot_context.social_api = MagicMock()
+    bot_context.social_api.accept_friend = AsyncMock(return_value={"success": True})
+    bot_context.social_api.get_friends = AsyncMock(return_value={"total": 42})
+
+    res = await client.post("/api/v1/actions/friendship/accept", json={"fromUserId": 999}, headers=headers)
+    assert res.status_code == 200
+    data = res.json()
+    assert data["success"] is True
+    assert data["friendsCount"] == 42
+    assert hub.get_domain_state(1, "social").revision > rev_before

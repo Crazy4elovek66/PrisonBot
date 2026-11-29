@@ -392,6 +392,12 @@ class SocialWorker:
                     )
                     if accepted_ids:
                         state_hub.invalidate_slice(self.account_id, "friends")
+                        state_hub.notify_mutation(
+                            self.account_id,
+                            "social_changed",
+                            reason="auto_friend_requests",
+                            extra_domains=["social", "player"],
+                        )
                     if processed:
                         state_hub.emit_change(
                             self.account_id,

@@ -4,7 +4,7 @@
  */
 
 const API_BASE = "/api/v1";
-const ASSET_VERSION = "20261129_01";
+const ASSET_VERSION = "20261129_02";
 
 function escapeHtml(str) {
   if (str === null || str === undefined) return "";
@@ -92,10 +92,13 @@ const GAME_ICONS = {
 
 function getDropIconHtml(drop) {
   const k = String((drop && (drop.kind || drop.type)) || "").toLowerCase();
-  if (k === "stash" || k === "collection" || k === "stashed_gear") {
+  if (k === "stash" || k === "collection" || k === "stashed_gear" || k === "stash_gear") {
     return gameIcon("stash", "📦", "game-icon-sm");
   }
-  if (k === "tattoo" || k === "clothing" || k === "complect") {
+  if (k === "tattoo" || k === "tattoo_set") {
+    return gameIcon("kolsik", "🧩", "game-icon-sm");
+  }
+  if (k === "clothing" || k === "clothing_set" || k === "complect") {
     return gameIcon("complect", "🧩", "game-icon-sm");
   }
   if (k === "room" || k === "camera") {
@@ -1657,11 +1660,19 @@ function updateMeleeTimers() {
 }
 
 // --- 4.4 Live Prisons (Ходки и Мастера) ---
+let _prisonsLoadSeq = 0;
+let _prisonTargetLockSeq = 0;
+let _prisonTargetPending = false;
+let _masterTargetLockSeq = 0;
+let _masterTargetPending = false;
+
 function renderPrisonsData(data) {
   if (!data || !data.success) return;
   liveSlices.data.prisons = data;
   prisonsData = data;
-  currentPrisonId = data.targetId || 1;
+  if (!_prisonTargetPending && data.targetId !== undefined && data.targetId !== null) {
+    currentPrisonId = Number(data.targetId) || 1;
+  }
   currentIsDay = Boolean(data.isDay);
 
   const btnDay = document.getElementById("btn-shift-day");
@@ -1722,7 +1733,7 @@ function renderPrisonsData(data) {
     setTextIfChanged(workOneBtn, `Выполнить 1 действие (⚡ ${energyCost})`);
   }
 
-  if (data.targetMasterId) {
+  if (!_masterTargetPending && data.targetMasterId) {
     currentMasterId = Number(data.targetMasterId);
   }
   renderPrisonsGrid(data.prisons || []);
@@ -1730,9 +1741,11 @@ function renderPrisonsData(data) {
 }
 
 async function loadPrisons(opts = {}) {
+  const reqSeq = ++_prisonsLoadSeq;
   try {
     const q = opts.force ? "?force=1" : "";
     const data = await apiFetch(`/live/prisons${q}`);
+    if (reqSeq !== _prisonsLoadSeq) return;
     renderPrisonsData(data);
   } catch (err) {
     console.warn("loadPrisons error:", err);
@@ -1837,13 +1850,25 @@ function renderPrisonsGrid(prisons) {
       `;
       tile.addEventListener("click", async () => {
         if (tile.classList.contains("locked")) return;
-        currentPrisonId = p.id;
+        const mySeq = ++_prisonTargetLockSeq;
+        _prisonTargetPending = true;
+        currentPrisonId = Number(p.id);
         renderPrisonsGrid(prisonsData.prisons || stablePrisons);
-        await apiFetch("/config", {
-          method: "PATCH",
-          body: JSON.stringify({ prison_target_id: p.id }),
-        });
-        showToast(`Выбрана тюрьма: ${p.name}`, "info");
+        try {
+          const patchRes = await apiFetch("/config", {
+            method: "PATCH",
+            body: JSON.stringify({ prison_target_id: p.id }),
+          });
+          if (patchRes && patchRes.config) {
+            botConfig = patchRes.config;
+            currentPrisonId = Number(patchRes.config.prison_target_id || p.id);
+          }
+          showToast(`Выбрана тюрьма: ${p.name}`, "info");
+        } catch (err) {
+          showToast(`Ошибка выбора тюрьмы: ${err.message}`, "error");
+        } finally {
+          if (mySeq === _prisonTargetLockSeq) _prisonTargetPending = false;
+        }
         loadPrisons({ force: true });
       });
       patchTile(tile, p);
@@ -1963,17 +1988,25 @@ function renderMastersGrid(masters) {
       `;
       tile.addEventListener("click", async () => {
         if (tile.classList.contains("locked")) return;
+        const mySeq = ++_masterTargetLockSeq;
+        _masterTargetPending = true;
         currentMasterId = Number(m.id);
         updateSelectedMasterCard();
         renderMastersGrid(_mastersCatalogCache);
         try {
-          await apiFetch("/config", {
+          const patchRes = await apiFetch("/config", {
             method: "PATCH",
             body: JSON.stringify({ master_target_id: m.id }),
           });
+          if (patchRes && patchRes.config) {
+            botConfig = patchRes.config;
+            currentMasterId = Number(patchRes.config.master_target_id || m.id);
+          }
           showToast(`Выбран мастер: ${m.name}`, "info");
         } catch (err) {
           showToast(`Ошибка выбора мастера: ${err.message}`, "error");
+        } finally {
+          if (mySeq === _masterTargetLockSeq) _masterTargetPending = false;
         }
       });
       patchTile(tile, m);
@@ -2520,8 +2553,8 @@ function buildNotificationCard(n) {
           <div style="display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px;">
             ${rawDrops.map((d, idx) => {
       const dropKind = String(d.kind || d.type || "").toLowerCase();
-      const isRare = ["tattoo", "clothing", "complect", "room", "camera"].includes(dropKind);
-      const isCosmetic = ["tattoo", "clothing", "complect"].includes(dropKind)
+      const isRare = ["tattoo", "tattoo_set", "clothing", "clothing_set", "complect", "room", "camera"].includes(dropKind);
+      const isCosmetic = ["tattoo", "tattoo_set", "clothing", "clothing_set", "complect"].includes(dropKind)
         && Boolean(d.itemId || d.setId);
       if (isCosmetic) {
         clickableDrops.push({ idx, drop: d });
@@ -2730,11 +2763,16 @@ function renderFriendsSummaryData(data) {
   }
 }
 
-async function loadFriendsSummary() {
+async function loadFriendsSummary(opts = {}) {
   const countEl = document.getElementById("friends-total-count");
   if (!countEl) return;
   try {
-    await fetchWithSWR("friends_summary", () => apiFetch("/friends/summary"), data => renderFriendsSummaryData(data));
+    if (opts && opts.force) {
+      const data = await apiFetch("/friends/summary?force=1");
+      renderFriendsSummaryData(data);
+    } else {
+      await fetchWithSWR("friends_summary", () => apiFetch("/friends/summary"), data => renderFriendsSummaryData(data));
+    }
   } catch (err) {
     console.warn("Failed to load friends summary:", err);
   }
@@ -3171,7 +3209,12 @@ function renderFriendRequestsData(data) {
             removed = true;
             animateCardRemoval();
             if (action === "accept") {
-              loadFriendsSummary();
+              const nextCnt = res.friendsCount !== undefined ? res.friendsCount : res.friends_count;
+              if (nextCnt !== undefined && nextCnt !== null) {
+                const cntEl = document.getElementById("friends-total-count");
+                if (cntEl) setTextIfChanged(cntEl, formatNum(nextCnt));
+              }
+              loadFriendsSummary({ force: true });
               loadFriendsAudit();
             }
           } else {
@@ -6164,13 +6207,39 @@ async function prepareFittingRoomLayers(currentToken = null) {
         });
       } else if (fittingRoomPreview.type === "loot") {
         const itm = fittingRoomPreview.item;
+        const resolveSpriteFromWardrobe = (partId, partKind) => {
+          if (!wardrobeData || !wardrobeData.sets) return null;
+          const pools = partKind === "tattoo"
+            ? [...(wardrobeData.sets.regular?.tattoos || []), ...(wardrobeData.sets.blind_kolsik?.tattoos || [])]
+            : [...(wardrobeData.sets.regular?.clothing || []), ...(wardrobeData.sets.blind_kolsik?.clothing || [])];
+          for (const s of pools) {
+            const found = (s.parts || []).find(sp => Number(sp.id || sp.clothingId || sp.tattooId) === Number(partId));
+            if (found) return found;
+          }
+          return null;
+        };
+        let appliedParts = 0;
         if (itm.previewParts && Array.isArray(itm.previewParts) && itm.previewParts.length > 0) {
           itm.previewParts.forEach(p => {
-            if (p.kind === "clothing") {
-              clothingZones[String(p.zone || 1)] = p.imageUrl;
+            const pKind = p.kind || (itm.kind === "clothing_set" || itm.kind === "clothing" ? "clothing" : (itm.kind === "tattoo_set" || itm.kind === "tattoo" || itm.kind === "tattoo_pool" ? "tattoo" : ""));
+            if (pKind === "clothing") {
+              let z = p.zone;
+              let imgU = p.imageUrl || p.previewUrl || "";
+              if (!z || /\/P\/|prev_brash/i.test(imgU)) {
+                const wb = resolveSpriteFromWardrobe(p.id || p.clothingId, "clothing");
+                if (wb) {
+                  z = z || wb.zone;
+                  if (wb.imageUrl) imgU = wb.imageUrl;
+                }
+              }
+              if (z && imgU) {
+                clothingZones[String(z)] = imgU;
+                appliedParts += 1;
+              }
             }
           });
-        } else if (itm.kind === "clothing_set") {
+        }
+        if (appliedParts === 0 && itm.kind === "clothing_set") {
           const norm = normalizeSetName(itm.name);
           if (wardrobeData && wardrobeData.sets) {
             const allClothingSets = [
@@ -6185,7 +6254,7 @@ async function prepareFittingRoomLayers(currentToken = null) {
             }
           }
         } else if (itm.kind === "clothing") {
-          clothingZones[String(itm.zone || 1)] = itm.previewUrl;
+          clothingZones[String(itm.zone || 1)] = itm.imageUrl || itm.previewUrl;
         }
       }
     }
@@ -11708,6 +11777,14 @@ function handleDomainRevisionsSync(nextRevs) {
   if (changed("menyala") && typeof loadMenyalaState === "function") {
     refreshed.push("menyala");
     loadMenyalaState();
+  }
+  if (changed("social")) {
+    refreshed.push("social");
+    if (typeof loadFriendsSummary === "function") loadFriendsSummary({ force: true });
+    if (activeSection === "friends") {
+      if (typeof loadFriendRequests === "function") loadFriendRequests();
+      if (typeof loadFriendsAudit === "function") loadFriendsAudit();
+    }
   }
 
   _lastDomainRevisions = { ..._lastDomainRevisions, ...nextRevs };

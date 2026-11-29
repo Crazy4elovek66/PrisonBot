@@ -3579,3 +3579,72 @@ async def test_boss_worker_odin_skips_friend_damage(boss_setup):
 
         await bw.run_cycle()
         assert friend_dmg_calls == 0
+
+
+@pytest.mark.asyncio
+async def test_boss_worker_inventory_diff_captures_missing_claim_items(boss_setup):
+    from unittest.mock import AsyncMock
+    from client.api.player import PlayerAPI
+
+    engine, acc_id = boss_setup
+    inv_calls = 0
+
+    def handler(request: httpx.Request):
+        if request.url.path == "/api/boss/bootstrap":
+            return httpx.Response(200, json={
+                "state": "reward",
+                "hasReward": True,
+                "claimId": "c_diff_1",
+                "session": {"sessionId": "s_diff_1", "bossId": 8, "mode": "pacansky", "currentHp": 0},
+            })
+        if request.url.path == "/api/boss/claim":
+            # Сервер вернул только валюты и заныканный шмот, без clothingId
+            return httpx.Response(200, json={
+                "success": True,
+                "rewards": {"authority": 500, "stashGear": [{"id": 5, "name": "Шуруп"}]},
+            })
+        if request.url.path == "/api/player/init":
+            return httpx.Response(200, json={"currencies": {"authority": 1000}})
+        if request.url.path == "/api/boss/weapons":
+            return httpx.Response(200, json={"equippedSlots": []})
+        return httpx.Response(200, json={})
+
+    mock_player = AsyncMock(spec=PlayerAPI)
+    mock_player.init_player.return_value = {"currencies": {"authority": 1000}}
+
+    async def fake_inv():
+        nonlocal inv_calls
+        inv_calls += 1
+        if inv_calls == 1:
+            return {"ownedClothing": [66], "ownedTattoos": [], "ownedCameras": []}
+        return {"ownedClothing": [66, 68], "ownedTattoos": [], "ownedCameras": [15]}
+
+    mock_player.get_wardrobe_inventory.side_effect = fake_inv
+    notifier = AsyncMock()
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url="https://test.local") as client:
+        auth_provider = AuthProvider(account_id=acc_id, http_client=client, db_engine=engine)
+        http_client = GameHttpClient(auth_provider=auth_provider, custom_client=client)
+        bw = BossWorker(
+            account_id=acc_id,
+            boss_api=BossAPI(http_client=http_client),
+            player_api=mock_player,
+            notifier=notifier,
+            db_engine=engine,
+            enable_jitter=False,
+        )
+        async with get_session(engine) as session:
+            cfg = (await session.execute(select(BotConfig).where(BotConfig.account_id == acc_id))).scalar_one()
+            cfg.is_paused = False
+            cfg.auto_boss_enabled = False
+            await session.commit()
+
+        res = await bw.run_cycle()
+        assert res["rewards_claimed"] == 1
+        v_drops = res["victories"][0]["drops"]
+        assert any(d.get("kind") == "clothing" and d.get("itemId") == 68 for d in v_drops)
+        assert any(d.get("kind") == "room" and d.get("itemId") == 15 for d in v_drops)
+        notifier.notify.assert_awaited_once()
+        tg_text = notifier.notify.call_args.args[0]
+        assert "Шмот комплекта:" in tg_text
+        assert "Хата:" in tg_text

@@ -1014,14 +1014,18 @@ class BossWorker:
                     if hit_res.get("claimId"):
                         try:
                             before_prof = await self._fetch_profile_snapshot_safe()
+                            before_inv = await self._fetch_wardrobe_inventory_safe()
                             claim_res = await self._claim_reward_with_retry(str(hit_res["claimId"]))
                             if not self._is_claim_not_ready(claim_res):
                                 after_prof = await self._fetch_profile_snapshot_safe() if before_prof else None
+                                after_inv = await self._fetch_wardrobe_inventory_safe() if before_inv is not None else None
                                 results["rewards_claimed"] += 1
                                 results["claim_id"] = str(hit_res["claimId"])
                                 results["claim_response"] = claim_res
                                 results["claim_before_profile"] = before_prof
                                 results["claim_after_profile"] = after_prof
+                                results["claim_before_wardrobe"] = before_inv
+                                results["claim_after_wardrobe"] = after_inv
                         except Exception:
                             pass
                     break
@@ -1302,6 +1306,7 @@ class BossWorker:
                 if cur_mode_claim != "odin":
                     await self.record_friends_damage(bootstrap, boss_session_id=cid)
                 before_prof = await self._fetch_profile_snapshot_safe()
+                before_inv = await self._fetch_wardrobe_inventory_safe()
                 logger.info(f"Сбор награды за босса (claimId={cid})...")
                 claim_res = await self._claim_reward_with_retry(cid)
                 logger.info(f"Сырой ответ claim_reward (cid={cid}): {str(claim_res)[:500]}")
@@ -1339,6 +1344,10 @@ class BossWorker:
                         await asyncio.sleep(1.5 if self.enable_jitter else 0.02)
                         after_prof_retry = await self._fetch_profile_snapshot_safe()
                         self._merge_profile_delta_rewards(parsed, before_prof, after_prof_retry)
+
+                if outcome == "victory" and before_inv is not None:
+                    after_inv = await self._fetch_wardrobe_inventory_safe()
+                    self._merge_wardrobe_diff_drops(parsed, before_inv, after_inv)
 
                 if outcome == "victory" and not (parsed.get("rewards") or parsed.get("drops")):
                     logger.warning(
@@ -1554,6 +1563,31 @@ class BossWorker:
             await asyncio.sleep(delay)
             claim_res = await self.api.claim_reward(cid)
         return claim_res
+
+    async def _fetch_wardrobe_inventory_safe(self) -> Optional[Dict[str, Any]]:
+        """Безопасно запрашивает инвентарь игрока (шмот, тату, хаты) для Pre/Post-Claim Diff."""
+        try:
+            if self.player_api is not None and hasattr(self.player_api, "get_wardrobe_inventory"):
+                inv = await self.player_api.get_wardrobe_inventory()
+                return inv if isinstance(inv, dict) else None
+        except Exception as e:
+            logger.debug(f"Не удалось получить wardrobe inventory для diff наград: {e}")
+        return None
+
+    @staticmethod
+    def _merge_wardrobe_diff_drops(
+        parsed: Dict[str, Any],
+        before_inv: Optional[Dict[str, Any]],
+        after_inv: Optional[Dict[str, Any]],
+    ) -> int:
+        if not isinstance(before_inv, dict) or not isinstance(after_inv, dict):
+            return 0
+        new_cl = {int(x) for x in after_inv.get("ownedClothing", []) if str(x).isdigit()} - {int(x) for x in before_inv.get("ownedClothing", []) if str(x).isdigit()}
+        new_tt = {int(x) for x in after_inv.get("ownedTattoos", []) if str(x).isdigit()} - {int(x) for x in before_inv.get("ownedTattoos", []) if str(x).isdigit()}
+        new_cm = {int(x) for x in after_inv.get("ownedCameras", []) if str(x).isdigit()} - {int(x) for x in before_inv.get("ownedCameras", []) if str(x).isdigit()}
+        if not (new_cl or new_tt or new_cm):
+            return 0
+        return DropParser.merge_inventory_diff_drops(parsed, new_cl, new_tt, new_cm)
 
     async def _fetch_profile_snapshot_safe(self) -> Optional[Dict[str, Any]]:
         """Безопасно запрашивает профиль игрока для вычисления дельты наград до/после claim."""
@@ -2461,6 +2495,12 @@ class BossWorker:
                                 melee_res.get("claim_before_profile"),
                                 melee_res.get("claim_after_profile"),
                             )
+                        if melee_res.get("claim_before_wardrobe") is not None:
+                            self._merge_wardrobe_diff_drops(
+                                parsed_win,
+                                melee_res.get("claim_before_wardrobe"),
+                                melee_res.get("claim_after_wardrobe"),
+                            )
                         b_sid = battle.get("sessionId") or melee_res["claim_id"] if isinstance(battle, dict) else melee_res["claim_id"]
                         dur_sec, dur_fmt = self._resolve_battle_duration(battle if isinstance(battle, dict) else None, b_sid)
                         meta_win = parsed_win.setdefault("meta_json", {})
@@ -2508,6 +2548,19 @@ class BossWorker:
                         lines.append(f"👊 <b>Победа над боссом: {title_str}</b>")
                         reward_summary = DropParser.format_boss_rewards_inline(vic)
                         lines.append(f"🔥 Награды: {reward_summary or 'нет данных от сервера'}")
+                        v_drops = vic.get("drops") or []
+                        cloth_drops = [d.get("title") or d.get("name") for d in v_drops if str(d.get("kind") or "").lower() in ("clothing", "clothing_set", "complect")]
+                        tattoo_drops = [d.get("title") or d.get("name") for d in v_drops if str(d.get("kind") or "").lower() in ("tattoo", "tattoo_set")]
+                        room_drops = [d.get("title") or d.get("name") for d in v_drops if str(d.get("kind") or "").lower() in ("room", "camera")]
+                        gear_drops = [d.get("title") or d.get("name") for d in v_drops if str(d.get("kind") or "").lower() == "stashed_gear"]
+                        if cloth_drops:
+                            lines.append(f"👕 Шмот комплекта: {', '.join(str(x) for x in cloth_drops)}")
+                        if tattoo_drops:
+                            lines.append(f"🧩 Наколки: {', '.join(str(x) for x in tattoo_drops)}")
+                        if room_drops:
+                            lines.append(f"🏠 Хата: {', '.join(str(x) for x in room_drops)}")
+                        if gear_drops:
+                            lines.append(f"🎒 Заныканный шмот: {', '.join(str(x) for x in gear_drops)}")
                         dur_fmt = vic.get("duration_formatted") or "00:00:00"
                         lines.append(f"⏱️ Бой продлился: {dur_fmt}")
                     for df in defeats:
