@@ -1,103 +1,144 @@
-# ТЕХНИЧЕСКОЕ ЗАДАНИЕ: ВОССТАНОВЛЕНИЕ ЦЕНТРИРОВАНИЯ И ОГРАНИЧЕНИЯ ШИРИНЫ КОНТЕЙНЕРА НА ПК И ШИРОКИХ ЭКРАНАХ БЕЗ ИЗМЕНЕНИЯ МОБИЛЬНОЙ ВЕРСТКИ
+# ТЕХНИЧЕСКОЕ ЗАДАНИЕ: СОЗДАНИЕ ЛОКАЛЬНОЙ РЕЗЕРВНОЙ КОПИИ ПРОЕКТА И ТОЧКИ ОТКАТА В GIT ПЕРЕД ФАЗОЙ 1
 
-Ты выступаешь в роли Senior Principal Frontend & CSS инженера (HTML5 / CSS3 / Responsive Layout / Vanilla JS / Pytest).
+Ты выступаешь в роли Senior DevOps & Release инженера (Git / Python / SQLite / Windows & Linux CLI).
 
-После предыдущего релиза мобильная верстка и миниатюры хат работают отлично, однако на ПК и широких экранах возникла CSS-регрессия: основной контейнер страницы потерял ограничение максимальной ширины и растянулся на `100%` от края до края монитора (карточки, шкалы прогресса и блок «Боевой арсенал» стали чрезмерно широкими без боковых отступов).
-
-Твоя задача - найти и устранить CSS-правило, перебившее десктопную ширину контейнера, вернуть аккуратную центрированную колонку на ПК и широких мониторах (`1024px - 2560px`), при этом **полностью сохранив** текущую исправную мобильную верстку (`<= 768px`).
+Перед стартом Фазы 1 (изменения в безопасности, шифровании токенов, сетевом слое и уведомлениях) необходимо создать надежную локальную точку отката проекта и зафиксировать текущее стабильное состояние кода в Git.
 
 **Жесткие ограничения и правила безопасности:**
-- **НЕ ломать** мобильную верстку (`<= 768px`, `<= 480px`, `<= 340px`), включая блок «Платное оружие» и отсутствие горизонтального скролла.
-- **НЕ трогать** боковое меню (`#drawer` / `#sidebar`) и изолированную админ-панель `/admin` (`web/admin_routes.py`, `web/static/admin/*`).
-- **0 Unicode Emoji** в `web/static/index.html`, `web/static/app.js`, `web/static/styles.css`, `web/static/theme_concrete_copper.css`.
-- **НЕ редактировать** `version.json` вручную, **НЕ выполнять** `git commit`, `git push` и ручной SFTP-деплой на VPS.
-- В `RELEASE_NOTES.md` писать строго нейтральный пользовательский текст без упоминания админ-панели.
-- Во всех строках, коде, комментариях и `RELEASE_NOTES.md` использовать обычный дефис `-` вместо длинного тире.
+- **НЕ подключаться к VPS** (никаких SSH/SFTP операций, сервер не трогать).
+- **НЕ изменять** исходный код приложения, `version.json`, `RELEASE_NOTES.md`, базы данных и конфигурацию проекта.
+- **НЕ коммитить и НЕ пушить** изменения в ветку `main` (чтобы не запускать CI/CD деплой из `.github/workflows/deploy.yml`). Разрешена **только** публикация аннотированного Git-тега `pre-phase1-stable` (`git push origin pre-phase1-stable`), которая не триггерит деплой.
+- **Категорически запрещено** сохранять резервную копию внутри отслеживаемого дерева Git или индексировать секретные файлы (`.env`, `.env_server`, `*.db`, `*.session*`, `new_admin_token.txt`) - папка бэкапа должна создаваться строго **за пределами репозитория** (`../PrisonBot_backups/`).
+- Во всех файлах, логах и отчете использовать обычный дефис `-` вместо длинного тире.
 
 ---
 
 ## 1. ЦЕЛЬ И БИЗНЕС-ТРЕБОВАНИЯ
 
-1. **Восстановление центрированной колонки на ПК и широких экранах:**
-   - На экранах шириной `>= 1024px` (десктоп, ноутбуки, широкие 2K/4K мониторы) основной контент приложения должен вновь отображаться в аккуратной центрированной колонке с прежним `max-width` (как до последнего CSS-коммита) и ровными темными боковыми полями.
-   - Внутренние карточки («Профиль», «Валюты и Ресурсы», «Меняла и акции», «Посылки и достижения», «Боевой арсенал», «Боссы», «Ходки», «Делюги», «Гардероб», «Настройки» и др.) должны заполнять ширину этой центрированной колонки, а не растягиваться на всю ширину `1920px+`.
-2. **Сохранение мобильной адаптивности:**
-   - На мобильных устройствах и в узком окне Telegram WebApp (`320px - 768px`) верстка должна остаться ровно такой же, как сейчас (0 горизонтального скролла `scrollWidth <= innerWidth`, корректный блок «Платное оружие»).
-3. **Доставка CSS-фикса через гибридный механизм `ASSET_VERSION`:**
-   - Синхронно поднять `ASSET_VERSION` и кэш Service Worker, чтобы открытые десктопные вкладки получили аккуратную плашку «Вышло обновление интерфейса» и гарантированно подтянули исправленный CSS.
+1. **Проверка чистоты исходного состояния репозитория:**
+   - Убедиться, что рабочая ветка - `main`, зафиксировать текущий `HEAD` SHA, дату и сообщение последнего коммита.
+   - Проверить `git status --short`: если в рабочем дереве есть незакоммиченные правки, сначала явно зафиксировать их список в отчете (и **не** сбрасывать/удалять пользовательские правки без разрешения; если дерево чистое - продолжать штатно).
+2. **Полный локальный физический бэкап за пределами Git-репозитория:**
+   - Создать изолированную папку бэкапа с меткой времени на один уровень выше корня проекта: `../PrisonBot_backups/pre_phase1_<YYYYMMDD_HHMMSS>/`.
+   - Сохранить в нее консистентную копию локальной SQLite-базы (`storage/prison_bot.db`, а также `storage/prison.db` при наличии) строго через Python `sqlite3.Connection.backup()` (чтобы корректно захватить все транзакции из `-wal` без повреждения файла).
+   - Скопировать локальные файлы конфигурации, сессий и справочников (при их наличии):
+     - `.env`, `.env_server`, `new_admin_token.txt`;
+     - `storage/user_session.session*` (все файлы Telethon-сессии);
+     - `storage/runtime_version.json`, `version.json`;
+     - `storage/bosses_catalog.json`, `storage/collections_catalog.json`, `storage/tattoo_clothing_cache.json`.
+   - Сохранить полный офлайн-снимок кода и истории Git:
+     - `repo_snapshot.bundle` (`git bundle create ... --all`);
+     - `source_snapshot.zip` (`git archive --format=zip -o ... HEAD`).
+   - Сформировать `BACKUP_MANIFEST.json` (список всех файлов бэкапа, размеры в байтах, `SHA-256` контрольные суммы, `HEAD` SHA, счетчики строк основных таблиц SQLite) и краткий `RESTORE_GUIDE.md` с точными командами восстановления.
+3. **Фиксация точки отката в Git (локально и на `origin`):**
+   - Создать локальную страховочную ветку `backup/pre-phase1-stable` на текущем `HEAD` (оставаясь на ветке `main`).
+   - Создать аннотированный тег `pre-phase1-stable` (если такой тег уже существует - не перезатирать молча, а использовать суффикс даты `pre-phase1-stable-<YYYYMMDD>` и указать точное имя в отчете).
+   - Отправить только этот тег в удаленный репозиторий `origin` (`git push origin <tag_name>`), не пуша ветку `main`.
 
 ---
 
 ## 2. КОНФИГУРАЦИЯ
 
-### Изменяемые файлы
-- `web/static/styles.css` (и при наличии переопределений `web/static/theme_concrete_copper.css`) - точечное исправление каскада `max-width` / `width` для основного контейнера на десктопе.
-- `web/static/index.html`, `web/static/app.js`, `core/version.py`, `web/static/sw.js` - синхронное обновление `ASSET_VERSION` (`20261130_04`) и кэша SW (`prisonbot-assets-v56`).
-- `RELEASE_NOTES.md` - краткое описание патча с меткой `<!-- bump: patch -->`.
-- `tests/test_ui_theme.py` (плюс обновление проверок версии в `tests/test_web_endpoints.py` / `tests/test_improvements_v2.py`, если там зашита версия) - регрессионный тест на сохранение десктопного `max-width`.
+### Входные пути (только чтение)
+- Корень репозитория: текущая рабочая директория (`.` / `PrisonBot`).
+- Локальные базы данных: `storage/prison_bot.db`, `storage/prison.db` (если существует).
+- Локальные секреты и сессии: `.env`, `.env_server`, `new_admin_token.txt`, `storage/user_session.session*`.
+- Локальные каталоги и метаданные: `version.json`, `storage/runtime_version.json`, `storage/bosses_catalog.json`, `storage/collections_catalog.json`, `storage/tattoo_clothing_cache.json`.
+
+### Выходные артефакты (строго вне Git-репозитория)
+- Каталог бэкапа: `../PrisonBot_backups/pre_phase1_<YYYYMMDD_HHMMSS>/`
+  - `db/prison_bot.db` (и `db/prison.db`, если есть)
+  - `secrets/.env`, `secrets/.env_server`, `secrets/new_admin_token.txt`, `secrets/user_session.session*` (только реально существующие файлы)
+  - `catalogs/bosses_catalog.json`, `catalogs/collections_catalog.json`, `catalogs/tattoo_clothing_cache.json`, `catalogs/version.json`, `catalogs/runtime_version.json`
+  - `git/repo_snapshot.bundle`
+  - `git/source_snapshot.zip`
+  - `BACKUP_MANIFEST.json`
+  - `RESTORE_GUIDE.md`
+
+### Выходные Git-ссылки
+- Локальная ветка: `backup/pre-phase1-stable` (указывает на `HEAD`).
+- Аннотированный тег (локально и на `origin`): `pre-phase1-stable`.
 
 ---
 
 ## 3. ЛОГИКА / АРХИТЕКТУРА
 
-### 3.1. Диагностика регрессии по истории Git
-1. Выполнить `git diff HEAD~1 -- web/static/styles.css web/static/theme_concrete_copper.css` (при необходимости посмотреть `git log -n 3 -p -- web/static/styles.css`), чтобы точно найти правило, перебившее десктопный `max-width` главного контейнера (например, добавленное в конец `web/static/styles.css` правило вида `.app-main, .tab-content, main, .card { max-width: 100%; ... }` вне `@media (max-width: 768px)`).
-2. Зафиксировать исходные значения `max-width` и `margin` основного контейнера и шапки (HUD), которые работали до регрессии.
-
-### 3.2. Исправление CSS-каскада (`web/static/styles.css`, `web/static/theme_concrete_copper.css`)
-1. Не удалять защиту от горизонтального переполнения (`min-width: 0; box-sizing: border-box; overflow-x: clip` / `overflow-x: hidden`), а корректно ограничить область ее действия:
-   - Любое правило `max-width: 100%` не должно применяться к корневому центрирующему контейнеру контента (например, `main` / `.container` / `.main-content` / `.app-shell` / `.tab-section`) на десктопе (`> 768px`).
-   - Либо исключить главный центрирующий контейнер из глобального селектора `max-width: 100%`, либо перенести принудительное `max-width: 100%` для контейнера строго внутрь `@media (max-width: 768px)`.
-2. Явно убедиться, что в итоговом CSS-каскаде (с учетом порядка подключения `styles.css` и `theme_concrete_copper.css`) у главного контейнера на десктопе действуют:
-   - исходный ограниченный `max-width` (например, `960px` / `1000px` / `1080px` - строго то значение, которое было до регрессии в `git diff`);
-   - центрирование `margin-left: auto; margin-right: auto;`;
-   - корректные боковые внутренние отступы (`padding-inline`), чтобы на `1024px` контент не прилипал к краям окна, а на `1440px - 2560px` красиво стоял по центру.
-3. Проверить через Chrome DevTools MCP (если открыт локальный/боевой клиент) или расчетную проверку CSS, что:
-   - на `1920px` и `1440px` ширина основного контейнера строго ограничена `max-width` и отцентрирована;
-   - на `360px`, `390px`, `430px` и `768px` мобильная верстка (включая `.weapons-grid`) не изменилась и `scrollWidth <= innerWidth`.
-
-### 3.3. Обновление `ASSET_VERSION` и `RELEASE_NOTES.md`
-1. Синхронно обновить `ASSET_VERSION` на `"20261130_04"` в `web/static/app.js`, `web/static/index.html`, `core/version.py` и поднять кэш Service Worker в `web/static/sw.js` до `prisonbot-assets-v56`.
-2. Обновить `RELEASE_NOTES.md`:
-   ```markdown
-   <!-- bump: patch -->
-   Восстановлено центрирование и оптимальная ширина интерфейса на ПК и широких экранах с сохранением мобильной адаптивности.
+### 3.1. Кроссплатформенный сбор локального бэкапа (Python)
+Выполнить бэкап через Python (без создания постоянных скриптов внутри репозитория, чтобы `git status` остался абсолютно чистым):
+1. Определить `repo_root = Path.cwd().resolve()` и `backup_root = repo_root.parent / "PrisonBot_backups" / f"pre_phase1_{timestamp}"`.
+2. Для каждой локальной SQLite-базы (`storage/prison_bot.db`, `storage/prison.db`):
+   - Открыть источник в read-only/shared режиме (`sqlite3.connect(str(src), timeout=15.0)`) и выполнить `src.backup(dst)` в `backup_root / "db" / src.name`.
+   - Закрыть оба соединения.
+   - Открыть созданную копию и выполнить `PRAGMA integrity_check;` (ожидается строго `ok`), а также собрать счетчики строк в ключевых таблицах (`accounts`, `sessions`, `bot_configs`, `player_snapshots`, `action_logs`, `notifications`, `boss_presets`, `friend_stats`, `admin_audit_logs`).
+3. Скопировать существующие файлы конфигурации, сессий и каталогов через `shutil.copy2(...)` в подпапки `secrets/` и `catalogs/`.
+   - **Не копировать** тяжелую папку `storage/asset_cache/` (18 000+ кэшируемых с CDN картинок - они легко восстанавливаются автоматически и не нужны в бэкапе).
+4. Снять Git-архивы:
+   ```bash
+   git bundle create "<backup_root>/git/repo_snapshot.bundle" --all
+   git archive --format=zip -o "<backup_root>/git/source_snapshot.zip" HEAD
    ```
+5. Посчитать `SHA-256` и размер в байтах для каждого файла в `backup_root` и записать `BACKUP_MANIFEST.json`.
+6. Записать `RESTORE_GUIDE.md` с точными командами отката кода (`git checkout pre-phase1-stable` или восстановление из `repo_snapshot.bundle`) и восстановления локальной БД/секретов.
+
+### 3.2. Создание и публикация Git-точки отката
+1. Проверить текущую ветку и статус:
+   ```bash
+   git branch --show-current
+   git status --short
+   git rev-parse HEAD
+   ```
+2. Создать локальную ветку-якорь (не переключаясь с `main`):
+   ```bash
+   git branch -f backup/pre-phase1-stable HEAD
+   ```
+3. Создать аннотированный тег и отправить только тег в `origin`:
+   ```bash
+   git tag -a pre-phase1-stable -m "Стабильная точка отката перед Фазой 1 (безопасность и сетевая оптимизация)"
+   git push origin pre-phase1-stable
+   ```
+4. Убедиться, что ветка `main` не тронута, новых коммитов нет, и CI/CD деплой на VPS не запускался (так как `.github/workflows/deploy.yml` срабатывает только на `push` в ветку `main`).
 
 ---
 
 ## 4. ТЕСТИРОВАНИЕ
 
-1. **Регрессионный тест десктопного контейнера (`tests/test_ui_theme.py`):**
-   - Проверить в `web/static/styles.css` (и `theme_concrete_copper.css`), что главный контейнер контента имеет ограниченный десктопный `max-width` (в пикселях, не `100%`) и центрирование `auto`, а последующие глобальные правила вне `@media` не перезаписывают его `max-width` на `100%`.
-   - Проверить, что мобильные правила (`.weapons-grid`, `@media (max-width: 480px)`) остались на месте.
-2. **Проверка целостности, версий и синтаксиса:**
-   - Проверить синхронность `ASSET_VERSION` в `web/static/app.js`, `web/static/index.html`, `core/version.py` и отсутствие Unicode Emoji в Web UI.
-   - Прогнать `node --check web/static/app.js`, `node --check web/static/sw.js`, `node --check web/static/admin/admin.js`.
-   - Прогнать `python -m pytest -v tests/test_ui_theme.py tests/test_web_endpoints.py tests/test_improvements_v2.py` и полный `python -m pytest -q tests/` (`0 failed`).
+Проверить каждый созданный артефакт и чистоту репозитория:
+
+1. **Целостность копии SQLite:**
+   - `PRAGMA integrity_check;` на `backup_root/db/prison_bot.db` возвращает `ok`.
+   - Счетчики строк в `backup_root/db/prison_bot.db` совпадают со счетчиками в `storage/prison_bot.db` (если локальная БД существует).
+2. **Целостность Git-архивов:**
+   - `git bundle verify "<backup_root>/git/repo_snapshot.bundle"` завершается с кодом `0` (`is okay`).
+   - Проверка `zipfile.ZipFile("<backup_root>/git/source_snapshot.zip").testzip()` возвращает `None` (0 битых файлов).
+3. **Проверка контрольных сумм:**
+   - Все файлы из `BACKUP_MANIFEST.json` реально существуют на диске и их `SHA-256` совпадает с записанным в манифесте.
+4. **Проверка Git-точки отката и отсутствия утечек:**
+   - `git show --stat --no-patch pre-phase1-stable` показывает актуальный `HEAD`.
+   - `git ls-remote --tags origin pre-phase1-stable` подтверждает наличие тега на GitHub.
+   - `git status --short` не содержит никаких временных скриптов или бэкап-файлов внутри репозитория.
+   - Контрольный прогон легких тестов целостности (`tests/test_versioning.py`, `tests/test_db_optimization.py`) подтверждает, что репозиторий не поврежден (`0 failed`).
 
 ---
 
 ## 5. ПОРЯДОК РЕАЛИЗАЦИИ ДЛЯ АГЕНТА
 
-- [ ] **Шаг 1. Поиск точной причины в `git diff`**:
-  - Посмотреть `git diff HEAD~1 -- web/static/styles.css web/static/theme_concrete_copper.css` и определить, какое именно правило сломало десктопный `max-width` основного контейнера.
-- [ ] **Шаг 2. Точечное исправление CSS (`web/static/styles.css`, `web/static/theme_concrete_copper.css`)**:
-  - Восстановить исходное центрирование и `max-width` основного контейнера на ПК и широких экранах, не затрагивая мобильную верстку (`<= 768px`).
-- [ ] **Шаг 3. Обновление `ASSET_VERSION`, `sw.js`, `RELEASE_NOTES.md` и тестов**:
-  - Поднять `ASSET_VERSION` до `"20261130_04"` (`app.js`, `index.html`, `core/version.py`) и кэш `sw.js` до `prisonbot-assets-v56`.
-  - Обновить `RELEASE_NOTES.md` (`<!-- bump: patch -->`) и добавить регрессионный тест в `tests/test_ui_theme.py`.
-- [ ] **Шаг 4. Верификация и очистка**:
-  - Прогнать `node --check` и полный `python -m pytest -q tests/` (`0 failed`), удалить `__pycache__` и `.pytest_cache`, проверить `git status --short` (сам агент `git commit` и `git push` НЕ делает!).
-  - В итоговом отчете указать найденное конфликтное CSS-правило, восстановленное значение `max-width`, результаты тестов и рекомендованное русскоязычное commit-сообщение.
+- [ ] **Шаг 1. Диагностика текущего состояния Git и локальных файлов**:
+  - Проверить `git branch --show-current`, `git status --short`, `git log -1 --oneline` и наличие локальных файлов (`storage/prison_bot.db`, `.env`, `storage/user_session.session*`).
+- [ ] **Шаг 2. Создание локального физического бэкапа вне репозитория (`../PrisonBot_backups/pre_phase1_<timestamp>/`)**:
+  - Выполнить консистентный `sqlite3.backup()` для локальных `.db` файлов, скопировать существующие `.env`/сессии/каталоги, создать `repo_snapshot.bundle` и `source_snapshot.zip`.
+  - Сгенерировать `BACKUP_MANIFEST.json` (с `SHA-256` и счетчиками таблиц БД) и `RESTORE_GUIDE.md`.
+- [ ] **Шаг 3. Фиксация точки отката в Git**:
+  - Создать локальную ветку `backup/pre-phase1-stable` на текущем `HEAD`.
+  - Создать аннотированный тег `pre-phase1-stable` и выполнить `git push origin pre-phase1-stable` (строго только тег, без пуша `main`!).
+- [ ] **Шаг 4. Верификация целостности и итоговый отчет**:
+  - Проверить `PRAGMA integrity_check`, `git bundle verify`, `testzip()`, `git ls-remote --tags origin pre-phase1-stable`, `git status --short` и контрольные тесты.
+  - В итоговом отчете привести: полный путь к папке локального бэкапа, перечень сохраненных файлов с размерами, результат `integrity_check` и счетчики таблиц БД, подтверждение тега `pre-phase1-stable` на `origin` и подтверждение чистоты `git status`.
 
 ### Команды верификации
 
 ```bash
-node --check web/static/app.js
-node --check web/static/sw.js
-node --check web/static/admin/admin.js
-python -m pytest -v tests/test_ui_theme.py tests/test_web_endpoints.py tests/test_improvements_v2.py
-python -m pytest -q tests/
 git status --short
+git show --stat --no-patch pre-phase1-stable
+git ls-remote --tags origin pre-phase1-stable
+python -m pytest -q tests/test_versioning.py tests/test_db_optimization.py
 ```
