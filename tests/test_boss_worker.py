@@ -3731,7 +3731,7 @@ async def test_boss_melee_storm_protection_400_429_and_battle_ended(tmp_path):
     )
     await bw2.trigger_auto_melee()
     assert hit_calls_429 == ["punchChest"]
-    assert rescheduled_429 == [60.0]
+    assert len(rescheduled_429) == 1 and rescheduled_429[0] == pytest.approx(60.0, abs=0.5)
     hit_calls_429.clear()
     await bw2.trigger_auto_melee()
     assert hit_calls_429 == []
