@@ -56,6 +56,7 @@ storage/*.session*
 github_setup_keys.txt
 new_admin_token.txt
 audit_report.md
+*audit*.md
 repomix-output*.xml
 *.log
 desktop.ini

@@ -20,16 +20,22 @@ logger = logging.getLogger(__name__)
 
 
 class SSEAwareGZipMiddleware:
-    """Обёртка над GZipMiddleware, отключающая буферизующее сжатие для SSE-потока /live/stream."""
+    """Обёртка над GZipMiddleware, отключающая буферизующее сжатие для SSE-потоков (/live/stream, /logs/stream)."""
 
     def __init__(self, app, minimum_size: int = 500):
         self.app = app
         self.gzip = GZipMiddleware(app, minimum_size=minimum_size)
 
     async def __call__(self, scope, receive, send):
-        if scope["type"] == "http" and str(scope.get("path", "")).endswith("/live/stream"):
-            await self.app(scope, receive, send)
-            return
+        if scope["type"] == "http":
+            path = str(scope.get("path", ""))
+            if path.endswith("/live/stream") or path.endswith("/logs/stream"):
+                await self.app(scope, receive, send)
+                return
+            for k, v in scope.get("headers") or ():
+                if k.lower() == b"accept" and b"text/event-stream" in v.lower():
+                    await self.app(scope, receive, send)
+                    return
         await self.gzip(scope, receive, send)
 
 
@@ -100,7 +106,15 @@ async def lifespan(app: FastAPI):
                 else:
                     s_stmt = select(SessionData).where(SessionData.account_id == acc.id)
                     s_row = (await session.execute(s_stmt)).scalar_one_or_none()
-                    has_token = bool(s_row and (s_row.access_token or s_row.refresh_token or s_row.tg_session_string))
+                    has_token = bool(
+                        s_row
+                        and (
+                            s_row.access_token
+                            or s_row.refresh_token
+                            or getattr(s_row, "init_data", None)
+                            or getattr(s_row, "tg_session_string", None)
+                        )
+                    )
                 acc_id = acc.id
 
             auth_provider = AuthProvider(account_id=acc_id, db_engine=engine)
@@ -231,6 +245,52 @@ def create_app() -> FastAPI:
         hdrs = {k: v for k, v in response.headers.items() if k.lower() != "content-length"}
         return Response(content=encoded, status_code=response.status_code, headers=hdrs, media_type=response.media_type)
 
+    # Security Headers middleware
+    _ADMIN_CSP = (
+        "default-src 'self'; "
+        "script-src 'self' 'unsafe-inline'; "
+        "style-src 'self' 'unsafe-inline'; "
+        "img-src 'self' data: blob:; "
+        "connect-src 'self'; "
+        "frame-ancestors 'none'; "
+        "base-uri 'self'; "
+        "form-action 'self'"
+    )
+    _WEBAPP_CSP = (
+        "default-src 'self'; "
+        "script-src 'self' 'unsafe-inline' https://telegram.org; "
+        "style-src 'self' 'unsafe-inline'; "
+        "img-src 'self' data: blob: https:; "
+        "font-src 'self' data:; "
+        "connect-src 'self' https:; "
+        "worker-src 'self' blob:; "
+        "frame-ancestors 'self' https://web.telegram.org https://*.telegram.org; "
+        "base-uri 'self'; "
+        "form-action 'self'"
+    )
+
+    @app.middleware("http")
+    async def security_headers_middleware(request: Request, call_next):
+        response = await call_next(request)
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("Referrer-Policy", "no-referrer")
+        response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+
+        req_path = request.url.path or ""
+        is_admin_path = (
+            req_path == "/admin"
+            or req_path.startswith("/admin/")
+            or req_path.endswith("/admin")
+            or req_path.startswith("/api/v1/admin")
+            or "/api/v1/admin/" in req_path
+        )
+        if is_admin_path:
+            response.headers.setdefault("X-Frame-Options", "DENY")
+            response.headers.setdefault("Content-Security-Policy", _ADMIN_CSP)
+        else:
+            response.headers.setdefault("Content-Security-Policy", _WEBAPP_CSP)
+        return response
+
     # Cache-Control headers: public for /static/assets/*, no-cache for HTML/JS/CSS
     @app.middleware("http")
     async def add_cache_control_headers(request: Request, call_next):
@@ -257,8 +317,14 @@ def create_app() -> FastAPI:
         CORSMiddleware,
         allow_origins=allowed_origins,
         allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"],
+        allow_headers=[
+            "Content-Type",
+            "Authorization",
+            "X-Admin-Token",
+            "X-Telegram-Init-Data",
+            "X-Requested-With",
+        ],
     )
 
     # GZip compression (70-85% reduction for JSON/JS/CSS), но пропускает SSE /live/stream без буферизации
@@ -301,9 +367,9 @@ def create_app() -> FastAPI:
 
     # Direct hashed asset cache route (local dev + Nginx @prison_asset_miss fallback)
     @app.get("/assets_cache/{filename}")
-    async def root_assets_cache(filename: str, path: Optional[str] = None, url: Optional[str] = None):
+    async def root_assets_cache(request: Request, filename: str, path: Optional[str] = None, url: Optional[str] = None):
         from web.routes import serve_direct_cached_asset
-        return await serve_direct_cached_asset(filename=filename, path=path, url=url)
+        return await serve_direct_cached_asset(filename=filename, path=path, url=url, request=request)
 
     @app.get("/sw.js")
     async def serve_service_worker():

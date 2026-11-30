@@ -1,6 +1,7 @@
 import hashlib
 import hmac
 import json
+import time
 import urllib.parse
 from pathlib import Path
 from types import SimpleNamespace
@@ -26,7 +27,7 @@ ROOT = Path(__file__).resolve().parent.parent
 def _build_tg_init_data(user_id: int, bot_token: str) -> str:
     user_json = json.dumps({"id": user_id, "first_name": "Tester"}, separators=(",", ":"))
     params = {
-        "auth_date": "1700000000",
+        "auth_date": str(int(time.time())),
         "query_id": "AAHdF6IQAAAAAN0XohDhrOrc",
         "user": user_json,
     }

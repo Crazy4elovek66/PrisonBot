@@ -8,6 +8,7 @@ import pytest
 import pytest_asyncio
 import httpx
 from sqlalchemy import select
+from core.crypto import decrypt_secret, is_encrypted_secret
 from core.database import get_engine, init_db, get_session
 from core.models import Account, SessionData
 from client.auth_provider import AuthProvider
@@ -94,8 +95,10 @@ async def test_auth_provider_auto_refresh_on_expire(test_db):
         stmt = select(SessionData).where(SessionData.account_id == acc_id)
         res = await session.execute(stmt)
         sess = res.scalar_one()
-        assert sess.access_token == "brand_new_access_token"
-        assert sess.refresh_token == "brand_new_refresh_token"
+        assert is_encrypted_secret(sess.access_token)
+        assert is_encrypted_secret(sess.refresh_token)
+        assert decrypt_secret(sess.access_token) == "brand_new_access_token"
+        assert decrypt_secret(sess.refresh_token) == "brand_new_refresh_token"
 
 
 @pytest.mark.asyncio
@@ -150,8 +153,9 @@ async def test_auth_provider_fallback_to_telethon_on_refresh_401(test_db):
         stmt = select(SessionData).where(SessionData.account_id == acc_id)
         res = await session.execute(stmt)
         sess = res.scalar_one()
-        assert sess.access_token == "relogin_access_token"
-        assert sess.init_data == "query_id=test_fresh_init_data"
+        assert is_encrypted_secret(sess.access_token)
+        assert decrypt_secret(sess.access_token) == "relogin_access_token"
+        assert decrypt_secret(sess.init_data) == "query_id=test_fresh_init_data"
 
         acc_stmt = select(Account).where(Account.id == acc_id)
         acc = (await session.execute(acc_stmt)).scalar_one()

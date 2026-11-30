@@ -1,6 +1,7 @@
 import logging
 import random
 import asyncio
+from collections import OrderedDict, deque
 import json
 import time
 import re
@@ -31,7 +32,7 @@ from core.models import (
 from core.drop_parser import DropParser, CURRENCY_LABELS
 from client.api.raids import RaidsAPI
 from telegram.raid_channel_scanner import RaidChannelScanner
-from web.auth import verify_admin, verify_live_stream_auth, issue_live_ticket, is_admin_request, require_admin
+from web.auth import verify_admin, verify_live_stream_auth, issue_live_ticket, is_admin_request, require_admin, get_client_ip
 from bot.handlers import bot_context
 
 logger = logging.getLogger(__name__)
@@ -203,8 +204,100 @@ def _lru_set(key: str, data: bytes, media_type: str) -> None:
         _ASSET_LRU_CACHE[key] = (data, media_type)
 
 
+LOCAL_ICONS_ROOT = (Path(__file__).resolve().parent / "static" / "assets" / "icons").resolve()
+_ASSET_NEGATIVE_CACHE: OrderedDict[str, float] = OrderedDict()
+_ASSET_NEGATIVE_TTL_SEC = 600.0
+_ASSET_NEGATIVE_MAX_ITEMS = 2000
+_TRANSPARENT_PNG = (
+    b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00"
+    b"\x1f\x15c4\x00\x00\x00\rIDATx\x9cc\x00\x01\x00\x00\x05\x00\x01\r\n-\xb4\x00\x00\x00\x00IEND\xaeB`\x82"
+)
+
+
+class _AssetProxyRateLimiter:
+    """In-memory per-IP sliding-window rate limiter for the public asset proxy."""
+
+    def __init__(self, max_requests: int = 300, window_sec: float = 60.0, max_tracked_ips: int = 5000) -> None:
+        self.max_requests = max(1, int(max_requests))
+        self.window_sec = max(1.0, float(window_sec))
+        self.max_tracked_ips = max(10, int(max_tracked_ips))
+        self._hits: Dict[str, deque] = {}
+
+    def check_and_record(self, ip: str) -> tuple[bool, int]:
+        now = time.monotonic()
+        cutoff = now - self.window_sec
+        dq = self._hits.get(ip)
+        if dq is None:
+            if len(self._hits) >= self.max_tracked_ips:
+                stale_ips = [k for k, q in self._hits.items() if not q or q[-1] <= cutoff]
+                for k in stale_ips:
+                    self._hits.pop(k, None)
+                while len(self._hits) >= self.max_tracked_ips:
+                    oldest_ip = next(iter(self._hits))
+                    self._hits.pop(oldest_ip, None)
+            dq = deque()
+            self._hits[ip] = dq
+        while dq and dq[0] <= cutoff:
+            dq.popleft()
+        if len(dq) >= self.max_requests:
+            retry_after = max(1, int(self.window_sec - (now - dq[0])))
+            return False, retry_after
+        dq.append(now)
+        return True, 0
+
+    def clear_all(self) -> None:
+        self._hits.clear()
+
+
+asset_proxy_rate_limiter = _AssetProxyRateLimiter(max_requests=300, window_sec=60.0, max_tracked_ips=5000)
+
+
+def _find_local_icon(clean_path: str) -> Optional[Path]:
+    """Checks web/static/assets/icons/ for local icon overrides before hitting CDN."""
+    rel = ""
+    if clean_path.startswith("assets/icons/"):
+        rel = clean_path[len("assets/icons/"):]
+    elif clean_path.startswith("icons/"):
+        rel = clean_path[len("icons/"):]
+    else:
+        return None
+    if not rel:
+        return None
+    try:
+        candidate = (LOCAL_ICONS_ROOT / rel).resolve()
+        if candidate.is_relative_to(LOCAL_ICONS_ROOT) and candidate.is_file():
+            return candidate
+    except Exception:
+        return None
+    return None
+
+
+def _negative_cache_fallback(clean_path: str) -> tuple[bytes, str, bool]:
+    ext = Path(clean_path).suffix.lower() or ".png"
+    if ext == ".bundle":
+        raise HTTPException(status_code=404, detail="Bundle asset not found on CDN")
+    if ext == ".json":
+        return b"{}", "application/json", False
+    if ext == ".atlas":
+        return b"", "text/plain; charset=utf-8", False
+    return _TRANSPARENT_PNG, "image/png", False
+
+
 async def _fetch_asset_from_cdn(clean_path: str) -> tuple[bytes, str, bool]:
     """Скачивает ассет с CDN игры с ограничением конкурентности. Возвращает (bytes, content_type, should_persist)."""
+    local_icon = _find_local_icon(clean_path)
+    if local_icon is not None:
+        ext_local = local_icon.suffix.lower() or ".png"
+        return await asyncio.to_thread(local_icon.read_bytes), content_type_for_ext(ext_local), False
+
+    now = time.monotonic()
+    neg_exp = _ASSET_NEGATIVE_CACHE.get(clean_path)
+    if neg_exp is not None:
+        if now < neg_exp:
+            _ASSET_NEGATIVE_CACHE.move_to_end(clean_path)
+            return _negative_cache_fallback(clean_path)
+        _ASSET_NEGATIVE_CACHE.pop(clean_path, None)
+
     ext = Path(clean_path).suffix.lower() or ".png"
     cdn_base = "https://oldprison-prod-assets-cdn-yandex.luckygem.online"
     cdn_path = clean_path
@@ -218,17 +311,11 @@ async def _fetch_asset_from_cdn(clean_path: str) -> tuple[bytes, str, bool]:
         resp = await client.get(target_url)
     if resp.status_code != 200:
         if resp.status_code in (403, 404):
-            if ext == ".bundle":
-                raise HTTPException(status_code=404, detail="Bundle asset not found on CDN")
-            if ext == ".json":
-                return b"{}", "application/json", False
-            if ext == ".atlas":
-                return b"", "text/plain; charset=utf-8", False
-            transparent_png = (
-                b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00"
-                b"\x1f\x15c4\x00\x00\x00\rIDATx\x9cc\x00\x01\x00\x00\x05\x00\x01\r\n-\xb4\x00\x00\x00\x00IEND\xaeB`\x82"
-            )
-            return transparent_png, "image/png", False
+            _ASSET_NEGATIVE_CACHE[clean_path] = time.monotonic() + _ASSET_NEGATIVE_TTL_SEC
+            _ASSET_NEGATIVE_CACHE.move_to_end(clean_path)
+            while len(_ASSET_NEGATIVE_CACHE) > _ASSET_NEGATIVE_MAX_ITEMS:
+                _ASSET_NEGATIVE_CACHE.popitem(last=False)
+            return _negative_cache_fallback(clean_path)
         raise HTTPException(status_code=resp.status_code, detail="Asset not found on CDN")
 
     content_type = resp.headers.get("content-type")
@@ -329,6 +416,15 @@ async def proxy_game_asset(
     if ".." in clean_path or "://" in clean_path or clean_path.startswith("http:") or clean_path.startswith("https:"):
         raise HTTPException(status_code=400, detail="Invalid asset path: traversal and external urls forbidden")
 
+    client_ip = get_client_ip(request)
+    allowed, retry_after = asset_proxy_rate_limiter.check_and_record(client_ip)
+    if not allowed:
+        raise HTTPException(
+            status_code=429,
+            detail="Too Many Requests",
+            headers={"Retry-After": str(retry_after)},
+        )
+
     path_hash, ext = asset_cache_key_and_ext(clean_path)
     base_headers = {
         "Cache-Control": "public, max-age=31536000, immutable",
@@ -336,6 +432,8 @@ async def proxy_game_asset(
         "Access-Control-Allow-Methods": "GET, OPTIONS",
         "ETag": f'"{path_hash}{"_t160" if int(thumb or 0) == 1 else ""}"',
     }
+
+    local_icon = _find_local_icon(clean_path)
 
     matched_static: Optional[Path] = None
     if ext not in (".json", ".atlas", ".bundle", ".skel"):
@@ -356,13 +454,20 @@ async def proxy_game_asset(
         t_file, t_bytes, t_type = await mgr.get_or_create_thumbnail(
             clean_path,
             _fetch_asset_from_cdn,
-            static_file=matched_static,
+            static_file=matched_static or local_icon,
             fallback_file=room_fallback,
             max_width=160,
         )
         if t_file is not None:
             return FileResponse(t_file, media_type=t_type, headers={**base_headers, "X-Asset-Cache": "HIT-THUMB"})
         return Response(content=t_bytes or b"", media_type=t_type, headers={**base_headers, "X-Asset-Cache": "MISS-THUMB"})
+
+    if local_icon is not None:
+        return FileResponse(
+            local_icon,
+            media_type=content_type_for_ext(local_icon.suffix.lower()),
+            headers={**base_headers, "X-Asset-Cache": "HIT-LOCAL-ICON"},
+        )
 
     if matched_static is not None:
         return FileResponse(matched_static, media_type="image/webp", headers={**base_headers, "X-Asset-Cache": "HIT-STATIC"})
@@ -407,11 +512,22 @@ async def serve_direct_cached_asset(
     filename: str,
     path: Optional[str] = None,
     url: Optional[str] = None,
+    request: Optional[Request] = None,
 ) -> Any:
     """
     Прямой обработчик /assets_cache/{filename}?path=... (локальный запуск и fallback @prison_asset_miss от Nginx).
     """
     from fastapi.responses import FileResponse, Response
+
+    if request is not None:
+        client_ip = get_client_ip(request)
+        allowed, retry_after = asset_proxy_rate_limiter.check_and_record(client_ip)
+        if not allowed:
+            raise HTTPException(
+                status_code=429,
+                detail="Too Many Requests",
+                headers={"Retry-After": str(retry_after)},
+            )
 
     m = _ASSET_FILENAME_RE.match(filename)
     if not m:

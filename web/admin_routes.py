@@ -40,6 +40,7 @@ from web.auth import (
     create_admin_session_cookie,
     get_admin_actor,
     get_client_ip,
+    is_admin_token_allowed,
     require_admin,
 )
 
@@ -225,6 +226,30 @@ async def _collect_guards_snapshot(account_id: int, engine: Any) -> List[Dict[st
 # AUTH ENDPOINTS (/api/v1/admin/auth/*)
 # ============================================================================
 
+def _resolve_admin_cookie_path(request: Request) -> str:
+    """Narrows the admin cookie path to /api/v1/admin (respecting reverse-proxy prefix)."""
+    from urllib.parse import urlparse
+
+    fwd_prefix = (request.headers.get("x-forwarded-prefix") or "").strip().rstrip("/")
+    if fwd_prefix.startswith("/"):
+        return f"{fwd_prefix}/api/v1/admin"
+
+    pub_url = str(getattr(settings, "WEBAPP_PUBLIC_URL", "") or "").strip()
+    if pub_url:
+        pub_path = urlparse(pub_url).path.rstrip("/")
+        if pub_path and pub_path != "/":
+            return f"{pub_path}/api/v1/admin"
+
+    referer = (request.headers.get("referer") or "").strip()
+    if referer:
+        ref_path = urlparse(referer).path
+        idx = ref_path.rfind("/admin")
+        if idx > 0:
+            return f"{ref_path[:idx].rstrip('/')}/api/v1/admin"
+
+    return "/api/v1/admin"
+
+
 @admin_auth_router.post("/login")
 async def admin_login(payload: AdminLoginPayload, request: Request, response: Response) -> Dict[str, Any]:
     ip = get_client_ip(request)
@@ -234,6 +259,13 @@ async def admin_login(payload: AdminLoginPayload, request: Request, response: Re
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail=f"Слишком много неудачных попыток входа. Повторите через {retry_after} сек.",
             headers={"Retry-After": str(retry_after)},
+        )
+
+    if not is_admin_token_allowed():
+        logger.error("Admin login blocked: WEB_ADMIN_TOKEN is default/empty while DEBUG=False")
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Вход в админ-панель отключен: задайте надежный WEB_ADMIN_TOKEN в .env",
         )
 
     expected = str(settings.WEB_ADMIN_TOKEN or "").strip()
@@ -253,6 +285,7 @@ async def admin_login(payload: AdminLoginPayload, request: Request, response: Re
 
     admin_login_rate_limiter.reset(ip)
     cookie_val = create_admin_session_cookie(ADMIN_SESSION_TTL_SEC)
+    cookie_path = _resolve_admin_cookie_path(request)
     is_https = (
         request.url.scheme == "https"
         or request.headers.get("x-forwarded-proto", "").lower() == "https"
@@ -261,7 +294,7 @@ async def admin_login(payload: AdminLoginPayload, request: Request, response: Re
         key=ADMIN_SESSION_COOKIE_NAME,
         value=cookie_val,
         max_age=ADMIN_SESSION_TTL_SEC,
-        path="/",
+        path=cookie_path,
         httponly=True,
         samesite="strict",
         secure=is_https,
@@ -277,7 +310,10 @@ async def admin_login(payload: AdminLoginPayload, request: Request, response: Re
 async def admin_logout(request: Request, response: Response) -> Dict[str, Any]:
     actor = await get_admin_actor(request=request)
     ip = get_client_ip(request)
-    response.delete_cookie(key=ADMIN_SESSION_COOKIE_NAME, path="/")
+    cookie_path = _resolve_admin_cookie_path(request)
+    response.delete_cookie(key=ADMIN_SESSION_COOKIE_NAME, path=cookie_path)
+    if cookie_path != "/":
+        response.delete_cookie(key=ADMIN_SESSION_COOKIE_NAME, path="/")
     if actor:
         try:
             await log_admin_action(_get_engine(), 1, actor, "logout", target="admin_session", ip_address=ip)
@@ -292,8 +328,6 @@ async def admin_me(request: Request) -> Dict[str, Any]:
         request=request,
         x_telegram_init_data=request.headers.get("X-Telegram-Init-Data"),
         x_admin_token=request.headers.get("X-Admin-Token"),
-        query_init_data=request.query_params.get("init_data"),
-        query_admin_token=request.query_params.get("token"),
     )
     if not actor:
         raise HTTPException(

@@ -70,6 +70,13 @@ class Settings(BaseSettings):
     DEBUG: bool = False
     CORS_ORIGINS: str = ""
 
+    # Security & Encryption (Phase 1A)
+    SECRETS_ENCRYPTION_KEY: str = ""
+    ADMIN_COOKIE_SECRET: str = ""
+    TRUSTED_PROXIES: str = "127.0.0.1,::1,testclient"
+    TG_INIT_DATA_MAX_AGE_SEC: int = 86400
+    ALLOW_INSECURE_DEFAULT_TOKEN: bool = False
+
     # Asset Cache & Nginx X-Accel-Redirect
     ASSET_CACHE_DIR: str = "storage/asset_cache"
     ASSET_CACHE_MAX_MB: int = 2500

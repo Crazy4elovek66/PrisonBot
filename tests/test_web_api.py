@@ -2,6 +2,7 @@ import sys
 import hmac
 import hashlib
 import json
+import time
 import urllib.parse
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -32,7 +33,7 @@ def generate_valid_init_data(bot_token: str, user_id: int) -> str:
     """Генерация валидной строки Telegram WebApp initData с подписью HMAC-SHA256."""
     user_str = json.dumps({"id": user_id, "first_name": "TestAdmin"}, separators=(",", ":"))
     params = {
-        "auth_date": "1700000000",
+        "auth_date": str(int(time.time())),
         "query_id": "AAHdF60uAAAAAN0XrS4",
         "user": user_str,
     }
@@ -2782,8 +2783,16 @@ async def test_live_delta_and_sse_stream_with_query_token(web_setup):
     assert d["versions"]["profile"] >= 1
     assert "profile" in d["changed"]
 
-    # SSE stream check (query-string token auth)
-    res_sse = await client.get("/api/v1/live/stream?token=test_admin_token&once=true")
+    # Legacy query-string token auth is forbidden
+    res_legacy = await client.get("/api/v1/live/stream?token=test_admin_token&once=true")
+    assert res_legacy.status_code == 401
+
+    # SSE stream check via single-use ticket
+    res_ticket = await client.post("/api/v1/live/ticket", headers={"X-Admin-Token": "test_admin_token"})
+    assert res_ticket.status_code == 200
+    ticket = res_ticket.json()["ticket"]
+
+    res_sse = await client.get(f"/api/v1/live/stream?ticket={ticket}&once=true")
     assert res_sse.status_code == 200
     assert "text/event-stream" in res_sse.headers.get("content-type", "")
     assert "event: snapshot" in res_sse.text

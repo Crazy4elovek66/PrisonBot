@@ -5,6 +5,7 @@ from typing import Optional, Dict, Any
 import httpx
 from sqlalchemy import select
 from core.config import settings
+from core.crypto import decrypt_secret, encrypt_secret
 from core.database import get_session
 from core.models import Account, SessionData
 from telegram.webview import WebViewExtractor
@@ -58,8 +59,9 @@ class AuthProvider:
 
                 now = time.time()
                 # Если токен есть и до истечения более 300 секунд (5 минут)
-                if sess and sess.access_token and (sess.access_exp - now) > 300:
-                    return sess.access_token
+                decrypted_access = decrypt_secret(sess.access_token) if sess else None
+                if sess and decrypted_access and (sess.access_exp - now) > 300:
+                    return decrypted_access
 
             # 2. Если токен истек или отсутствует, вызываем обновление
             return await self._refresh_or_relogin_locked(force=False)
@@ -86,9 +88,9 @@ class AuthProvider:
                 res = await session.execute(stmt)
                 sess = res.scalar_one_or_none()
                 if sess:
-                    refresh_token = sess.refresh_token
-                    init_data = sess.init_data
-                    access_token = sess.access_token
+                    refresh_token = decrypt_secret(sess.refresh_token)
+                    init_data = decrypt_secret(sess.init_data)
+                    access_token = decrypt_secret(sess.access_token)
                     access_exp = sess.access_exp
 
             now = time.time()
@@ -196,12 +198,12 @@ class AuthProvider:
                 sess = SessionData(account_id=self.account_id)
                 session.add(sess)
 
-            sess.access_token = access_token
+            sess.access_token = encrypt_secret(access_token)
             if refresh_token:
-                sess.refresh_token = refresh_token
+                sess.refresh_token = encrypt_secret(refresh_token)
             sess.access_exp = access_exp
             if init_data:
-                sess.init_data = init_data
+                sess.init_data = encrypt_secret(init_data)
 
             # 2. Обновляем аккаунт при наличии данных
             if game_user_id or nickname:

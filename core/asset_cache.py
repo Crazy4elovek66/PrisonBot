@@ -1,4 +1,5 @@
 import asyncio
+from contextlib import asynccontextmanager
 import hashlib
 import logging
 import os
@@ -91,7 +92,7 @@ class AssetCacheManager:
         self.nginx_accel_prefix: str = (
             nginx_accel_prefix if nginx_accel_prefix is not None else settings.ASSET_CACHE_NGINX_ACCEL_PREFIX
         ).rstrip("/")
-        self._inflight_locks: Dict[str, asyncio.Lock] = {}
+        self._inflight_locks: Dict[str, Tuple[asyncio.Lock, int]] = {}
         self._write_count: int = 0
         self._last_low_disk_warn: float = 0.0
         self._stats_cache: Optional[Tuple[float, Dict[str, Any]]] = None
@@ -190,12 +191,26 @@ class AssetCacheManager:
         self._stats_cache = None
         return target_file
 
-    def _get_lock(self, key: str) -> asyncio.Lock:
-        lock = self._inflight_locks.get(key)
-        if lock is None:
+    @asynccontextmanager
+    async def _acquire_key_lock(self, key: str):
+        entry = self._inflight_locks.get(key)
+        if entry is None:
             lock = asyncio.Lock()
-            self._inflight_locks[key] = lock
-        return lock
+            self._inflight_locks[key] = (lock, 1)
+        else:
+            lock, cnt = entry
+            self._inflight_locks[key] = (lock, cnt + 1)
+        try:
+            async with lock:
+                yield
+        finally:
+            cur = self._inflight_locks.get(key)
+            if cur is not None:
+                cur_lock, cur_cnt = cur
+                if cur_cnt <= 1:
+                    self._inflight_locks.pop(key, None)
+                else:
+                    self._inflight_locks[key] = (cur_lock, cur_cnt - 1)
 
     async def get_or_create_thumbnail(
         self,
@@ -213,8 +228,7 @@ class AssetCacheManager:
         if thumb_path.exists() and thumb_path.stat().st_size > 0:
             return thumb_path, None, "image/webp"
 
-        lock = self._get_lock(thumb_key)
-        async with lock:
+        async with self._acquire_key_lock(thumb_key):
             if thumb_path.exists() and thumb_path.stat().st_size > 0:
                 return thumb_path, None, "image/webp"
 
@@ -264,8 +278,7 @@ class AssetCacheManager:
             except OSError:
                 pass
 
-        lock = self._get_lock(path_hash)
-        async with lock:
+        async with self._acquire_key_lock(path_hash):
             if cached_file.exists():
                 try:
                     if cached_file.stat().st_size > 0:

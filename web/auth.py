@@ -2,12 +2,15 @@ import base64
 import hmac
 import hashlib
 import json
+import logging
 import secrets
 import time
 import urllib.parse
 from typing import Dict, List, Optional
 from fastapi import Header, HTTPException, Query, Request, status
 from core.config import settings
+
+logger = logging.getLogger(__name__)
 
 _LIVE_TICKETS: Dict[str, float] = {}
 
@@ -65,23 +68,51 @@ admin_login_rate_limiter = _AdminLoginRateLimiter(max_attempts=5, window_sec=300
 def get_client_ip(request: Optional[Request]) -> str:
     if request is None:
         return "unknown"
+    peer_ip = str(request.client.host).strip() if (request.client and request.client.host) else ""
+    if not peer_ip:
+        return "unknown"
+
+    trusted_raw = getattr(settings, "TRUSTED_PROXIES", "") or ""
+    trusted = {x.strip() for x in trusted_raw.split(",") if x.strip()}
+    if peer_ip not in trusted:
+        return peer_ip
+
+    x_real_ip = (request.headers.get("x-real-ip") or "").strip()
+    if x_real_ip and x_real_ip not in trusted:
+        return x_real_ip
+
     xff = request.headers.get("x-forwarded-for", "")
     if xff:
-        first = xff.split(",")[0].strip()
-        if first:
-            return first
-    if request.client and request.client.host:
-        return str(request.client.host)
-    return "unknown"
+        parts = [p.strip() for p in xff.split(",") if p.strip()]
+        for ip in reversed(parts):
+            if ip not in trusted:
+                return ip
+        if parts:
+            return parts[0]
+
+    return peer_ip
+
+
+def is_admin_token_allowed() -> bool:
+    """Fail-closed check: blocks default/empty WEB_ADMIN_TOKEN when DEBUG=False."""
+    if getattr(settings, "DEBUG", False) or getattr(settings, "ALLOW_INSECURE_DEFAULT_TOKEN", False):
+        return True
+    token = str(getattr(settings, "WEB_ADMIN_TOKEN", "") or "").strip()
+    return bool(token) and token != "prison_local_admin"
 
 
 def _admin_cookie_secret() -> bytes:
-    token = str(settings.WEB_ADMIN_TOKEN or "").strip()
-    return f"prisonbot-admin-cookie:{token}".encode("utf-8")
+    explicit = str(getattr(settings, "ADMIN_COOKIE_SECRET", "") or "").strip()
+    if explicit:
+        return explicit.encode("utf-8")
+    token = str(getattr(settings, "WEB_ADMIN_TOKEN", "") or "").strip()
+    return hmac.new(b"prisonbot-admin-cookie-v2", token.encode("utf-8"), hashlib.sha256).digest()
 
 
 def create_admin_session_cookie(ttl_sec: int = ADMIN_SESSION_TTL_SEC) -> str:
     """Генерирует подписанную HMAC-SHA256 админ-сессию для HttpOnly cookie."""
+    if not is_admin_token_allowed():
+        raise ValueError("WEB_ADMIN_TOKEN is insecure or not configured")
     token = str(settings.WEB_ADMIN_TOKEN or "").strip()
     if not token:
         raise ValueError("WEB_ADMIN_TOKEN is not configured")
@@ -100,6 +131,8 @@ def create_admin_session_cookie(ttl_sec: int = ADMIN_SESSION_TTL_SEC) -> str:
 
 def verify_admin_session_cookie(cookie_val: Optional[str]) -> Optional[Dict[str, object]]:
     """Проверяет подпись и срок действия cookie prisonbot_admin_session."""
+    if not is_admin_token_allowed():
+        return None
     token = str(settings.WEB_ADMIN_TOKEN or "").strip()
     if not token or not cookie_val or "." not in cookie_val:
         return None
@@ -128,8 +161,11 @@ def issue_live_ticket(ttl_sec: float = 60.0) -> str:
     expired = [k for k, exp in _LIVE_TICKETS.items() if exp < now]
     for k in expired:
         _LIVE_TICKETS.pop(k, None)
-    if len(_LIVE_TICKETS) > 1000:
-        _LIVE_TICKETS.clear()
+    if len(_LIVE_TICKETS) >= 1000:
+        remove_count = max(1, len(_LIVE_TICKETS) // 5)
+        oldest_keys = [k for k, _ in sorted(_LIVE_TICKETS.items(), key=lambda kv: kv[1])[:remove_count]]
+        for k in oldest_keys:
+            _LIVE_TICKETS.pop(k, None)
     ticket = secrets.token_urlsafe(24)
     _LIVE_TICKETS[ticket] = now + max(5.0, float(ttl_sec))
     return ticket
@@ -146,14 +182,22 @@ def consume_live_ticket(ticket: Optional[str]) -> bool:
     return exp is not None and exp >= now
 
 
-def validate_telegram_init_data(init_data: str, bot_token: str, admin_id: int) -> bool:
+def validate_telegram_init_data(
+    init_data: str,
+    bot_token: str,
+    admin_id: int,
+    *,
+    max_age_sec: Optional[int] = None,
+    now_ts: Optional[int] = None,
+) -> bool:
     """
     Валидация подписи initData из Telegram Mini App по официальному алгоритму HMAC-SHA256:
     1. Извлекается hash.
     2. Все остальные параметры сортируются по алфавиту и соединяются через \n.
     3. Вычисляется secret_key = HMAC_SHA256(b"WebAppData", bot_token).
     4. Вычисляется HMAC_SHA256(secret_key, data_check_string) и сравнивается с hash.
-    5. Проверяется соответствие user.id == admin_id.
+    5. Проверяется свежесть auth_date (защита от бессрочного replay).
+    6. Проверяется соответствие user.id == admin_id.
     """
     if not init_data or not bot_token:
         return False
@@ -175,6 +219,24 @@ def validate_telegram_init_data(init_data: str, bot_token: str, admin_id: int) -
         if not hmac.compare_digest(calculated_hash, received_hash):
             return False
 
+        # Проверка auth_date (защита от replay и дат из будущего)
+        auth_date_raw = params.get("auth_date")
+        if not auth_date_raw:
+            return False
+        try:
+            auth_date = int(auth_date_raw)
+        except (TypeError, ValueError):
+            return False
+
+        effective_now = int(now_ts if now_ts is not None else time.time())
+        effective_max_age = int(
+            max_age_sec if max_age_sec is not None else getattr(settings, "TG_INIT_DATA_MAX_AGE_SEC", 86400)
+        )
+        if auth_date > effective_now + 60:
+            return False
+        if effective_max_age > 0 and (effective_now - auth_date) > effective_max_age:
+            return False
+
         # Проверка ID пользователя
         user_raw = params.get("user")
         if user_raw:
@@ -191,20 +253,25 @@ def validate_telegram_init_data(init_data: str, bot_token: str, admin_id: int) -
 async def verify_admin(
     x_telegram_init_data: Optional[str] = Header(None, alias="X-Telegram-Init-Data"),
     x_admin_token: Optional[str] = Header(None, alias="X-Admin-Token"),
-    query_init_data: Optional[str] = Query(None, alias="init_data"),
-    query_admin_token: Optional[str] = Query(None, alias="token"),
 ) -> bool:
     """
     FastAPI зависимость авторизации:
-    - Проверяет заголовок X-Admin-Token или query ?token= (для SSE EventSource)
-    - ИЛИ проверяет заголовок X-Telegram-Init-Data / query ?init_data= (для Telegram Mini App)
+    - Проверяет заголовок X-Admin-Token
+    - ИЛИ проверяет заголовок X-Telegram-Init-Data (для Telegram Mini App)
     """
-    effective_admin_token = x_admin_token or query_admin_token
-    effective_init_data = x_telegram_init_data or query_init_data
+    effective_admin_token = x_admin_token
+    effective_init_data = x_telegram_init_data
 
-    # 1. Проверка токена браузера (если совпадает с WEB_ADMIN_TOKEN)
-    if effective_admin_token and settings.WEB_ADMIN_TOKEN and hmac.compare_digest(effective_admin_token, settings.WEB_ADMIN_TOKEN):
-        return True
+    # 1. Проверка токена браузера (если разрешен и совпадает с WEB_ADMIN_TOKEN)
+    if effective_admin_token:
+        if not is_admin_token_allowed():
+            logger.error("Admin token rejected: WEB_ADMIN_TOKEN is default/empty while DEBUG=False")
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Forbidden: Admin access disabled with insecure default token",
+            )
+        if settings.WEB_ADMIN_TOKEN and hmac.compare_digest(effective_admin_token, settings.WEB_ADMIN_TOKEN):
+            return True
 
     # 2. Проверка Telegram WebApp initData
     if effective_init_data:
@@ -231,13 +298,11 @@ async def get_admin_actor(
     request: Request = None,
     x_telegram_init_data: Optional[str] = Header(None, alias="X-Telegram-Init-Data"),
     x_admin_token: Optional[str] = Header(None, alias="X-Admin-Token"),
-    query_init_data: Optional[str] = Query(None, alias="init_data"),
-    query_admin_token: Optional[str] = Query(None, alias="token"),
 ) -> Optional[str]:
     """
     Возвращает идентификатор актора-администратора или None, если запрос не от админа:
     1. Валидная HttpOnly cookie prisonbot_admin_session -> "cookie_admin"
-    2. Валидный X-Admin-Token / ?token= -> "token_admin"
+    2. Валидный X-Admin-Token -> "token_admin"
     3. Валидный X-Telegram-Init-Data при ADMIN_TG_ID > 0 -> f"tg_admin:{ADMIN_TG_ID}"
     """
     if request is not None:
@@ -246,18 +311,13 @@ async def get_admin_actor(
             return "cookie_admin"
 
     tok_hdr = x_admin_token if isinstance(x_admin_token, str) else (request.headers.get("X-Admin-Token") if request is not None else None)
-    tok_qry = query_admin_token if isinstance(query_admin_token, str) else (request.query_params.get("token") if request is not None else None)
     init_hdr = x_telegram_init_data if isinstance(x_telegram_init_data, str) else (request.headers.get("X-Telegram-Init-Data") if request is not None else None)
-    init_qry = query_init_data if isinstance(query_init_data, str) else (request.query_params.get("init_data") if request is not None else None)
 
-    effective_admin_token = tok_hdr or tok_qry
-    effective_init_data = init_hdr or init_qry
-
-    if effective_admin_token and settings.WEB_ADMIN_TOKEN and hmac.compare_digest(effective_admin_token, settings.WEB_ADMIN_TOKEN):
+    if tok_hdr and is_admin_token_allowed() and settings.WEB_ADMIN_TOKEN and hmac.compare_digest(tok_hdr, settings.WEB_ADMIN_TOKEN):
         return "token_admin"
 
-    if effective_init_data and settings.ADMIN_TG_ID > 0:
-        if validate_telegram_init_data(effective_init_data, settings.TG_BOT_TOKEN, settings.ADMIN_TG_ID):
+    if init_hdr and settings.ADMIN_TG_ID > 0:
+        if validate_telegram_init_data(init_hdr, settings.TG_BOT_TOKEN, settings.ADMIN_TG_ID):
             return f"tg_admin:{settings.ADMIN_TG_ID}"
 
     return None
@@ -267,16 +327,12 @@ async def is_admin_request(
     request: Request = None,
     x_telegram_init_data: Optional[str] = Header(None, alias="X-Telegram-Init-Data"),
     x_admin_token: Optional[str] = Header(None, alias="X-Admin-Token"),
-    query_init_data: Optional[str] = Query(None, alias="init_data"),
-    query_admin_token: Optional[str] = Query(None, alias="token"),
 ) -> bool:
     """Определяет, обладает ли текущий запрос правами администратора."""
     actor = await get_admin_actor(
         request=request,
         x_telegram_init_data=x_telegram_init_data,
         x_admin_token=x_admin_token,
-        query_init_data=query_init_data,
-        query_admin_token=query_admin_token,
     )
     return actor is not None
 
@@ -285,16 +341,12 @@ async def require_admin(
     request: Request = None,
     x_telegram_init_data: Optional[str] = Header(None, alias="X-Telegram-Init-Data"),
     x_admin_token: Optional[str] = Header(None, alias="X-Admin-Token"),
-    query_init_data: Optional[str] = Query(None, alias="init_data"),
-    query_admin_token: Optional[str] = Query(None, alias="token"),
 ) -> bool:
     """FastAPI-зависимость строгой проверки админ-прав (возвращает 403 Forbidden для не-админов)."""
     if await is_admin_request(
         request=request,
         x_telegram_init_data=x_telegram_init_data,
         x_admin_token=x_admin_token,
-        query_init_data=query_init_data,
-        query_admin_token=query_admin_token,
     ):
         return True
     raise HTTPException(
@@ -304,13 +356,12 @@ async def require_admin(
 
 
 async def verify_live_stream_auth(
+    request: Request = None,
     ticket: Optional[str] = Query(None, alias="ticket"),
     x_telegram_init_data: Optional[str] = Header(None, alias="X-Telegram-Init-Data"),
     x_admin_token: Optional[str] = Header(None, alias="X-Admin-Token"),
-    query_init_data: Optional[str] = Query(None, alias="init_data"),
-    query_admin_token: Optional[str] = Query(None, alias="token"),
 ) -> bool:
-    """Авторизация для SSE /live/stream: одноразовый ?ticket=... или стандартный verify_admin."""
+    """Авторизация для SSE /live/stream: одноразовый ?ticket=..., заголовки или валидная админ-cookie."""
     if ticket is not None:
         if consume_live_ticket(ticket):
             return True
@@ -318,9 +369,11 @@ async def verify_live_stream_auth(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Unauthorized: Invalid or expired SSE ticket",
         )
+    if request is not None:
+        cookie_val = request.cookies.get(ADMIN_SESSION_COOKIE_NAME)
+        if verify_admin_session_cookie(cookie_val):
+            return True
     return await verify_admin(
         x_telegram_init_data=x_telegram_init_data,
         x_admin_token=x_admin_token,
-        query_init_data=query_init_data,
-        query_admin_token=query_admin_token,
     )
