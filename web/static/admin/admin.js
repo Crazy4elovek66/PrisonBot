@@ -505,7 +505,21 @@ function initAdminUi() {
       btn.disabled = true;
       try {
         const res = await adminFetch(`/maintenance/${encodeURIComponent(act)}`, { method: "POST" });
-        showAdminToast(`Готово: ${act} (${JSON.stringify(res).slice(0, 80)})`);
+        if (act === "prune-db" && res && res.compaction) {
+          const c = res.compaction;
+          const p = res.pruned || res.records_removed || {};
+          const beforeMb = Number(c.size_before_mb ?? 0).toFixed(2);
+          const afterMb = Number(c.size_after_mb ?? 0).toFixed(2);
+          const freedMb = Number(c.freed_mb ?? 0).toFixed(2);
+          const snapDel = Number(p.snapshots ?? 0);
+          const rawClr = Number(p.snapshots_raw_cleared ?? 0);
+          const logDel = Number(p.action_logs ?? 0);
+          showAdminToast(
+            `Очистка БД выполнена: ${beforeMb} -> ${afterMb} МБ (освобождено ${freedMb} МБ; снимки: -${snapDel}, json: ${rawClr}, логи: -${logDel})`
+          );
+        } else {
+          showAdminToast(`Готово: ${act} (${JSON.stringify(res).slice(0, 80)})`);
+        }
         await loadAdminTelemetry();
       } catch (err) {
         showAdminToast(err.message, "err");

@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends, Query, Body, HTTPException, Request, sta
 from fastapi.responses import StreamingResponse, JSONResponse
 from sqlalchemy import select, update, delete, func
 
-from core.database import get_session, get_or_create_config, get_engine
+from core.database import get_session, get_or_create_config, get_engine, save_player_snapshot
 from core.state_hub import state_hub as global_state_hub
 from core.models import (
     Account,
@@ -1721,29 +1721,15 @@ async def get_live_profile(account_id: int = 1, force: bool = Query(False)) -> D
         next_collect_at = next_dt.isoformat()
         business_cooldown_sec = max(0, int((next_dt - datetime.now(_tz.utc)).total_seconds()))
 
-    # Сохраняем свежий снимок в SQLite
+    # Сохраняем свежий снимок в SQLite с CDC-дедупликацией (без дублей при неизменном состоянии)
     engine = bot_context.db_engine
     if engine:
         try:
-            async with get_session(engine) as session:
-                snapshot = PlayerSnapshot(
-                    account_id=account_id,
-                    level=int(player_data.get("level", 0)),
-                    authority=int(player_data.get("authority", 0)),
-                    biceps=int(player_data.get("biceps", 0)),
-                    energy=int(player_data.get("energy", 0)),
-                    max_energy=int(player_data.get("maxEnergy", 0)),
-                    cigarettes=int(currencies.get("cigarettes", 0)),
-                    sugar=int(currencies.get("sugar", 0)),
-                    rubles=int(currencies.get("rubles", 0)),
-                    paper=int(currencies.get("paper", 0)),
-                    soap=int(currencies.get("soap", 0)),
-                    can_claim_toilet_paper=can_claim_paper,
-                    last_business_collect_time=last_collect,
-                    raw_payload=player_data,
-                )
-                session.add(snapshot)
-                await session.commit()
+            await save_player_snapshot(
+                engine,
+                account_id,
+                player_data,
+            )
         except Exception as e:
             logger.warning("Could not save PlayerSnapshot: %s", e)
 

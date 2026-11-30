@@ -16,6 +16,7 @@ from core.admin_logs import admin_log_buffer
 from core.admin_telemetry import collect_admin_stats, collect_system_telemetry
 from core.config import settings
 from core.database import (
+    compact_database,
     get_engine,
     get_game_guard_state,
     get_katala_guard_state,
@@ -1048,15 +1049,25 @@ async def maintenance_refresh_game_token(request: Request, account_id: int = 1) 
 async def maintenance_prune_db(request: Request, account_id: int = 1) -> Dict[str, Any]:
     engine = _get_engine()
     notif_removed = 0
-    records_removed: Any = 0
+    pruned: Dict[str, Any] = {}
+    compaction: Dict[str, Any] = {
+        "vacuum_performed": False,
+        "size_before_mb": 0.0,
+        "size_after_mb": 0.0,
+        "freed_mb": 0.0,
+    }
     try:
         notif_removed = int(await prune_old_notifications(engine, days=settings.NOTIFICATIONS_RETENTION_DAYS) or 0)
     except Exception:
         pass
     try:
-        records_removed = await prune_old_records(engine)
+        pruned = await prune_old_records(engine)
     except Exception:
         pass
+    try:
+        compaction = await compact_database(engine)
+    except Exception as ce:
+        compaction["warning"] = str(ce)
 
     actor = await get_admin_actor(request=request) or "admin"
     await log_admin_action(
@@ -1065,11 +1076,20 @@ async def maintenance_prune_db(request: Request, account_id: int = 1) -> Dict[st
         actor,
         "maintenance_prune_db",
         target="sqlite_db",
-        after={"notifications_removed": notif_removed, "records_removed": records_removed},
+        after={
+            "notifications_removed": notif_removed,
+            "pruned": pruned,
+            "before_mb": compaction.get("size_before_mb", 0.0),
+            "after_mb": compaction.get("size_after_mb", 0.0),
+            "freed_mb": compaction.get("freed_mb", 0.0),
+            "vacuum_performed": compaction.get("vacuum_performed", False),
+        },
         ip_address=get_client_ip(request),
     )
     return {
         "success": True,
         "notifications_removed": notif_removed,
-        "records_removed": records_removed,
+        "records_removed": pruned,
+        "pruned": pruned,
+        "compaction": compaction,
     }

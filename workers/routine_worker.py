@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Callable, Dict, Any, List, Optional
 import httpx
 from core.config import settings
-from core.database import get_session, get_or_create_config, is_worker_active
+from core.database import get_session, get_or_create_config, is_worker_active, save_player_snapshot
 from core.server_health import server_health_monitor, GameMaintenanceError
 from core.models import PlayerSnapshot, ActionLog
 from client.api.player import PlayerAPI
@@ -603,26 +603,13 @@ class RoutineWorker:
             currencies = player_data.get("currencies", {})
             can_claim_paper = bool(player_data.get("canClaimToiletPaper", False))
 
-            async with get_session(self.db_engine) as session:
-                snapshot = PlayerSnapshot(
-                    account_id=self.account_id,
-                    level=int(player_data.get("level", 0)),
-                    authority=int(player_data.get("authority", 0)),
-                    biceps=int(player_data.get("biceps", 0)),
-                    energy=int(player_data.get("energy", 0)),
-                    max_energy=int(player_data.get("maxEnergy", 0)),
-                    cigarettes=int(currencies.get("cigarettes", 0)),
-                    sugar=int(currencies.get("sugar", 0)),
-                    rubles=int(currencies.get("rubles", 0)),
-                    paper=int(currencies.get("paper", 0)),
-                    soap=int(currencies.get("soap", 0)),
-                    can_claim_toilet_paper=can_claim_paper,
-                    last_business_collect_time=str(player_data.get("lastBusinessCollectTime", "")),
-                    raw_payload=player_data,
-                )
-                session.add(snapshot)
+            _, snap_inserted = await save_player_snapshot(
+                self.db_engine,
+                self.account_id,
+                player_data,
+            )
 
-            results["snapshot_saved"] = True
+            results["snapshot_saved"] = bool(snap_inserted)
             await self._log_action("init_player", "/api/player/init", 200, True, {
                 "level": player_data.get("level"),
                 "authority": player_data.get("authority"),

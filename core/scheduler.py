@@ -800,7 +800,8 @@ def create_scheduler(
     )
 
     if getattr(routine_worker, "db_engine", None) is not None:
-        from core.database import prune_old_notifications, prune_old_records
+        from core.database import compact_database, prune_old_notifications, prune_old_records, _measure_sqlite_files_mb
+        from sqlalchemy import text
         async def _prune_notifs_job() -> None:
             try:
                 await prune_old_notifications(routine_worker.db_engine, days=settings.NOTIFICATIONS_RETENTION_DAYS)
@@ -809,7 +810,15 @@ def create_scheduler(
 
         async def _prune_db_records_job() -> None:
             try:
-                await prune_old_records(routine_worker.db_engine, snapshot_days=7, action_log_days=14)
+                await prune_old_records(routine_worker.db_engine, snapshot_days=30, action_log_days=14)
+                db_path = getattr(getattr(routine_worker.db_engine, "url", None), "database", None)
+                if db_path and str(db_path).strip() != ":memory:":
+                    if _measure_sqlite_files_mb(str(db_path)) > 50.0:
+                        await compact_database(routine_worker.db_engine)
+                    else:
+                        async with routine_worker.db_engine.connect() as raw_conn:
+                            conn = await raw_conn.execution_options(isolation_level="AUTOCOMMIT")
+                            await conn.execute(text("PRAGMA wal_checkpoint(TRUNCATE)"))
             except Exception as de:
                 logger.debug("Ошибка плановой очистки БД: %s", de)
 

@@ -7,6 +7,7 @@ from sqlalchemy import (
     DateTime,
     Float,
     ForeignKey,
+    Index,
     Integer,
     String,
     Text,
@@ -79,6 +80,10 @@ class PlayerSnapshot(Base):
 
     account = relationship("Account", back_populates="snapshots")
 
+    __table_args__ = (
+        Index("ix_player_snapshots_account_created", "account_id", "created_at"),
+    )
+
 
 class ActionLog(Base):
     __tablename__ = "action_logs"
@@ -93,6 +98,11 @@ class ActionLog(Base):
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
 
     account = relationship("Account", back_populates="action_logs")
+
+    __table_args__ = (
+        Index("ix_action_logs_created_at", "created_at"),
+        Index("ix_action_logs_account_created", "account_id", "created_at"),
+    )
 
 
 class BotConfig(Base):
