@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import time
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Optional
 
@@ -59,6 +60,7 @@ class SchedulerController:
         self._immediate_routine_task: Optional[asyncio.Task] = None
         self._immediate_social_req_task: Optional[asyncio.Task] = None
         self._melee_timer_task: Optional[asyncio.Task] = None
+        self._melee_timer_target_mono: Optional[float] = None
         self._business_timer_task: Optional[asyncio.Task] = None
         self._katala_timer_task: Optional[asyncio.Task] = None
         self._wakeup_tasks: Dict[str, asyncio.Task] = {}
@@ -279,19 +281,38 @@ class SchedulerController:
             return
         except Exception as e:
             logger.debug("Ошибка отложенного авто-удара босса: %s", e)
+        finally:
+            self._melee_timer_target_mono = None
 
     def reschedule_boss_melee_in(self, wait_seconds: float) -> None:
         """Планирует точный одноразовый таймер следующего рукопашного удара по КД."""
         if not self.boss_worker:
             return
+        if wait_seconds is None or float(wait_seconds) <= 0:
+            if self._melee_timer_task is not None and not self._melee_timer_task.done():
+                self._melee_timer_task.cancel()
+            self._melee_timer_task = None
+            self._melee_timer_target_mono = None
+            return
+
         clamped = max(5.0, min(float(wait_seconds), 3600.0))
+        target_mono = time.monotonic() + clamped
+        if (
+            self._melee_timer_task is not None
+            and not self._melee_timer_task.done()
+            and self._melee_timer_target_mono is not None
+            and abs(self._melee_timer_target_mono - target_mono) <= 5.0
+        ):
+            return
+
         if self._melee_timer_task is not None and not self._melee_timer_task.done():
             self._melee_timer_task.cancel()
         try:
             loop = asyncio.get_running_loop()
+            self._melee_timer_target_mono = target_mono
             self._melee_timer_task = loop.create_task(self._delayed_melee_hit(clamped))
         except RuntimeError:
-            pass
+            self._melee_timer_target_mono = None
 
     async def _delayed_business_collect(self, delay_sec: float) -> None:
         try:

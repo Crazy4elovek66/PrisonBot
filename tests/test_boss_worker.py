@@ -3731,7 +3731,7 @@ async def test_boss_melee_storm_protection_400_429_and_battle_ended(tmp_path):
     )
     await bw2.trigger_auto_melee()
     assert hit_calls_429 == ["punchChest"]
-    assert rescheduled_429 == []
+    assert rescheduled_429 == [60.0]
     hit_calls_429.clear()
     await bw2.trigger_auto_melee()
     assert hit_calls_429 == []
@@ -3758,3 +3758,174 @@ async def test_boss_melee_storm_protection_400_429_and_battle_ended(tmp_path):
     await bw3.trigger_auto_melee()
     assert hit_calls_end == ["punchChest"]
     await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_boss_melee_event_driven_reset_and_zero_polling(tmp_path):
+    """
+    Проверяет событийную модель рукопашки:
+    1) Старый lastTime из прошлого боя (< startedAt нового боя) -> все 4 удара готовы немедленно.
+    2) Смена sessionId мгновенно сбрасывает КД и reject-таймеры прошлого боя.
+    3) Повторные тики run_cycle() в том же бою при КД не вызывают get_weapons() и hit_boss().
+    4) По истечении КД одного удара бьется только он после 1 разового get_weapons().
+    """
+    from datetime import datetime, timezone, timedelta
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from core.database import get_engine, init_db, get_or_create_config
+    from workers.boss_worker import BossWorker
+
+    db_path = tmp_path / "boss_melee_event.db"
+    engine = get_engine(f"sqlite+aiosqlite:///{db_path.as_posix()}")
+    await init_db(engine)
+    async with engine.begin():
+        cfg = await get_or_create_config(1, engine)
+        from core.database import get_session
+        async with get_session(engine) as sess:
+            c_row = await sess.get(type(cfg), cfg.id)
+            c_row.is_paused = False
+            c_row.boss_auto_melee = True
+            c_row.auto_boss_enabled = True
+            await sess.commit()
+
+    now_utc = datetime.now(timezone.utc)
+    old_fight_hit_iso = (now_utc - timedelta(hours=5, minutes=30)).isoformat()
+    new_fight_start_iso = (now_utc - timedelta(hours=1, minutes=9)).isoformat()
+    new_fight_end_iso = (now_utc + timedelta(hours=6, minutes=51)).isoformat()
+
+    # 1. Кейс «Хирург»: lastTime из прошлого боя (5.5ч назад), но текущий бой sessionId=202 стартовал 1.15ч назад
+    bootstrap_202 = {
+        "state": "active",
+        "session": {
+            "sessionId": 202,
+            "bossId": 12,
+            "title": "Хирург",
+            "mode": "pacansky",
+            "currentHp": 50000,
+            "maxHp": 100000,
+            "startedAt": new_fight_start_iso,
+            "endTime": new_fight_end_iso,
+        },
+    }
+    weapons_old_ts = {
+        "equippedSlots": [{"type": "punchChest"}, {"type": "kickBalls"}, {"type": "pokeEyes"}, {"type": "kneeEar"}],
+        "lastPunchChestTime": old_fight_hit_iso,
+        "lastKickBallsTime": old_fight_hit_iso,
+        "lastPokeEyesTime": old_fight_hit_iso,
+        "lastKneeEarTime": old_fight_hit_iso,
+        "punchChestCooldownSec": 3600,
+        "kickBallsCooldownSec": 3600,
+        "pokeEyesCooldownSec": 3600,
+        "kneeEarCooldownSec": 3600,
+    }
+
+    hits_log = []
+    weapons_calls = 0
+
+    async def _get_weapons():
+        nonlocal weapons_calls
+        weapons_calls += 1
+        return dict(weapons_old_ts)
+
+    async def _hit_boss(weapon, count=1):
+        hits_log.append(weapon)
+        return {"currentHp": 49000}
+
+    resched_calls = []
+    boss_api = SimpleNamespace(
+        get_bootstrap=AsyncMock(return_value=bootstrap_202),
+        get_weapons=AsyncMock(side_effect=_get_weapons),
+        hit_boss=AsyncMock(side_effect=_hit_boss),
+        get_friend_damage=AsyncMock(return_value={"friends": []}),
+    )
+    bw = BossWorker(
+        account_id=1,
+        boss_api=boss_api,
+        db_engine=engine,
+        enable_jitter=False,
+        on_melee_reschedule=lambda s: resched_calls.append(float(s)),
+    )
+
+    res1 = await bw.run_cycle()
+    assert [h["weapon"] for h in res1["hits_performed"]] == ["punchChest", "kickBalls", "pokeEyes", "kneeEar"]
+    assert hits_log == ["punchChest", "kickBalls", "pokeEyes", "kneeEar"]
+    assert weapons_calls == 1
+    assert resched_calls and resched_calls[-1] > 3590.0
+
+    # 3. Повторные 3 тика run_cycle() в том же бою 202: 0 запросов get_weapons и 0 ударов hit_boss
+    hits_log.clear()
+    weapons_calls = 0
+    for _ in range(3):
+        res_idle = await bw.run_cycle()
+        assert res_idle["hits_performed"] == []
+    assert weapons_calls == 0
+    assert hits_log == []
+
+    # 4. Пробуждение по истечении КД только для punchChest
+    bw._melee_next_ready_at["punchChest"] = datetime.now(timezone.utc) - timedelta(seconds=2)
+    bw.melee_ready_at["punchChest"] = 0.0
+    now_after_cd = datetime.now(timezone.utc)
+    weapons_old_ts["lastPunchChestTime"] = (now_after_cd - timedelta(seconds=3605)).isoformat()
+    weapons_old_ts["lastKickBallsTime"] = (now_after_cd - timedelta(minutes=5)).isoformat()
+    weapons_old_ts["lastPokeEyesTime"] = (now_after_cd - timedelta(minutes=5)).isoformat()
+    weapons_old_ts["lastKneeEarTime"] = (now_after_cd - timedelta(minutes=5)).isoformat()
+
+    res_wake = await bw.run_cycle()
+    assert weapons_calls == 1
+    assert [h["weapon"] for h in res_wake["hits_performed"]] == ["punchChest"]
+
+    # 2. Смена sessionId (202 -> 203) при наличии reject_until мгновенно сбрасывает КД и бьет все 4 удара
+    bw._melee_reject_until["kickBalls"] = 9999999999.0
+    hits_log.clear()
+    weapons_calls = 0
+    bootstrap_203 = {
+        "state": "active",
+        "session": {
+            "sessionId": 203,
+            "bossId": 12,
+            "title": "Хирург",
+            "mode": "pacansky",
+            "currentHp": 50000,
+            "maxHp": 100000,
+            "startedAt": (datetime.now(timezone.utc) - timedelta(seconds=2)).isoformat(),
+            "endTime": (datetime.now(timezone.utc) + timedelta(hours=8)).isoformat(),
+        },
+    }
+    # На сервере в weapons все еще лежат недавние удары из боя 202 (5 мин назад)!
+    weapons_old_ts["lastPunchChestTime"] = (datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat()
+    boss_api.get_bootstrap = AsyncMock(return_value=bootstrap_203)
+
+    res_new_fight = await bw.run_cycle()
+    assert weapons_calls == 1
+    assert [h["weapon"] for h in res_new_fight["hits_performed"]] == ["punchChest", "kickBalls", "pokeEyes", "kneeEar"]
+    await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_scheduler_reschedule_boss_melee_dedup_and_cancel():
+    """Проверяет SchedulerController.reschedule_boss_melee_in: дедупликация, порог >=5s и отмена при 0."""
+    import asyncio
+    from types import SimpleNamespace
+    from apscheduler.schedulers.asyncio import AsyncIOScheduler
+    from core.scheduler import SchedulerController
+
+    ctrl = SchedulerController(
+        scheduler=AsyncIOScheduler(),
+        routine_worker=SimpleNamespace(account_id=1),
+        boss_worker=SimpleNamespace(account_id=1),
+    )
+
+    ctrl.reschedule_boss_melee_in(120.0)
+    first_task = ctrl._melee_timer_task
+    assert first_task is not None and not first_task.done()
+
+    # Повторный вызов с почти тем же временем не сбрасывает и не пересоздает задачу
+    ctrl.reschedule_boss_melee_in(119.0)
+    assert ctrl._melee_timer_task is first_task
+
+    # Вызов с 0 отменяет задачу
+    ctrl.reschedule_boss_melee_in(0.0)
+    assert ctrl._melee_timer_task is None
+    assert ctrl._melee_timer_target_mono is None
+    await asyncio.sleep(0)
+    assert first_task.cancelled() or first_task.done()
