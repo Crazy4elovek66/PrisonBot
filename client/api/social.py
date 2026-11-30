@@ -1,13 +1,42 @@
 import asyncio
+from collections import OrderedDict
 import json
 import logging
 import math
+import time
 from functools import lru_cache
 from pathlib import Path
 from typing import Dict, Any, List, Optional, Set, Tuple
 from client.http_client import GameHttpClient
+from core.config import settings
 
 logger = logging.getLogger(__name__)
+
+_SHARED_PLAYER_VIEW_CACHE: "OrderedDict[str, Tuple[float, Dict[str, Any]]]" = OrderedDict()
+_SHARED_PLAYER_VIEW_CACHE_MAX_SIZE = 2000
+
+
+def clear_player_view_cache() -> None:
+    _SHARED_PLAYER_VIEW_CACHE.clear()
+
+
+def _get_cached_player_view(uid_key: str, now_mono: float, ttl_sec: float) -> Optional[Dict[str, Any]]:
+    cached = _SHARED_PLAYER_VIEW_CACHE.get(uid_key)
+    if cached is None:
+        return None
+    ts, data = cached
+    if (now_mono - ts) >= max(0.0, float(ttl_sec)):
+        _SHARED_PLAYER_VIEW_CACHE.pop(uid_key, None)
+        return None
+    _SHARED_PLAYER_VIEW_CACHE.move_to_end(uid_key)
+    return data
+
+
+def _set_cached_player_view(uid_key: str, data: Dict[str, Any], now_mono: float) -> None:
+    _SHARED_PLAYER_VIEW_CACHE[uid_key] = (now_mono, data)
+    _SHARED_PLAYER_VIEW_CACHE.move_to_end(uid_key)
+    while len(_SHARED_PLAYER_VIEW_CACHE) > _SHARED_PLAYER_VIEW_CACHE_MAX_SIZE:
+        _SHARED_PLAYER_VIEW_CACHE.popitem(last=False)
 
 # Базовый урон 3 оружий персонажа в игре (bundle.js, module 607)
 _BASE_WEAPON_DAMAGE: Dict[str, int] = {"poison": 250, "gunshot": 60, "knife": 30}
@@ -656,6 +685,7 @@ class SocialAPI:
 
     def __init__(self, http_client: GameHttpClient):
         self.http = http_client
+        self._player_view_cache = _SHARED_PLAYER_VIEW_CACHE
 
     async def get_gifts_inbox(self) -> Dict[str, Any]:
         """Получение списка входящих подарков."""
@@ -724,15 +754,14 @@ class SocialAPI:
         )
 
         sem = asyncio.Semaphore(4)
-        if not hasattr(self, "_player_view_cache"):
-            self._player_view_cache: Dict[str, Tuple[float, Dict[str, Any]]] = {}
+        self._player_view_cache = _SHARED_PLAYER_VIEW_CACHE
 
         async def _fetch_player_view_safe(uid: Any) -> Dict[str, Any]:
             uid_key = str(uid)
-            now_ts = asyncio.get_running_loop().time()
-            cached = self._player_view_cache.get(uid_key)
-            if cached and (now_ts - cached[0]) < 60.0:
-                return cached[1]
+            ttl_sec = float(settings.PLAYER_VIEW_CACHE_TTL_SEC)
+            cached = _get_cached_player_view(uid_key, time.monotonic(), ttl_sec)
+            if cached is not None:
+                return cached
             for attempt in range(3):
                 try:
                     async with sem:
@@ -745,7 +774,7 @@ class SocialAPI:
                                 raise RuntimeError(f"HTTP {resp.status_code}")
                             p_view = resp.json() if resp.status_code == 200 else {}
                     if isinstance(p_view, dict) and p_view:
-                        self._player_view_cache[uid_key] = (asyncio.get_running_loop().time(), p_view)
+                        _set_cached_player_view(uid_key, p_view, time.monotonic())
                         return p_view
                     return {}
                 except Exception as exc:
@@ -775,10 +804,10 @@ class SocialAPI:
             authority = base_stats["authority"]
             biceps = base_stats["biceps"]
 
-            # Если базовые характеристики (уровень, авторитет, бицуха, таланты или урон) не заданы в заявке,
+            # Если базовые характеристики (уровень, авторитет, общак или урон) не заданы в заявке,
             # дозагружаем через /api/player/view/{userId} с семафором и ретраем при 429
             obshak_info = parse_obshak_info(c) if _has_explicit_obshak_field(c) else None
-            if uid and (level == 0 or authority == 0 or biceps is None or talents == 0 or tot_dmg == 0):
+            if uid and (level == 0 or authority == 0 or obshak_info is None or tot_dmg == 0):
                 p_view = await _fetch_player_view_safe(uid)
                 if isinstance(p_view, dict) and p_view:
                     if obshak_info is None:

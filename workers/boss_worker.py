@@ -503,7 +503,10 @@ class BossWorker:
         self._completed_set_keys: Set[str] = set()
         self._battle_started_at_by_session: Dict[str, float] = {}
         self._last_battle_started_at: Optional[float] = None
-        self._friend_dmg_poll_state: Optional[tuple] = None
+        self._last_bootstrap_data: Optional[Dict[str, Any]] = None
+        self._last_bootstrap_mono: float = 0.0
+        self._last_friend_dmg_sess_id: Optional[str] = None
+        self._last_friend_dmg_mono: float = 0.0
 
     def _reset_melee_fight_state(self, new_session_key: Optional[str] = None) -> None:
         """Сбрасывает все кэшированные КД и reject-таймеры рукопашки при смене или завершении боя."""
@@ -786,6 +789,34 @@ class BossWorker:
 
             return {"active": False, "needs_action": False}
 
+    def _store_bootstrap_cache(self, bootstrap: Dict[str, Any]) -> None:
+        if isinstance(bootstrap, dict) and bootstrap:
+            self._last_bootstrap_data = dict(bootstrap)
+            self._last_bootstrap_mono = time.monotonic()
+
+    def invalidate_bootstrap_cache(self) -> None:
+        self._last_bootstrap_data = None
+        self._last_bootstrap_mono = 0.0
+
+    def _get_reusable_active_bootstrap(self) -> Optional[Dict[str, Any]]:
+        if not self._last_bootstrap_data:
+            return None
+        ttl = max(0.0, float(settings.BOSS_BOOTSTRAP_REUSE_TTL_SEC))
+        if (time.monotonic() - self._last_bootstrap_mono) >= ttl:
+            return None
+        state, battle = self._extract_battle(self._last_bootstrap_data)
+        if state not in ("active", "in_progress") or not isinstance(battle, dict):
+            return None
+        cur_hp = battle.get("currentHp")
+        if cur_hp is None:
+            return None
+        try:
+            if int(cur_hp) <= 0:
+                return None
+        except (TypeError, ValueError):
+            return None
+        return dict(self._last_bootstrap_data)
+
     async def _fetch_bootstrap_ready(self) -> Dict[str, Any]:
         """Получает bootstrap; при промежуточном статусе 'reward_processing' ждёт и повторяет запрос."""
         bootstrap = await self.api.get_bootstrap()
@@ -799,13 +830,16 @@ class BossWorker:
             wait_sec = min(2.5, max(0.2, retry_ms / 1000.0)) if self.enable_jitter else 0.01
             await asyncio.sleep(wait_sec)
             bootstrap = await self.api.get_bootstrap()
-        return bootstrap if isinstance(bootstrap, dict) else {}
+        if isinstance(bootstrap, dict):
+            self._store_bootstrap_cache(bootstrap)
+            return bootstrap
+        return {}
 
     async def _fetch_prisons_safe(self) -> Optional[Any]:
         from client.api.prison import fetch_enriched_prisons_list
         from core.state_hub import state_hub
 
-        entry = state_hub.get_slice(self.account_id, "prisons", max_age_seconds=90.0)
+        entry = state_hub.get_slice(self.account_id, "prisons", max_age_seconds=float(settings.PRISONS_EVAL_CACHE_TTL_SEC))
         dom = state_hub.get_domain_state(self.account_id, "prisons")
         if entry is not None and not dom.dirty and isinstance(entry.data, dict):
             pr_list = entry.data.get("prisons") or []
@@ -874,6 +908,8 @@ class BossWorker:
         bootstrap: Dict[str, Any],
         boss_session_id: Optional[str] = None,
         boss_id: Optional[int] = None,
+        *,
+        force: bool = False,
     ) -> int:
         """
         Сбор и дедуплицированная запись реального урона друзей по boss_session_id
@@ -882,7 +918,7 @@ class BossWorker:
         if not self.db_engine:
             return 0
 
-        _, session_data = self._extract_battle(bootstrap)
+        state, session_data = self._extract_battle(bootstrap)
         session_data = session_data or {}
         sess_id = (
             boss_session_id
@@ -905,29 +941,49 @@ class BossWorker:
         except (ValueError, TypeError):
             b_id_int = None
 
-        friend_damage_items: List[Dict[str, Any]] = []
-
         cur_hp = session_data.get("hp") if session_data.get("hp") is not None else session_data.get("currentHp")
-        is_claim_or_end = bool(boss_session_id is not None or bootstrap.get("hasReward"))
-        now_mono = time.monotonic()
-        should_fetch_fd = True
-        if not is_claim_or_end and self._friend_dmg_poll_state is not None:
-            prev_sess, prev_hp, prev_mono = self._friend_dmg_poll_state
-            if prev_sess == sess_id and prev_hp == cur_hp and (now_mono - prev_mono) < 45.0:
-                should_fetch_fd = False
-
-        if should_fetch_fd:
+        hp_finished = False
+        if cur_hp is not None:
             try:
-                fd_res = await self.api.get_friend_damage()
-                self._friend_dmg_poll_state = (sess_id, cur_hp, now_mono)
-                if isinstance(fd_res, dict):
-                    items = fd_res.get("items") or fd_res.get("damage") or []
-                    if isinstance(items, list):
-                        friend_damage_items.extend(items)
-                elif isinstance(fd_res, list):
-                    friend_damage_items.extend(fd_res)
-            except Exception as e:
-                logger.debug(f"Не удалось получить friend_damage от API: {e}")
+                hp_finished = int(cur_hp) <= 0
+            except (TypeError, ValueError):
+                hp_finished = False
+        is_battle_finished = (
+            state in ("reward", "reward_processing", "defeat", "lost", "timeout", "failed")
+            or hp_finished
+            or bool(boss_session_id is not None or bootstrap.get("hasReward"))
+        )
+
+        if not force and not is_battle_finished:
+            has_ui = bool(
+                self.state_hub
+                and hasattr(self.state_hub, "has_active_subscribers")
+                and self.state_hub.has_active_subscribers(self.account_id)
+            )
+            interval_sec = float(
+                settings.BOSS_FRIEND_DAMAGE_UI_INTERVAL_SEC
+                if has_ui
+                else settings.BOSS_FRIEND_DAMAGE_BG_INTERVAL_SEC
+            )
+            if (
+                self._last_friend_dmg_sess_id == str(sess_id)
+                and (time.monotonic() - self._last_friend_dmg_mono) < interval_sec
+            ):
+                return 0
+
+        friend_damage_items: List[Dict[str, Any]] = []
+        try:
+            fd_res = await self.api.get_friend_damage()
+            self._last_friend_dmg_sess_id = str(sess_id)
+            self._last_friend_dmg_mono = time.monotonic()
+            if isinstance(fd_res, dict):
+                items = fd_res.get("items") or fd_res.get("damage") or []
+                if isinstance(items, list):
+                    friend_damage_items.extend(items)
+            elif isinstance(fd_res, list):
+                friend_damage_items.extend(fd_res)
+        except Exception as e:
+            logger.debug(f"Не удалось получить friend_damage от API: {e}")
 
         reward_data = bootstrap.get("reward") or {}
         fd_obj = bootstrap.get("friendDamage") if isinstance(bootstrap.get("friendDamage"), dict) else {}
@@ -1705,7 +1761,7 @@ class BossWorker:
                     or ""
                 ).lower().strip()
                 if cur_mode_claim != "odin":
-                    await self.record_friends_damage(bootstrap, boss_session_id=cid)
+                    await self.record_friends_damage(bootstrap, boss_session_id=cid, force=True)
                 before_prof = await self._fetch_profile_snapshot_safe()
                 before_inv = await self._fetch_wardrobe_inventory_safe()
                 logger.info(f"Сбор награды за босса (claimId={cid})...")
@@ -2745,6 +2801,8 @@ class BossWorker:
         Пытается призвать следующего босса (сначала из active_preset, затем из config.boss_targets).
         Возвращает (summoned_ok, refreshed_bootstrap, updated_active_preset).
         """
+        if prisons_data is None:
+            prisons_data = await self._fetch_prisons_safe()
         eval_by_id = await self._fetch_evaluated_bosses(bootstrap, prisons_data)
         cycle_bought_keys: Set[Tuple[int, str]] = set()
 
@@ -3062,7 +3120,7 @@ class BossWorker:
             }
 
             active_preset, preset_steps = await self._load_active_preset()
-            prisons_data = await self._fetch_prisons_safe()
+            prisons_data: Optional[Any] = None
             claimed_keys_in_cycle: Set[str] = set()
 
             max_chain = 10
@@ -3079,9 +3137,10 @@ class BossWorker:
                             break
                         night_paused = (not force_manual) and is_night_mode_active(config)
 
-                # 1. Получение состояния боя
+                # 1. Получение состояния боя (переиспользуем свежий bootstrap от BattleWatcher на 1-й итерации)
                 try:
-                    bootstrap = await self._fetch_bootstrap_ready()
+                    reused = None if (force_manual or chain_idx > 0) else self._get_reusable_active_bootstrap()
+                    bootstrap = reused if reused is not None else await self._fetch_bootstrap_ready()
                 except GameMaintenanceError:
                     logger.debug("BossWorker: выход из цикла из-за режима техработ (состояние боя сохранено).")
                     break
@@ -3099,6 +3158,8 @@ class BossWorker:
                     preset_steps=preset_steps,
                     claimed_keys_in_cycle=claimed_keys_in_cycle,
                 )
+                if claimed_now > 0:
+                    self.invalidate_bootstrap_cache()
                 if claimed_now > 0:
                     try:
                         bootstrap = await self._fetch_bootstrap_ready()
@@ -3182,6 +3243,8 @@ class BossWorker:
                         results["night_mode_paused"] = True
                         boss_active = False
                         break
+                    if prisons_data is None:
+                        prisons_data = await self._fetch_prisons_safe()
                     summoned, bootstrap, active_preset = await self._try_summon_next_boss(
                         bootstrap=bootstrap,
                         config=config,
@@ -3196,6 +3259,7 @@ class BossWorker:
                             self._reset_melee_fight_state(None)
                         boss_active = False
                         break
+                    self.invalidate_bootstrap_cache()
                     state, battle = self._extract_battle(bootstrap)
                     current_hp = battle.get("currentHp") if battle else None
                     is_battle_alive = (
@@ -3295,6 +3359,8 @@ class BossWorker:
                 melee_res: Dict[str, Any] = {}
                 if not skip_melee_poll:
                     melee_res = await self.trigger_auto_melee(bootstrap=bootstrap, config=config)
+                    if melee_res.get("hits_performed") or melee_res.get("rewards_claimed"):
+                        self.invalidate_bootstrap_cache()
                 results["hits_performed"].extend(melee_res.get("hits_performed") or [])
                 results["errors"].extend(melee_res.get("errors") or [])
                 if melee_res.get("boss_hp_remaining") is not None:

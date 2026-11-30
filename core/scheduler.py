@@ -131,7 +131,19 @@ class SchedulerController:
                 self._start_battle_watcher()
             return
         self._boss_fast_mode = target_fast
-        interval_sec = self.BOSS_FAST_INTERVAL_SEC if target_fast else self.BOSS_IDLE_INTERVAL_SEC
+
+        if target_fast:
+            self._start_battle_watcher()
+            watcher_alive = self._battle_watcher_task is not None and not self._battle_watcher_task.done()
+            interval_sec = (
+                max(12, int(settings.BOSS_WATCHED_SAFETY_INTERVAL_SEC))
+                if watcher_alive
+                else self.BOSS_FAST_INTERVAL_SEC
+            )
+        else:
+            self._stop_battle_watcher()
+            interval_sec = self.BOSS_IDLE_INTERVAL_SEC
+
         job_id = f"boss_worker_{self.account_id}"
         try:
             job = self.scheduler.get_job(job_id)
@@ -140,11 +152,6 @@ class SchedulerController:
                 logger.info("BossWorker переключен в %s режим (%sс).", "быстрый" if target_fast else "фоновый", interval_sec)
         except Exception as e:
             logger.debug("Не удалось изменить интервал BossWorker: %s", e)
-
-        if target_fast:
-            self._start_battle_watcher()
-        else:
-            self._stop_battle_watcher()
 
     def _start_battle_watcher(self) -> None:
         if not self.boss_worker:
@@ -198,6 +205,8 @@ class SchedulerController:
 
                 tick = await self.boss_worker.watch_active_battle_tick()
                 if tick.get("needs_action"):
+                    if hasattr(self.boss_worker, "invalidate_bootstrap_cache"):
+                        self.boss_worker.invalidate_bootstrap_cache()
                     await self.boss_worker.run_cycle()
                     await self.refresh_tier1()
                 elif not tick.get("active"):
@@ -207,6 +216,18 @@ class SchedulerController:
             return
         except Exception as e:
             logger.debug("BattleWatcher завершился с ошибкой: %s", e)
+        finally:
+            if self._boss_fast_mode and self.scheduler is not None:
+                job_id = f"boss_worker_{self.account_id}"
+                try:
+                    job = self.scheduler.get_job(job_id)
+                    if job is not None:
+                        self.scheduler.reschedule_job(
+                            job_id,
+                            trigger=IntervalTrigger(seconds=self.BOSS_FAST_INTERVAL_SEC),
+                        )
+                except Exception:
+                    pass
 
     def reschedule_prison_in(self, wait_seconds: float) -> None:
         """Планирует следующее пробуждение PrisonWorker точно к моменту накопления энергии на 1 этап."""
