@@ -1284,7 +1284,11 @@ body {
   overflow-x: hidden;
 }
 
-.app-container,
+.app-container {
+  min-width: 0;
+  box-sizing: border-box;
+}
+
 .section-pane,
 .card,
 .hud-header,
@@ -1293,6 +1297,12 @@ body {
   min-width: 0;
   max-width: 100%;
   box-sizing: border-box;
+}
+
+@media (max-width: 768px) {
+  .app-container {
+    max-width: 100%;
+  }
 }
 
 .boss-drop-items,

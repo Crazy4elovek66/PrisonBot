@@ -53,7 +53,7 @@ def test_ui_theme_css_strictly_isolated():
 
 def test_sw_version_updated():
     sw = Path("web/static/sw.js").read_text(encoding="utf-8")
-    assert "prisonbot-assets-v55" in sw
+    assert "prisonbot-assets-v56" in sw
     assert "SKIP_WAITING" in sw
 
 
@@ -622,3 +622,13 @@ console.log('PREVIEW_GUARD_OK');
     assert "@media (max-width: 480px)" in styles_css
     assert "boss-loot-item-chip-clickable" in styles_css
     assert "overflow-x: hidden" in styles_css
+
+
+def test_desktop_app_container_centered_and_not_overridden():
+    """Проверяет, что на ПК главный контейнер .app-container ограничен max-width: 900px и отцентрирован."""
+    styles_css = Path("web/static/styles.css").read_text(encoding="utf-8")
+    assert "max-width: 900px;" in styles_css
+    assert "margin: 0 auto;" in styles_css
+    # Вне @media правило .app-container не должно быть в одном списке с max-width: 100%
+    assert ".app-container,\n.section-pane" not in styles_css
+    assert "@media (max-width: 768px)" in styles_css
