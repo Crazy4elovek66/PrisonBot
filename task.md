@@ -1,15 +1,15 @@
-# ТЕХНИЧЕСКОЕ ЗАДАНИЕ: ФАЗА 1А - УСИЛЕНИЕ БЕЗОПАСНОСТИ, ЗАЩИТА ДОСТУПОВ, ШИФРОВАНИЕ СЕССИОННЫХ ТОКЕНОВ И УКРЕПЛЕНИЕ ПРОКСИ АССЕТОВ (БЕЗ ИЗМЕНЕНИЯ ТАЙМЕРОВ И UI)
+# ТЕХНИЧЕСКОЕ ЗАДАНИЕ: ФАЗА 1Б - СЕТЕВАЯ ОПТИМИЗАЦИЯ (SINGLEFLIGHT, TOKEN BUCKET, СОБЫТИЙНЫЙ КЭШ, HTTP/2), УМНЫЙ ПРОГРЕВ ПО SSE, УСКОРЕНИЕ MIDDLEWARE И ЕДИНЫЙ ДИСПЕТЧЕР УВЕДОМЛЕНИЙ ДЛЯ ВСЕХ ВОРКЕРОВ
 
-Ты выступаешь в роли Senior Principal Security & Backend инженера (Python / AsyncIO / FastAPI / SQLAlchemy / SQLite / Cryptography / Pytest).
+Ты выступаешь в роли Senior Principal Backend & Performance архитектора (Python / AsyncIO / FastAPI / HTTPX HTTP/2 / SQLAlchemy / Pytest).
 
-Проект готовится к переходу от персонального бота к массовой пользовательской версии. Перед сетевой оптимизацией (Фаза 1Б) и мультитенантностью необходимо выполнить **Фазу 1А**: закрыть все выявленные уязвимости безопасности, доступов и утечек памяти/данных, сохранив **100% текущего функционала, всех игровых таймеров, дизайна «Бетон и Медь» и бесперебойной работы на текущем VPS без принудительного перелогина**.
+Фаза 1А (безопасность, шифрование токенов, защита прокси ассетов и HTTP-заголовки) успешно внедрена и проверена. Теперь необходимо выполнить **Фазу 1Б**: снизить лишнюю сетевую нагрузку на игровой API на `75-85%`, полностью убрать всплески `429 Too Many Requests`, ускорить отклик веб-сервера и свести рассылку уведомлений всех 9 модулей к единому синхронному конвейеру `dispatch_notification()`.
 
 **Жесткие ограничения и правила безопасности:**
-- **НЕ изменять** игровые таймеры, интервалы воркеров, бизнес-логику боев/ходок/рутины/игр и визуальную верстку WebApp (включая `#drawer` / `#sidebar`).
-- **НЕ ломать работу в Telegram Mini App iframe** (`https://web.telegram.org`, Telegram iOS/Android/Desktop): в `Content-Security-Policy` для WebApp обязательно разрешить `frame-ancestors 'self' https://web.telegram.org https://*.telegram.org` и НЕ ставить `X-Frame-Options: DENY` на маршруты пользовательского WebApp (строгий `frame-ancestors 'none'` и `X-Frame-Options: DENY` применять только к `/admin`!).
-- **Обратная совместимость с текущей БД и `.env` на VPS:** на продакшн-сервере еще не задана переменная `SECRETS_ENCRYPTION_KEY`, а в `sessions` лежат открытые (plaintext) токены. Шифрование должно работать прозрачно (читать старые plaintext-значения, а при сохранении/обновлении записывать зашифрованными с префиксом `enc:v1:`), чтобы пользователь не потерял текущую сессию при обновлении.
-- **Вне скоупа текущей задачи (зафиксировано на отдельный последующий этап):** расширенное сканирование ресурсов VPS в админ-панели (раздельный учет потребления `PrisonBot` и соседнего сервиса `autoclip`) в Фазу 1А НЕ входит и реализуется позже.
-- **Конфиденциальность `RELEASE_NOTES.md`**: строго нейтральный пользовательский текст с `<!-- bump: patch -->` без упоминания админ-панели, `vps_audit.md`, токенов, шифрования и внутренних деталей безопасности.
+- **НЕ изменять и НЕ замедлять** ни один игровой таймер воркеров (`BossWorker`, `PrisonWorker`, `RoutineWorker`, `SocialWorker`, `FriendOutreachWorker`, `PokerWorker`, `FartovyWorker`, `ZarubyWorker`, `StatusGuardWorker`) и **НЕ ухудшать** актуальность данных при открытой вкладке WebApp.
+- **НЕ изменять** файлы фронтенда (`web/static/index.html`, `web/static/app.js`, `web/static/styles.css`, `web/static/theme_concrete_copper.css`, `web/static/sw.js`) и **НЕ поднимать** `ASSET_VERSION` - это чисто бэкенд-релиз, который должен пройти для открытых вкладок полностью тихо и бесшовно (проверка гибридной модели обновлений).
+- **НЕ ломать** работу за reverse-proxy с префиксом `/prison` (`X-Forwarded-Prefix: /prison`) и сохранить 100% прохождение всех 419 существующих автотестов.
+- **Вне скоупа текущей задачи:** расширенный мониторинг ресурсов VPS (`PrisonBot` vs `autoclip`) в админ-панели и миграция на PostgreSQL/Redis реализуются на следующих этапах.
+- **Конфиденциальность `RELEASE_NOTES.md`**: строго нейтральный пользовательский текст (`<!-- bump: patch -->`) без упоминаний админ-панели, кук и внутренней инфраструктуры.
 - **НЕ редактировать** `version.json` вручную, **НЕ выполнять** `git commit`, `git push` и ручной SSH/SFTP-деплой на VPS.
 - Во всех строках, коде, комментариях и `RELEASE_NOTES.md` использовать обычный дефис `-` вместо длинного тире.
 
@@ -17,215 +17,197 @@
 
 ## 1. ЦЕЛЬ И БИЗНЕС-ТРЕБОВАНИЯ
 
-1. **Защита от бессрочного replay `Telegram initData` (`web/auth.py`, `core/config.py`):**
-   - В `validate_telegram_init_data()` добавить обязательную проверку `auth_date`:
-     - отклонять `initData` без валидного числового `auth_date`;
-     - отклонять просроченные подписи (`now - auth_date > max_age_sec`, где `max_age_sec` по умолчанию берется из `settings.TG_INIT_DATA_MAX_AGE_SEC = 86400` - 24 часа, чтобы не выкидывать пользователя из долго открытого Mini App, но исключить бессрочный replay);
-     - отклонять подписи с датой из будущего (`auth_date > now + 60`).
-2. **Устранение обхода rate-limiter через подделку `X-Forwarded-For` (`web/auth.py`, `core/config.py`):**
-   - Добавить настройку `TRUSTED_PROXIES: str = "127.0.0.1,::1,testclient"`.
-   - В `get_client_ip(request)` доверять заголовкам `X-Real-IP` и `X-Forwarded-For` **строго только тогда**, когда реальный адрес сокета `request.client.host` входит в `TRUSTED_PROXIES`.
-   - Если запрос пришел напрямую от недоверенного IP - игнорировать `X-Forwarded-For` / `X-Real-IP` и возвращать реальный `request.client.host`.
-   - Если запрос пришел от доверенного прокси (Nginx на `127.0.0.1`), брать `X-Real-IP` (если есть) либо самый правый недоверенный IP из `X-Forwarded-For` (а не первый слева, который клиент может подменить).
-3. **Запрет передачи секретных токенов в URL Query (`web/auth.py`, `web/static/app.js`):**
-   - Полностью убрать прием `query_admin_token` (`?token=`) и `query_init_data` (`?init_data=`) в `verify_admin`, `get_admin_actor`, `verify_live_stream_auth` и `web/admin_routes.py`.
-   - Оставить авторизацию только через HTTP-заголовки (`X-Admin-Token`, `X-Telegram-Init-Data`), `HttpOnly` cookie `prisonbot_admin_session` (для `/admin`) и одноразовый короткоживущий `?ticket=` (строго для SSE `/api/v1/live/stream`).
-   - В `web/static/app.js` убрать небезопасный fallback `?init_data=...` при подключении `EventSource` - SSE должен подключаться строго через одноразовый тикет из `POST /api/v1/live/ticket` (с безопасным fallback на delta polling при ошибке получения тикета).
-   - Исправить очистку `_LIVE_TICKETS` в `web/auth.py`: при превышении лимита удалять только истекшие и самые старые тикеты, не сбрасывая разом все активные тикеты через `.clear()`.
-4. **Fail-Closed защита от дефолтного `WEB_ADMIN_TOKEN` и изоляция админской cookie (`core/config.py`, `web/auth.py`, `web/admin_routes.py`):**
-   - Добавить отдельную опциональную настройку `ADMIN_COOKIE_SECRET: str = ""` (если пуста - выводить отдельный ключ через `HMAC-SHA256(WEB_ADMIN_TOKEN, "admin-cookie-signing-v1")`, чтобы сам токен не использовался напрямую).
-   - Сузить `path` у cookie `prisonbot_admin_session` (с учетом возможного reverse-proxy префикса - безопасно не светить cookie на сторонние сервисы корня, либо оставлять совместимым с `/prison/api/v1/admin` и `/api/v1/admin` без поломки работы за Nginx!).
-   - Реализовать проверку `is_insecure_default_admin_token()`: если `settings.DEBUG is False` и `WEB_ADMIN_TOKEN` пустой или равен `"prison_local_admin"` (и не включен явный `ALLOW_INSECURE_DEFAULT_TOKEN=True`), блокировать выдачу админ-сессии и доступ по дефолтному токену с понятным логом ошибки.
-5. **Прозрачное шифрование игровых токенов в БД (`core/crypto.py`, `client/auth_provider.py`, `core/models.py`, `requirements.txt`):**
-   - Добавить зависимость `cryptography>=43.0.0` в `requirements.txt`.
-   - Создать модуль `core/crypto.py` с `encrypt_secret(value)` / `decrypt_secret(value)` на базе `cryptography.fernet.Fernet` (AES-128-CBC + HMAC-SHA256, формат хранения `enc:v1:<fernet_token>`).
-   - Ключ шифрования выводить через `SHA-256` -> urlsafe base64 из `settings.SECRETS_ENCRYPTION_KEY` (если в `.env` еще не задан - детерминированный fallback из `WEB_ADMIN_TOKEN` с доменным префиксом `"prisonbot-session-secrets-v1:"` и предупреждением в лог при старте, чтобы текущий VPS работал без ручной правки `.env` прямо сейчас).
-   - Интегрировать прозрачное шифрование/расшифровку в `client/auth_provider.py` (и любые другие места записи/чтения `SessionData.access_token`, `refresh_token`, `init_data`):
-     - при чтении из БД: если строка начинается с `enc:v1:` -> расшифровать; если это старый открытый plaintext (от прежних версий) -> вернуть как есть (без падения!);
-     - при каждой записи/обновлении токена в `SessionData` -> всегда сохранять в зашифрованном виде `enc:v1:...`.
-   - Попутно исправить баг в `web/app.py` (строка ~103), где читался несуществующий атрибут `s_row.tg_session_string` на `SessionData` (заменить на безопасный `getattr` или проверку `access_token or refresh_token or init_data`).
-6. **Укрепление публичного Asset Proxy и устранение утечки памяти (`core/asset_cache.py`, `web/routes.py`):**
-   - **Закрыть утечку памяти в `AssetCacheManager._inflight_locks`:** реализовать ref-counted освобождение блокировок, чтобы после завершения загрузки ассета неиспользуемые `asyncio.Lock` немедленно удалялись из словаря.
-   - **Добавить Negative Cache (`403`/`404` с CDN):** кэшировать отсутствующие пути в ограниченном LRU-словаре (TTL `600` сек, макс `2000` ключей), чтобы повторные запросы к битым ассетам не нагружали внешний CDN.
-   - **Локальные иконки приоритетнее CDN:** в `proxy_game_asset` и `_fetch_asset_from_cdn` проверять наличие локального файла в `web/static/assets/icons/` (например `assets/icons/PlayerSpriteBack.png`) до обращения к CDN, полностью устранив `403 Forbidden` в логах.
-   - **Rate-limit на публичный прокси ассетов:** добавить легкий per-IP sliding-window лимитер (с щедрым порогом для обычной загрузки страниц, например `300` запросов / `60` сек на IP, с очисткой старых ключей и исключением `127.0.0.1` при необходимости тестов, возвращающий `429 Retry-After` при явном флуде).
-7. **Security Headers, строгий CORS, фикс SSE GZip для `/logs/stream` и чистка утечки `vps_audit.md` (`web/app.py`, `.gitignore`):**
-   - Добавить middleware защитных заголовков:
-     - `X-Content-Type-Options: nosniff`
-     - `Referrer-Policy: no-referrer`
-     - `Permissions-Policy: camera=(), microphone=(), geolocation=()`
-     - для `/admin` и `/api/v1/admin/*`: `X-Frame-Options: DENY` и строгий `Content-Security-Policy` с `frame-ancestors 'none'`;
-     - для WebApp (`/` и `/prison`): `Content-Security-Policy` с `frame-ancestors 'self' https://web.telegram.org https://*.telegram.org` (совместимый с Telegram WebApp SDK, inline scripts/styles, `data:`, `blob:`, Canvas, Service Worker и текущими внешними источниками иконок/шрифтов - тщательно проверить, чтобы ничего в WebApp не заблокировалось!).
-   - Сузить `CORSMiddleware`: заменить `allow_methods=["*"]` и `allow_headers=["*"]` на явные перечни используемых методов (`GET`, `POST`, `PATCH`, `PUT`, `DELETE`, `OPTIONS`, `HEAD`) и заголовков (`Content-Type`, `Authorization`, `X-Admin-Token`, `X-Telegram-Init-Data`, `X-Requested-With`).
-   - Исправить `SSEAwareGZipMiddleware` в `web/app.py`: отключать буферизацию GZip не только для `/live/stream`, но и для `/logs/stream` (и любых ответов с `Accept: text/event-stream`).
-   - Удалить `vps_audit.md` из рабочего дерева репозитория и добавить `*audit*.md` в `.gitignore`, чтобы серверные аудиты с IP-адресами больше не попадали в Git.
+1. **Устранение дублирующихся запросов и залпов `429` (`client/http_client.py`):**
+   - Внедрить **Singleflight (in-flight coalescing)** для одновременных одинаковых `GET`-запросов в `GameHttpClient`: если несколько корутин одновременно запрашивают один и тот же URL с теми же параметрами (например `/api/boss/bootstrap` или `/api/prisons/all`), в сеть уходит ровно 1 HTTP-запрос, а все ожидающие получают независимую копию ответа.
+   - Внедрить мягкий **Token Bucket rate-smoother** (`rate=6.0 req/sec`, `burst=10.0`), чтобы выравнивать залпы (в продакшн-логе фиксировались пики до 23 req/sec с последующим `429`), не задерживая обычные одиночные запросы и не тормозя unit-тесты с `MockTransport`.
+2. **Постоянный HTTP/2 пул для обновления токена (`client/auth_provider.py`):**
+   - Устранить создание нового холодного HTTP/1.1 клиента на каждый вызов `POST /api/auth/refresh` (в логе зафиксирован `HTTP/1.1 200 OK` с лишним TCP+TLS handshake). Перевести `AuthProvider` на переиспользуемый `httpx.AsyncClient(http2=True, limits=...)` с корректным закрытием в `aclose()`.
+3. **Разделение частых и редко меняющихся запросов в `get_live_boss()` и `BossWorker` (`web/routes.py`, `workers/boss_worker.py`):**
+   - Сейчас каждый вызов `get_live_boss(force=True)` (каждые 20-40с) делает 7 запросов к игре (`bootstrap`, `weapons`, 3 категории `boss/list`, `prisons/all`, `clothing/inventory`), хотя 6 из 7 меняются только при конкретных игровых действиях.
+   - Перевести `boss/list`, `boss/weapons`, `prisons/all` и `clothing/inventory` внутри `get_live_boss()` на **событийно-инвалидируемые подкэши** (TTL 5-10 мин + мгновенная инвалидация после удара, призыва, сбора награды, покупки ключа, ходки, покупки/экипировки в гардеробе или кольщика), оставляя `boss/bootstrap` всегда актуальным.
+   - В `BossWorker` убрать лишний опрос `GET /api/boss/friend-damage` каждые 12с при неизменном HP босса в середине боя: запрашивать при изменении HP босса, при завершении боя, при ручном запросе или не чаще 1 раза в 45-60с при статичном HP.
+4. **Умный прогрев интерфейса `LiveStateHub` только при открытой вкладке (`core/state_hub.py`, `core/scheduler.py`, `web/routes.py`):**
+   - Пока в браузере открыта хотя бы одна активная SSE-вкладка (`state_hub.has_active_subscribers(account_id) == True`), фоновые обновления `Tier 1/2/3` работают в полном прежнем объеме без каких-либо ограничений.
+   - Когда все вкладки браузера закрыты (`subscribers == 0`), периодические UI-прогревы `Tier 1/2/3` пропускают холостые HTTP-опросы к игре (все 9 игровых воркеров при этом продолжают работать по своим точным прежним таймерам 24/7!).
+   - При первом подключении браузера к `/api/v1/live/stream` (переход `0 -> 1` подписчик) немедленно запускается мягкое фоновое обновление устаревших срезов, чтобы интерфейс был сразу свежим.
+   - В `SocialWorker.check_incoming_friend_requests()` (интервал 30с): если `auto_friends` выключен И нет открытых SSE-подписчиков, выполнять запрос не чаще 1 раза в 10 минут (при включенном `auto_friends` ИЛИ открытой вкладке - каждые 30с как раньше).
+5. **Ускорение `forwarded_prefix_middleware` и кэширование `index.html`/`app.js` (`web/app.py`):**
+   - Убрать лишнее UTF-8 декодирование и 9 строковых `.replace()` на каждый JSON/HTML/JS ответ:
+     - принимать `X-Forwarded-Prefix` только от доверенных прокси (`TRUSTED_PROXIES`, включая `127.0.0.1` и `testclient`);
+     - на уровне `bytes` делать мгновенную проверку наличия `b"/api/v1"`, `b"/static/"`, `b"/static"` - если их нет (95% JSON-ответов), возвращать тело без единой аллокации и реплейса;
+     - для тяжелых статических файлов (`/` `index.html` и `/app.js`) кэшировать готовый переписанный буфер в RAM по ключу `(prefix, req_path, mtime)`, чтобы 515 КБ `app.js` и 190 КБ `index.html` обрабатывались ровно 1 раз после деплоя.
+6. **Единый синхронный диспетчер уведомлений для всех 9 воркеров + `Lock` в `StatusGuardWorker` (`bot/notifier.py`, `workers/*.py`, `main.py`, `web/app.py`):**
+   - Пробросить `state_hub` во все 9 воркеров в `main.py` и `web/app.py`.
+   - Перевести все оставшиеся прямые пары `DropParser.save_notification(...)` + `notifier.notify(...)` на единый `dispatch_notification(...)` в `routine_worker.py`, `prison_worker.py`, `social_worker.py`, `poker_worker.py`, `fartovy_worker.py`, `zaruby_worker.py`, `boss_worker.py` и `main.py` (события техработ `_on_maintenance_start` / `_on_maintenance_end` с параметром `force_tg=True`).
+   - Добавить `self._lock = asyncio.Lock()` в `StatusGuardWorker` (`workers/status_guard_worker.py`), чтобы исключить наложение фонового тика и ручных действий `sync`/`apply`.
+7. **Автоматическая очистка старой админ-cookie с `path="/"` (`web/admin_routes.py`):**
+   - В `admin_login` и `admin_logout` (если вычисленный `cookie_path != "/"`) дополнительно вызывать `response.delete_cookie(key=ADMIN_SESSION_COOKIE_NAME, path="/")`, чтобы браузеры со старой пред-1А cookie автоматически мигрировали без ручной чистки DevTools и без `403 Forbidden: Admin privileges required`.
 
 ---
 
 ## 2. КОНФИГУРАЦИЯ
 
-### Создаваемые и изменяемые файлы
-- `requirements.txt` - добавление `cryptography>=43.0.0`.
-- `core/crypto.py` (новый) - модуль симметричного шифрования секретов (`Fernet`, `enc:v1:`, прозрачное чтение legacy plaintext, безопасное получение ключа).
-- `core/config.py` - новые настройки `SECRETS_ENCRYPTION_KEY`, `ADMIN_COOKIE_SECRET`, `TRUSTED_PROXIES`, `TG_INIT_DATA_MAX_AGE_SEC`, `ALLOW_INSECURE_DEFAULT_TOKEN`.
-- `.env.example` - документирование новых переменных окружения (без реальных секретов).
-- `client/auth_provider.py` - шифрование при записи и расшифровка при чтении `SessionData` (`access_token`, `refresh_token`, `init_data`).
-- `web/auth.py` - проверка `auth_date`, безопасный `get_client_ip()` с `TRUSTED_PROXIES`, удаление `?token=` / `?init_data=` из query, fail-closed проверка дефолтного токена, `ADMIN_COOKIE_SECRET`, безопасная очистка `_LIVE_TICKETS`.
-- `web/app.py` - Security Headers middleware, явные `CORS` методы/заголовки, фикс `SSEAwareGZipMiddleware` для `/logs/stream`, фикс `getattr(s_row, ...)` в `lifespan`.
-- `web/admin_routes.py` - удаление query-параметра `init_data`/`token` при проверке прав, аккуратная настройка cookie.
-- `core/asset_cache.py` - ref-counted очистка `_inflight_locks` (фикс утечки RAM).
-- `web/routes.py` - локальный приоритет `web/static/assets/icons/` (фикс `403` на `PlayerSpriteBack.png`), negative-кэш `403/404` с CDN, per-IP rate-limiter на `proxy_game_asset` / `serve_direct_cached_asset`.
-- `web/static/app.js`, `web/static/index.html`, `core/version.py`, `web/static/sw.js` - удаление fallback `?init_data=` в SSE `EventSource`, синхронное обновление `ASSET_VERSION` (`20261130_05`) и `sw.js` (`prisonbot-assets-v57`).
-- `vps_audit.md` (удаление) и `.gitignore` (добавление `*audit*.md`).
-- `RELEASE_NOTES.md` - строго нейтральный патч (`<!-- bump: patch -->`).
-- `tests/test_security_phase1a.py` (новый) + точечное обновление устаревших проверок в `tests/test_web_api.py`, `tests/test_admin_panel.py`, `tests/test_asset_cache.py`, `tests/test_improvements_v2.py`, `tests/test_web_endpoints.py`.
+### Изменяемые файлы
+- `client/http_client.py` - Singleflight для `GET`-запросов + мягкий `TokenBucket` rate-smoother.
+- `client/auth_provider.py` - переиспользуемый `HTTP/2` `httpx.AsyncClient` + метод `aclose()`.
+- `core/state_hub.py` - методы `has_active_subscribers(account_id)`, `get_subscriber_count(account_id)`, callback при первом подписчике (`0 -> 1`).
+- `core/scheduler.py` - SSE-aware gating для периодических `hub_tier1/2/3` (без изменения ручных вызовов `refresh_tier1/2/3` и `warmup_all`), аккуратное освобождение ресурсов.
+- `web/routes.py` - событийно-инвалидируемые подкэши в `get_live_boss()` (`boss:list`, `boss:weapons`, `prisons:all`, `wardrobe:inventory`), привязка инвалидации ко всем мутациям, пробуждение срезов при первом SSE-подключении.
+- `web/app.py` - байтовый fast-path и `(prefix, path, mtime)`-кэш в `forwarded_prefix_middleware`, кэширование `serve_index()` по `mtime`, закрытие `auth_provider.aclose()` при остановке.
+- `web/admin_routes.py` - автоматическая очистка устаревшей cookie `path="/"` в `admin_login` и `admin_logout`.
+- `bot/notifier.py` - поддержка `force_tg: bool = False` в `dispatch_notification()` для системных и защитных алертов (техработы, списание рублей в Катале и т.п.).
+- `workers/boss_worker.py`, `workers/routine_worker.py`, `workers/prison_worker.py`, `workers/social_worker.py`, `workers/poker_worker.py`, `workers/fartovy_worker.py`, `workers/zaruby_worker.py`, `workers/status_guard_worker.py`, `main.py` - унификация уведомлений через `dispatch_notification()`, умное троттлинг-обновление `friend-damage` и `friend_requests_fast`, проброс `state_hub` во все воркеры, `asyncio.Lock` в `StatusGuardWorker`, закрытие `auth_provider.aclose()` в `main.py`.
+- `RELEASE_NOTES.md` - нейтральная заметка `<!-- bump: patch -->`.
+- `tests/test_performance_phase1b.py` (новый) + точечное дополнение `tests/test_status_guard_worker.py`, `tests/test_admin_panel.py`.
 
 ---
 
 ## 3. ЛОГИКА / АРХИТЕКТУРА
 
-### 3.1. Шифрование токенов сессии (`core/crypto.py`, `client/auth_provider.py`)
-1. В `core/crypto.py` реализовать:
-   - `ENC_PREFIX = "enc:v1:"`
-   - `_derive_fernet_key(secret_material: str) -> bytes`: `base64.urlsafe_b64encode(hashlib.sha256(secret_material.encode("utf-8")).digest())`.
-   - `get_secrets_fernet() -> Fernet`:
-     - если `settings.SECRETS_ENCRYPTION_KEY` непустой -> ключ из `f"prisonbot-key-v1:{settings.SECRETS_ENCRYPTION_KEY}"`;
-     - иначе -> ключ из `f"prisonbot-fallback-v1:{settings.WEB_ADMIN_TOKEN or 'local'}"` с однократным `logger.warning("SECRETS_ENCRYPTION_KEY не задан - используется производный ключ")`.
-   - `encrypt_secret(value: Optional[str]) -> Optional[str]`:
-     - для `None` или `""` возвращает исходное значение;
-     - если уже начинается с `ENC_PREFIX` - не шифрует повторно (идемпотентность!);
-     - иначе возвращает `ENC_PREFIX + get_secrets_fernet().encrypt(value.encode("utf-8")).decode("ascii")`.
-   - `decrypt_secret(value: Optional[str]) -> Optional[str]`:
-     - для `None` или `""` возвращает исходное значение;
-     - если НЕ начинается с `ENC_PREFIX` - возвращает как есть (100% обратная совместимость с текущей БД на VPS!);
-     - если начинается с `ENC_PREFIX` - расшифровывает через `Fernet.decrypt`; при `InvalidToken` логирует ошибку и возвращает `None` (запуская штатный рефреш/релогин, без необработанного крэша).
-   - `is_encrypted_secret(value: Optional[str]) -> bool`.
-2. В `client/auth_provider.py`:
-   - при чтении `sess.access_token`, `sess.refresh_token`, `sess.init_data` всегда прогонять через `decrypt_secret(...)`;
-   - при сохранении обновленных токенов в `SessionData` всегда сохранять через `encrypt_secret(...)`.
-   - проверить `web/admin_routes.py` и `web/routes.py`: если где-то еще напрямую читаются/пишутся поля `SessionData`, перевести их на `encrypt_secret` / `decrypt_secret`.
+### 3.1. Singleflight и Token Bucket в `client/http_client.py`
+1. **Внутренний `_AsyncTokenBucket`:**
+   - Параметры: `rate_per_sec: float = 6.0`, `capacity: float = 10.0`.
+   - Метод `async def acquire(self) -> None`: пополняет токены по `time.monotonic()`, при `tokens >= 1.0` сразу списывает 1 токен без `sleep`; при нехватке ждет `(1.0 - tokens) / rate_per_sec` (но не более `2.0` сек).
+   - В `GameHttpClient.__init__(..., enable_rate_limiter: Optional[bool] = None, rate_per_sec: float = 6.0, burst_capacity: float = 10.0)`:
+     - если `enable_rate_limiter is None`: включать автоматически для реального сетевого клиента (`custom_client is None`) и отключать при переданном `custom_client` (чтобы существующие мок-тесты не замедлялись, но новые тесты могли явно передать `enable_rate_limiter=True`).
+   - Пропускать лимитер при `bypass_maintenance_gate=True`.
+2. **In-flight Singleflight для `GET`-запросов:**
+   - В `GameHttpClient.__init__`: `self._inflight_gets: Dict[str, asyncio.Future] = {}`.
+   - Ключ коалесинга формируется только для `method.upper() == "GET"` и без `bypass_maintenance_gate` и без нестандартных per-request `headers` (кроме `Authorization` и `default_headers`):
+     - `key = f"GET:{url}:{sorted_params}"` (если переданы `params` - детерминированно отсортировать `tuple` / `urlencode`).
+   - Если `key` уже есть в `self._inflight_gets`:
+     - ожидать `resp = await existing_future` и вернуть безопасный клон ответа `_clone_httpx_response(resp)` (новый `httpx.Response(status_code=resp.status_code, headers=resp.headers, content=resp.content, request=resp.request)`).
+   - Если `key` нет:
+     - создать `fut = loop.create_future()`, положить в `self._inflight_gets[key] = fut`;
+     - выполнить фактический сетевой запрос;
+     - в `try/except/finally`: выставить `fut.set_result(resp)` (или `fut.set_exception(exc)` - при этом предотвратить warning `Future exception was never retrieved` через `fut.exception()` если ожидающих не было) и **обязательно удалить `key` из `self._inflight_gets` в `finally`**!
+   - Убедиться, что для `POST`/`PUT`/`PATCH`/`DELETE` Singleflight **никогда** не применяется.
 
-### 3.2. Усиление аутентификации и IP-определения (`web/auth.py`, `core/config.py`)
-1. `validate_telegram_init_data(init_data: str, bot_token: str, admin_id: int, *, max_age_sec: Optional[int] = None, now_ts: Optional[int] = None) -> bool`:
-   - После проверки HMAC-SHA256 обязательно проверять `params.get("auth_date")`:
-     - парсить `auth_date = int(params["auth_date"])`; при отсутствии или `ValueError` -> `return False`;
-     - `effective_now = int(now_ts if now_ts is not None else time.time())`;
-     - `effective_max_age = int(max_age_sec if max_age_sec is not None else settings.TG_INIT_DATA_MAX_AGE_SEC)`;
-     - если `auth_date > effective_now + 60` -> `return False`;
-     - если `effective_max_age > 0 and (effective_now - auth_date) > effective_max_age` -> `return False`.
-2. `get_client_ip(request: Optional[Request]) -> str`:
-   - Извлечь `peer_ip = str(request.client.host)` (если нет -> `"unknown"`).
-   - Разобрать `trusted = {x.strip() for x in (settings.TRUSTED_PROXIES or "").split(",") if x.strip()}`.
-   - Если `peer_ip not in trusted`: **вернуть `peer_ip` напрямую**, полностью игнорируя `X-Forwarded-For` и `X-Real-IP`!
-   - Если `peer_ip in trusted`:
-     - проверить `X-Real-IP` (если непустой и не в `trusted`) -> вернуть его;
-     - иначе разобрать `X-Forwarded-For` справа налево и вернуть первый (правый) IP, не входящий в `trusted` (если все в `trusted` - взять самый левый непустой).
-3. Удаление токенов из Query-параметров:
-   - Убрать `query_admin_token` и `query_init_data` из `verify_admin`, `get_admin_actor`, `is_admin_request`, `require_admin`, `verify_live_stream_auth`.
-   - `verify_live_stream_auth` принимает либо одноразовый `?ticket=...`, либо заголовки `X-Admin-Token` / `X-Telegram-Init-Data` (или валидную админ-cookie, если вызвана из админки).
-   - В `issue_live_ticket()`: при `len(_LIVE_TICKETS) >= 1000` сначала удалить истекшие, а если все равно `>= 1000` - удалить только 20% самых старых по `exp`, не сбрасывая новые валидные тикеты.
-4. Защита от слабого дефолтного `WEB_ADMIN_TOKEN`:
-   - В `web/auth.py` добавить `is_admin_token_allowed() -> bool`: если `settings.DEBUG` или `settings.ALLOW_INSECURE_DEFAULT_TOKEN` -> `True`; иначе `token = (settings.WEB_ADMIN_TOKEN or "").strip()` должен быть непустым и `!= "prison_local_admin"`.
-   - Проверить все существующие тесты: убедиться, что тестовые фикстуры используют явный токен (например `"test_admin_token"`), а в новом тесте явно проверить отказ при `WEB_ADMIN_TOKEN="prison_local_admin"` и `DEBUG=False`.
-5. `ADMIN_COOKIE_SECRET`:
-   - `_admin_cookie_secret()` использует `settings.ADMIN_COOKIE_SECRET` (если задан), иначе `hmac.new(b"prisonbot-admin-cookie-v2", token.encode("utf-8"), hashlib.sha256).digest()`.
+### 3.2. Постоянный HTTP/2 клиент в `client/auth_provider.py`
+1. В `AuthProvider.__init__`: добавить `self._http_client: Optional[httpx.AsyncClient] = None`.
+2. В `_get_client()`:
+   - если передан `self._custom_http` - возвращать его (без закрытия);
+   - иначе лениво создавать и кэшировать `self._http_client = httpx.AsyncClient(base_url=settings.API_BASE_URL, http2=(importlib.util.find_spec("h2") is not None), headers=settings.default_headers, limits=httpx.Limits(max_keepalive_connections=4, max_connections=8, keepalive_expiry=60.0), timeout=httpx.Timeout(15.0, connect=4.0))`.
+3. Не закрывать `self._http_client` после каждого вызова `_refresh_or_relogin_locked()`, а добавить `async def aclose(self) -> None` и вызывать его при завершении `main.py` и `lifespan` в `web/app.py`.
 
-### 3.3. Защита Asset Cache и Asset Proxy (`core/asset_cache.py`, `web/routes.py`)
-1. **Очистка `_inflight_locks` в `core/asset_cache.py`:**
-   - Хранить `self._inflight_locks: Dict[str, tuple[asyncio.Lock, int]] = {}` (lock + счетчик активных ожидающих) и контекстный менеджер `@asynccontextmanager async def _acquire_key_lock(self, key: str)`:
-     - при входе: получить/создать `(lock, count + 1)`;
-     - в `finally`: уменьшить `count`; если `count <= 0`, удалить `key` из `self._inflight_locks`.
-   - После завершения загрузки `len(mgr._inflight_locks)` обязан возвращаться к `0`.
-2. **Локальные иконки и Negative Cache в `web/routes.py`:**
-   - Перед запросом к CDN в `proxy_game_asset` проверять, если `clean_path` начинается с `assets/icons/` (или `icons/`): поискать файл в `web/static/assets/icons/` с проверкой `candidate.resolve().is_relative_to(local_icons_root)` - если найден, отдавать `FileResponse` с `X-Asset-Cache: HIT-LOCAL-ICON` без запроса к CDN (убирает `403` на `PlayerSpriteBack.png`).
-   - Ввести `_ASSET_NEGATIVE_CACHE: Dict[str, float]` (TTL `600.0s`, макс `2000` записей с вытеснением старых): при `403`/`404` от CDN запоминать `clean_path` на 10 минут и сразу отдавать безопасный fallback без повторного обращения к CDN.
-3. **Per-IP Rate Limiter для публичного прокси ассетов:**
-   - Легкий класс `_AssetProxyRateLimiter(max_requests=300, window_sec=60.0, max_tracked_ips=5000)` с автоматической очисткой старых IP.
-   - Применять в `proxy_game_asset` и `serve_direct_cached_asset` (используя безопасный `get_client_ip(request)`): при превышении возвращать `429 Too Many Requests` с `Retry-After`.
+### 3.3. Событийные подкэши в `web/routes.py` и умный прогрев по SSE (`core/state_hub.py`, `core/scheduler.py`)
+1. **Трекинг подписчиков в `core/state_hub.py`:**
+   - Добавить `get_subscriber_count(self, account_id: int = 1) -> int` и `has_active_subscribers(self, account_id: int = 1) -> bool`.
+   - Добавить опциональный callback `register_on_first_subscriber(cb)` - вызывается при переходе количества подписчиков аккаунта с `0` на `1`.
+2. **SSE-aware периодические задачи в `core/scheduler.py`:**
+   - Методы `refresh_tier1(force: bool = True)`, `refresh_tier2()`, `refresh_tier3()` сохранить с прежней сигнатурой и поведением (чтобы прямые вызовы, `warmup_all()` и ручной прогрев работали без сюрпризов).
+   - Для периодических джоб `hub_tier1_{acc_id}`, `hub_tier2_{acc_id}`, `hub_tier3_{acc_id}` сделать обертки `refresh_tier1_periodic()`, `refresh_tier2_periodic()`, `refresh_tier3_periodic()`:
+     - если `not self.state_hub.has_active_subscribers(self.account_id)`:
+       - `Tier 2` и `Tier 3` пропускаются полностью (0 лишних запросов при закрытом браузере);
+       - `Tier 1` пропускается полностью (боевые действия и так ведет `BossWorker` + `BattleWatcher` по своим прежним таймерам!).
+     - если `has_active_subscribers(self.account_id) == True`: выполняется штатное обновление, но `refresh_tier1_periodic` вызывает `refresh_slice(..., force=True)` только для `profile`, `boss`, `state`, а `talents` с `force=False` (TTL 90с).
+   - При переходе `0 -> 1` SSE-подписчик (открыли вкладку браузера): неблокирующе запускать `asyncio.create_task(controller.on_ui_client_connected())`, который обновляет только устаревшие срезы `Tier 1` (`force=False`, с защитой от повторов чаще раза в 5с).
+3. **Разделение подкэшей в `get_live_boss()` (`web/routes.py`):**
+   - Вынести 4 редко меняющихся подзапроса в отдельные ключи `_flight_cache` (или `_boss_subcache` с явной инвалидацией):
+     - `boss_list:{account_id}` - TTL `300.0` сек (5 мин);
+     - `boss_weapons:{account_id}` - TTL `300.0` сек (5 мин);
+     - `prisons_all:{account_id}` - TTL `300.0` сек (5 мин);
+     - `wardrobe_inv:{account_id}` - TTL `600.0` сек (10 мин).
+   - `boss_api.get_bootstrap()` остается всегда свежим (под коротким `2.0` сек Singleflight-кэшем, либо без кэша при `force=True`).
+   - Добавить функцию `invalidate_subcaches(account_id: int, *keys: str)` и вызывать ее при всех соответствующих мутациях:
+     - `action_boss_start`, `action_boss_claim`, `action_boss_buy_key`, `boss_worker` после призыва/сбора/докупки -> сброс `boss_list`, `boss_weapons`, `wardrobe_inv` (для `claim`);
+     - `action_boss_hit`, `boss_worker` после удара платным оружием -> сброс `boss_weapons`;
+     - `action_prison_work`, `drain_prison_energy_endpoint`, `prison_worker` после ходок -> сброс `prisons_all`;
+     - `action_wardrobe_buy`, `action_wardrobe_equip`, `action_kolsik_roll`, `action_buy_baul` -> сброс `wardrobe_inv`.
+   - Также подписать `invalidate_subcaches` на `state_hub` (или вызывать внутри `notify_mutation` хука), чтобы фоновые воркеры и ручные эндпоинты сбрасывали подкэши одинаково.
+4. **Троттлинг `friend-damage` в `workers/boss_worker.py` и `friend_requests_fast` в `workers/social_worker.py`:**
+   - В `BossWorker`: запоминать `(last_session_id, last_hp, last_friend_dmg_mono)` - если бой активен, HP не изменилось и прошло `< 45.0` сек с прошлого опроса `/api/boss/friend-damage` -> пропускать лишний вызов `get_friend_damage()` (при изменении HP, завершении боя или сборе наград вызывать немедленно как раньше).
+   - В `SocialWorker.check_incoming_friend_requests()`: если `not config.auto_friends` и `state_hub` не имеет активных SSE-подписчиков и с прошлой проверки прошло `< 600.0` сек -> возвращать `{"status": "idle_skip"}` без HTTP-запроса. При `config.auto_friends == True` или открытой вкладке WebApp проверка работает каждые 30с без изменений.
 
-### 3.4. Security Headers, CORS и SSE GZip (`web/app.py`, `web/static/app.js`)
-1. В `SSEAwareGZipMiddleware.__call__`:
-   - Пропускать GZip, если путь оканчивается на `/live/stream` ИЛИ `/logs/stream` ИЛИ в заголовках запроса присутствует `accept: text/event-stream`.
-2. Добавить `security_headers_middleware` в `web/app.py`:
-   - Все ответы:
-     - `X-Content-Type-Options: nosniff`
-     - `Referrer-Policy: no-referrer`
-     - `Permissions-Policy: camera=(), microphone=(), geolocation=()`
-   - Для `/admin` и `/api/v1/admin/*`:
-     - `X-Frame-Options: DENY`
-     - `Content-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'`
-   - Для пользовательского WebApp (все остальные HTML-ответы):
-     - `Content-Security-Policy`: разрешает `'self'`, `'unsafe-inline'`, `https://telegram.org` (Telegram WebApp JS SDK), `img-src 'self' data: blob: https:`, `connect-src 'self'`, `worker-src 'self'`, `frame-ancestors 'self' https://web.telegram.org https://*.telegram.org` (обязательно сверить в `web/static/index.html` все внешние `<script>` / `<link>` URL, чтобы ни один ресурс не оказался заблокирован!).
-3. В `CORSMiddleware`:
-   - `allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"]`
-   - `allow_headers=["Content-Type", "Authorization", "X-Admin-Token", "X-Telegram-Init-Data", "X-Requested-With"]`
-4. В `web/static/app.js`:
-   - Убрать строку fallback `${API_BASE}/live/stream?init_data=...` в функции построения URL для `EventSource` - если `POST /api/v1/live/ticket` не вернул тикет, возвращать `null` и переключаться на штатный delta polling.
-   - Синхронно поднять `ASSET_VERSION = "20261130_05"` (`web/static/app.js`, `web/static/index.html`, `core/version.py`) и `prisonbot-assets-v57` (`web/static/sw.js`).
-5. Удалить `vps_audit.md` и добавить `*audit*.md` в `.gitignore`.
-6. Обновить `RELEASE_NOTES.md`:
-   ```markdown
-   <!-- bump: patch -->
-   Усилена защита пользовательских сессий, ускорена отдача локальных иконок интерфейса и улучшена стабильность потоковых подключений.
-   ```
+### 3.4. Быстрый `forwarded_prefix_middleware` и кэш `serve_index` (`web/app.py`)
+1. В `forwarded_prefix_middleware`:
+   - Проверять доверенность источника заголовка `X-Forwarded-Prefix` через `peer_ip in trusted_proxies` (использовать ту же логику `TRUSTED_PROXIES`, что в `web/auth.py` - `127.0.0.1`, `::1`, `testclient`).
+   - Работать с `raw_body` напрямую в `bytes`:
+     - Быстрая проверка: `if b"/api/v1" not in raw_body and b"/static/" not in raw_body and b'"/static"' not in raw_body and b"'/static'" not in raw_body and b"`/static`" not in raw_body:` -> сразу вернуть `Response` без декодирования и без замен!
+   - Для статических файлов `/` (`index.html`) и `/app.js` (и `/static/app.js`): использовать in-memory кэш `_PREFIX_REWRITE_CACHE[(prefix, req_path)] = (mtime, rewritten_bytes)`, сбрасываемый автоматически при смене `mtime` файла.
+2. В `serve_index()`: кэшировать результат подстановки `?v={v_tag}` по `max(mtimes)` в RAM, чтобы не перечитывать `index.html` с диска и не прогонять 3 `re.sub` на каждый запрос.
+
+### 3.5. Единый синхронный диспетчер уведомлений и `Lock` в `StatusGuardWorker`
+1. В `bot/notifier.py`:
+   - В `dispatch_notification(...)` добавить параметр `force_tg: bool = False`: если `force_tg=True` и `notifier is not None` и `not already_sent_tg`, отправлять в Telegram независимо от категориального фильтра (для критических системных алертов: техработы игры, списание рублей в Катале).
+2. В `main.py` и `web/app.py`:
+   - Пробросить `state_hub=state_hub` в конструкторы `RoutineWorker`, `SocialWorker`, `PokerWorker`, `FartovyWorker`, `ZarubyWorker` (добавить опциональный параметр `state_hub: Optional[Any] = None` в `__init__` тех воркеров, где его еще нет, сохраняя полную обратную совместимость с тестами).
+3. Перевести все оставшиеся вызовы `DropParser.save_notification` + `notifier.notify` на `dispatch_notification(...)` в:
+   - `workers/routine_worker.py`
+   - `workers/prison_worker.py`
+   - `workers/social_worker.py`
+   - `workers/poker_worker.py`
+   - `workers/fartovy_worker.py`
+   - `workers/zaruby_worker.py`
+   - `workers/boss_worker.py` (довести оставшиеся 3 места до единообразия)
+   - `main.py` (`_on_maintenance_start`, `_on_maintenance_end` с `force_tg=True`)
+4. В `workers/status_guard_worker.py`:
+   - Добавить `self._lock = asyncio.Lock()` и защитить им `run_cycle()` и методы ручной синхронизации/применения статуса.
+
+### 3.6. Автоматическая очистка старой админ-cookie (`web/admin_routes.py`)
+1. В `admin_login` и `admin_logout`:
+   - Если `cookie_path != "/"`, дополнительно вызывать `response.delete_cookie(key=ADMIN_SESSION_COOKIE_NAME, path="/")` (и в `admin_logout` удалять оба пути: `cookie_path` и `"/"`), чтобы ни один браузер со старой cookie не попадал в `403`.
+
+### 3.7. `RELEASE_NOTES.md` (без изменения `ASSET_VERSION`)
+- Оставить `ASSET_VERSION = "20261130_05"` и `sw.js` без изменений (чистый бэкенд-релиз).
+- Обновить `RELEASE_NOTES.md`:
+  ```markdown
+  <!-- bump: patch -->
+  Оптимизирована сетевая работа бота (убраны дублирующиеся запросы и лишние всплески нагрузки, ускорено обновление сессий по HTTP/2), снижена фоновая нагрузка при закрытой вкладке и унифицирована одновременная доставка уведомлений для всех игровых модулей.
+  ```
 
 ---
 
 ## 4. ТЕСТИРОВАНИЕ
 
-Создать `tests/test_security_phase1a.py` и обновить затронутые существующие тесты:
+Создать `tests/test_performance_phase1b.py` и убедиться в 100% прохождении всей тестовой базы:
 
-1. **Проверка `auth_date` в `validate_telegram_init_data`:**
-   - Свежий `initData` (`auth_date = now - 30`) -> `True`.
-   - Просроченный `initData` (`auth_date = now - 90000` при `max_age_sec=86400`) -> `False`.
-   - Отсутствующий `auth_date` -> `False`.
-   - `auth_date` из будущего (`now + 300`) -> `False`.
-2. **Защита от спуфинга `X-Forwarded-For` (`get_client_ip` + `admin_login_rate_limiter`):**
-   - Запрос от недоверенного сокета (`198.51.100.7`) с поддельным `X-Forwarded-For: 1.2.3.4` -> возвращает `198.51.100.7` (спуфинг заблокирован, 5 неудачных попыток с разными `X-Forwarded-For` все равно блокируют `198.51.100.7` с `429`).
-   - Запрос от доверенного прокси (`127.0.0.1`) с `X-Forwarded-For: 1.1.1.1, 203.0.113.55` -> возвращает правый недоверенный `203.0.113.55` (или `X-Real-IP`).
-3. **Запрет секретов в URL Query:**
-   - `GET /api/v1/state?token=...` и `GET /api/v1/live/stream?token=...` и `GET /api/v1/live/stream?init_data=...` -> `401 Unauthorized`.
-   - `POST /api/v1/live/ticket` (с заголовком `X-Admin-Token`) -> `GET /api/v1/live/stream?ticket=<t>&once=true` -> `200 OK`, повторное использование того же `<t>` -> `401 Unauthorized`.
-   - При переполнении `_LIVE_TICKETS` свежие тикеты не стираются полностью.
-4. **Fail-Closed дефолтного токена:**
-   - При `DEBUG=False`, `ALLOW_INSECURE_DEFAULT_TOKEN=False` и `WEB_ADMIN_TOKEN="prison_local_admin"` вход по дефолтному токену отклоняется.
-5. **Шифрование `SessionData` (`core/crypto.py`, `client/auth_provider.py`):**
-   - `encrypt_secret` -> префикс `enc:v1:`, повторный вызов идемпотентен, `decrypt_secret` восстанавливает исходный токен.
-   - `decrypt_secret("legacy_plain_jwt")` возвращает `"legacy_plain_jwt"` без ошибок (обратная совместимость!).
-   - После `AuthProvider.refresh_or_relogin()` в таблице `sessions` в SQLite значения `access_token` и `refresh_token` хранятся зашифрованными (`enc:v1:...`), а `get_valid_token()` возвращает расшифрованный токен.
-6. **Защита Asset Cache & Proxy:**
-   - После параллельных вызовов `AssetCacheManager.get_or_fetch()` словарь `mgr._inflight_locks` пуст (`len == 0` - утечка устранена).
-   - `GET /api/v1/assets/proxy?path=assets/icons/PlayerSpriteBack.png` отдает локальный файл с `X-Asset-Cache: HIT-LOCAL-ICON` без обращения к CDN.
-   - Повторный запрос к 404-ассету берется из negative cache (1 вызов CDN вместо 2).
-   - Превышение лимита `_AssetProxyRateLimiter` возвращает `429`.
-7. **Security Headers, CORS, SSE GZip и чистота репозитория:**
-   - Ответ `/` содержит `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer` и `Content-Security-Policy` с `frame-ancestors` для `telegram.org` (и без `X-Frame-Options: DENY`).
-   - Ответ `/admin` содержит `X-Frame-Options: DENY` и `frame-ancestors 'none'`.
-   - `SSEAwareGZipMiddleware` не сжимает `/api/v1/admin/logs/stream`.
-   - Файл `vps_audit.md` отсутствует в корне репозитория, `*audit*.md` есть в `.gitignore`.
-   - `node --check web/static/app.js`, `node --check web/static/sw.js`, `node --check web/static/admin/admin.js` и полный `python -m pytest -q tests/` - `0 failed`.
+1. **Singleflight и Token Bucket (`GameHttpClient`):**
+   - 5 параллельных `asyncio.gather(cli.get("/api/boss/bootstrap"), ...)` -> на транспорт уходит ровно **1** HTTP-запрос, все 5 вызовов получают валидный независимый ответ `200 OK`, а после завершения `len(cli._inflight_gets) == 0`.
+   - 2 параллельных `POST` запроса НЕ коалесятся -> уходят оба запроса (`2` вызова транспорта).
+   - При `enable_rate_limiter=True`, `rate_per_sec=20.0`, `burst_capacity=2.0`: первые 2 запроса проходят мгновенно, 3-й плавно выжидает пополнение токена без ошибки.
+2. **HTTP/2 пул в `AuthProvider`:**
+   - Два последовательных обращения к `auth_provider._get_client()` возвращают один и тот же экземпляр `httpx.AsyncClient` с `http2=True` (при наличии `h2`); `await auth_provider.aclose()` корректно его закрывает.
+3. **Событийные подкэши в `get_live_boss()`:**
+   - Два подряд вызова `get_live_boss(force=True)` вызывают `get_bootstrap()` 2 раза, а `get_all_bosses()`, `get_weapons()`, `get_all_prisons()`, `get_wardrobe_inventory()` - только **1** раз!
+   - После вызова мутации (например `invalidate_subcaches` / `action_boss_claim` / `action_boss_buy_key`) следующий `get_live_boss(force=True)` снова запрашивает обновленные `boss_list`, `weapons` и `wardrobe_inv`.
+4. **SSE-aware прогрев (`LiveStateHub` + `SchedulerController`):**
+   - `state_hub.has_active_subscribers(1)` -> `False` до подписки, `True` после `subscribe(1)`, `False` после `unsubscribe(1, q)`.
+   - `refresh_tier1_periodic()` / `refresh_tier2_periodic()` / `refresh_tier3_periodic()` при `0` подписчиках не делают сетевых вызовов; при наличии подписчика выполняют обновление.
+   - При первом подписчике (`0 -> 1`) срабатывает callback пробуждения.
+5. **Единый `dispatch_notification` во всех воркерах и `Lock` в `StatusGuardWorker`:**
+   - Проверить вызов `dispatch_notification` (с одновременной записью в БД, SSE-пушем и Telegram) в ключевых воркерах (`routine_worker`, `prison_worker`, `social_worker`, `poker_worker`, `zaruby_worker`) и поддержку `force_tg=True` при выключенных категориальных флагах.
+   - Проверить наличие и работу `asyncio.Lock` в `StatusGuardWorker`.
+6. **Оптимизированный `forwarded_prefix_middleware` и очистка старой админ-cookie:**
+   - `test_forwarded_prefix_proxy_rewriting` проходит без изменений; ответ JSON без `/api/v1` и `/static` проходит по fast-path; недоверенный peer IP не может подменить `X-Forwarded-Prefix`.
+   - `POST /api/v1/admin/auth/login` при префиксе `/prison` отдает два заголовка `Set-Cookie`: установку новой cookie на `/prison/api/v1/admin` и очистку (`Max-Age=0`) старой cookie на `path="/"`.
+7. **Полный регрессионный прогон:**
+   - `node --check web/static/app.js && node --check web/static/sw.js && node --check web/static/admin/admin.js`
+   - `python -m pytest -q tests/` -> `0 failed`.
 
 ---
 
 ## 5. ПОРЯДОК РЕАЛИЗАЦИИ ДЛЯ АГЕНТА
 
-- [ ] **Шаг 1. Конфигурация, криптография и удаление утечки (`requirements.txt`, `core/config.py`, `core/crypto.py`, `client/auth_provider.py`, `vps_audit.md`, `.gitignore`, `.env.example`)**:
-  - Добавить `cryptography>=43.0.0` в `requirements.txt` (и установить в локальный venv, если еще не установлен).
-  - Создать `core/crypto.py` с прозрачным шифрованием `enc:v1:` и обратной совместимостью с plaintext.
-  - Перевести чтение/запись `SessionData` в `client/auth_provider.py` (и проверить все прочие обращения к `SessionData`) на `encrypt_secret` / `decrypt_secret`.
-  - Удалить `vps_audit.md` и обновить `.gitignore` (`*audit*.md`).
-- [ ] **Шаг 2. Усиление аутентификации и доступов (`web/auth.py`, `web/admin_routes.py`, `web/static/app.js`)**:
-  - Добавить проверку `auth_date` в `validate_telegram_init_data`, безопасный `get_client_ip` с `TRUSTED_PROXIES`, запрет `?token=` / `?init_data=` в query-параметрах, `ADMIN_COOKIE_SECRET`, fail-closed проверку дефолтного `WEB_ADMIN_TOKEN` и аккуратную очистку `_LIVE_TICKETS`.
-  - Убрать fallback `?init_data=` для SSE в `web/static/app.js`.
-- [ ] **Шаг 3. Укрепление Asset Proxy, кэша и HTTP-безопасности (`core/asset_cache.py`, `web/routes.py`, `web/app.py`)**:
-  - Закрыть утечку `_inflight_locks` в `AssetCacheManager`.
-  - Добавить локальный приоритет `web/static/assets/icons/`, negative cache на `403/404` и per-IP rate-limiter на прокси ассетов.
-  - Добавить Security Headers middleware (с учетом Telegram WebApp iframe!), сузить CORS, исправить `SSEAwareGZipMiddleware` для `/logs/stream` и исправить `getattr` на `SessionData` в `web/app.py`.
-- [ ] **Шаг 4. Кэш-бастинг, `RELEASE_NOTES.md` и полное тестирование**:
-  - Синхронно обновить `ASSET_VERSION = "20261130_05"` (`app.js`, `index.html`, `core/version.py`), кэш `sw.js` (`prisonbot-assets-v57`) и `RELEASE_NOTES.md` (`<!-- bump: patch -->`, строго нейтральный текст).
-  - Написать `tests/test_security_phase1a.py` и обновить затронутые старые тесты (например, `?token=` в `tests/test_web_api.py`).
-  - Прогнать `node --check` и полный `python -m pytest -q tests/` (`0 failed`), удалить `__pycache__` и `.pytest_cache`, проверить `git status --short` (сам агент `git commit` и `git push` НЕ делает!).
-  - В итоговом отчете привести сводку по каждому из 7 пунктов безопасности, результаты тестов и рекомендованное нейтральное русскоязычное commit-сообщение.
+- [ ] **Шаг 1. Сетевой слой (`client/http_client.py`, `client/auth_provider.py`)**:
+  - Реализовать Singleflight для `GET`-запросов (с очисткой `_inflight_gets` в `finally` и клонированием `httpx.Response`) и мягкий `_AsyncTokenBucket` (авто-включен при `custom_client is None`).
+  - Перевести `AuthProvider` на переиспользуемый `HTTP/2` клиент с `aclose()` (подключить `aclose()` в `main.py` и `web/app.py`).
+- [ ] **Шаг 2. Умный прогрев и событийные подкэши (`core/state_hub.py`, `core/scheduler.py`, `web/routes.py`, `workers/boss_worker.py`, `workers/social_worker.py`)**:
+  - Добавить трекинг SSE-подписчиков и `on_first_subscriber` в `LiveStateHub`.
+  - Ввести `refresh_tier1/2/3_periodic()` в `SchedulerController` (пропуск холостого UI-прогрева при `0` подписчиках, без изменения игровых таймеров воркеров).
+  - Разделить `get_live_boss()` на свежий `bootstrap` + событийно-инвалидируемые подкэши (`boss_list`, `boss_weapons`, `prisons_all`, `wardrobe_inv`) с привязкой инвалидации ко всем мутациям.
+  - Добавить троттлинг `friend-damage` при статичном HP в `BossWorker` и idle-троттлинг `check_incoming_friend_requests` при выключенном `auto_friends` и `0` подписчиках в `SocialWorker`.
+- [ ] **Шаг 3. Ускорение `web/app.py` и фикс старой админ-cookie (`web/admin_routes.py`)**:
+  - Оптимизировать `forwarded_prefix_middleware` (валидация `TRUSTED_PROXIES`, байтовый fast-path, RAM-кэш по `(prefix, path, mtime)`) и `serve_index()` (кэш по `mtime`).
+  - Добавить удаление legacy cookie `path="/"` в `admin_login` и `admin_logout`.
+- [ ] **Шаг 4. Унификация уведомлений и `Lock` в `StatusGuardWorker` (`bot/notifier.py`, `workers/*.py`, `main.py`)**:
+  - Добавить `force_tg` в `dispatch_notification()`.
+  - Пробросить `state_hub` во все 9 воркеров, перевести все оставшиеся уведомления (включая техработы в `main.py`) на `dispatch_notification()`.
+  - Добавить `asyncio.Lock` в `StatusGuardWorker`.
+- [ ] **Шаг 5. Тестирование, проверка чистоты и подготовка к `git push`**:
+  - Написать `tests/test_performance_phase1b.py`, обновить `RELEASE_NOTES.md` (`<!-- bump: patch -->`, строго нейтральный текст), **не трогая** `ASSET_VERSION` и файлы фронтенда.
+  - Прогнать `node --check` и полный `python -m pytest -q tests/` (`0 failed`), очистить `__pycache__` и `.pytest_cache`, проверить `git status --short` (сам агент `git commit` и `git push` НЕ делает!).
+  - В итоговом отчете привести перечень оптимизаций по каждому из 7 пунктов, подтверждение нетронутости таймеров и фронтенда, результаты тестов и рекомендованное нейтральное русскоязычное commit-сообщение.
 
 ### Команды верификации
 
@@ -233,7 +215,7 @@
 node --check web/static/app.js
 node --check web/static/sw.js
 node --check web/static/admin/admin.js
-python -m pytest -v tests/test_security_phase1a.py tests/test_auth_provider.py tests/test_admin_panel.py tests/test_admin_observability.py tests/test_asset_cache.py tests/test_audit_fixes.py
+python -m pytest -v tests/test_performance_phase1b.py tests/test_audit_fixes.py tests/test_realtime_scheduler.py tests/test_state_hub.py tests/test_status_guard_worker.py tests/test_admin_panel.py tests/test_auth_provider.py
 python -m pytest -q tests/
 git status --short
 ```
