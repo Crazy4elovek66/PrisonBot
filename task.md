@@ -1,187 +1,170 @@
-# ТЕХНИЧЕСКОЕ ЗАДАНИЕ: ФАЗА 1Б - СЕТЕВАЯ ОПТИМИЗАЦИЯ (SINGLEFLIGHT, TOKEN BUCKET, СОБЫТИЙНЫЙ КЭШ, HTTP/2), УМНЫЙ ПРОГРЕВ ПО SSE, УСКОРЕНИЕ MIDDLEWARE И ЕДИНЫЙ ДИСПЕТЧЕР УВЕДОМЛЕНИЙ ДЛЯ ВСЕХ ВОРКЕРОВ
+# ТЕХНИЧЕСКОЕ ЗАДАНИЕ: ФАЗА 1В - ТОНКАЯ ДОЧИСТКА ФОНОВОГО ТРАФИКА БОССОВ И КОРЕШЕЙ В РЕЖИМЕ «ЖИВОГО ЭФИРА» (С КОНФИГУРИРУЕМЫМИ ПОРОГАМИ И ЗАДЕЛОМ ПОД МНОГОПОЛЬЗОВАТЕЛЬСКОСТЬ)
 
-Ты выступаешь в роли Senior Principal Backend & Performance архитектора (Python / AsyncIO / FastAPI / HTTPX HTTP/2 / SQLAlchemy / Pytest).
+Ты выступаешь в роли Senior Principal Backend & Performance архитектора (Python / AsyncIO / FastAPI / HTTPX / SQLAlchemy / Pytest).
 
-Фаза 1А (безопасность, шифрование токенов, защита прокси ассетов и HTTP-заголовки) успешно внедрена и проверена. Теперь необходимо выполнить **Фазу 1Б**: снизить лишнюю сетевую нагрузку на игровой API на `75-85%`, полностью убрать всплески `429 Too Many Requests`, ускорить отклик веб-сервера и свести рассылку уведомлений всех 9 модулей к единому синхронному конвейеру `dispatch_notification()`.
+После Фазы 1Б фоновая нагрузка на игровой API снизилась в 2.4 раза, полностью исчезли ошибки `429`/`403`, а `POST /api/auth/refresh` перешел на постоянный `HTTP/2`. Однако анализ живых логов активного боя выявил 4 точечных источника оставшегося дублирующегося трафика (~80% всех фоновых запросов).
+
+Твоя задача - реализовать **Фазу 1В**: устранить эти 4 дублирующих механизма так, чтобы при открытом WebApp пользователь продолжал видеть максимально живой «прямой эфир» по HP босса, урону корешей, заявкам и характеристикам, а в фоне (и при масштабировании на десятки/сотни аккаунтов) трафик и пиковые залпы упали еще в 2-2.5 раза без потери ни одного игрового действия или единицы статистики.
 
 **Жесткие ограничения и правила безопасности:**
-- **НЕ изменять и НЕ замедлять** ни один игровой таймер воркеров (`BossWorker`, `PrisonWorker`, `RoutineWorker`, `SocialWorker`, `FriendOutreachWorker`, `PokerWorker`, `FartovyWorker`, `ZarubyWorker`, `StatusGuardWorker`) и **НЕ ухудшать** актуальность данных при открытой вкладке WebApp.
-- **НЕ изменять** файлы фронтенда (`web/static/index.html`, `web/static/app.js`, `web/static/styles.css`, `web/static/theme_concrete_copper.css`, `web/static/sw.js`) и **НЕ поднимать** `ASSET_VERSION` - это чисто бэкенд-релиз, который должен пройти для открытых вкладок полностью тихо и бесшовно (проверка гибридной модели обновлений).
-- **НЕ ломать** работу за reverse-proxy с префиксом `/prison` (`X-Forwarded-Prefix: /prison`) и сохранить 100% прохождение всех 419 существующих автотестов.
-- **Вне скоупа текущей задачи:** расширенный мониторинг ресурсов VPS (`PrisonBot` vs `autoclip`) в админ-панели и миграция на PostgreSQL/Redis реализуются на следующих этапах.
-- **Конфиденциальность `RELEASE_NOTES.md`**: строго нейтральный пользовательский текст (`<!-- bump: patch -->`) без упоминаний админ-панели, кук и внутренней инфраструктуры.
-- **НЕ редактировать** `version.json` вручную, **НЕ выполнять** `git commit`, `git push` и ручной SSH/SFTP-деплой на VPS.
+- **Никакой «топорности» и деградации live-обновлений:** при открытой вкладке WebApp (`state_hub.has_active_subscribers(account_id) == True`) HP босса продолжает обновляться каждые `2-8` сек через `BattleWatcher` -> `StateHub` -> SSE, урон корешей обновляется каждые `15` сек, а все игровые события (удары, сбор наград, призывы, ходки, заявки) отрабатывают мгновенно.
+- **Все новые интервалы вынести в `core/config.py`**, чтобы любой порог можно было легко подкрутить через `.env` без правки кода.
+- **НЕ изменять** файлы фронтенда (`web/static/*`), **НЕ поднимать** `ASSET_VERSION`, **НЕ трогать** `version.json` и изолированную админ-панель `/admin`.
+- **НЕ выполнять** `git commit`, `git push` и SSH/SFTP-деплой на VPS.
+- В `RELEASE_NOTES.md` написать строго нейтральный пользовательский патч (`<!-- bump: patch -->`).
 - Во всех строках, коде, комментариях и `RELEASE_NOTES.md` использовать обычный дефис `-` вместо длинного тире.
 
 ---
 
 ## 1. ЦЕЛЬ И БИЗНЕС-ТРЕБОВАНИЯ
 
-1. **Устранение дублирующихся запросов и залпов `429` (`client/http_client.py`):**
-   - Внедрить **Singleflight (in-flight coalescing)** для одновременных одинаковых `GET`-запросов в `GameHttpClient`: если несколько корутин одновременно запрашивают один и тот же URL с теми же параметрами (например `/api/boss/bootstrap` или `/api/prisons/all`), в сеть уходит ровно 1 HTTP-запрос, а все ожидающие получают независимую копию ответа.
-   - Внедрить мягкий **Token Bucket rate-smoother** (`rate=6.0 req/sec`, `burst=10.0`), чтобы выравнивать залпы (в продакшн-логе фиксировались пики до 23 req/sec с последующим `429`), не задерживая обычные одиночные запросы и не тормозя unit-тесты с `MockTransport`.
-2. **Постоянный HTTP/2 пул для обновления токена (`client/auth_provider.py`):**
-   - Устранить создание нового холодного HTTP/1.1 клиента на каждый вызов `POST /api/auth/refresh` (в логе зафиксирован `HTTP/1.1 200 OK` с лишним TCP+TLS handshake). Перевести `AuthProvider` на переиспользуемый `httpx.AsyncClient(http2=True, limits=...)` с корректным закрытием в `aclose()`.
-3. **Разделение частых и редко меняющихся запросов в `get_live_boss()` и `BossWorker` (`web/routes.py`, `workers/boss_worker.py`):**
-   - Сейчас каждый вызов `get_live_boss(force=True)` (каждые 20-40с) делает 7 запросов к игре (`bootstrap`, `weapons`, 3 категории `boss/list`, `prisons/all`, `clothing/inventory`), хотя 6 из 7 меняются только при конкретных игровых действиях.
-   - Перевести `boss/list`, `boss/weapons`, `prisons/all` и `clothing/inventory` внутри `get_live_boss()` на **событийно-инвалидируемые подкэши** (TTL 5-10 мин + мгновенная инвалидация после удара, призыва, сбора награды, покупки ключа, ходки, покупки/экипировки в гардеробе или кольщика), оставляя `boss/bootstrap` всегда актуальным.
-   - В `BossWorker` убрать лишний опрос `GET /api/boss/friend-damage` каждые 12с при неизменном HP босса в середине боя: запрашивать при изменении HP босса, при завершении боя, при ручном запросе или не чаще 1 раза в 45-60с при статичном HP.
-4. **Умный прогрев интерфейса `LiveStateHub` только при открытой вкладке (`core/state_hub.py`, `core/scheduler.py`, `web/routes.py`):**
-   - Пока в браузере открыта хотя бы одна активная SSE-вкладка (`state_hub.has_active_subscribers(account_id) == True`), фоновые обновления `Tier 1/2/3` работают в полном прежнем объеме без каких-либо ограничений.
-   - Когда все вкладки браузера закрыты (`subscribers == 0`), периодические UI-прогревы `Tier 1/2/3` пропускают холостые HTTP-опросы к игре (все 9 игровых воркеров при этом продолжают работать по своим точным прежним таймерам 24/7!).
-   - При первом подключении браузера к `/api/v1/live/stream` (переход `0 -> 1` подписчик) немедленно запускается мягкое фоновое обновление устаревших срезов, чтобы интерфейс был сразу свежим.
-   - В `SocialWorker.check_incoming_friend_requests()` (интервал 30с): если `auto_friends` выключен И нет открытых SSE-подписчиков, выполнять запрос не чаще 1 раза в 10 минут (при включенном `auto_friends` ИЛИ открытой вкладке - каждые 30с как раньше).
-5. **Ускорение `forwarded_prefix_middleware` и кэширование `index.html`/`app.js` (`web/app.py`):**
-   - Убрать лишнее UTF-8 декодирование и 9 строковых `.replace()` на каждый JSON/HTML/JS ответ:
-     - принимать `X-Forwarded-Prefix` только от доверенных прокси (`TRUSTED_PROXIES`, включая `127.0.0.1` и `testclient`);
-     - на уровне `bytes` делать мгновенную проверку наличия `b"/api/v1"`, `b"/static/"`, `b"/static"` - если их нет (95% JSON-ответов), возвращать тело без единой аллокации и реплейса;
-     - для тяжелых статических файлов (`/` `index.html` и `/app.js`) кэшировать готовый переписанный буфер в RAM по ключу `(prefix, req_path, mtime)`, чтобы 515 КБ `app.js` и 190 КБ `index.html` обрабатывались ровно 1 раз после деплоя.
-6. **Единый синхронный диспетчер уведомлений для всех 9 воркеров + `Lock` в `StatusGuardWorker` (`bot/notifier.py`, `workers/*.py`, `main.py`, `web/app.py`):**
-   - Пробросить `state_hub` во все 9 воркеров в `main.py` и `web/app.py`.
-   - Перевести все оставшиеся прямые пары `DropParser.save_notification(...)` + `notifier.notify(...)` на единый `dispatch_notification(...)` в `routine_worker.py`, `prison_worker.py`, `social_worker.py`, `poker_worker.py`, `fartovy_worker.py`, `zaruby_worker.py`, `boss_worker.py` и `main.py` (события техработ `_on_maintenance_start` / `_on_maintenance_end` с параметром `force_tg=True`).
-   - Добавить `self._lock = asyncio.Lock()` в `StatusGuardWorker` (`workers/status_guard_worker.py`), чтобы исключить наложение фонового тика и ручных действий `sync`/`apply`.
-7. **Автоматическая очистка старой админ-cookie с `path="/"` (`web/admin_routes.py`):**
-   - В `admin_login` и `admin_logout` (если вычисленный `cookie_path != "/"`) дополнительно вызывать `response.delete_cookie(key=ADMIN_SESSION_COOKIE_NAME, path="/")`, чтобы браузеры со старой пред-1А cookie автоматически мигрировали без ручной чистки DevTools и без `403 Forbidden: Admin privileges required`.
+1. **Устранение двойного опроса `GET /api/boss/bootstrap` между `BossWorker` и `BattleWatcher`:**
+   - Сейчас во время активного боя `BattleWatcher` (каждые `2-8` сек) и `BossWorker` (каждые `12` сек) дергают `GET /api/boss/bootstrap` независимо, часто с разницей в `0.3-0.5` сек.
+   - Нужно объединить их вокруг общего короткоживущего буфера `bootstrap` в `BossWorker` и перевести параллельный фоновый тик `BossWorker` при активном `BattleWatcher` в режим страховочного интервала (`BOSS_WATCHED_SAFETY_INTERVAL_SEC = 30` сек), сохраняя мгновенную реакцию `BattleWatcher` (`needs_action=True`) на готовые удары, `HP <= 0`, победу и поражение.
+   - Вся live-телеметрия боя (`currentHp`, `maxHp`, `personalDamage`, `endsAt`) по-прежнему обновляется в `StateHub` на каждом тике `BattleWatcher`, сохраняя «прямой эфир» на экране без дублирования запросов.
+
+2. **Ленивая загрузка тюрем `_fetch_prisons_safe()` в `BossWorker` (устранение залпов по 7 запросов посреди боя):**
+   - Сейчас `BossWorker.run_cycle()` безусловно вызывает `_fetch_prisons_safe()` в самом начале цикла (каждые `90` сек отправляя `GET /api/prisons/all` + `6` запросов `GET /api/player/prison/1..6`), даже когда идет активный бой и оценка доступности новых боссов не выполняется.
+   - Перевести вызов `_fetch_prisons_safe()` в **ленивый режим**: запрашивать данные тюрем строго тогда, когда нет активного боя и воркер действительно собирается оценивать/призывать следующего босса или запускать шаг пресета.
+   - Увеличить TTL кэша `_fetch_prisons_safe()` с `90` сек до `PRISONS_EVAL_CACHE_TTL_SEC = 300` сек (при сохранении мгновенной инвалидации по флагу `dom.dirty`, когда `PrisonWorker` или пользователь завершает ходку).
+
+3. **Умный интервальный троттлинг `GET /api/boss/friend-damage` в активном бою:**
+   - В многомиллионных боях HP босса уменьшается на каждом тике (кореша бьют непрерывно), поэтому старая проверка «статичного HP» почти никогда не срабатывала, и `/api/boss/friend-damage` улетал каждые `12` сек.
+   - Перевести `BossWorker.record_friends_damage(..., force=False)` на двухрежимный таймер по `boss_session_id`:
+     - **открыт WebApp (`has_active_subscribers == True`):** обновление каждые `BOSS_FRIEND_DAMAGE_UI_INTERVAL_SEC = 15.0` сек (живой эфир урона корешей в реальном времени);
+     - **фоновый режим (`has_active_subscribers == False`):** обновление каждые `BOSS_FRIEND_DAMAGE_BG_INTERVAL_SEC = 60.0` сек;
+     - **при смене `boss_session_id`, при завершении боя (`HP <= 0` / `reward` / `defeat`) и перед сбором награды в `_claim_pending_rewards()`:** обязательный немедленный запрос (`force=True`), чтобы `100%` урона каждого кореша всегда фиксировались в `BossFriendDamageLog` и `FriendStats`.
+
+4. **Устранение бесконечного повторного скачивания `/api/player/view/{userId}` в заявках в друзья (`client/api/social.py`):**
+   - Сейчас в `get_enriched_friend_requests()` в условии дозагрузки стоит `or biceps is None`. Поскольку игровой сервер принципиально не отдает `biceps` чужих игроков в `/api/player/view/{userId}`, условие истинно всегда, а локальный кэш `_player_view_cache` живет всего `60` сек и не ограничен по размеру. В результате каждый висящий в заявках кандидат бесконечно перекачивается каждую минуту.
+   - Убрать заведомо всегда истинную проверку `or biceps is None` из условия вызова `/api/player/view/{uid}` (дозагружать профиль только при реальной нехватке данных, которые `/api/player/view` может вернуть: `level == 0 or authority == 0 or obshak_info is None or tot_dmg == 0`).
+   - Перевести кэш публичных профилей на общий ограниченный LRU-кэш уровня модуля (`_SHARED_PLAYER_VIEW_CACHE`, `OrderedDict`, макс `2000` записей) с TTL `PLAYER_VIEW_CACHE_TTL_SEC = 900.0` сек (15 мин) - это одновременно убирает лишние повторы для одного аккаунта и готовит общий кэш публичных профилей для будущей многопользовательской версии.
 
 ---
 
 ## 2. КОНФИГУРАЦИЯ
 
 ### Изменяемые файлы
-- `client/http_client.py` - Singleflight для `GET`-запросов + мягкий `TokenBucket` rate-smoother.
-- `client/auth_provider.py` - переиспользуемый `HTTP/2` `httpx.AsyncClient` + метод `aclose()`.
-- `core/state_hub.py` - методы `has_active_subscribers(account_id)`, `get_subscriber_count(account_id)`, callback при первом подписчике (`0 -> 1`).
-- `core/scheduler.py` - SSE-aware gating для периодических `hub_tier1/2/3` (без изменения ручных вызовов `refresh_tier1/2/3` и `warmup_all`), аккуратное освобождение ресурсов.
-- `web/routes.py` - событийно-инвалидируемые подкэши в `get_live_boss()` (`boss:list`, `boss:weapons`, `prisons:all`, `wardrobe:inventory`), привязка инвалидации ко всем мутациям, пробуждение срезов при первом SSE-подключении.
-- `web/app.py` - байтовый fast-path и `(prefix, path, mtime)`-кэш в `forwarded_prefix_middleware`, кэширование `serve_index()` по `mtime`, закрытие `auth_provider.aclose()` при остановке.
-- `web/admin_routes.py` - автоматическая очистка устаревшей cookie `path="/"` в `admin_login` и `admin_logout`.
-- `bot/notifier.py` - поддержка `force_tg: bool = False` в `dispatch_notification()` для системных и защитных алертов (техработы, списание рублей в Катале и т.п.).
-- `workers/boss_worker.py`, `workers/routine_worker.py`, `workers/prison_worker.py`, `workers/social_worker.py`, `workers/poker_worker.py`, `workers/fartovy_worker.py`, `workers/zaruby_worker.py`, `workers/status_guard_worker.py`, `main.py` - унификация уведомлений через `dispatch_notification()`, умное троттлинг-обновление `friend-damage` и `friend_requests_fast`, проброс `state_hub` во все воркеры, `asyncio.Lock` в `StatusGuardWorker`, закрытие `auth_provider.aclose()` в `main.py`.
+- `core/config.py` - добавление настраиваемых порогов:
+  - `BOSS_BOOTSTRAP_REUSE_TTL_SEC: float = 4.0`
+  - `BOSS_WATCHED_SAFETY_INTERVAL_SEC: int = 30`
+  - `PRISONS_EVAL_CACHE_TTL_SEC: float = 300.0`
+  - `BOSS_FRIEND_DAMAGE_UI_INTERVAL_SEC: float = 15.0`
+  - `BOSS_FRIEND_DAMAGE_BG_INTERVAL_SEC: float = 60.0`
+  - `PLAYER_VIEW_CACHE_TTL_SEC: float = 900.0`
+- `.env.example` - документирование новых опциональных параметров таймингов.
+- `workers/boss_worker.py` - общий буфер свежего `bootstrap` между `watch_active_battle_tick()` и `run_cycle()`, ленивый вызов `_fetch_prisons_safe()`, обновленный двухрежимный троттлинг `record_friends_damage(..., force=...)` и гарантированный `force=True` перед `claim`.
+- `core/scheduler.py` - перевод страховочного интервала джобы `boss_worker_{acc_id}` на `settings.BOSS_WATCHED_SAFETY_INTERVAL_SEC` при активном `BattleWatcher` (с сохранением `BOSS_FAST_INTERVAL_SEC = 12` как фоллбэка, если `BattleWatcher` не запущен).
+- `client/api/social.py` - исправление условия дозагрузки в `get_enriched_friend_requests()` (убрать `or biceps is None`) и переход на общий ограниченный LRU-кэш `_SHARED_PLAYER_VIEW_CACHE` (`OrderedDict`, `max_size=2000`, TTL `settings.PLAYER_VIEW_CACHE_TTL_SEC`) + хелпер `clear_player_view_cache()`.
 - `RELEASE_NOTES.md` - нейтральная заметка `<!-- bump: patch -->`.
-- `tests/test_performance_phase1b.py` (новый) + точечное дополнение `tests/test_status_guard_worker.py`, `tests/test_admin_panel.py`.
+- `tests/test_performance_phase1c.py` (новый) - целевые тесты на все 4 оптимизации + проверка отсутствия регрессий по всей тестовой базе.
 
 ---
 
 ## 3. ЛОГИКА / АРХИТЕКТУРА
 
-### 3.1. Singleflight и Token Bucket в `client/http_client.py`
-1. **Внутренний `_AsyncTokenBucket`:**
-   - Параметры: `rate_per_sec: float = 6.0`, `capacity: float = 10.0`.
-   - Метод `async def acquire(self) -> None`: пополняет токены по `time.monotonic()`, при `tokens >= 1.0` сразу списывает 1 токен без `sleep`; при нехватке ждет `(1.0 - tokens) / rate_per_sec` (но не более `2.0` сек).
-   - В `GameHttpClient.__init__(..., enable_rate_limiter: Optional[bool] = None, rate_per_sec: float = 6.0, burst_capacity: float = 10.0)`:
-     - если `enable_rate_limiter is None`: включать автоматически для реального сетевого клиента (`custom_client is None`) и отключать при переданном `custom_client` (чтобы существующие мок-тесты не замедлялись, но новые тесты могли явно передать `enable_rate_limiter=True`).
-   - Пропускать лимитер при `bypass_maintenance_gate=True`.
-2. **In-flight Singleflight для `GET`-запросов:**
-   - В `GameHttpClient.__init__`: `self._inflight_gets: Dict[str, asyncio.Future] = {}`.
-   - Ключ коалесинга формируется только для `method.upper() == "GET"` и без `bypass_maintenance_gate` и без нестандартных per-request `headers` (кроме `Authorization` и `default_headers`):
-     - `key = f"GET:{url}:{sorted_params}"` (если переданы `params` - детерминированно отсортировать `tuple` / `urlencode`).
-   - Если `key` уже есть в `self._inflight_gets`:
-     - ожидать `resp = await existing_future` и вернуть безопасный клон ответа `_clone_httpx_response(resp)` (новый `httpx.Response(status_code=resp.status_code, headers=resp.headers, content=resp.content, request=resp.request)`).
-   - Если `key` нет:
-     - создать `fut = loop.create_future()`, положить в `self._inflight_gets[key] = fut`;
-     - выполнить фактический сетевой запрос;
-     - в `try/except/finally`: выставить `fut.set_result(resp)` (или `fut.set_exception(exc)` - при этом предотвратить warning `Future exception was never retrieved` через `fut.exception()` если ожидающих не было) и **обязательно удалить `key` из `self._inflight_gets` в `finally`**!
-   - Убедиться, что для `POST`/`PUT`/`PATCH`/`DELETE` Singleflight **никогда** не применяется.
+### 3.1. Общий свежий буфер `bootstrap` и согласование `BattleWatcher` + `BossWorker` (`workers/boss_worker.py`, `core/scheduler.py`)
+1. В `BossWorker.__init__`:
+   - Добавить поля:
+     - `self._last_bootstrap_data: Optional[Dict[str, Any]] = None`
+     - `self._last_bootstrap_mono: float = 0.0`
+   - Добавить методы:
+     - `def _store_bootstrap_cache(self, bootstrap: Dict[str, Any]) -> None`: сохраняет `dict(bootstrap)` и `time.monotonic()`, если `isinstance(bootstrap, dict)` и `bootstrap`.
+     - `def invalidate_bootstrap_cache(self) -> None`: обнуляет `self._last_bootstrap_data = None` и `self._last_bootstrap_mono = 0.0`.
+     - `def _get_reusable_active_bootstrap(self) -> Optional[Dict[str, Any]]`: возвращает `self._last_bootstrap_data`, **только** если:
+       - `self._last_bootstrap_data` не пуст;
+       - `(time.monotonic() - self._last_bootstrap_mono) < max(0.0, float(settings.BOSS_BOOTSTRAP_REUSE_TTL_SEC))`;
+       - `state, battle = self._extract_battle(self._last_bootstrap_data)` дает `state in ("active", "in_progress")` и `isinstance(battle, dict)` и `cur_hp is not None and int(cur_hp) > 0`.
+2. В `BossWorker._fetch_bootstrap_ready()`:
+   - После успешного получения ответа от `self.api.get_bootstrap()` вызывать `self._store_bootstrap_cache(bootstrap)`.
+3. В `BossWorker.run_cycle(force_manual: bool = False)`:
+   - На первой итерации (`chain_idx == 0`) при `not force_manual`: сначала проверить `reused = self._get_reusable_active_bootstrap()`. Если `reused is not None`, использовать `bootstrap = reused` без лишнего HTTP-вызова.
+   - В любых остальных случаях (`force_manual=True`, `chain_idx > 0`, кэш истек или статус не `active` / `HP <= 0`) делать прямой `await self._fetch_bootstrap_ready()`.
+   - После любого мутирующего действия внутри цикла (удар по боссу, сбор награды, призыв нового босса, докупка ключа) вызывать `self.invalidate_bootstrap_cache()`.
+4. В `core/scheduler.py`:
+   - Оставить константу `BOSS_FAST_INTERVAL_SEC = 12` для обратной совместимости.
+   - В `set_boss_fast_mode(active: bool)`:
+     - при `target_fast == True`: сначала запустить `self._start_battle_watcher()`; если `self._battle_watcher_task is not None and not self._battle_watcher_task.done()`, выставлять страховочный интервал `boss_worker_{acc_id}` равным `max(12, int(settings.BOSS_WATCHED_SAFETY_INTERVAL_SEC))` (`30` сек), иначе `self.BOSS_FAST_INTERVAL_SEC` (`12` сек).
+     - внутри `_battle_watcher_loop()`: если `tick.get("needs_action")` -> перед вызовом `await self.boss_worker.run_cycle()` сбрасывать кэш (`invalidate_bootstrap_cache()`), чтобы действие выполнялось на гарантированно свежем состоянии, а в `finally` при непредвиденной остановке `BattleWatcher` во время активного боя возвращать `boss_worker_{acc_id}` на `self.BOSS_FAST_INTERVAL_SEC` (`12` сек), чтобы мониторинг никогда не замедлялся при сбое таски!
 
-### 3.2. Постоянный HTTP/2 клиент в `client/auth_provider.py`
-1. В `AuthProvider.__init__`: добавить `self._http_client: Optional[httpx.AsyncClient] = None`.
-2. В `_get_client()`:
-   - если передан `self._custom_http` - возвращать его (без закрытия);
-   - иначе лениво создавать и кэшировать `self._http_client = httpx.AsyncClient(base_url=settings.API_BASE_URL, http2=(importlib.util.find_spec("h2") is not None), headers=settings.default_headers, limits=httpx.Limits(max_keepalive_connections=4, max_connections=8, keepalive_expiry=60.0), timeout=httpx.Timeout(15.0, connect=4.0))`.
-3. Не закрывать `self._http_client` после каждого вызова `_refresh_or_relogin_locked()`, а добавить `async def aclose(self) -> None` и вызывать его при завершении `main.py` и `lifespan` в `web/app.py`.
+### 3.2. Ленивая загрузка тюрем в `BossWorker` (`workers/boss_worker.py`)
+1. В `BossWorker.run_cycle()`:
+   - Заменить `prisons_data = await self._fetch_prisons_safe()` в начале метода на `prisons_data: Optional[Any] = None`.
+   - Во всех местах внутри `run_cycle()`, где `prisons_data` реально передается в `_fetch_evaluated_bosses(...)` или используется для проверки открытых тюрем перед призывом/пресетом, добавить ленивую загрузку:
+     ```python
+     if prisons_data is None:
+         prisons_data = await self._fetch_prisons_safe()
+     ```
+   - Убедиться, что во время обычного тика активного боя (когда `boss_active == True` и призыв не требуется) `_fetch_prisons_safe()` **не вызывается ни разу**.
+2. В `BossWorker._fetch_prisons_safe()`:
+   - Заменить захардкоженные `max_age_seconds=90.0` на `max_age_seconds=float(settings.PRISONS_EVAL_CACHE_TTL_SEC)` (`300.0` сек), сохранив проверку `not dom.dirty` (при завершении любой ходки данные по-прежнему обновляются мгновенно).
 
-### 3.3. Событийные подкэши в `web/routes.py` и умный прогрев по SSE (`core/state_hub.py`, `core/scheduler.py`)
-1. **Трекинг подписчиков в `core/state_hub.py`:**
-   - Добавить `get_subscriber_count(self, account_id: int = 1) -> int` и `has_active_subscribers(self, account_id: int = 1) -> bool`.
-   - Добавить опциональный callback `register_on_first_subscriber(cb)` - вызывается при переходе количества подписчиков аккаунта с `0` на `1`.
-2. **SSE-aware периодические задачи в `core/scheduler.py`:**
-   - Методы `refresh_tier1(force: bool = True)`, `refresh_tier2()`, `refresh_tier3()` сохранить с прежней сигнатурой и поведением (чтобы прямые вызовы, `warmup_all()` и ручной прогрев работали без сюрпризов).
-   - Для периодических джоб `hub_tier1_{acc_id}`, `hub_tier2_{acc_id}`, `hub_tier3_{acc_id}` сделать обертки `refresh_tier1_periodic()`, `refresh_tier2_periodic()`, `refresh_tier3_periodic()`:
-     - если `not self.state_hub.has_active_subscribers(self.account_id)`:
-       - `Tier 2` и `Tier 3` пропускаются полностью (0 лишних запросов при закрытом браузере);
-       - `Tier 1` пропускается полностью (боевые действия и так ведет `BossWorker` + `BattleWatcher` по своим прежним таймерам!).
-     - если `has_active_subscribers(self.account_id) == True`: выполняется штатное обновление, но `refresh_tier1_periodic` вызывает `refresh_slice(..., force=True)` только для `profile`, `boss`, `state`, а `talents` с `force=False` (TTL 90с).
-   - При переходе `0 -> 1` SSE-подписчик (открыли вкладку браузера): неблокирующе запускать `asyncio.create_task(controller.on_ui_client_connected())`, который обновляет только устаревшие срезы `Tier 1` (`force=False`, с защитой от повторов чаще раза в 5с).
-3. **Разделение подкэшей в `get_live_boss()` (`web/routes.py`):**
-   - Вынести 4 редко меняющихся подзапроса в отдельные ключи `_flight_cache` (или `_boss_subcache` с явной инвалидацией):
-     - `boss_list:{account_id}` - TTL `300.0` сек (5 мин);
-     - `boss_weapons:{account_id}` - TTL `300.0` сек (5 мин);
-     - `prisons_all:{account_id}` - TTL `300.0` сек (5 мин);
-     - `wardrobe_inv:{account_id}` - TTL `600.0` сек (10 мин).
-   - `boss_api.get_bootstrap()` остается всегда свежим (под коротким `2.0` сек Singleflight-кэшем, либо без кэша при `force=True`).
-   - Добавить функцию `invalidate_subcaches(account_id: int, *keys: str)` и вызывать ее при всех соответствующих мутациях:
-     - `action_boss_start`, `action_boss_claim`, `action_boss_buy_key`, `boss_worker` после призыва/сбора/докупки -> сброс `boss_list`, `boss_weapons`, `wardrobe_inv` (для `claim`);
-     - `action_boss_hit`, `boss_worker` после удара платным оружием -> сброс `boss_weapons`;
-     - `action_prison_work`, `drain_prison_energy_endpoint`, `prison_worker` после ходок -> сброс `prisons_all`;
-     - `action_wardrobe_buy`, `action_wardrobe_equip`, `action_kolsik_roll`, `action_buy_baul` -> сброс `wardrobe_inv`.
-   - Также подписать `invalidate_subcaches` на `state_hub` (или вызывать внутри `notify_mutation` хука), чтобы фоновые воркеры и ручные эндпоинты сбрасывали подкэши одинаково.
-4. **Троттлинг `friend-damage` в `workers/boss_worker.py` и `friend_requests_fast` в `workers/social_worker.py`:**
-   - В `BossWorker`: запоминать `(last_session_id, last_hp, last_friend_dmg_mono)` - если бой активен, HP не изменилось и прошло `< 45.0` сек с прошлого опроса `/api/boss/friend-damage` -> пропускать лишний вызов `get_friend_damage()` (при изменении HP, завершении боя или сборе наград вызывать немедленно как раньше).
-   - В `SocialWorker.check_incoming_friend_requests()`: если `not config.auto_friends` и `state_hub` не имеет активных SSE-подписчиков и с прошлой проверки прошло `< 600.0` сек -> возвращать `{"status": "idle_skip"}` без HTTP-запроса. При `config.auto_friends == True` или открытой вкладке WebApp проверка работает каждые 30с без изменений.
+### 3.3. Двухрежимный троттлинг `record_friends_damage()` (`workers/boss_worker.py`)
+1. Обновить сигнатуру `record_friends_damage(self, bootstrap: Dict[str, Any], boss_session_id: Optional[str] = None, boss_id: Optional[int] = None, *, force: bool = False) -> int`:
+   - Определить `state, session_data = self._extract_battle(bootstrap)` и `cur_hp`.
+   - Определить `is_battle_finished = (state in ("reward", "reward_processing", "defeat", "lost", "timeout", "failed")) or (cur_hp is not None and int(cur_hp) <= 0)`.
+   - Если `not force and not is_battle_finished`:
+     - проверить `has_ui = bool(self.state_hub and hasattr(self.state_hub, "has_active_subscribers") and self.state_hub.has_active_subscribers(self.account_id))`;
+     - `interval_sec = float(settings.BOSS_FRIEND_DAMAGE_UI_INTERVAL_SEC if has_ui else settings.BOSS_FRIEND_DAMAGE_BG_INTERVAL_SEC)`;
+     - если `self._last_friend_dmg_sess_id == str(sess_id)` и `(time.monotonic() - self._last_friend_dmg_mono) < interval_sec`: вернуть `0` без HTTP-запроса (не сбрасывая таймер от мелкого снижения HP корешами!).
+   - После успешного запроса обновить `self._last_friend_dmg_sess_id = str(sess_id)` и `self._last_friend_dmg_mono = time.monotonic()`.
+2. Проверить все места вызова `record_friends_damage()` в `workers/boss_worker.py`:
+   - при сборе награды (`_claim_pending_rewards`), при обнаружении победы/поражения и при ручном вызове передавать `force=True`;
+   - при рутинном тике середины боя оставлять `force=False`.
 
-### 3.4. Быстрый `forwarded_prefix_middleware` и кэш `serve_index` (`web/app.py`)
-1. В `forwarded_prefix_middleware`:
-   - Проверять доверенность источника заголовка `X-Forwarded-Prefix` через `peer_ip in trusted_proxies` (использовать ту же логику `TRUSTED_PROXIES`, что в `web/auth.py` - `127.0.0.1`, `::1`, `testclient`).
-   - Работать с `raw_body` напрямую в `bytes`:
-     - Быстрая проверка: `if b"/api/v1" not in raw_body and b"/static/" not in raw_body and b'"/static"' not in raw_body and b"'/static'" not in raw_body and b"`/static`" not in raw_body:` -> сразу вернуть `Response` без декодирования и без замен!
-   - Для статических файлов `/` (`index.html`) и `/app.js` (и `/static/app.js`): использовать in-memory кэш `_PREFIX_REWRITE_CACHE[(prefix, req_path)] = (mtime, rewritten_bytes)`, сбрасываемый автоматически при смене `mtime` файла.
-2. В `serve_index()`: кэшировать результат подстановки `?v={v_tag}` по `max(mtimes)` в RAM, чтобы не перечитывать `index.html` с диска и не прогонять 3 `re.sub` на каждый запрос.
+### 3.4. Общий ограниченный LRU-кэш профилей кандидатов (`client/api/social.py`)
+1. В `client/api/social.py` на уровне модуля создать:
+   - `_SHARED_PLAYER_VIEW_CACHE: "OrderedDict[str, Tuple[float, Dict[str, Any]]]" = OrderedDict()`
+   - `_SHARED_PLAYER_VIEW_CACHE_MAX_SIZE = 2000`
+   - Функции:
+     - `clear_player_view_cache() -> None`
+     - `_get_cached_player_view(uid_key: str, now_mono: float, ttl_sec: float) -> Optional[Dict[str, Any]]` (при попадании вызывает `move_to_end`, при истечении удаляет ключ)
+     - `_set_cached_player_view(uid_key: str, data: Dict[str, Any], now_mono: float) -> None` (при переполнении `> _SHARED_PLAYER_VIEW_CACHE_MAX_SIZE` удаляет самый старый элемент `popitem(last=False)`).
+2. В `SocialAPI.get_enriched_friend_requests()`:
+   - В `_fetch_player_view_safe(uid)`: использовать общий `_SHARED_PLAYER_VIEW_CACHE` с `ttl_sec = float(settings.PLAYER_VIEW_CACHE_TTL_SEC)` (`900.0` сек, использовать `time.monotonic()` вместо `loop.time()` для единообразия). Сохранить совместимость с тестами, если какие-то тесты проверяют `self._player_view_cache` (можно связать `self._player_view_cache = _SHARED_PLAYER_VIEW_CACHE`).
+   - В `_enrich_candidate(c)`: заменить условие:
+     ```python
+     if uid and (level == 0 or authority == 0 or biceps is None or talents == 0 or tot_dmg == 0):
+     ```
+     на точное условие без заведомо всегда истинного `biceps is None`:
+     ```python
+     if uid and (level == 0 or authority == 0 or obshak_info is None or tot_dmg == 0):
+     ```
+     (Примечание: если `/api/friendship/requests` уже прислал `level`, `authority`, `talents`, `weaponDamage` и общак - вообще `0` лишних запросов к `/api/player/view`; если не прислал `level`/`authority`/`obshak_info` - запрашивает `/api/player/view/{uid}` ровно `1` раз за `15` минут на всю платформу!).
 
-### 3.5. Единый синхронный диспетчер уведомлений и `Lock` в `StatusGuardWorker`
-1. В `bot/notifier.py`:
-   - В `dispatch_notification(...)` добавить параметр `force_tg: bool = False`: если `force_tg=True` и `notifier is not None` и `not already_sent_tg`, отправлять в Telegram независимо от категориального фильтра (для критических системных алертов: техработы игры, списание рублей в Катале).
-2. В `main.py` и `web/app.py`:
-   - Пробросить `state_hub=state_hub` в конструкторы `RoutineWorker`, `SocialWorker`, `PokerWorker`, `FartovyWorker`, `ZarubyWorker` (добавить опциональный параметр `state_hub: Optional[Any] = None` в `__init__` тех воркеров, где его еще нет, сохраняя полную обратную совместимость с тестами).
-3. Перевести все оставшиеся вызовы `DropParser.save_notification` + `notifier.notify` на `dispatch_notification(...)` в:
-   - `workers/routine_worker.py`
-   - `workers/prison_worker.py`
-   - `workers/social_worker.py`
-   - `workers/poker_worker.py`
-   - `workers/fartovy_worker.py`
-   - `workers/zaruby_worker.py`
-   - `workers/boss_worker.py` (довести оставшиеся 3 места до единообразия)
-   - `main.py` (`_on_maintenance_start`, `_on_maintenance_end` с `force_tg=True`)
-4. В `workers/status_guard_worker.py`:
-   - Добавить `self._lock = asyncio.Lock()` и защитить им `run_cycle()` и методы ручной синхронизации/применения статуса.
-
-### 3.6. Автоматическая очистка старой админ-cookie (`web/admin_routes.py`)
-1. В `admin_login` и `admin_logout`:
-   - Если `cookie_path != "/"`, дополнительно вызывать `response.delete_cookie(key=ADMIN_SESSION_COOKIE_NAME, path="/")` (и в `admin_logout` удалять оба пути: `cookie_path` и `"/"`), чтобы ни один браузер со старой cookie не попадал в `403`.
-
-### 3.7. `RELEASE_NOTES.md` (без изменения `ASSET_VERSION`)
-- Оставить `ASSET_VERSION = "20261130_05"` и `sw.js` без изменений (чистый бэкенд-релиз).
+### 3.5. `RELEASE_NOTES.md` (без изменения `ASSET_VERSION`)
+- Файлы фронтенда и `ASSET_VERSION` не трогать.
 - Обновить `RELEASE_NOTES.md`:
   ```markdown
   <!-- bump: patch -->
-  Оптимизирована сетевая работа бота (убраны дублирующиеся запросы и лишние всплески нагрузки, ускорено обновление сессий по HTTP/2), снижена фоновая нагрузка при закрытой вкладке и унифицирована одновременная доставка уведомлений для всех игровых модулей.
+  Устранены дублирующиеся фоновые запросы во время активного боя с боссом и при проверке входящих заявок в друзья с полным сохранением обновления данных в реальном времени.
   ```
 
 ---
 
 ## 4. ТЕСТИРОВАНИЕ
 
-Создать `tests/test_performance_phase1b.py` и убедиться в 100% прохождении всей тестовой базы:
+Создать `tests/test_performance_phase1c.py` и проверить всю существующую тестовую базу:
 
-1. **Singleflight и Token Bucket (`GameHttpClient`):**
-   - 5 параллельных `asyncio.gather(cli.get("/api/boss/bootstrap"), ...)` -> на транспорт уходит ровно **1** HTTP-запрос, все 5 вызовов получают валидный независимый ответ `200 OK`, а после завершения `len(cli._inflight_gets) == 0`.
-   - 2 параллельных `POST` запроса НЕ коалесятся -> уходят оба запроса (`2` вызова транспорта).
-   - При `enable_rate_limiter=True`, `rate_per_sec=20.0`, `burst_capacity=2.0`: первые 2 запроса проходят мгновенно, 3-й плавно выжидает пополнение токена без ошибки.
-2. **HTTP/2 пул в `AuthProvider`:**
-   - Два последовательных обращения к `auth_provider._get_client()` возвращают один и тот же экземпляр `httpx.AsyncClient` с `http2=True` (при наличии `h2`); `await auth_provider.aclose()` корректно его закрывает.
-3. **Событийные подкэши в `get_live_boss()`:**
-   - Два подряд вызова `get_live_boss(force=True)` вызывают `get_bootstrap()` 2 раза, а `get_all_bosses()`, `get_weapons()`, `get_all_prisons()`, `get_wardrobe_inventory()` - только **1** раз!
-   - После вызова мутации (например `invalidate_subcaches` / `action_boss_claim` / `action_boss_buy_key`) следующий `get_live_boss(force=True)` снова запрашивает обновленные `boss_list`, `weapons` и `wardrobe_inv`.
-4. **SSE-aware прогрев (`LiveStateHub` + `SchedulerController`):**
-   - `state_hub.has_active_subscribers(1)` -> `False` до подписки, `True` после `subscribe(1)`, `False` после `unsubscribe(1, q)`.
-   - `refresh_tier1_periodic()` / `refresh_tier2_periodic()` / `refresh_tier3_periodic()` при `0` подписчиках не делают сетевых вызовов; при наличии подписчика выполняют обновление.
-   - При первом подписчике (`0 -> 1`) срабатывает callback пробуждения.
-5. **Единый `dispatch_notification` во всех воркерах и `Lock` в `StatusGuardWorker`:**
-   - Проверить вызов `dispatch_notification` (с одновременной записью в БД, SSE-пушем и Telegram) в ключевых воркерах (`routine_worker`, `prison_worker`, `social_worker`, `poker_worker`, `zaruby_worker`) и поддержку `force_tg=True` при выключенных категориальных флагах.
-   - Проверить наличие и работу `asyncio.Lock` в `StatusGuardWorker`.
-6. **Оптимизированный `forwarded_prefix_middleware` и очистка старой админ-cookie:**
-   - `test_forwarded_prefix_proxy_rewriting` проходит без изменений; ответ JSON без `/api/v1` и `/static` проходит по fast-path; недоверенный peer IP не может подменить `X-Forwarded-Prefix`.
-   - `POST /api/v1/admin/auth/login` при префиксе `/prison` отдает два заголовка `Set-Cookie`: установку новой cookie на `/prison/api/v1/admin` и очистку (`Max-Age=0`) старой cookie на `path="/"`.
-7. **Полный регрессионный прогон:**
+1. **Переиспользование свежего `bootstrap` между `BattleWatcher` и `BossWorker`:**
+   - Вызов `watch_active_battle_tick()` (активный бой, `HP > 0`) -> сразу следом `run_cycle(force_manual=False)`: `api.get_bootstrap` вызывается ровно **1** раз (а не 2).
+   - Вызов `run_cycle(force_manual=True)` -> кэш НЕ переиспользуется, `api.get_bootstrap` вызывается заново.
+   - При `HP <= 0` или `state == "reward"` в кэше -> кэш НЕ переиспользуется, всегда идет свежий запрос.
+   - После истечения `BOSS_BOOTSTRAP_REUSE_TTL_SEC` -> идет свежий запрос.
+2. **Согласование страховочного интервала в `SchedulerController`:**
+   - При `set_boss_fast_mode(True)` с запущенным `BattleWatcher` джоба `boss_worker_{acc_id}` перенастраивается на `BOSS_WATCHED_SAFETY_INTERVAL_SEC` (`30` сек), при `set_boss_fast_mode(False)` - возвращается на `60` сек.
+3. **Ленивая загрузка тюрем `_fetch_prisons_safe()` в `BossWorker`:**
+   - При активном бое (`state == "active"`, `HP > 0`, без призыва) `run_cycle()` совершает **0** вызовов `prison_api.get_all_prisons` / `get_prison_state`.
+   - При отсутствии активного боя (`state == "none"`) и включенном автопризыве `_fetch_prisons_safe()` вызывается лениво для оценки доступности боссов.
+4. **Двухрежимный троттлинг `record_friends_damage()`:**
+   - При активном бое и **меняющемся HP** (`147592414 -> 147556283`), но `0` SSE-подписчиков: 2 последовательных вызова `record_friends_damage(..., force=False)` в пределах `60` сек делают ровно **1** вызов `api.get_friend_damage()`.
+   - При наличии активного SSE-подписчика (`state_hub.subscribe(1)`): после прохождения `15` сек (при тесте с `BOSS_FRIEND_DAMAGE_UI_INTERVAL_SEC=0.05`) `get_friend_damage()` обновляется снова.
+   - При `force=True` или `HP <= 0` / `state == "reward"`: `get_friend_damage()` вызывается немедленно независимо от таймера.
+5. **Общий LRU-кэш `_SHARED_PLAYER_VIEW_CACHE` и удаление `biceps is None` (`client/api/social.py`):**
+   - Два вызова `get_enriched_friend_requests()` подряд (даже на разных экземплярах `SocialAPI`!) для одного и того же кандидата вызывают `GET /api/player/view/{uid}` ровно **1** раз (при TTL `900` сек).
+   - Если в сырой заявке уже есть `level`, `authority`, `weaponDamage` и явное поле общака, но `biceps` отсутствует (`None`) -> `GET /api/player/view/{uid}` вызывается **0** раз.
+   - При заполнении `_SHARED_PLAYER_VIEW_CACHE` сверх лимита самые старые записи вытесняются, размер не превышает `_SHARED_PLAYER_VIEW_CACHE_MAX_SIZE`.
+6. **Полный регрессионный прогон:**
    - `node --check web/static/app.js && node --check web/static/sw.js && node --check web/static/admin/admin.js`
    - `python -m pytest -q tests/` -> `0 failed`.
 
@@ -189,25 +172,20 @@
 
 ## 5. ПОРЯДОК РЕАЛИЗАЦИИ ДЛЯ АГЕНТА
 
-- [ ] **Шаг 1. Сетевой слой (`client/http_client.py`, `client/auth_provider.py`)**:
-  - Реализовать Singleflight для `GET`-запросов (с очисткой `_inflight_gets` в `finally` и клонированием `httpx.Response`) и мягкий `_AsyncTokenBucket` (авто-включен при `custom_client is None`).
-  - Перевести `AuthProvider` на переиспользуемый `HTTP/2` клиент с `aclose()` (подключить `aclose()` в `main.py` и `web/app.py`).
-- [ ] **Шаг 2. Умный прогрев и событийные подкэши (`core/state_hub.py`, `core/scheduler.py`, `web/routes.py`, `workers/boss_worker.py`, `workers/social_worker.py`)**:
-  - Добавить трекинг SSE-подписчиков и `on_first_subscriber` в `LiveStateHub`.
-  - Ввести `refresh_tier1/2/3_periodic()` в `SchedulerController` (пропуск холостого UI-прогрева при `0` подписчиках, без изменения игровых таймеров воркеров).
-  - Разделить `get_live_boss()` на свежий `bootstrap` + событийно-инвалидируемые подкэши (`boss_list`, `boss_weapons`, `prisons_all`, `wardrobe_inv`) с привязкой инвалидации ко всем мутациям.
-  - Добавить троттлинг `friend-damage` при статичном HP в `BossWorker` и idle-троттлинг `check_incoming_friend_requests` при выключенном `auto_friends` и `0` подписчиках в `SocialWorker`.
-- [ ] **Шаг 3. Ускорение `web/app.py` и фикс старой админ-cookie (`web/admin_routes.py`)**:
-  - Оптимизировать `forwarded_prefix_middleware` (валидация `TRUSTED_PROXIES`, байтовый fast-path, RAM-кэш по `(prefix, path, mtime)`) и `serve_index()` (кэш по `mtime`).
-  - Добавить удаление legacy cookie `path="/"` в `admin_login` и `admin_logout`.
-- [ ] **Шаг 4. Унификация уведомлений и `Lock` в `StatusGuardWorker` (`bot/notifier.py`, `workers/*.py`, `main.py`)**:
-  - Добавить `force_tg` в `dispatch_notification()`.
-  - Пробросить `state_hub` во все 9 воркеров, перевести все оставшиеся уведомления (включая техработы в `main.py`) на `dispatch_notification()`.
-  - Добавить `asyncio.Lock` в `StatusGuardWorker`.
-- [ ] **Шаг 5. Тестирование, проверка чистоты и подготовка к `git push`**:
-  - Написать `tests/test_performance_phase1b.py`, обновить `RELEASE_NOTES.md` (`<!-- bump: patch -->`, строго нейтральный текст), **не трогая** `ASSET_VERSION` и файлы фронтенда.
-  - Прогнать `node --check` и полный `python -m pytest -q tests/` (`0 failed`), очистить `__pycache__` и `.pytest_cache`, проверить `git status --short` (сам агент `git commit` и `git push` НЕ делает!).
-  - В итоговом отчете привести перечень оптимизаций по каждому из 7 пунктов, подтверждение нетронутости таймеров и фронтенда, результаты тестов и рекомендованное нейтральное русскоязычное commit-сообщение.
+- [ ] **Шаг 1. Конфигурируемые тайминги (`core/config.py`, `.env.example`)**:
+  - Добавить 6 параметров (`BOSS_BOOTSTRAP_REUSE_TTL_SEC`, `BOSS_WATCHED_SAFETY_INTERVAL_SEC`, `PRISONS_EVAL_CACHE_TTL_SEC`, `BOSS_FRIEND_DAMAGE_UI_INTERVAL_SEC`, `BOSS_FRIEND_DAMAGE_BG_INTERVAL_SEC`, `PLAYER_VIEW_CACHE_TTL_SEC`) с безопасными дефолтами.
+- [ ] **Шаг 2. Оптимизация `BossWorker` и `SchedulerController` (`workers/boss_worker.py`, `core/scheduler.py`)**:
+  - Добавить общий короткий буфер `bootstrap` между `watch_active_battle_tick()` и `run_cycle()` с автоматической инвалидацией при действиях и `force_manual`.
+  - Перевести `_fetch_prisons_safe()` в `run_cycle()` на ленивый вызов только при призыве/оценке боссов и поднять TTL кэша до `PRISONS_EVAL_CACHE_TTL_SEC` (`300` сек) с сохранением `dirty`-инвалидации.
+  - Перевести `record_friends_damage()` на двухрежимный интервал (`15` сек при открытом SSE / `60` сек в фоне) + обязательный `force=True` на финише боя и перед сбором награды.
+  - Перевести страховочный интервал `boss_worker_{acc_id}` при активном `BattleWatcher` на `BOSS_WATCHED_SAFETY_INTERVAL_SEC` (`30` сек) с фоллбэком на `12` сек при остановке `BattleWatcher`.
+- [ ] **Шаг 3. Общий LRU-кэш профилей кандидатов (`client/api/social.py`)**:
+  - Убрать `or biceps is None` из условия дозагрузки `/api/player/view/{uid}` в `get_enriched_friend_requests()`.
+  - Перевести `_player_view_cache` на общий ограниченный `OrderedDict` LRU-кэш уровня модуля (`max_size=2000`, TTL `PLAYER_VIEW_CACHE_TTL_SEC = 900` сек) с хелпером `clear_player_view_cache()`.
+- [ ] **Шаг 4. Тестирование, `RELEASE_NOTES.md` и проверка чистоты**:
+  - Написать `tests/test_performance_phase1c.py`, обновить `RELEASE_NOTES.md` (`<!-- bump: patch -->`), не трогая фронтенд, `ASSET_VERSION` и `version.json`.
+  - Прогнать `node --check` и полный `python -m pytest -q tests/` (`0 failed`), удалить `__pycache__` и `.pytest_cache`, проверить `git status --short` (сам агент `git commit` и `git push` НЕ делает!).
+  - В итоговом отчете привести изменения по всем 4 пунктам, результаты тестов и рекомендованное нейтральное русскоязычное commit-сообщение.
 
 ### Команды верификации
 
@@ -215,7 +193,7 @@
 node --check web/static/app.js
 node --check web/static/sw.js
 node --check web/static/admin/admin.js
-python -m pytest -v tests/test_performance_phase1b.py tests/test_audit_fixes.py tests/test_realtime_scheduler.py tests/test_state_hub.py tests/test_status_guard_worker.py tests/test_admin_panel.py tests/test_auth_provider.py
+python -m pytest -v tests/test_performance_phase1c.py tests/test_performance_phase1b.py tests/test_boss_worker.py tests/test_social_worker.py tests/test_realtime_scheduler.py
 python -m pytest -q tests/
 git status --short
 ```
