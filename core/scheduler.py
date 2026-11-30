@@ -70,6 +70,7 @@ class SchedulerController:
         self.zaruby_worker: Optional[Any] = None
         self.status_guard_worker: Optional[Any] = None
         self._immediate_status_guard_task: Optional[asyncio.Task] = None
+        self._last_ui_connect_refresh_mono: float = 0.0
 
     def schedule_wakeup(self, worker_name: str, run_at_utc: datetime) -> None:
         """
@@ -542,6 +543,48 @@ class SchedulerController:
             return_exceptions=True,
         )
 
+    async def refresh_tier1_periodic(self) -> None:
+        """Периодический Tier 1: пропускает холостые опросы, если нет активных SSE-подписчиков."""
+        if self.state_hub is not None and not self.state_hub.has_active_subscribers(self.account_id):
+            return
+        if self.health_monitor and self.health_monitor.is_maintenance:
+            return
+        await asyncio.gather(
+            self.refresh_slice("profile", force=True),
+            self.refresh_slice("boss", force=True),
+            self.refresh_slice("talents", force=False),
+            self.refresh_slice("state", force=True),
+            return_exceptions=True,
+        )
+
+    async def refresh_tier2_periodic(self) -> None:
+        """Периодический Tier 2: пропускает холостые опросы при отсутствии SSE-подписчиков."""
+        if self.state_hub is not None and not self.state_hub.has_active_subscribers(self.account_id):
+            return
+        await self.refresh_tier2()
+
+    async def refresh_tier3_periodic(self) -> None:
+        """Периодический Tier 3: пропускает холостые опросы при отсутствии SSE-подписчиков."""
+        if self.state_hub is not None and not self.state_hub.has_active_subscribers(self.account_id):
+            return
+        await self.refresh_tier3()
+
+    async def on_ui_client_connected(self) -> None:
+        """Мягко освежает устаревшие срезы Tier 1 при первом подключении SSE-клиента (0 -> 1)."""
+        now = time.monotonic()
+        if (now - self._last_ui_connect_refresh_mono) < 5.0:
+            return
+        self._last_ui_connect_refresh_mono = now
+        if self.health_monitor and self.health_monitor.is_maintenance:
+            return
+        await asyncio.gather(
+            self.refresh_slice("profile", force=False),
+            self.refresh_slice("boss", force=False),
+            self.refresh_slice("talents", force=False),
+            self.refresh_slice("state", force=False),
+            return_exceptions=True,
+        )
+
     async def warmup_all(self) -> None:
         """Первичный прогрев всех срезов LiveStateHub при старте сервиса."""
         logger.info("Запуск фонового прогрева LiveStateHub (Tier 1 -> Tier 2 -> Tier 3)...")
@@ -771,8 +814,17 @@ def create_scheduler(
         logger.info("FriendOutreachWorker и фоновое обогащение профилей/общака (45с, старт через 15с) зарегистрированы.")
 
     # Многоуровневые фоновые обновления LiveStateHub (для бесшовного SSE UI)
+    if state_hub is not None and hasattr(state_hub, "register_on_first_subscriber"):
+        def _on_first_sse(connected_acc_id: int) -> None:
+            if connected_acc_id == acc_id:
+                try:
+                    asyncio.get_running_loop().create_task(controller.on_ui_client_connected())
+                except RuntimeError:
+                    pass
+        state_hub.register_on_first_subscriber(_on_first_sse)
+
     scheduler.add_job(
-        controller.refresh_tier1,
+        controller.refresh_tier1_periodic,
         trigger="interval",
         seconds=SchedulerController.TIER1_IDLE_SEC,
         id=f"hub_tier1_{acc_id}",
@@ -781,7 +833,7 @@ def create_scheduler(
         max_instances=1,
     )
     scheduler.add_job(
-        controller.refresh_tier2,
+        controller.refresh_tier2_periodic,
         trigger="interval",
         seconds=SchedulerController.TIER2_INTERVAL_SEC,
         id=f"hub_tier2_{acc_id}",
@@ -790,7 +842,7 @@ def create_scheduler(
         max_instances=1,
     )
     scheduler.add_job(
-        controller.refresh_tier3,
+        controller.refresh_tier3_periodic,
         trigger="interval",
         seconds=SchedulerController.TIER3_INTERVAL_SEC,
         id=f"hub_tier3_{acc_id}",

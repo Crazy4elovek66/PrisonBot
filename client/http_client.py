@@ -3,6 +3,7 @@ import email.utils
 import importlib.util
 import logging
 import time
+import urllib.parse
 from typing import Optional, Dict, Any
 import httpx
 from core.config import settings
@@ -53,6 +54,41 @@ def get_game_now_ts() -> float:
     return time.time() + _game_server_offset_sec
 
 
+class _AsyncTokenBucket:
+    """Мягкий async Token Bucket rate-smoother для сглаживания всплесков запросов."""
+
+    def __init__(self, rate_per_sec: float = 6.0, capacity: float = 10.0) -> None:
+        self.rate_per_sec = max(0.5, float(rate_per_sec))
+        self.capacity = max(1.0, float(capacity))
+        self._tokens = self.capacity
+        self._last_ts = time.monotonic()
+        self._lock = asyncio.Lock()
+
+    async def acquire(self) -> None:
+        while True:
+            wait_sec = 0.0
+            async with self._lock:
+                now = time.monotonic()
+                elapsed = max(0.0, now - self._last_ts)
+                self._last_ts = now
+                self._tokens = min(self.capacity, self._tokens + elapsed * self.rate_per_sec)
+                if self._tokens >= 1.0:
+                    self._tokens -= 1.0
+                    return
+                wait_sec = min((1.0 - self._tokens) / self.rate_per_sec, 2.0)
+            await asyncio.sleep(max(0.001, wait_sec))
+
+
+def _clone_httpx_response(resp: httpx.Response) -> httpx.Response:
+    """Создает независимую копию httpx.Response для безопасного Singleflight-шаринга."""
+    return httpx.Response(
+        status_code=resp.status_code,
+        headers=resp.headers,
+        content=resp.content,
+        request=resp.request,
+    )
+
+
 class GameHttpClient:
     """
     Асинхронный HTTP-клиент для взаимодействия с API Old Prison.
@@ -67,6 +103,9 @@ class GameHttpClient:
         base_url: Optional[str] = None,
         custom_client: Optional[httpx.AsyncClient] = None,
         health_monitor: Optional[ServerHealthMonitor] = None,
+        enable_rate_limiter: Optional[bool] = None,
+        rate_per_sec: float = 6.0,
+        burst_capacity: float = 10.0,
     ):
         self.auth_provider = auth_provider
         self.base_url = base_url or settings.API_BASE_URL
@@ -81,6 +120,14 @@ class GameHttpClient:
         self._ewma_ping_ms: Optional[float] = None
         self._last_ping_ms: Optional[float] = None
         self._last_ping_ts: float = 0.0
+        if enable_rate_limiter is None:
+            enable_rate_limiter = custom_client is None
+        self._rate_limiter: Optional[_AsyncTokenBucket] = (
+            _AsyncTokenBucket(rate_per_sec=rate_per_sec, capacity=burst_capacity)
+            if enable_rate_limiter
+            else None
+        )
+        self._inflight_gets: Dict[str, asyncio.Future] = {}
 
     def get_ping_stats(self) -> Dict[str, Any]:
         """Возвращает реальную статистику задержки до игрового сервера (EWMA + последний замер)."""
@@ -121,6 +168,30 @@ class GameHttpClient:
         if self._client and not self._client.is_closed and self._client != self._custom_client:
             await self._client.aclose()
 
+    def _build_singleflight_key(
+        self,
+        method: str,
+        url: str,
+        headers: Optional[Dict[str, str]],
+        bypass_maintenance_gate: bool,
+        kwargs: Dict[str, Any],
+    ) -> Optional[str]:
+        if method.upper() != "GET" or bypass_maintenance_gate:
+            return None
+        if headers:
+            default_keys = set(settings.default_headers.keys()) | {"Authorization"}
+            for k in headers:
+                if k not in default_keys:
+                    return None
+        params = kwargs.get("params")
+        if params is None:
+            sorted_params = ""
+        elif isinstance(params, dict):
+            sorted_params = urllib.parse.urlencode(sorted((str(k), str(v)) for k, v in params.items()))
+        else:
+            sorted_params = str(params)
+        return f"GET:{url}:{sorted_params}"
+
     async def request(
         self,
         method: str,
@@ -132,7 +203,7 @@ class GameHttpClient:
         **kwargs,
     ) -> httpx.Response:
         """
-        Выполняет HTTP-запрос с автоматической авторизацией, ретраями и авто-обновлением токена.
+        Выполняет HTTP-запрос с автоматической авторизацией, ретраями, Singleflight для GET и авто-обновлением токена.
         При активном режиме техработ мгновенно бросает GameMaintenanceError без выхода в сеть.
         """
         if (
@@ -142,6 +213,55 @@ class GameHttpClient:
         ):
             raise GameMaintenanceError("Игровые сервера на технических работах")
 
+        sf_key = self._build_singleflight_key(method, url, headers, bypass_maintenance_gate, kwargs)
+        if sf_key is not None:
+            existing_fut = self._inflight_gets.get(sf_key)
+            if existing_fut is not None:
+                resp = await existing_fut
+                return _clone_httpx_response(resp)
+
+            loop = asyncio.get_running_loop()
+            fut = loop.create_future()
+            self._inflight_gets[sf_key] = fut
+            try:
+                resp = await self._execute_request(
+                    method,
+                    url,
+                    headers=headers,
+                    max_retries=max_retries,
+                    bypass_maintenance_gate=bypass_maintenance_gate,
+                    **kwargs,
+                )
+                if not fut.done():
+                    fut.set_result(resp)
+                return resp
+            except BaseException as exc:
+                if not fut.done():
+                    fut.set_exception(exc)
+                    fut.exception()
+                raise
+            finally:
+                self._inflight_gets.pop(sf_key, None)
+
+        return await self._execute_request(
+            method,
+            url,
+            headers=headers,
+            max_retries=max_retries,
+            bypass_maintenance_gate=bypass_maintenance_gate,
+            **kwargs,
+        )
+
+    async def _execute_request(
+        self,
+        method: str,
+        url: str,
+        *,
+        headers: Optional[Dict[str, str]] = None,
+        max_retries: int = 3,
+        bypass_maintenance_gate: bool = False,
+        **kwargs,
+    ) -> httpx.Response:
         client = await self._get_client()
 
         # 1. Получаем действующий access_token
@@ -163,6 +283,9 @@ class GameHttpClient:
                 wait_rl = min(self.rate_limit_until_ts - now_rl, 10.0)
                 if wait_rl > 0:
                     await asyncio.sleep(wait_rl)
+
+            if self._rate_limiter is not None and not bypass_maintenance_gate:
+                await self._rate_limiter.acquire()
 
             try:
                 attempt += 1

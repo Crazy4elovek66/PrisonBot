@@ -28,6 +28,7 @@ class PokerWorker:
         notifier: Optional[Any] = None,
         on_wakeup_schedule: Optional[Callable[[str, datetime], Any]] = None,
         enable_jitter: bool = True,
+        state_hub: Optional[Any] = None,
     ) -> None:
         self.account_id = account_id
         self.poker_api = poker_api
@@ -36,6 +37,7 @@ class PokerWorker:
         self.notifier = notifier
         self.on_wakeup_schedule = on_wakeup_schedule
         self.enable_jitter = enable_jitter
+        self.state_hub = state_hub
         self._lock = asyncio.Lock()
 
     async def run_cycle(self, config: Optional[Any] = None) -> Dict[str, Any]:
@@ -73,26 +75,22 @@ class PokerWorker:
                         f"Получено: {', '.join(rw_list)}",
                         f"Осталось красных фишек: {res.get('chips_left', 0)}",
                     ]
-                    if self.notifier is not None:
-                        try:
-                            await self.notifier.notify("\n".join(msg_lines))
-                        except Exception:
-                            pass
-                    if self.db_engine is not None:
-                        try:
-                            await DropParser.save_notification(
-                                self.account_id,
-                                {
-                                    "category": "business",
-                                    "event_type": "poker_game",
-                                    "title": f"Покер: {res.get('combo_title')}",
-                                    "body": f"Получено: {', '.join(rw_list)} (фишек: {res.get('chips_left', 0)})",
-                                    "meta_json": res,
-                                },
-                                self.db_engine,
-                            )
-                        except Exception:
-                            pass
+                    from bot.notifier import dispatch_notification
+                    await dispatch_notification(
+                        self.account_id,
+                        {
+                            "category": "business",
+                            "event_type": "poker_game",
+                            "title": f"Покер: {res.get('combo_title')}",
+                            "body": f"Получено: {', '.join(rw_list)} (фишек: {res.get('chips_left', 0)})",
+                            "meta_json": res,
+                        },
+                        db_engine=self.db_engine,
+                        notifier=self.notifier,
+                        state_hub=self.state_hub,
+                        tg_text="\n".join(msg_lines),
+                        config=config,
+                    )
                     if int(res.get("chips_left") or 0) <= 0:
                         break
                     if self.enable_jitter:

@@ -503,6 +503,7 @@ class BossWorker:
         self._completed_set_keys: Set[str] = set()
         self._battle_started_at_by_session: Dict[str, float] = {}
         self._last_battle_started_at: Optional[float] = None
+        self._friend_dmg_poll_state: Optional[tuple] = None
 
     def _reset_melee_fight_state(self, new_session_key: Optional[str] = None) -> None:
         """Сбрасывает все кэшированные КД и reject-таймеры рукопашки при смене или завершении боя."""
@@ -906,16 +907,27 @@ class BossWorker:
 
         friend_damage_items: List[Dict[str, Any]] = []
 
-        try:
-            fd_res = await self.api.get_friend_damage()
-            if isinstance(fd_res, dict):
-                items = fd_res.get("items") or fd_res.get("damage") or []
-                if isinstance(items, list):
-                    friend_damage_items.extend(items)
-            elif isinstance(fd_res, list):
-                friend_damage_items.extend(fd_res)
-        except Exception as e:
-            logger.debug(f"Не удалось получить friend_damage от API: {e}")
+        cur_hp = session_data.get("hp") if session_data.get("hp") is not None else session_data.get("currentHp")
+        is_claim_or_end = bool(boss_session_id is not None or bootstrap.get("hasReward"))
+        now_mono = time.monotonic()
+        should_fetch_fd = True
+        if not is_claim_or_end and self._friend_dmg_poll_state is not None:
+            prev_sess, prev_hp, prev_mono = self._friend_dmg_poll_state
+            if prev_sess == sess_id and prev_hp == cur_hp and (now_mono - prev_mono) < 45.0:
+                should_fetch_fd = False
+
+        if should_fetch_fd:
+            try:
+                fd_res = await self.api.get_friend_damage()
+                self._friend_dmg_poll_state = (sess_id, cur_hp, now_mono)
+                if isinstance(fd_res, dict):
+                    items = fd_res.get("items") or fd_res.get("damage") or []
+                    if isinstance(items, list):
+                        friend_damage_items.extend(items)
+                elif isinstance(fd_res, list):
+                    friend_damage_items.extend(fd_res)
+            except Exception as e:
+                logger.debug(f"Не удалось получить friend_damage от API: {e}")
 
         reward_data = bootstrap.get("reward") or {}
         fd_obj = bootstrap.get("friendDamage") if isinstance(bootstrap.get("friendDamage"), dict) else {}
@@ -1156,7 +1168,13 @@ class BossWorker:
                     personal_damage=resolved_hp.get("personal_damage"),
                 )
                 parsed["event_key"] = f"boss_defeat_{session_id}"
-                await DropParser.save_notification(self.account_id, parsed, self.db_engine)
+                from bot.notifier import dispatch_notification
+                await dispatch_notification(
+                    self.account_id,
+                    parsed,
+                    db_engine=self.db_engine,
+                    state_hub=self.state_hub,
+                )
             await self._clear_live_battle_snapshot()
 
             if active_preset and self.db_engine:
@@ -1874,7 +1892,13 @@ class BossWorker:
                         personal_damage=resolved_hp.get("personal_damage"),
                     )
                     defeat_parsed["event_key"] = defeat_key
-                    await DropParser.save_notification(self.account_id, defeat_parsed, self.db_engine)
+                    from bot.notifier import dispatch_notification
+                    await dispatch_notification(
+                        self.account_id,
+                        defeat_parsed,
+                        db_engine=self.db_engine,
+                        state_hub=self.state_hub,
+                    )
                     if defeat_key not in self._notified_victory_keys:
                         self._notified_victory_keys.add(defeat_key)
                         results.setdefault("defeats", []).append({
@@ -2027,7 +2051,13 @@ class BossWorker:
                         personal_damage=resolved_hp.get("personal_damage"),
                     )
                     defeat_parsed["event_key"] = defeat_key
-                    await DropParser.save_notification(self.account_id, defeat_parsed, self.db_engine)
+                    from bot.notifier import dispatch_notification
+                    await dispatch_notification(
+                        self.account_id,
+                        defeat_parsed,
+                        db_engine=self.db_engine,
+                        state_hub=self.state_hub,
+                    )
                     if defeat_key not in self._notified_victory_keys:
                         self._notified_victory_keys.add(defeat_key)
                         results.setdefault("defeats", []).append({

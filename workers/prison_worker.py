@@ -517,17 +517,24 @@ class PrisonWorker:
                     stage_num=cur_stage,
                     prison_id=pid,
                 )
-                await DropParser.save_notification(self.account_id, parsed_work, self.db_engine)
-
-                # Не спамим в Telegram при одиночной реген-ходке без дропа
-                if source != "manual" and self.notifier is not None and (works_done >= 2 or len(drops) > 0 or circles_completed > 0):
-                    text = (
-                        f"⛓️ <b>Тюремные ходки</b>\n"
-                        f"🏛 Тюрьма: <b>{pname}</b>\n"
-                        f"⚒ Выполнено ходок: <b>{works_done}</b>\n"
-                        f"⚡️ Оставшаяся энергия: <b>{current_energy}</b>"
-                    )
-                    await self.notifier.notify(text)
+                from bot.notifier import dispatch_notification
+                allow_tg_work = (source != "manual" and self.notifier is not None and (works_done >= 2 or len(drops) > 0 or circles_completed > 0))
+                text = (
+                    f"⛓️ <b>Тюремные ходки</b>\n"
+                    f"🏛 Тюрьма: <b>{pname}</b>\n"
+                    f"⚒ Выполнено ходок: <b>{works_done}</b>\n"
+                    f"⚡️ Оставшаяся энергия: <b>{current_energy}</b>"
+                )
+                await dispatch_notification(
+                    self.account_id,
+                    parsed_work,
+                    db_engine=self.db_engine,
+                    notifier=(self.notifier if allow_tg_work else None),
+                    state_hub=getattr(self, "state_hub", None),
+                    tg_text=text,
+                    config=config,
+                    tg_flag="tg_notify_prisons",
+                )
 
             logger.info(
                 "Слив энергии завершен (source=%s). Выполнено: %s, остаток энергии: %s, следующий тик через %.1fс",

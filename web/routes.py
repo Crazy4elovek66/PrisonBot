@@ -123,6 +123,39 @@ class _SingleFlightCache:
 
 _flight_cache = _SingleFlightCache()
 
+
+def invalidate_subcaches(account_id: int = 1, *keys: str) -> None:
+    """Событийная инвалидация редко меняющихся подкэшей get_live_boss()."""
+    if not keys:
+        prefixes = (
+            f"boss_list:{account_id}",
+            f"boss_weapons:{account_id}",
+            f"prisons_all:{account_id}",
+            f"wardrobe_inv:{account_id}",
+        )
+    else:
+        prefixes = tuple(f"{k}:{account_id}" if ":" not in k else k for k in keys)
+    _flight_cache.invalidate(*prefixes)
+
+
+def _on_hub_invalidation(account_id: int, slices: List[str], _patch: Optional[Dict[str, Any]], _source: str) -> None:
+    if not slices:
+        invalidate_subcaches(account_id)
+        return
+    to_clear: List[str] = []
+    for s in slices:
+        if s == "boss":
+            to_clear.extend(("boss_list", "boss_weapons", "wardrobe_inv"))
+        elif s == "prisons":
+            to_clear.append("prisons_all")
+        elif s in ("wardrobe", "kolsik", "routine"):
+            to_clear.append("wardrobe_inv")
+    if to_clear:
+        invalidate_subcaches(account_id, *dict.fromkeys(to_clear))
+
+
+global_state_hub.register_invalidation_callback(_on_hub_invalidation)
+
 _ASSET_LRU_CACHE: OrderedDict[str, tuple[bytes, str]] = OrderedDict()
 _MAX_LRU_ITEMS = 500
 
@@ -666,13 +699,16 @@ async def _log_action(
         if success:
             if "boss" in action_type:
                 _flight_cache.invalidate("boss", "profile")
+                invalidate_subcaches(account_id, "boss_list", "boss_weapons", "wardrobe_inv")
             elif "prison" in action_type or "master" in action_type:
                 _flight_cache.invalidate("prisons", "profile")
-            elif "wardrobe" in action_type:
+                invalidate_subcaches(account_id, "prisons_all")
+            elif "wardrobe" in action_type or "kolsik" in action_type or "baul" in action_type:
                 _flight_cache.invalidate("wardrobe", "profile")
+                invalidate_subcaches(account_id, "wardrobe_inv")
             elif "friend" in action_type:
                 _flight_cache.invalidate("friends")
-            elif "routine" in action_type or "business" in action_type or "kolsik" in action_type:
+            elif "routine" in action_type or "business" in action_type:
                 _flight_cache.invalidate("profile", "boss", "prisons")
     except Exception as e:
         logger.warning("Не удалось сохранить ActionLog: %s", e)
@@ -2143,14 +2179,26 @@ async def get_live_boss(account_id: int = 1, force: bool = Query(False)) -> Dict
                 return []
         return []
 
-    async def _fetch_boss_raw():
-        return await asyncio.gather(
-            _safe_bootstrap(), _safe_weapons(), _safe_all_bosses(), _safe_prisons()
-        )
+    async def _safe_wardrobe_inv():
+        if bot_context.player_api:
+            try:
+                return await bot_context.player_api.get_wardrobe_inventory()
+            except Exception:
+                return None
+        return None
+
+    async def _fetch_bootstrap_now():
+        if force:
+            return await _safe_bootstrap()
+        return await _flight_cache.get_or_set(f"boss_bootstrap:{account_id}", 2.0, _safe_bootstrap)
 
     try:
-        bootstrap, weapons_data, raw_bosses, prisons_data = await _flight_cache.get_or_set(
-            f"boss:{account_id}", 3.0, _fetch_boss_raw
+        bootstrap, weapons_data, raw_bosses, prisons_data, w_inv = await asyncio.gather(
+            _fetch_bootstrap_now(),
+            _flight_cache.get_or_set(f"boss_weapons:{account_id}", 300.0, _safe_weapons),
+            _flight_cache.get_or_set(f"boss_list:{account_id}", 300.0, _safe_all_bosses),
+            _flight_cache.get_or_set(f"prisons_all:{account_id}", 300.0, _safe_prisons),
+            _flight_cache.get_or_set(f"wardrobe_inv:{account_id}", 600.0, _safe_wardrobe_inv),
         )
     except Exception as e:
         logger.error("Error fetching boss live data: %s", e)
@@ -2160,14 +2208,12 @@ async def get_live_boss(account_id: int = 1, force: bool = Query(False)) -> Dict
     from client.api.boss import BossAPI
     bosses = BossAPI.evaluate_bosses_availability(raw_bosses, bootstrap=bootstrap, prisons_data=prisons_data)
     try:
-        if bot_context.player_api:
-            w_inv = await bot_context.player_api.get_wardrobe_inventory()
-            if isinstance(w_inv, dict):
-                oc = {int(x) for x in w_inv.get("ownedCameras", []) if str(x).isdigit()}
-                ot = {int(x) for x in w_inv.get("ownedTattoos", []) if str(x).isdigit()}
-                ocl = {int(x) for x in w_inv.get("ownedClothing", []) if str(x).isdigit()}
-                for b_item in bosses:
-                    _enrich_boss_mode_rewards(b_item, oc, ocl, ot)
+        if isinstance(w_inv, dict):
+            oc = {int(x) for x in w_inv.get("ownedCameras", []) if str(x).isdigit()}
+            ot = {int(x) for x in w_inv.get("ownedTattoos", []) if str(x).isdigit()}
+            ocl = {int(x) for x in w_inv.get("ownedClothing", []) if str(x).isdigit()}
+            for b_item in bosses:
+                _enrich_boss_mode_rewards(b_item, oc, ocl, ot)
     except Exception:
         pass
 
@@ -2927,6 +2973,7 @@ async def action_boss_buy_key(payload: Dict[str, Any] = Body(...), account_id: i
             "price": spec["price"],
         })
         _flight_cache.invalidate("boss", "state")
+        invalidate_subcaches(account_id, "boss_list", "boss_weapons")
         _schedule_hub_refresh(account_id, "boss")
         if bot_context.player_api is not None:
             _schedule_hub_refresh(account_id, "profile")
@@ -2967,6 +3014,7 @@ async def action_boss_hit(payload: Dict[str, Any] = Body(...), account_id: int =
         raise HTTPException(status_code=500, detail=str(e))
     finally:
         _flight_cache.invalidate(f"boss:{account_id}")
+        invalidate_subcaches(account_id, "boss_weapons")
         _schedule_hub_refresh(account_id, "boss", "profile")
 
 
@@ -3012,6 +3060,7 @@ async def action_boss_start(payload: Dict[str, Any] = Body(...), account_id: int
         raise HTTPException(status_code=500, detail=str(e))
     finally:
         _flight_cache.invalidate(f"boss:{account_id}")
+        invalidate_subcaches(account_id, "boss_weapons")
         _schedule_hub_refresh(account_id, "boss", "profile")
 
 
@@ -3127,6 +3176,7 @@ async def action_boss_claim(payload: Optional[Dict[str, Any]] = Body(None), acco
         raise HTTPException(status_code=500, detail=str(e))
     finally:
         _flight_cache.invalidate(f"boss:{account_id}")
+        invalidate_subcaches(account_id, "boss_weapons")
         _schedule_hub_refresh(account_id, "boss", "profile")
 
 

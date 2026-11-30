@@ -76,6 +76,7 @@ async def lifespan(app: FastAPI):
         bot_context.state_hub = state_hub
 
     standalone_scheduler = None
+    standalone_auth_provider = None
     if bot_context.player_api is None and bot_context.boss_worker is None:
         try:
             from core.database import get_session
@@ -118,6 +119,7 @@ async def lifespan(app: FastAPI):
                 acc_id = acc.id
 
             auth_provider = AuthProvider(account_id=acc_id, db_engine=engine)
+            standalone_auth_provider = auth_provider
             http_client = GameHttpClient(auth_provider=auth_provider)
             player_api = PlayerAPI(http_client=http_client)
             boss_api = BossAPI(http_client=http_client)
@@ -129,6 +131,7 @@ async def lifespan(app: FastAPI):
                 player_api=player_api,
                 db_engine=engine,
                 social_api=social_api,
+                state_hub=state_hub,
             )
             boss_worker = BossWorker(
                 account_id=acc_id,
@@ -145,7 +148,7 @@ async def lifespan(app: FastAPI):
                 db_engine=engine,
                 state_hub=state_hub,
             )
-            social_worker = SocialWorker(account_id=acc_id, social_api=social_api, db_engine=engine)
+            social_worker = SocialWorker(account_id=acc_id, social_api=social_api, db_engine=engine, state_hub=state_hub)
             routine_worker.prison_worker = prison_worker
 
             bot_context.player_api = player_api
@@ -180,6 +183,11 @@ async def lifespan(app: FastAPI):
                 standalone_scheduler.shutdown(wait=False)
             except Exception:
                 pass
+        if standalone_auth_provider is not None:
+            try:
+                await standalone_auth_provider.aclose()
+            except Exception:
+                pass
         await close_asset_client()
 
 
@@ -194,6 +202,38 @@ def create_app() -> FastAPI:
         lifespan=lifespan,
     )
 
+    static_dir = Path(__file__).resolve().parent / "static"
+    static_dir.mkdir(parents=True, exist_ok=True)
+    _prefix_rewrite_cache: dict = {}
+    _index_html_cache: dict = {"mtime": None, "content": ""}
+
+    def _is_trusted_proxy_peer(request: Request) -> bool:
+        peer_ip = str(request.client.host).strip() if (request.client and request.client.host) else ""
+        if not peer_ip:
+            return False
+        trusted_raw = getattr(settings, "TRUSTED_PROXIES", "") or ""
+        trusted = {x.strip() for x in trusted_raw.split(",") if x.strip()}
+        return peer_ip in trusted
+
+    def _get_static_cache_mtime(req_path: str) -> Optional[float]:
+        try:
+            if req_path == "/":
+                idx = static_dir / "index.html"
+                if not idx.exists():
+                    return None
+                mtimes = [idx.stat().st_mtime]
+                for fname in ("styles.css", "theme_concrete_copper.css", "app.js"):
+                    fpath = static_dir / fname
+                    if fpath.exists():
+                        mtimes.append(fpath.stat().st_mtime)
+                return max(mtimes)
+            if req_path in ("/app.js", "/static/app.js"):
+                app_f = static_dir / "app.js"
+                return app_f.stat().st_mtime if app_f.exists() else None
+        except OSError:
+            return None
+        return None
+
     # Prefix rewrite middleware для корректной работы за reverse-proxy с префиксом (например X-Forwarded-Prefix: /prison)
     # Регистрируется ДО GZipMiddleware, чтобы работать с несжатым телом ответа до его сжатия.
     @app.middleware("http")
@@ -201,6 +241,8 @@ def create_app() -> FastAPI:
         response = await call_next(request)
         prefix = (request.headers.get("x-forwarded-prefix") or "").strip().rstrip("/")
         if not prefix or not re.fullmatch(r"/[A-Za-z0-9_/-]+", prefix):
+            return response
+        if not _is_trusted_proxy_peer(request):
             return response
 
         req_path = request.url.path
@@ -210,11 +252,12 @@ def create_app() -> FastAPI:
             or req_path.endswith("/api/v1/ping")
             or req_path.endswith("/api/v1/server-health")
             or req_path.endswith("/live/stream")
+            or req_path.endswith("/logs/stream")
         ):
             return response
 
         ctype = (response.headers.get("content-type") or "").lower()
-        if ctype.startswith("text/event-stream") or req_path.endswith("/live/stream"):
+        if ctype.startswith("text/event-stream"):
             return response
         is_rewritable = (
             ctype.startswith("text/html")
@@ -224,15 +267,40 @@ def create_app() -> FastAPI:
         if not is_rewritable or response.status_code == 304:
             return response
 
+        from starlette.responses import Response
+
+        def _rebuild_response(new_body: bytes) -> Response:
+            new_resp = Response(content=new_body, status_code=response.status_code, media_type=response.media_type)
+            new_resp.raw_headers = [
+                (k, v) for k, v in response.raw_headers if k.lower() != b"content-length"
+            ] + [(b"content-length", str(len(new_body)).encode("ascii"))]
+            return new_resp
+
+        static_mtime = _get_static_cache_mtime(req_path)
+        cache_key = (prefix, req_path)
+        if static_mtime is not None:
+            cached = _prefix_rewrite_cache.get(cache_key)
+            if cached is not None and cached[0] == static_mtime:
+                async for _ in response.body_iterator:
+                    pass
+                return _rebuild_response(cached[1])
+
         body_chunks = []
         async for chunk in response.body_iterator:
             body_chunks.append(chunk)
         raw_body = b"".join(body_chunks)
 
         if not raw_body:
-            from starlette.responses import Response
-            hdrs = {k: v for k, v in response.headers.items() if k.lower() != "content-length"}
-            return Response(content=raw_body, status_code=response.status_code, headers=hdrs, media_type=response.media_type)
+            return _rebuild_response(raw_body)
+
+        if (
+            b"/api/v1" not in raw_body
+            and b"/static/" not in raw_body
+            and b'"/static"' not in raw_body
+            and b"'/static'" not in raw_body
+            and b"`/static`" not in raw_body
+        ):
+            return _rebuild_response(raw_body)
 
         text = raw_body.decode("utf-8", errors="ignore")
         for quote in ('"', "'", "`"):
@@ -241,9 +309,9 @@ def create_app() -> FastAPI:
             text = text.replace(f'{quote}/static{quote}', f'{quote}{prefix}/static{quote}')
 
         encoded = text.encode("utf-8")
-        from starlette.responses import Response
-        hdrs = {k: v for k, v in response.headers.items() if k.lower() != "content-length"}
-        return Response(content=encoded, status_code=response.status_code, headers=hdrs, media_type=response.media_type)
+        if static_mtime is not None and response.status_code == 200:
+            _prefix_rewrite_cache[cache_key] = (static_mtime, encoded)
+        return _rebuild_response(encoded)
 
     # Security Headers middleware
     _ADMIN_CSP = (
@@ -336,9 +404,7 @@ def create_app() -> FastAPI:
     app.include_router(admin_auth_router)
     app.include_router(admin_router)
 
-    # Static files directory
-    static_dir = Path(__file__).resolve().parent / "static"
-    static_dir.mkdir(parents=True, exist_ok=True)
+    # Static files directory (created above)
     local_assets_root = (static_dir / "assets").resolve()
 
     # Direct fallback for /assets/... requests from browser (local static assets first, then game CDN proxy)
@@ -386,13 +452,12 @@ def create_app() -> FastAPI:
             },
         )
 
-    # Dynamic index.html route with auto-versioning (?v=<mtime>)
+    # Dynamic index.html route with auto-versioning (?v=<mtime>) and RAM cache
     @app.get("/", response_class=HTMLResponse)
     async def serve_index():
         index_file = static_dir / "index.html"
         if not index_file.exists():
             return HTMLResponse("Not found", status_code=404)
-        content = index_file.read_text(encoding="utf-8")
         styles_file = static_dir / "styles.css"
         theme_cc_file = static_dir / "theme_concrete_copper.css"
         app_file = static_dir / "app.js"
@@ -403,11 +468,17 @@ def create_app() -> FastAPI:
             mtimes.append(theme_cc_file.stat().st_mtime)
         if app_file.exists():
             mtimes.append(app_file.stat().st_mtime)
-        v_tag = str(int(max(mtimes)))
+        max_mtime = max(mtimes)
+        if _index_html_cache.get("mtime") == max_mtime and _index_html_cache.get("content"):
+            return HTMLResponse(content=_index_html_cache["content"], headers={"Cache-Control": "no-cache, must-revalidate"})
 
+        content = index_file.read_text(encoding="utf-8")
+        v_tag = str(int(max_mtime))
         content = re.sub(r'styles\.css(?:\?v=[^"\'\s>]+)?', f'styles.css?v={v_tag}', content)
         content = re.sub(r'theme_concrete_copper\.css(?:\?v=[^"\'\s>]+)?', f'theme_concrete_copper.css?v={v_tag}', content)
         content = re.sub(r'app\.js(?:\?v=[^"\'\s>]+)?', f'app.js?v={v_tag}', content)
+        _index_html_cache["mtime"] = max_mtime
+        _index_html_cache["content"] = content
         return HTMLResponse(content=content, headers={"Cache-Control": "no-cache, must-revalidate"})
 
     @app.get("/admin", response_class=HTMLResponse)

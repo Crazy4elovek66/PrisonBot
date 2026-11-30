@@ -189,6 +189,7 @@ async def dispatch_notification(
     config: Optional[Any] = None,
     tg_flag: Optional[str] = None,
     dedup_keys: Optional[Set[str]] = None,
+    force_tg: bool = False,
 ) -> Dict[str, Any]:
     """
     Единый синхронный диспетчер уведомлений (SQLite + WebApp SSE + Telegram):
@@ -218,7 +219,7 @@ async def dispatch_notification(
     allow_tg = bool(
         notifier is not None
         and not already_sent_tg
-        and should_send_telegram_for_notification(config, category=category, tg_flag=tg_flag)
+        and (force_tg or should_send_telegram_for_notification(config, category=category, tg_flag=tg_flag))
     )
     final_tg_text = (tg_text if tg_text is not None else _format_fallback_tg_text(parsed_data)).strip()
 

@@ -94,6 +94,7 @@ class RoutineWorker:
         social_api: Optional[Any] = None,
         on_business_reschedule: Optional[Callable[[float], Any]] = None,
         on_katala_reschedule: Optional[Callable[[float], Any]] = None,
+        state_hub: Optional[Any] = None,
     ):
         self.account_id = account_id
         self.api = player_api
@@ -104,6 +105,7 @@ class RoutineWorker:
         self.social_api = social_api
         self.on_business_reschedule = on_business_reschedule
         self.on_katala_reschedule = on_katala_reschedule
+        self.state_hub = state_hub
         self._daily_interaction_done: Dict[str, Dict[str, set]] = {}
         self._daily_interaction_limit_hit: Dict[str, set] = {}
         self._interaction_pool_cache: tuple = (0.0, [])
@@ -634,15 +636,17 @@ class RoutineWorker:
                 results["toilet_paper_claimed"] = True
                 await self._log_action("claim_toilet_paper", "/api/daily/toilet-paper", 200, True, paper_res)
                 logger.info(f"Туалетная бумага успешно собрана! Новый баланс: {paper_res.get('balance')}")
-                # Сохранение уведомления
-                await DropParser.save_notification(
+                from bot.notifier import dispatch_notification
+                await dispatch_notification(
                     self.account_id,
                     DropParser.parse_other(
                         "Ежедневная бумага",
                         "Сбор рулона",
                         rewards=[{"currency": "paper", "label": "Бумага", "amount": 1}],
                     ),
-                    self.db_engine,
+                    db_engine=self.db_engine,
+                    state_hub=self.state_hub,
+                    config=config,
                 )
             except Exception as e:
                 logger.error(f"Ошибка при сборе туалетной бумаги: {e}")
@@ -694,11 +698,13 @@ class RoutineWorker:
                                 pass
                         await self._log_action("collect_business", "/api/player/business/collect", 200, True, biz_res)
                         logger.info(f"Прибыль с бизнесов собрана: {biz_res.get('rewards')}")
-                        # Сохранение уведомления о сборе с бизнесов
-                        await DropParser.save_notification(
+                        from bot.notifier import dispatch_notification
+                        await dispatch_notification(
                             self.account_id,
                             DropParser.parse_business_collect(biz_res),
-                            self.db_engine,
+                            db_engine=self.db_engine,
+                            state_hub=self.state_hub,
+                            config=config,
                         )
                     except httpx.HTTPStatusError as err:
                         err_text = err.response.text
@@ -768,14 +774,17 @@ class RoutineWorker:
                     applied_energy = podogrev_res.get("appliedEnergy", 0)
                     logger.info(f"Подогревы собраны: добавлено энергии {applied_energy}")
                     if applied_energy > 0:
-                        await DropParser.save_notification(
+                        from bot.notifier import dispatch_notification
+                        await dispatch_notification(
                             self.account_id,
                             DropParser.parse_other(
                                 "Подогревы от друзей",
                                 f"+{applied_energy} энергии",
                                 rewards=[{"currency": "energy", "label": "Энергия", "amount": applied_energy}],
                             ),
-                            self.db_engine,
+                            db_engine=self.db_engine,
+                            state_hub=self.state_hub,
+                            config=config,
                         )
                 except Exception as e:
                     logger.error(f"Ошибка при сборе подогревов: {e}")
@@ -849,10 +858,13 @@ class RoutineWorker:
                     results["kolsik_rolled"] = True
                     endpoint = "/api/kolsik/roll" if currency == "rubles" else "/api/kolsik/roll-paper"
                     await self._log_action("kolsik_roll", endpoint, 200, True, kolsik_res)
-                    await DropParser.save_notification(
+                    from bot.notifier import dispatch_notification
+                    await dispatch_notification(
                         self.account_id,
                         DropParser.parse_kolsik_roll(kolsik_res, currency),
-                        self.db_engine,
+                        db_engine=self.db_engine,
+                        state_hub=self.state_hub,
+                        config=config,
                     )
                     logger.info("Успешно набита наколка у Кольщика за %s: %s", currency, kolsik_res)
                 except httpx.HTTPStatusError as err:
@@ -1046,14 +1058,17 @@ class RoutineWorker:
 
                     if summary["actions_performed"] > 0:
                         if self.db_engine:
-                            await DropParser.save_notification(
+                            from bot.notifier import dispatch_notification
+                            await dispatch_notification(
                                 self.account_id,
                                 DropParser.parse_other(
                                     f"Месячная делюга: {spec['title']}",
                                     f"Выполнено действий: {summary['actions_performed']} (день {active_day_id})",
                                     rewards=[],
                                 ),
-                                self.db_engine,
+                                db_engine=self.db_engine,
+                                state_hub=self.state_hub,
+                                config=config,
                             )
                         try:
                             m_state = await self.api.get_monthly_state(track_open=True)
@@ -1094,14 +1109,19 @@ class RoutineWorker:
                 return {"status": "rejected", "result": paper_res}
 
             await self._log_action("claim_toilet_paper", "/api/daily/toilet-paper", 200, True, paper_res)
-            await DropParser.save_notification(
+            from bot.notifier import dispatch_notification
+            await dispatch_notification(
                 self.account_id,
                 DropParser.parse_other(
                     "Ежедневная бумага",
                     "Сбор рулона",
                     rewards=[{"currency": "paper", "label": "Бумага", "amount": 1}],
                 ),
-                self.db_engine,
+                db_engine=self.db_engine,
+                notifier=self.notifier,
+                state_hub=self.state_hub,
+                tg_text="🧻 Собрана ежедневная туалетная бумага",
+                config=config,
             )
             logger.info(f"[00:01 МСК] Туалетная бумага успешно собрана! Баланс: {paper_res.get('balance')}")
             if self.prison_worker:

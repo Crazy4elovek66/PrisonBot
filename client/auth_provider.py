@@ -1,5 +1,6 @@
 import time
 import asyncio
+import importlib.util
 import logging
 from typing import Optional, Dict, Any
 import httpx
@@ -35,6 +36,7 @@ class AuthProvider:
     ):
         self.account_id = account_id
         self._custom_http = http_client
+        self._http_client: Optional[httpx.AsyncClient] = None
         self.webview_extractor = webview_extractor or WebViewExtractor()
         self.db_engine = db_engine
         self._lock = asyncio.Lock()
@@ -42,11 +44,25 @@ class AuthProvider:
     async def _get_client(self) -> httpx.AsyncClient:
         if self._custom_http:
             return self._custom_http
-        return httpx.AsyncClient(
-            base_url=settings.API_BASE_URL,
-            headers=settings.default_headers,
-            timeout=30.0,
-        )
+        if self._http_client is None or self._http_client.is_closed:
+            use_http2 = importlib.util.find_spec("h2") is not None
+            self._http_client = httpx.AsyncClient(
+                base_url=settings.API_BASE_URL,
+                http2=use_http2,
+                headers=settings.default_headers,
+                limits=httpx.Limits(
+                    max_keepalive_connections=4,
+                    max_connections=8,
+                    keepalive_expiry=60.0,
+                ),
+                timeout=httpx.Timeout(15.0, connect=4.0),
+            )
+        return self._http_client
+
+    async def aclose(self) -> None:
+        if self._http_client is not None and not self._http_client.is_closed and self._http_client is not self._custom_http:
+            await self._http_client.aclose()
+            self._http_client = None
 
     async def get_valid_token(self) -> str:
         """Возвращает действующий access_token, обновляя его при необходимости."""
@@ -74,110 +90,104 @@ class AuthProvider:
     async def _refresh_or_relogin_locked(self, force: bool = False) -> str:
         """Внутренний метод обновления/входа, вызываемый строго под self._lock."""
         client = await self._get_client()
-        should_close_client = (client != self._custom_http)
 
-        try:
-            # Читаем данные сессии
-            refresh_token: Optional[str] = None
-            init_data: Optional[str] = None
-            access_token: Optional[str] = None
-            access_exp: int = 0
+        # Читаем данные сессии
+        refresh_token: Optional[str] = None
+        init_data: Optional[str] = None
+        access_token: Optional[str] = None
+        access_exp: int = 0
 
-            async with get_session(self.db_engine) as session:
-                stmt = select(SessionData).where(SessionData.account_id == self.account_id)
-                res = await session.execute(stmt)
-                sess = res.scalar_one_or_none()
-                if sess:
-                    refresh_token = decrypt_secret(sess.refresh_token)
-                    init_data = decrypt_secret(sess.init_data)
-                    access_token = decrypt_secret(sess.access_token)
-                    access_exp = sess.access_exp
+        async with get_session(self.db_engine) as session:
+            stmt = select(SessionData).where(SessionData.account_id == self.account_id)
+            res = await session.execute(stmt)
+            sess = res.scalar_one_or_none()
+            if sess:
+                refresh_token = decrypt_secret(sess.refresh_token)
+                init_data = decrypt_secret(sess.init_data)
+                access_token = decrypt_secret(sess.access_token)
+                access_exp = sess.access_exp
 
-            now = time.time()
-            # Проверяем, не обновил ли токен другой поток, пока мы ждали lock
-            if not force and access_token and (access_exp - now) > 300:
-                return access_token
+        now = time.time()
+        # Проверяем, не обновил ли токен другой поток, пока мы ждали lock
+        if not force and access_token and (access_exp - now) > 300:
+            return access_token
 
-            # Шаг 1: Пробуем продлить через refresh_token
-            if refresh_token:
-                logger.info(f"Попытка обновления токена через refresh для аккаунта {self.account_id}...")
-                try:
-                    resp = await client.post(
-                        "/api/auth/refresh",
-                        json={"refresh": refresh_token},
-                        headers=settings.default_headers,
-                    )
-                    if resp.status_code == 200:
-                        data = resp.json()
-                        new_access = data.get("accessToken") or data.get("access")
-                        new_refresh = data.get("refreshToken") or data.get("refresh") or refresh_token
-                        new_exp = int(data.get("accessExp", now + 86400))
-
-                        if new_access:
-                            await self._save_session(
-                                access_token=new_access,
-                                refresh_token=new_refresh,
-                                access_exp=new_exp,
-                            )
-                            logger.info(f"Токен успешно обновлен через refresh для аккаунта {self.account_id}.")
-                            return new_access
-                    else:
-                        logger.warning(
-                            f"Обновление через refresh отклонено сервером (HTTP {resp.status_code}): {resp.text[:250]}"
-                        )
-                        from core.server_health import server_health_monitor
-                        await server_health_monitor.record_failure(
-                            status_code=resp.status_code,
-                            content_type=resp.headers.get("content-type", ""),
-                            body_text=resp.text[:800],
-                        )
-                except Exception as e:
-                    logger.warning(f"Ошибка сетевого запроса refresh: {e}")
-                    from core.server_health import server_health_monitor
-                    await server_health_monitor.record_failure(exc=e)
-
-            # Шаг 2: Fallback — вход через initData
-            logger.info(f"Запуск резервного входа (fallback login) для аккаунта {self.account_id}...")
-            fresh_init_data = await self.webview_extractor.fetch_fresh_init_data()
-
-            resp = await client.post(
-                "/api/auth/login",
-                json={"initData": fresh_init_data},
-                headers=settings.default_headers,
-            )
-            if resp.status_code != 200:
-                from core.server_health import server_health_monitor
-                await server_health_monitor.record_failure(
-                    status_code=resp.status_code,
-                    content_type=resp.headers.get("content-type", ""),
-                    body_text=resp.text[:800],
+        # Шаг 1: Пробуем продлить через refresh_token
+        if refresh_token:
+            logger.info(f"Попытка обновления токена через refresh для аккаунта {self.account_id}...")
+            try:
+                resp = await client.post(
+                    "/api/auth/refresh",
+                    json={"refresh": refresh_token},
+                    headers=settings.default_headers,
                 )
-                raise AuthError(f"Ошибка входа /api/auth/login (HTTP {resp.status_code}): {resp.text[:250]}")
+                if resp.status_code == 200:
+                    data = resp.json()
+                    new_access = data.get("accessToken") or data.get("access")
+                    new_refresh = data.get("refreshToken") or data.get("refresh") or refresh_token
+                    new_exp = int(data.get("accessExp", now + 86400))
 
-            data = resp.json()
-            new_access = data.get("accessToken") or data.get("access")
-            new_refresh = data.get("refreshToken") or data.get("refresh")
-            new_exp = int(data.get("accessExp", now + 86400))
-            user_id = data.get("userId")
-            nickname = data.get("nickname")
+                    if new_access:
+                        await self._save_session(
+                            access_token=new_access,
+                            refresh_token=new_refresh,
+                            access_exp=new_exp,
+                        )
+                        logger.info(f"Токен успешно обновлен через refresh для аккаунта {self.account_id}.")
+                        return new_access
+                else:
+                    logger.warning(
+                        f"Обновление через refresh отклонено сервером (HTTP {resp.status_code}): {resp.text[:250]}"
+                    )
+                    from core.server_health import server_health_monitor
+                    await server_health_monitor.record_failure(
+                        status_code=resp.status_code,
+                        content_type=resp.headers.get("content-type", ""),
+                        body_text=resp.text[:800],
+                    )
+            except Exception as e:
+                logger.warning(f"Ошибка сетевого запроса refresh: {e}")
+                from core.server_health import server_health_monitor
+                await server_health_monitor.record_failure(exc=e)
 
-            if not new_access:
-                raise AuthError(f"Сервер не вернул accessToken при логине: {data}")
+        # Шаг 2: Fallback — вход через initData
+        logger.info(f"Запуск резервного входа (fallback login) для аккаунта {self.account_id}...")
+        fresh_init_data = await self.webview_extractor.fetch_fresh_init_data()
 
-            await self._save_session(
-                access_token=new_access,
-                refresh_token=new_refresh,
-                access_exp=new_exp,
-                init_data=fresh_init_data,
-                game_user_id=user_id,
-                nickname=nickname,
+        resp = await client.post(
+            "/api/auth/login",
+            json={"initData": fresh_init_data},
+            headers=settings.default_headers,
+        )
+        if resp.status_code != 200:
+            from core.server_health import server_health_monitor
+            await server_health_monitor.record_failure(
+                status_code=resp.status_code,
+                content_type=resp.headers.get("content-type", ""),
+                body_text=resp.text[:800],
             )
-            logger.info(f"Успешный вход через initData для аккаунта {self.account_id} (userId: {user_id}).")
-            return new_access
+            raise AuthError(f"Ошибка входа /api/auth/login (HTTP {resp.status_code}): {resp.text[:250]}")
 
-        finally:
-            if should_close_client:
-                await client.aclose()
+        data = resp.json()
+        new_access = data.get("accessToken") or data.get("access")
+        new_refresh = data.get("refreshToken") or data.get("refresh")
+        new_exp = int(data.get("accessExp", now + 86400))
+        user_id = data.get("userId")
+        nickname = data.get("nickname")
+
+        if not new_access:
+            raise AuthError(f"Сервер не вернул accessToken при логине: {data}")
+
+        await self._save_session(
+            access_token=new_access,
+            refresh_token=new_refresh,
+            access_exp=new_exp,
+            init_data=fresh_init_data,
+            game_user_id=user_id,
+            nickname=nickname,
+        )
+        logger.info(f"Успешный вход через initData для аккаунта {self.account_id} (userId: {user_id}).")
+        return new_access
 
     async def _save_session(
         self,

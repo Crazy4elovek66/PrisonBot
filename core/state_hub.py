@@ -154,6 +154,7 @@ class LiveStateHub:
         self._domain_locks: Dict[Tuple[int, str], asyncio.Lock] = {}
         self._domain_fetchers: Dict[str, Callable[[int], Awaitable[Any]]] = {}
         self._wakeup_callbacks: List[Callable[[str, Optional[datetime]], Any]] = []
+        self._first_subscriber_callbacks: List[Callable[[int], Any]] = []
         self._state_revision: Dict[int, int] = {}
         self._shutting_down: bool = False
 
@@ -575,9 +576,32 @@ class LiveStateHub:
 
         return event
 
+    def get_subscriber_count(self, account_id: int = 1) -> int:
+        return len(self._subscribers.get(account_id, ()))
+
+    def has_active_subscribers(self, account_id: int = 1) -> bool:
+        return self.get_subscriber_count(account_id) > 0
+
+    def register_on_first_subscriber(self, cb: Callable[[int], Any]) -> None:
+        if cb not in self._first_subscriber_callbacks:
+            self._first_subscriber_callbacks.append(cb)
+
     def subscribe(self, account_id: int = 1, maxsize: int = 32) -> asyncio.Queue:
         q: asyncio.Queue = asyncio.Queue(maxsize=maxsize)
-        self._subscribers.setdefault(account_id, set()).add(q)
+        subs = self._subscribers.setdefault(account_id, set())
+        was_empty = len(subs) == 0
+        subs.add(q)
+        if was_empty and self._first_subscriber_callbacks:
+            for cb in list(self._first_subscriber_callbacks):
+                try:
+                    res = cb(account_id)
+                    if asyncio.iscoroutine(res):
+                        try:
+                            asyncio.get_running_loop().create_task(res)
+                        except RuntimeError:
+                            res.close()
+                except Exception:
+                    pass
         return q
 
     def unsubscribe(self, account_id: int, q: asyncio.Queue) -> None:

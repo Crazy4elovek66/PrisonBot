@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import time
 from datetime import datetime
@@ -35,6 +36,7 @@ class StatusGuardWorker:
         self.state_hub = state_hub
         self.failure_cooldown_sec = max(120.0, float(failure_cooldown_sec))
         self._cooldown_until: float = 0.0
+        self._lock = asyncio.Lock()
 
     def _notify_state_hub(self, reason: str) -> None:
         hub = self.state_hub
@@ -50,20 +52,25 @@ class StatusGuardWorker:
 
     async def sync_from_game(self) -> str:
         """Считывает текущую мысль персонажа из игры и сохраняет в БД."""
-        if server_health_monitor.is_maintenance:
-            raise GameMaintenanceError("Game server is in maintenance")
-        actual = await self.player_api.get_status_message(force=True)
-        observed = str(actual or "")[:128]
-        async with get_session(self.db_engine) as session:
-            await session.execute(
-                update(BotConfig)
-                .where(BotConfig.account_id == self.account_id)
-                .values(status_guard_last_observed=observed)
-            )
-        return str(actual or "")
+        async with self._lock:
+            if server_health_monitor.is_maintenance:
+                raise GameMaintenanceError("Game server is in maintenance")
+            actual = await self.player_api.get_status_message(force=True)
+            observed = str(actual or "")[:128]
+            async with get_session(self.db_engine) as session:
+                await session.execute(
+                    update(BotConfig)
+                    .where(BotConfig.account_id == self.account_id)
+                    .values(status_guard_last_observed=observed)
+                )
+            return str(actual or "")
 
     async def run_cycle(self, force: bool = False) -> Dict[str, Any]:
         """Выполняет цикл проверки и при необходимости восстановления мысли персонажа."""
+        async with self._lock:
+            return await self._run_cycle_locked(force=force)
+
+    async def _run_cycle_locked(self, force: bool = False) -> Dict[str, Any]:
         if server_health_monitor.is_maintenance:
             return {"status": "skipped", "reason": "maintenance"}
 

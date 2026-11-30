@@ -45,14 +45,17 @@ class SocialWorker:
         notifier: Optional[TelegramNotifier] = None,
         db_engine: Optional[Any] = None,
         enable_jitter: bool = True,
+        state_hub: Optional[Any] = None,
     ):
         self.account_id = account_id
         self.api = social_api
         self.notifier = notifier
         self.db_engine = db_engine
         self.enable_jitter = enable_jitter
+        self.state_hub = state_hub
         self.raids_api: Optional[Any] = None
         self._last_bg_guild_scan: float = 0.0
+        self._last_idle_friend_req_check_mono: float = 0.0
         self._friend_req_lock: asyncio.Lock = asyncio.Lock()
 
     async def _jitter(self, min_sec: Optional[float] = None, max_sec: Optional[float] = None) -> None:
@@ -240,6 +243,19 @@ class SocialWorker:
             if not is_worker_active(config):
                 return {"status": "skipped", "reason": "paused_or_sleep", "accepted": 0, "declined": 0}
             if not getattr(config, "auto_friends", False):
+                has_subs = bool(
+                    self.state_hub is not None
+                    and hasattr(self.state_hub, "has_active_subscribers")
+                    and self.state_hub.has_active_subscribers(self.account_id)
+                )
+                now_mono = time.monotonic()
+                if (
+                    not has_subs
+                    and self._last_idle_friend_req_check_mono > 0
+                    and (now_mono - self._last_idle_friend_req_check_mono) < 600.0
+                ):
+                    return {"status": "idle_skip", "reason": "auto_friends_disabled", "accepted": 0, "declined": 0}
+                self._last_idle_friend_req_check_mono = now_mono
                 return {"status": "skipped", "reason": "auto_friends_disabled", "accepted": 0, "declined": 0}
 
             accepted_ids: List[int] = []
@@ -647,13 +663,16 @@ class SocialWorker:
                             claim_res = await self.api.claim_gift(g_id)
                             results["gifts_claimed"] += 1
                             await self._log_action("claim_gift", "/api/gifts/claim", 200, True, {"giftId": g_id})
-                            await DropParser.save_notification(
+                            from bot.notifier import dispatch_notification
+                            await dispatch_notification(
                                 self.account_id,
                                 DropParser.parse_other(
                                     "Посылка от кореша",
                                     f"Получен подарок от игрока {g.get('fromUserId', 'друга')}",
                                 ),
-                                self.db_engine,
+                                db_engine=self.db_engine,
+                                state_hub=self.state_hub,
+                                config=config,
                             )
                             await self._jitter()
                         except Exception as ge:
@@ -689,10 +708,13 @@ class SocialWorker:
                         m_res = await self.api.claim_monthly_reward(int(tier))
                         results["monthly_claimed"] = True
                         await self._log_action("claim_monthly", "/api/monthly/claim", 200, True, m_res)
-                        await DropParser.save_notification(
+                        from bot.notifier import dispatch_notification
+                        await dispatch_notification(
                             self.account_id,
                             DropParser.parse_monthly_claim(m_res, tier),
-                            self.db_engine,
+                            db_engine=self.db_engine,
+                            state_hub=self.state_hub,
+                            config=config,
                         )
                         await self._jitter()
                     except Exception as me:

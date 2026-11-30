@@ -299,6 +299,8 @@ async def admin_login(payload: AdminLoginPayload, request: Request, response: Re
         samesite="strict",
         secure=is_https,
     )
+    if cookie_path != "/":
+        response.delete_cookie(key=ADMIN_SESSION_COOKIE_NAME, path="/")
     try:
         await log_admin_action(_get_engine(), 1, "cookie_admin", "login", target="admin_session", ip_address=ip)
     except Exception as exc:

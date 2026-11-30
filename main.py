@@ -110,6 +110,7 @@ async def run_bot(once_mode: bool = False) -> None:
         notifier=notifier,
         db_engine=db_engine,
         social_api=social_api,
+        state_hub=state_hub,
     )
     boss_worker = BossWorker(
         account_id=account.id,
@@ -133,6 +134,7 @@ async def run_bot(once_mode: bool = False) -> None:
         social_api=social_api,
         notifier=notifier,
         db_engine=db_engine,
+        state_hub=state_hub,
     )
     from client.api.raids import RaidsAPI
     friend_outreach_worker = FriendOutreachWorker(
@@ -150,6 +152,7 @@ async def run_bot(once_mode: bool = False) -> None:
         player_api=player_api,
         db_engine=get_engine(),
         notifier=notifier,
+        state_hub=state_hub,
     )
     fartovy_worker = FartovyWorker(
         account_id=account.id,
@@ -157,6 +160,7 @@ async def run_bot(once_mode: bool = False) -> None:
         player_api=player_api,
         db_engine=get_engine(),
         notifier=notifier,
+        state_hub=state_hub,
     )
     zaruby_worker = ZarubyWorker(
         account_id=account.id,
@@ -165,6 +169,7 @@ async def run_bot(once_mode: bool = False) -> None:
         fartovy_worker=fartovy_worker,
         db_engine=get_engine(),
         notifier=notifier,
+        state_hub=state_hub,
     )
     status_guard_worker = StatusGuardWorker(
         account_id=account.id,
@@ -182,6 +187,7 @@ async def run_bot(once_mode: bool = False) -> None:
         await friend_outreach_worker.run_cycle()
         await status_guard_worker.run_cycle()
         await http_client.aclose()
+        await auth_provider.aclose()
         if bot:
             await bot.session.close()
         logger.info("Одиночный прогон завершен.")
@@ -260,57 +266,53 @@ async def run_bot(once_mode: bool = False) -> None:
             return False, None, rsn or str(exc)
 
     async def _on_maintenance_start(snap):
+        from bot.notifier import dispatch_notification
         reason = snap.get("reason") or "Сервер не отвечает"
         tg_msg = (
             f"🔧 <b>В игре технические работы</b>\n"
             f"Игровой сервер не отвечает (причина: {reason}).\n"
             f"Все воркеры поставлены на паузу без сброса таймеров. Дежурный мониторинг проверяет доступность каждые 10 сек."
         )
-        try:
-            await notifier.notify(tg_msg)
-        except Exception:
-            pass
-        try:
-            await DropParser.save_notification(
-                account.id,
-                {
-                    "category": "other",
-                    "event_type": "maintenance_start",
-                    "title": "🔧 В игре технические работы",
-                    "body": f"Игровой сервер не отвечает ({reason}). Воркеры поставлены на паузу.",
-                    "meta_json": snap,
-                },
-                bot_context.db_engine,
-            )
-        except Exception:
-            pass
+        await dispatch_notification(
+            account.id,
+            {
+                "category": "other",
+                "event_type": "maintenance_start",
+                "title": "🔧 В игре технические работы",
+                "body": f"Игровой сервер не отвечает ({reason}). Воркеры поставлены на паузу.",
+                "meta_json": snap,
+            },
+            db_engine=bot_context.db_engine,
+            notifier=notifier,
+            state_hub=state_hub,
+            tg_text=tg_msg,
+            force_tg=True,
+        )
         state_hub.emit_change(account.id, ["state"], patch={"maintenance": snap}, reason="maintenance_start")
 
     async def _on_maintenance_end(snap):
+        from bot.notifier import dispatch_notification
         dur_str = format_outage_duration(snap.get("last_outage_duration_sec"))
         tg_msg = (
             f"✅ <b>Игровой сервер снова онлайн!</b>\n"
             f"Технические работы длились: <b>{dur_str}</b>.\n"
             f"Все задачи и воркеры автоматически возобновлены."
         )
-        try:
-            await notifier.notify(tg_msg)
-        except Exception:
-            pass
-        try:
-            await DropParser.save_notification(
-                account.id,
-                {
-                    "category": "other",
-                    "event_type": "maintenance_end",
-                    "title": "✅ Игровой сервер снова онлайн",
-                    "body": f"Технические работы длились {dur_str}. Воркеры автоматически возобновлены.",
-                    "meta_json": snap,
-                },
-                bot_context.db_engine,
-            )
-        except Exception:
-            pass
+        await dispatch_notification(
+            account.id,
+            {
+                "category": "other",
+                "event_type": "maintenance_end",
+                "title": "✅ Игровой сервер снова онлайн",
+                "body": f"Технические работы длились {dur_str}. Воркеры автоматически возобновлены.",
+                "meta_json": snap,
+            },
+            db_engine=bot_context.db_engine,
+            notifier=notifier,
+            state_hub=state_hub,
+            tg_text=tg_msg,
+            force_tg=True,
+        )
         state_hub.emit_change(account.id, ["state"], patch={"maintenance": snap}, reason="maintenance_end")
         if bot_context.scheduler_controller is not None:
             asyncio.create_task(bot_context.scheduler_controller.refresh_tier1())
@@ -416,6 +418,7 @@ async def run_bot(once_mode: bool = False) -> None:
         await server_health_monitor.stop_watchdog()
         scheduler.shutdown(wait=False)
         await http_client.aclose()
+        await auth_provider.aclose()
         if bot:
             await bot.session.close()
         try:

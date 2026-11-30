@@ -28,6 +28,7 @@ class ZarubyWorker:
         db_engine: Optional[Any] = None,
         notifier: Optional[Any] = None,
         on_wakeup_schedule: Optional[Callable[[str, datetime], Any]] = None,
+        state_hub: Optional[Any] = None,
     ) -> None:
         self.account_id = account_id
         self.zaruby_api = zaruby_api
@@ -36,6 +37,7 @@ class ZarubyWorker:
         self.db_engine = db_engine
         self.notifier = notifier
         self.on_wakeup_schedule = on_wakeup_schedule
+        self.state_hub = state_hub
         self._lock = asyncio.Lock()
 
     async def run_cycle(self, config: Optional[Any] = None) -> Dict[str, Any]:
@@ -66,22 +68,22 @@ class ZarubyWorker:
                     try:
                         c_res = await self.zaruby_api.claim_reward()
                         claimed = True
-                        if self.notifier is not None:
-                            await self.notifier.notify(
-                                f"<b>Зарубы: награда собрана!</b>\nРежим: {parsed['tier_title']}"
-                            )
-                        if self.db_engine is not None:
-                            await DropParser.save_notification(
-                                self.account_id,
-                                {
-                                    "category": "business",
-                                    "event_type": "zaruby_claim",
-                                    "title": "Зарубы: награда собрана",
-                                    "body": f"Режим: {parsed['tier_title']}",
-                                    "meta_json": c_res if isinstance(c_res, dict) else {},
-                                },
-                                self.db_engine,
-                            )
+                        from bot.notifier import dispatch_notification
+                        await dispatch_notification(
+                            self.account_id,
+                            {
+                                "category": "business",
+                                "event_type": "zaruby_claim",
+                                "title": "Зарубы: награда собрана",
+                                "body": f"Режим: {parsed['tier_title']}",
+                                "meta_json": c_res if isinstance(c_res, dict) else {},
+                            },
+                            db_engine=self.db_engine,
+                            notifier=self.notifier,
+                            state_hub=self.state_hub,
+                            tg_text=f"<b>Зарубы: награда собрана!</b>\nРежим: {parsed['tier_title']}",
+                            config=config,
+                        )
                         raw_st = await self.zaruby_api.get_state()
                         parsed = parse_zaruby_state(raw_st, config=config)
                     except GameMaintenanceError:
