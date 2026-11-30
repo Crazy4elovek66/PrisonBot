@@ -1,4 +1,4 @@
-const ASSET_CACHE_NAME = "prisonbot-assets-v53";
+const ASSET_CACHE_NAME = "prisonbot-assets-v54";
 
 function isImmutableAssetRequest(url) {
   const path = url.pathname || "";
@@ -30,6 +30,12 @@ function isCacheableAssetResponse(url, resp) {
 
 self.addEventListener("install", (event) => {
   self.skipWaiting();
+});
+
+self.addEventListener("message", (event) => {
+  if (event?.data && event.data.type === "SKIP_WAITING") {
+    self.skipWaiting();
+  }
 });
 
 self.addEventListener("activate", (event) => {

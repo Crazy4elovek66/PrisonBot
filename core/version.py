@@ -464,5 +464,29 @@ def get_version_info(
 
 
 def invalidate_version_cache() -> None:
-    global _VERSION_CACHE
+    global _VERSION_CACHE, _CLIENT_ASSET_VERSION_CACHE
     _VERSION_CACHE = None
+    _CLIENT_ASSET_VERSION_CACHE = None
+
+
+CLIENT_ASSET_VERSION = "20261130_02"
+_CLIENT_ASSET_VERSION_CACHE: Optional[str] = None
+
+
+def get_client_asset_version() -> str:
+    """Возвращает актуальную версию клиентских ассетов (ASSET_VERSION из web/static/app.js)."""
+    global _CLIENT_ASSET_VERSION_CACHE
+    if _CLIENT_ASSET_VERSION_CACHE:
+        return _CLIENT_ASSET_VERSION_CACHE
+    app_js = PROJECT_ROOT / "web" / "static" / "app.js"
+    try:
+        if app_js.exists():
+            head = app_js.read_text(encoding="utf-8")[:1024]
+            m = re.search(r'const\s+ASSET_VERSION\s*=\s*["\']([^"\']+)["\']', head)
+            if m:
+                _CLIENT_ASSET_VERSION_CACHE = m.group(1)
+                return _CLIENT_ASSET_VERSION_CACHE
+    except Exception:
+        pass
+    _CLIENT_ASSET_VERSION_CACHE = CLIENT_ASSET_VERSION
+    return _CLIENT_ASSET_VERSION_CACHE

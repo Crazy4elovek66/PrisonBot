@@ -406,3 +406,57 @@ def test_stash_vs_stashed_gear_strict_separation():
     assert len(gears) == 1
     assert gears[0]["icon"] == "/static/assets/icons/stashed_gear.webp"
     assert "Паяльник" in gears[0]["title"]
+
+
+def test_boss_catalog_press_stashed_gear_and_set_progress_stop_when_completed():
+    """
+    Проверяет:
+    1) В каталоге боссов («Пресс») Шуруп/Пропеллер/Лезвие/Паяльник/Тряпка имеют kind=stashed_gear и Заныканный шмот.
+    2) Последовательный прогресс комплекта 1/3 -> 2/3 -> 3/3 и 1/34 -> 2/34.
+    3) После полной сборки комплекта (owned_before >= total) повторный инкремент не трекается.
+    """
+    import json
+    from pathlib import Path
+    from core.drop_parser import SetCatalogIndex
+
+    catalog = json.loads(Path("storage/bosses_catalog.json").read_text(encoding="utf-8"))
+    press = next((b for b in catalog if "Пресс" in str(b.get("name") or "")), None)
+    assert press is not None
+    blotnoy_items = (press.get("modes") or {}).get("blotnoy", {}).get("items") or []
+    gear_names = {s.get("name"): s for s in blotnoy_items if s.get("name") in ("Шуруп", "Пропеллер", "Лезвие", "Паяльник", "Тряпка")}
+    assert len(gear_names) == 5
+    for nm, item in gear_names.items():
+        assert item["kind"] == "stashed_gear", f"{nm} must be stashed_gear"
+        assert item["bonusText"] == "Заныканный шмот"
+        assert "stashed_gear.webp" in item["previewUrl"]
+
+    idx = SetCatalogIndex.get_instance()
+    # Находим реальный комплект с total_parts == 3 (или 4) и с >= 10 частями (например, 34)
+    small_set = next((s for s in idx.clothing_sets.values() if s["total_parts"] == 3), None)
+    if small_set is None:
+        small_set = next((s for s in idx.tattoo_sets.values() if s["total_parts"] >= 3), None)
+    assert small_set is not None
+    ids = sorted(small_set["part_ids"])
+    tot = small_set["total_parts"]
+    kind = "clothing" if small_set in idx.clothing_sets.values() else "tattoo"
+
+    # Дроп 1 -> 1/tot, Дроп 2 -> 2/tot, Дроп tot -> tot/tot (completed=True)
+    for step in range(1, tot + 1):
+        before_set = set(ids[: step - 1])
+        after_set = set(ids[:step])
+        kw = {
+            "owned_clothing_ids" if kind == "clothing" else "owned_tattoo_ids": after_set,
+            "before_clothing_ids" if kind == "clothing" else "before_tattoo_ids": before_set,
+        }
+        enriched = DropParser.enrich_drops_with_set_progress([{"kind": kind, "itemId": ids[step - 1]}], **kw)
+        assert len(enriched) == 1
+        assert enriched[0]["set_progress"] == f"{step}/{tot}"
+        assert enriched[0]["set_completed"] is (step == tot)
+
+    # Повторный дроп уже собранного комплекта (owned_before == tot) -> не трекается
+    already_kw = {
+        "owned_clothing_ids" if kind == "clothing" else "owned_tattoo_ids": set(ids),
+        "before_clothing_ids" if kind == "clothing" else "before_tattoo_ids": set(ids),
+    }
+    suppressed = DropParser.enrich_drops_with_set_progress([{"kind": kind, "itemId": ids[0]}], **already_kw)
+    assert suppressed == []

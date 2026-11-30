@@ -189,7 +189,7 @@ def test_resolve_app_asset_url_idempotency_and_sw_v7():
     sw = (root / "web" / "static" / "sw.js").read_text(encoding="utf-8")
 
     # Проверка sw.js
-    assert "prisonbot-assets-v53" in sw
+    assert "prisonbot-assets-v54" in sw
     assert "skipWaiting" in sw
     assert "clients.claim" in sw
     assert "isCacheableAssetResponse" in sw
@@ -197,20 +197,20 @@ def test_resolve_app_asset_url_idempotency_and_sw_v7():
 
     # Синхронность версий в index.html, app.js и sw.js
     index_html = (root / "web" / "static" / "index.html").read_text(encoding="utf-8")
-    assert 'const ASSET_VERSION = "20261130_01";' in js
+    assert 'const ASSET_VERSION = "20261130_02";' in js
     assert "Ночной режим (только боссы)" in index_html
     assert "katala-free-status-badge" in index_html
     for icon_name in ("cigarettes.webp", "rubles.webp", "sugar.webp", "soap.webp"):
-        assert f"/static/assets/icons/{icon_name}?v=20261130_01" in index_html
+        assert f"/static/assets/icons/{icon_name}?v=20261130_02" in index_html
 
     # Проверка меню навигации и блока активного боя в index.html
     for expected_snippet in (
-        'src="assets/icons/boss.webp?v=20261130_01"',
-        'src="assets/icons/room_reward.webp?v=20261130_01"',
-        'src="assets/icons/complect.webp?v=20261130_01"',
-        'src="assets/icons/podogrev.webp?v=20261130_01"',
-        'src="assets/icons/authority.webp?v=20261130_01"',
-        'id="boss-title"><img class="boss-battle-icon" src="assets/icons/boss.webp?v=20261130_01"',
+        'src="assets/icons/boss.webp?v=20261130_02"',
+        'src="assets/icons/room_reward.webp?v=20261130_02"',
+        'src="assets/icons/complect.webp?v=20261130_02"',
+        'src="assets/icons/podogrev.webp?v=20261130_02"',
+        'src="assets/icons/authority.webp?v=20261130_02"',
+        'id="boss-title"><img class="boss-battle-icon" src="assets/icons/boss.webp?v=20261130_02"',
     ):
         assert expected_snippet in index_html
     assert "⚔️ Поиск активного рейда" not in index_html
@@ -2790,3 +2790,27 @@ console.log('TIMERS_AND_DELTAS_OK');
     res = subprocess.run(["node"], input=script, capture_output=True, text=True, encoding="utf-8")
     assert res.returncode == 0, res.stderr
     assert "TIMERS_AND_DELTAS_OK" in res.stdout
+
+
+def test_asset_version_consistency_across_backend_and_frontend():
+    """Проверяет, что /api/v1/version и get_client_asset_version() отдают asset_version, совпадающий с app.js и index.html."""
+    import asyncio
+    import json
+    import re
+    from pathlib import Path
+    from core.version import get_client_asset_version
+    from web.routes import get_app_version
+
+    app_js = Path("web/static/app.js").read_text(encoding="utf-8")
+    m_js = re.search(r'const\s+ASSET_VERSION\s*=\s*"([^"]+)"', app_js)
+    assert m_js is not None
+    js_ver = m_js.group(1)
+
+    index_html = Path("web/static/index.html").read_text(encoding="utf-8")
+    assert f"app.js?v={js_ver}" in index_html
+    assert get_client_asset_version() == js_ver
+
+    ver_resp = asyncio.run(get_app_version())
+    assert ver_resp.status_code == 200
+    body = json.loads(ver_resp.body.decode("utf-8"))
+    assert body["asset_version"] == js_ver

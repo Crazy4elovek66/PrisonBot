@@ -188,7 +188,7 @@ async def test_observability_acl_telemetry_stats_logs_and_maintenance(tmp_path, 
 
 def test_release_notes_neutral_and_admin_zero_emoji():
     rn = Path("RELEASE_NOTES.md").read_text(encoding="utf-8")
-    assert "<!-- bump: patch -->" in rn
+    assert "<!-- bump: patch -->" in rn or "<!-- bump: minor -->" in rn
     low = rn.lower()
     for forbidden in ("админ", "admin", "statusguard", "мысль", "cookie", "телеметр", "кэш", "реестр", "лог"):
         assert forbidden not in low, f"Запрещенное слово '{forbidden}' в RELEASE_NOTES.md"

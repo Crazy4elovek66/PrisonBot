@@ -1071,50 +1071,199 @@ html[data-active-sec="settings"] .section-pane:not(#sec-settings) {
   gap: 4px;
 }
 
-/* Toast Messages */
+/* Toast Messages (Adaptive Desktop Bottom-Right / Mobile Top-Center under HUD) */
+#toast-container,
 .toast-container {
   position: fixed;
-  bottom: 20px;
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: 100;
+  z-index: 9500;
   display: flex;
   flex-direction: column;
   gap: 8px;
   pointer-events: none;
+  right: 20px;
+  bottom: 20px;
+  left: auto;
+  transform: none;
+  width: min(380px, calc(100vw - 32px));
+  align-items: flex-end;
+}
+
+@media (max-width: 767px) {
+  #toast-container,
+  .toast-container {
+    top: calc(var(--hud-height, 60px) + env(safe-area-inset-top, 0px) + 10px);
+    bottom: auto;
+    left: 50%;
+    right: auto;
+    transform: translateX(-50%);
+    width: min(400px, calc(100vw - 24px));
+    align-items: stretch;
+  }
 }
 
 .toast {
-  background-color: #1f2937;
-  color: #fff;
-  padding: 10px 16px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: 100%;
+  background: linear-gradient(180deg, rgba(31, 29, 27, 0.96), rgba(20, 19, 18, 0.98));
+  color: #f4efe8;
+  padding: 10px 12px;
   border-radius: 8px;
   font-size: 13px;
   font-weight: 600;
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.4);
-  border: 1px solid #374151;
+  line-height: 1.35;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55);
+  border: 1px solid rgba(196, 114, 58, 0.45);
   pointer-events: auto;
   animation: toastIn 0.2s ease-out;
 }
 
+.toast-icon {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: #d97736;
+}
+
+.toast-msg {
+  flex: 1 1 auto;
+  min-width: 0;
+  word-break: break-word;
+}
+
+.toast-close {
+  flex: 0 0 auto;
+  background: transparent;
+  border: 0;
+  color: #a39d94;
+  cursor: pointer;
+  padding: 2px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 4px;
+}
+
+.toast-close:hover {
+  color: #f4efe8;
+  background: rgba(255, 255, 255, 0.08);
+}
+
 .toast.success {
-  border-color: #10b981;
+  border-color: rgba(16, 185, 129, 0.6);
+}
+
+.toast.success .toast-icon {
+  color: #34d399;
 }
 
 .toast.error {
-  border-color: #ef4444;
+  border-color: rgba(239, 68, 68, 0.65);
+}
+
+.toast.error .toast-icon {
+  color: #f87171;
+}
+
+.toast.warning {
+  border-color: rgba(245, 158, 11, 0.65);
+}
+
+.toast.warning .toast-icon {
+  color: #fbbf24;
 }
 
 @keyframes toastIn {
   from {
     opacity: 0;
-    transform: translateY(10px);
+    transform: translateY(8px);
   }
 
   to {
     opacity: 1;
     transform: translateY(0);
   }
+}
+
+/* Hybrid UI Update Banner */
+.ui-update-banner {
+  position: fixed;
+  z-index: 9400;
+  left: 50%;
+  bottom: 16px;
+  transform: translateX(-50%);
+  width: min(460px, calc(100vw - 24px));
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: linear-gradient(180deg, rgba(35, 32, 29, 0.97), rgba(21, 19, 17, 0.98));
+  border: 1px solid rgba(217, 119, 54, 0.65);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.6);
+  color: #f4efe8;
+}
+
+.ui-update-banner-main {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.ui-update-icon {
+  color: #d97736;
+  flex: 0 0 auto;
+}
+
+.ui-update-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+}
+
+.ui-update-close {
+  background: transparent;
+  border: 0;
+  color: #a39d94;
+  cursor: pointer;
+  padding: 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 4px;
+}
+
+.ui-update-close:hover {
+  color: #f4efe8;
+  background: rgba(255, 255, 255, 0.08);
+}
+
+/* Clickable Sleep Indicator & Highlight Pulse */
+.hud-status-clickable {
+  cursor: pointer;
+  transition: filter 0.15s ease, border-color 0.15s ease, transform 0.1s ease;
+}
+
+.hud-status-clickable:hover,
+.hud-status-clickable:focus-visible {
+  filter: brightness(1.15);
+  outline: none;
+}
+
+.settings-sleep-section {
+  border-radius: 8px;
+  transition: box-shadow 0.25s ease, border-color 0.25s ease;
+}
+
+.highlight-focus-pulse {
+  box-shadow: 0 0 0 2px rgba(217, 119, 54, 0.9), 0 0 18px rgba(217, 119, 54, 0.45);
+  background: rgba(217, 119, 54, 0.08);
 }
 
 /* ==========================================================================

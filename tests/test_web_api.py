@@ -1384,9 +1384,9 @@ async def test_catalogs_boss_loot_items_and_preview_urls(web_setup):
                 assert "talents.webp" not in p_url, f"talents.webp found in item {item['name']} for boss {b['name']}"
 
                 kind = item.get("kind")
-                if kind == "stash":
+                if kind in ("stash", "stashed_gear"):
                     stashes_checked += 1
-                    assert ("craftZS/items" in p_url or "stash.webp" in p_url), f"Invalid stash previewUrl: {p_url}"
+                    assert ("craftZS/items" in p_url or "stash.webp" in p_url or "stashed_gear.webp" in p_url), f"Invalid stash previewUrl: {p_url}"
                 elif kind in ("tattoo_set", "clothing_set"):
                     sets_checked += 1
                     assert p_url, f"Set {item['name']} must have non-empty previewUrl"

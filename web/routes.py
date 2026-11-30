@@ -746,19 +746,22 @@ async def get_state(
             logger.debug("compute_daily_resource_deltas in get_state failed: %s", rd_err)
 
     from core.server_health import server_health_monitor
-    from core.version import get_version_info
+    from core.version import get_version_info, get_client_asset_version
     from client.http_client import get_game_now_ts
     ver_info = get_version_info()
+    asset_ver = get_client_asset_version()
     sync_meta = hub.get_domains_telemetry(account_id)
     payload = {
         "success": True,
         "server_now_ts": round(get_game_now_ts(), 3),
+        "asset_version": asset_ver,
         "app_version": {
             "version": ver_info.get("version", "3.0.0"),
             "git_sha": ver_info.get("git_sha", ""),
             "deployed_at": ver_info.get("deployed_at", ""),
             "last_bump_type": ver_info.get("last_bump_type", "patch"),
             "summary": ver_info.get("summary", ""),
+            "asset_version": asset_ver,
         },
         "snapshot": snap_data,
         "resource_deltas": resource_deltas,
@@ -783,10 +786,10 @@ async def get_state(
 @api_router.get("/version")
 async def get_app_version() -> JSONResponse:
     """Текущая версия SemVer, метаданные сборки и история релизов из version.json."""
-    from core.version import get_version_info
+    from core.version import get_version_info, get_client_asset_version
     info = get_version_info()
     return JSONResponse(
-        content={"success": True, **info},
+        content={"success": True, "asset_version": get_client_asset_version(), **info},
         headers={"Cache-Control": "no-store"},
     )
 
@@ -1328,9 +1331,22 @@ def _enrich_boss_mode_rewards(
         if isinstance(cam_obj, dict) and cam_obj.get("id") is not None:
             cam_obj["owned"] = int(cam_obj["id"]) in owned_cameras_set
 
-        for item in m_data.get("items", []):
+        from core.drop_parser import is_stashed_gear_item
+        for item in (m_data.get("items") or []) + (m_data.get("sets") or []):
+            if not isinstance(item, dict):
+                continue
             kind = str(item.get("kind") or "")
             item_id = item.get("id")
+            if kind in ("stash", "stashed_gear", "stash_gear", "stashgear", "stashgear_reward") and is_stashed_gear_item(
+                name=item.get("name"),
+                kind=kind,
+                icon=item.get("previewUrl"),
+                drop=item,
+            ):
+                item["kind"] = "stashed_gear"
+                item["bonusText"] = "Заныканный шмот"
+                item["previewUrl"] = "/static/assets/icons/stashed_gear.webp"
+                continue
             if kind == "camera":
                 is_owned = (int(item_id) in owned_cameras_set) if item_id is not None and str(item_id).isdigit() else False
                 item["owned"] = is_owned
@@ -2881,46 +2897,75 @@ async def action_boss_claim(payload: Optional[Dict[str, Any]] = Body(None), acco
             try:
                 after_inv = await bot_context.player_api.get_wardrobe_inventory()
                 if isinstance(after_inv, dict):
-                    new_cl = {int(x) for x in after_inv.get("ownedClothing", []) if str(x).isdigit()} - {int(x) for x in before_inv.get("ownedClothing", []) if str(x).isdigit()}
-                    new_tt = {int(x) for x in after_inv.get("ownedTattoos", []) if str(x).isdigit()} - {int(x) for x in before_inv.get("ownedTattoos", []) if str(x).isdigit()}
+                    before_cl = {int(x) for x in before_inv.get("ownedClothing", []) if str(x).isdigit()}
+                    before_tt = {int(x) for x in before_inv.get("ownedTattoos", []) if str(x).isdigit()}
+                    after_cl = {int(x) for x in after_inv.get("ownedClothing", []) if str(x).isdigit()}
+                    after_tt = {int(x) for x in after_inv.get("ownedTattoos", []) if str(x).isdigit()}
+                    new_cl = after_cl - before_cl
+                    new_tt = after_tt - before_tt
                     new_cm = {int(x) for x in after_inv.get("ownedCameras", []) if str(x).isdigit()} - {int(x) for x in before_inv.get("ownedCameras", []) if str(x).isdigit()}
                     DropParser.merge_inventory_diff_drops(parsed, new_cl, new_tt, new_cm)
+                    parsed["drops"] = DropParser.enrich_drops_with_set_progress(
+                        parsed.get("drops") or [],
+                        owned_tattoo_ids=after_tt,
+                        owned_clothing_ids=after_cl,
+                        raw_claim_payload=res if isinstance(res, dict) else None,
+                        before_tattoo_ids=before_tt,
+                        before_clothing_ids=before_cl,
+                    )
+                    if isinstance(parsed.get("meta_json"), dict):
+                        parsed["meta_json"]["reward_lines"] = DropParser.format_boss_rewards_lines(parsed)
+                        parsed["meta_json"]["completed_sets"] = [
+                            {
+                                "set_id": dr.get("set_id") or dr.get("setId"),
+                                "set_name": dr.get("set_name") or dr.get("setName") or dr.get("title") or "Комплект",
+                                "owned_count": dr.get("owned_count"),
+                                "total_parts": dr.get("total_parts"),
+                                "bonus_text": dr.get("set_bonus_text") or "",
+                                "kind": str(dr.get("kind") or "tattoo"),
+                            }
+                            for dr in (parsed.get("drops") or [])
+                            if isinstance(dr, dict) and dr.get("set_completed") is True
+                        ]
             except Exception:
                 pass
         engine = bot_context.db_engine
-        if engine:
-            await DropParser.save_notification(account_id, parsed, engine)
-        # Отправляем Telegram-уведомление о победе при ручном сборе (с дедупликацией)
-        try:
-            notifier = getattr(bot_context, "notifier", None) or (
-                getattr(bot_context.boss_worker, "notifier", None)
-                if getattr(bot_context, "boss_worker", None) is not None
-                else None
-            )
-            if notifier is not None and isinstance(parsed, dict) and (
-                parsed.get("outcome") == "victory" or "Победа над боссом" in str(parsed.get("title") or "")
-            ):
-                from workers.boss_worker import format_boss_outcome_telegram_message
-                meta_p = parsed.get("meta_json") or {}
-                ev_key = str(parsed.get("event_key") or f"boss_claim_{claim_id or meta_p.get('session_id') or ''}")
-                boss_w = getattr(bot_context, "boss_worker", None)
-                notified_keys = getattr(boss_w, "_notified_victory_keys", None) if boss_w is not None else None
-                already_sent = isinstance(notified_keys, set) and ev_key in notified_keys
-                if not already_sent:
-                    if isinstance(notified_keys, set) and ev_key:
-                        notified_keys.add(ev_key)
-                    vic_item = {
-                        "boss_name": meta_p.get("boss_name") or boss_name or "Босс",
-                        "mode": meta_p.get("mode") or mode,
-                        "rewards": parsed.get("rewards") or [],
-                        "drops": parsed.get("drops") or [],
-                        "duration_formatted": meta_p.get("duration_formatted") or "00:00:00",
-                    }
-                    tg_msg = format_boss_outcome_telegram_message([vic_item], [])
-                    if tg_msg:
-                        await notifier.notify(tg_msg)
-        except Exception as tg_err:
-            logger.warning("Ошибка отправки Telegram-уведомления при ручном сборе босса: %s", tg_err)
+        from bot.notifier import dispatch_notification
+        from workers.boss_worker import format_boss_outcome_telegram_message
+
+        notifier = getattr(bot_context, "notifier", None) or (
+            getattr(bot_context.boss_worker, "notifier", None)
+            if getattr(bot_context, "boss_worker", None) is not None
+            else None
+        )
+        boss_w = getattr(bot_context, "boss_worker", None)
+        notified_keys = getattr(boss_w, "_notified_victory_keys", None) if boss_w is not None else None
+        meta_p = parsed.get("meta_json") or {} if isinstance(parsed, dict) else {}
+        ev_key = str((parsed.get("event_key") if isinstance(parsed, dict) else None) or f"boss_claim_{claim_id or meta_p.get('session_id') or ''}")
+        if isinstance(parsed, dict) and ev_key:
+            parsed["event_key"] = ev_key
+        tg_msg = ""
+        if isinstance(parsed, dict) and (
+            parsed.get("outcome") == "victory" or "Победа над боссом" in str(parsed.get("title") or "")
+        ):
+            vic_item = {
+                "boss_name": meta_p.get("boss_name") or boss_name or "Босс",
+                "mode": meta_p.get("mode") or mode,
+                "rewards": parsed.get("rewards") or [],
+                "drops": parsed.get("drops") or [],
+                "duration_formatted": meta_p.get("duration_formatted") or "00:00:00",
+            }
+            tg_msg = format_boss_outcome_telegram_message([vic_item], [])
+
+        await dispatch_notification(
+            account_id,
+            parsed if isinstance(parsed, dict) else {},
+            db_engine=engine,
+            notifier=notifier,
+            state_hub=_get_hub(),
+            tg_text=tg_msg or None,
+            dedup_keys=notified_keys if isinstance(notified_keys, set) else None,
+        )
         _flight_cache.invalidate("wardrobe_overview")
         _flight_cache.invalidate(f"profile:{account_id}")
         _get_hub().notify_mutation(account_id, "boss_claimed", extra_domains=["boss", "profile", "notifications", "wardrobe"])

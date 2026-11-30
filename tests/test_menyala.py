@@ -152,7 +152,7 @@ renderMenyalaState({{
   promos: [],
   exchanges: []
 }});
-if (elements['menyala-waiting-box'].style.display !== 'block') throw new Error('waiting box not shown');
+if (elements['menyala-waiting-box'].style.display !== 'none') throw new Error('waiting box should be hidden');
 if (elements['menyala-active-box'].style.display !== 'none') throw new Error('active box should be hidden');
 
 renderMenyalaState({{

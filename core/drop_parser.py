@@ -47,6 +47,77 @@ _STASHED_SUFFIX_RE = re.compile(
 )
 
 
+STASH_GEAR_NAMES = {
+    "гвоздь",
+    "шуруп",
+    "пропеллер",
+    "скотч",
+    "камень",
+    "зажигалка",
+    "советский конструктор",
+    "лезвие",
+    "паяльник",
+    "пушистая верёвка",
+    "пушистая веревка",
+    "мыло душистое",
+    "тряпка",
+    "пенопласт",
+    "пластиковая бутылка",
+    "охотничьи спички",
+    "струна",
+    "пакет",
+    "фольга",
+    "нитка",
+    "мини-бар",
+    "шайтан",
+    "подкидыш",
+    "клей",
+    "ножницы",
+    "кожаный ботинок",
+    "напильник",
+    "спички",
+    "вонючая фреза",
+    "робин гуд",
+    "взрыватель",
+    "двустволка",
+    "ядовуха",
+    "тесак",
+    "пугач",
+}
+
+
+def is_stashed_gear_item(
+    name: Any = None,
+    kind: Any = None,
+    icon: Any = None,
+    drop: Optional[Dict[str, Any]] = None,
+) -> bool:
+    """Точно определяет, относится ли предмет к деталям Заныканного шмота (stashgear)."""
+    k = str(kind or "").lower().strip()
+    if k in ("stashed_gear", "stash_gear", "stashgear", "stashgear_reward", "hidden_item", "zanykanny"):
+        return True
+    ic = str(icon or "").lower()
+    if "stashed_gear" in ic or "stashgear" in ic:
+        return True
+    if isinstance(drop, dict):
+        if drop.get("_explicit_stash"):
+            return False
+        if (
+            drop.get("stashGearId") is not None
+            or drop.get("stashgearId") is not None
+            or drop.get("partId") is not None
+            or drop.get("craftPartId") is not None
+            or drop.get("stashItems") is not None
+        ):
+            return True
+    clean = clean_stashed_gear_name(name).lower().strip()
+    if clean and clean in STASH_GEAR_NAMES:
+        # Если это не явный дроп коллекции тюрьмы (где есть collectionId/collectionTitle)
+        if not (isinstance(drop, dict) and (drop.get("collectionId") or drop.get("collectionTitle") or drop.get("prisonId"))):
+            return True
+    return False
+
+
 def clean_stashed_gear_name(raw_name: Any) -> str:
     """Циклически очищает название заныканного шмота от дублирующихся префиксов и суффиксов."""
     s = str(raw_name or "").strip()
@@ -546,16 +617,10 @@ class DropParser:
         combined_text = f"{title} {subtitle}".lower()
 
         is_stashed_gear = (
-            kind in ("stashed_gear", "stash_gear", "stashgear", "stashgear_reward", "hidden_item", "zanykanny")
-            or "stashed_gear" in icon
+            is_stashed_gear_item(name=drop.get("item_name") or drop.get("name") or title, kind=kind, icon=icon, drop=drop)
             or "заныкан" in combined_text
             or "stashgear" in combined_text
             or "stash_gear" in combined_text
-            or drop.get("stashGearId") is not None
-            or drop.get("stashgearId") is not None
-            or drop.get("partId") is not None
-            or drop.get("craftPartId") is not None
-            or drop.get("stashItems") is not None
         )
         if is_stashed_gear:
             raw_item_name = drop.get("item_name") or drop.get("name") or title
@@ -576,14 +641,15 @@ class DropParser:
                 "previewable": False,
             }
 
-        if kind in ("stash", "nycka", "hides"):
-            return {
-                **drop,
-                "kind": "stash",
-                "type": "stash",
-                "icon": "/static/assets/icons/stash.webp",
-                "previewable": False,
-            }
+            if kind in ("stash", "nycka", "hides"):
+                clean_d = {k: v for k, v in drop.items() if k != "_explicit_stash"}
+                return {
+                    **clean_d,
+                    "kind": "stash",
+                    "type": "stash",
+                    "icon": "/static/assets/icons/stash.webp",
+                    "previewable": False,
+                }
 
         if kind in ("clothing", "clothing_set", "complect", "tattoo", "tattoo_set", "room", "camera"):
             has_target = any(
@@ -659,6 +725,9 @@ class DropParser:
         owned_tattoo_ids: Optional[Set[int]] = None,
         owned_clothing_ids: Optional[Set[int]] = None,
         raw_claim_payload: Optional[Dict[str, Any]] = None,
+        before_tattoo_ids: Optional[Set[int]] = None,
+        before_clothing_ids: Optional[Set[int]] = None,
+        already_completed_set_ids: Optional[Set[str]] = None,
     ) -> List[Dict[str, Any]]:
         """Обогащает дропы наколок и одежды точным прогрессом X/N, эффектами сета и флагом полного сбора."""
         if not isinstance(drops, list):
@@ -671,6 +740,7 @@ class DropParser:
             for x in (payload.get("completedSets") or [])
             if isinstance(x, (str, int))
         }
+        skip_completed_ids = {str(x).strip() for x in (already_completed_set_ids or set()) if x is not None}
 
         out: List[Dict[str, Any]] = []
         for raw_drop in drops:
@@ -704,13 +774,18 @@ class DropParser:
                 total_parts = None
 
             owned_set_arg = owned_tattoo_ids if is_tattoo else owned_clothing_ids
+            before_set_arg = before_tattoo_ids if is_tattoo else before_clothing_ids
             owned_count: Optional[int] = None
+            owned_before: Optional[int] = None
             if owned_set_arg is not None:
                 owned_ints = {int(x) for x in owned_set_arg if x is not None}
                 matched = (owned_ints & part_ids) if part_ids else set()
                 if item_id_int is not None and (not part_ids or item_id_int in part_ids):
                     matched = matched | {item_id_int}
                 owned_count = min(total_parts, len(matched)) if total_parts else len(matched)
+                if before_set_arg is not None and part_ids:
+                    before_ints = {int(x) for x in before_set_arg if x is not None}
+                    owned_before = min(total_parts, len(before_ints & part_ids)) if total_parts else len(before_ints & part_ids)
             else:
                 prev_owned = merged.get("owned_count") if merged.get("owned_count") is not None else merged.get("setOwnedCount")
                 if prev_owned is not None:
@@ -732,9 +807,18 @@ class DropParser:
             set_bonuses = (set_info["bonuses"] if set_info else None) or merged.get("set_bonuses") or []
             set_bonus_text = (set_info["bonus_text"] if set_info else "") or str(merged.get("set_bonus_text") or "").strip()
 
+            already_completed = False
+            if total_parts and total_parts > 0 and owned_before is not None and owned_before >= total_parts:
+                already_completed = True
+            elif str(set_id) in skip_completed_ids:
+                already_completed = True
+
+            if already_completed:
+                continue
+
             set_progress = f"{owned_count}/{total_parts}" if (owned_count is not None and total_parts) else None
             set_completed = bool(
-                (total_parts and total_parts > 0 and owned_count is not None and owned_count >= total_parts)
+                (total_parts and total_parts > 0 and owned_count is not None and owned_count >= total_parts and (owned_before is None or owned_before < total_parts))
                 or merged.get("set_completed") is True
                 or (payload_completed_flag and len(drops) == 1)
                 or (str(set_name).strip().lower() in payload_completed_names)
@@ -1202,15 +1286,16 @@ class DropParser:
                         or (cls._collection_image_map.get(s_img.rsplit("/", 1)[-1]) if s_img else None)
                     )
                     s_name = st.get("name") or st.get("title") or (f"Нычка: {col_lbl}" if col_lbl else f"Нычка #{sid or ''}".strip())
-                    drops.append({
+                    drops.append(cls.normalize_drop_item({
                         "kind": "stash",
                         "type": "stash",
+                        "_explicit_stash": True,
                         "title": s_name if str(s_name).startswith("Нычка") else f"Нычка: {s_name}",
                         "subtitle": f"Коллекция «{col_lbl}»" if col_lbl else "Предмет коллекции",
                         "itemId": sid,
                         "icon": "/static/assets/icons/stash.webp",
                         "imageUrl": s_img or None,
-                    })
+                    }))
 
             for gear_key in (
                 "hiddenItems", "stashedGear", "stashGear", "stashGearReward",

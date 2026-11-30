@@ -499,6 +499,8 @@ class BossWorker:
         self._last_active_boss_mode: Optional[str] = None
         self._last_live_battle_snapshot: Optional[Dict[str, Any]] = None
         self._notified_victory_keys: Set[str] = set()
+        self._notified_tg_keys: Set[str] = set()
+        self._completed_set_keys: Set[str] = set()
         self._battle_started_at_by_session: Dict[str, float] = {}
         self._last_battle_started_at: Optional[float] = None
 
@@ -1773,14 +1775,36 @@ class BossWorker:
                 ):
                     if after_inv is None:
                         after_inv = await self._fetch_wardrobe_inventory_safe()
-                    inv_tt = set(after_inv.get("tattoos") or []) if isinstance(after_inv, dict) else None
-                    inv_cl = set(after_inv.get("clothing") or []) if isinstance(after_inv, dict) else None
+                    before_tt, before_cl = self._extract_wardrobe_sets(before_inv)
+                    inv_tt, inv_cl = self._extract_wardrobe_sets(after_inv)
                     parsed["drops"] = DropParser.enrich_drops_with_set_progress(
                         parsed.get("drops") or [],
                         owned_tattoo_ids=inv_tt,
                         owned_clothing_ids=inv_cl,
                         raw_claim_payload=claim_res if isinstance(claim_res, dict) else None,
+                        before_tattoo_ids=before_tt,
+                        before_clothing_ids=before_cl,
+                        already_completed_set_ids=self._completed_set_keys,
                     )
+                    for dr in parsed.get("drops") or []:
+                        if isinstance(dr, dict) and dr.get("set_completed") is True:
+                            s_key = str(dr.get("set_id") or dr.get("setId") or dr.get("set_name") or "").strip()
+                            if s_key:
+                                self._completed_set_keys.add(s_key)
+                    if isinstance(parsed.get("meta_json"), dict):
+                        parsed["meta_json"]["reward_lines"] = DropParser.format_boss_rewards_lines(parsed)
+                        parsed["meta_json"]["completed_sets"] = [
+                            {
+                                "set_id": dr.get("set_id") or dr.get("setId"),
+                                "set_name": dr.get("set_name") or dr.get("setName") or dr.get("title") or "Комплект",
+                                "owned_count": dr.get("owned_count"),
+                                "total_parts": dr.get("total_parts"),
+                                "bonus_text": dr.get("set_bonus_text") or "",
+                                "kind": str(dr.get("kind") or "tattoo"),
+                            }
+                            for dr in (parsed.get("drops") or [])
+                            if isinstance(dr, dict) and dr.get("set_completed") is True
+                        ]
                     completed_sets_meta = []
                     seen_cs_meta = set()
                     for d in parsed.get("drops") or []:
@@ -1902,7 +1926,27 @@ class BossWorker:
 
                     has_any_rewards = bool(parsed.get("rewards") or parsed.get("drops"))
                     if has_any_rewards:
-                        saved_notif = await DropParser.save_notification(self.account_id, parsed, self.db_engine)
+                        from bot.notifier import dispatch_notification
+                        vic_item_imm = {
+                            "boss_name": resolved_boss_name,
+                            "mode": resolved_mode,
+                            "rewards": parsed.get("rewards") or [],
+                            "drops": parsed.get("drops") or [],
+                            "duration_sec": meta_j.get("duration_sec"),
+                            "duration_formatted": meta_j.get("duration_formatted"),
+                            "event_key": event_key,
+                        }
+                        tg_imm = format_boss_outcome_telegram_message([vic_item_imm], [])
+                        disp_res = await dispatch_notification(
+                            self.account_id,
+                            parsed,
+                            db_engine=self.db_engine,
+                            notifier=self.notifier,
+                            state_hub=self.state_hub,
+                            tg_text=tg_imm,
+                            dedup_keys=self._notified_tg_keys,
+                        )
+                        saved_notif = disp_res.get("saved")
                     else:
                         saved_notif = None
                         logger.warning(f"Пропуск пустого уведомления о победе над боссом '{resolved_boss_name}' (0 наград).")
@@ -2050,6 +2094,17 @@ class BossWorker:
         except Exception as e:
             logger.debug(f"Не удалось получить wardrobe inventory для diff наград: {e}")
         return None
+
+    @staticmethod
+    def _extract_wardrobe_sets(inv: Optional[Dict[str, Any]]) -> Tuple[Optional[Set[int]], Optional[Set[int]]]:
+        """Извлекает множества ownedTattoos и ownedClothing из ответа get_wardrobe_inventory()."""
+        if not isinstance(inv, dict):
+            return None, None
+        raw_tt = inv.get("ownedTattoos") if "ownedTattoos" in inv else inv.get("tattoos")
+        raw_cl = inv.get("ownedClothing") if "ownedClothing" in inv else inv.get("clothing")
+        tt = {int(x) for x in (raw_tt or []) if str(x).isdigit()} if raw_tt is not None else None
+        cl = {int(x) for x in (raw_cl or []) if str(x).isdigit()} if raw_cl is not None else None
+        return tt, cl
 
     @staticmethod
     def _merge_wardrobe_diff_drops(
@@ -3240,6 +3295,29 @@ class BossWorker:
                                 melee_res.get("claim_before_wardrobe"),
                                 melee_res.get("claim_after_wardrobe"),
                             )
+                        if any(
+                            isinstance(d, dict) and str(d.get("kind") or d.get("type") or "").lower()
+                            in ("tattoo", "tattoo_set", "clothing", "clothing_set", "complect")
+                            for d in (parsed_win.get("drops") or [])
+                        ):
+                            before_tt, before_cl = self._extract_wardrobe_sets(melee_res.get("claim_before_wardrobe"))
+                            inv_tt, inv_cl = self._extract_wardrobe_sets(melee_res.get("claim_after_wardrobe"))
+                            parsed_win["drops"] = DropParser.enrich_drops_with_set_progress(
+                                parsed_win.get("drops") or [],
+                                owned_tattoo_ids=inv_tt,
+                                owned_clothing_ids=inv_cl,
+                                raw_claim_payload=melee_res["claim_response"] if isinstance(melee_res.get("claim_response"), dict) else None,
+                                before_tattoo_ids=before_tt,
+                                before_clothing_ids=before_cl,
+                                already_completed_set_ids=self._completed_set_keys,
+                            )
+                            for dr in parsed_win.get("drops") or []:
+                                if isinstance(dr, dict) and dr.get("set_completed") is True:
+                                    s_key = str(dr.get("set_id") or dr.get("setId") or dr.get("set_name") or "").strip()
+                                    if s_key:
+                                        self._completed_set_keys.add(s_key)
+                            if isinstance(parsed_win.get("meta_json"), dict):
+                                parsed_win["meta_json"]["reward_lines"] = DropParser.format_boss_rewards_lines(parsed_win)
                         b_sid = battle.get("sessionId") or melee_res["claim_id"] if isinstance(battle, dict) else melee_res["claim_id"]
                         dur_sec, dur_fmt = self._resolve_battle_duration(battle if isinstance(battle, dict) else None, b_sid)
                         meta_win = parsed_win.setdefault("meta_json", {})
@@ -3247,19 +3325,29 @@ class BossWorker:
                         meta_win["duration_formatted"] = dur_fmt
                         ev_key = f"boss_claim_{b_sid}"
                         parsed_win["event_key"] = ev_key
-                        if self.db_engine:
-                            await DropParser.save_notification(self.account_id, parsed_win, self.db_engine)
+                        vic_obj = {
+                            "boss_name": meta_win.get("boss_name") or r_name,
+                            "mode": r_mode,
+                            "rewards": parsed_win.get("rewards") or [],
+                            "drops": parsed_win.get("drops") or [],
+                            "duration_sec": dur_sec,
+                            "duration_formatted": dur_fmt,
+                            "event_key": ev_key,
+                        }
+                        from bot.notifier import dispatch_notification
+                        await dispatch_notification(
+                            self.account_id,
+                            parsed_win,
+                            db_engine=self.db_engine,
+                            notifier=self.notifier,
+                            state_hub=self.state_hub,
+                            tg_text=format_boss_outcome_telegram_message([vic_obj], []),
+                            config=config,
+                            dedup_keys=self._notified_tg_keys,
+                        )
                         if ev_key not in self._notified_victory_keys:
                             self._notified_victory_keys.add(ev_key)
-                            results["victories"].append({
-                                "boss_name": meta_win.get("boss_name") or r_name,
-                                "mode": r_mode,
-                                "rewards": parsed_win.get("rewards") or [],
-                                "drops": parsed_win.get("drops") or [],
-                                "duration_sec": dur_sec,
-                                "duration_formatted": dur_fmt,
-                                "event_key": ev_key,
-                            })
+                            results["victories"].append(vic_obj)
                     if active_preset:
                         active_preset = await self._advance_preset_step(active_preset.id, preset_steps)
 
@@ -3275,9 +3363,12 @@ class BossWorker:
                 except Exception as e:
                     logger.debug(f"Ошибка callback on_activity_change: {e}")
 
-            # Telegram уведомление отправляем ТОЛЬКО по итогам побед и поражений
+            # Telegram уведомление отправляем ТОЛЬКО по итогам побед и поражений (исключая уже отправленные через dispatch_notification)
             if self.notifier is not None:
-                victories = results.get("victories") or []
+                victories = [
+                    v for v in (results.get("victories") or [])
+                    if str(v.get("event_key") or "") not in self._notified_tg_keys
+                ]
                 defeats = results.get("defeats") or []
                 if victories or defeats:
                     tg_msg = format_boss_outcome_telegram_message(

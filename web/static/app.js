@@ -4,7 +4,7 @@
  */
 
 const API_BASE = "/api/v1";
-const ASSET_VERSION = "20261130_01";
+const ASSET_VERSION = "20261130_02";
 
 function escapeHtml(str) {
   if (str === null || str === undefined) return "";
@@ -477,16 +477,59 @@ function scheduleNextPing() {
   }, 15000);
 }
 
+function _toastSvgIcon(type) {
+  if (type === "success") {
+    return '<svg class="ui-svg-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>';
+  }
+  if (type === "error") {
+    return '<svg class="ui-svg-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/></svg>';
+  }
+  if (type === "warning") {
+    return '<svg class="ui-svg-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg>';
+  }
+  return '<svg class="ui-svg-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>';
+}
+
 function showToast(message, type = "info") {
   const container = document.getElementById("toast-container");
   if (!container) return;
+  while (container.children.length >= 3) {
+    container.firstElementChild?.remove();
+  }
   const toast = document.createElement("div");
   toast.className = `toast ${type}`;
-  toast.textContent = message;
-  container.appendChild(toast);
-  setTimeout(() => {
+
+  const iconEl = document.createElement("span");
+  iconEl.className = "toast-icon";
+  iconEl.innerHTML = _toastSvgIcon(type);
+
+  const msgEl = document.createElement("span");
+  msgEl.className = "toast-msg";
+  msgEl.textContent = String(message || "");
+
+  const closeBtn = document.createElement("button");
+  closeBtn.type = "button";
+  closeBtn.className = "toast-close";
+  closeBtn.setAttribute("aria-label", "Закрыть");
+  closeBtn.innerHTML = '<svg class="ui-svg-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>';
+
+  let removed = false;
+  const dismiss = () => {
+    if (removed) return;
+    removed = true;
     toast.remove();
-  }, 3500);
+  };
+  closeBtn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    dismiss();
+  });
+  toast.addEventListener("click", dismiss);
+
+  toast.appendChild(iconEl);
+  toast.appendChild(msgEl);
+  toast.appendChild(closeBtn);
+  container.appendChild(toast);
+  setTimeout(dismiss, 3500);
 }
 
 // ============================================================================
@@ -1171,6 +1214,76 @@ function applyStateData(data) {
   }
 
   updateNotificationCounts(data.counts || {});
+  if (data.asset_version) {
+    checkUiAssetVersion(data.asset_version);
+  }
+}
+
+let _dismissedAssetVersion = null;
+function checkUiAssetVersion(serverAssetVersion) {
+  const srv = String(serverAssetVersion || "").trim();
+  const banner = typeof document !== "undefined" ? document.getElementById("ui-update-banner") : null;
+  if (!banner) return;
+  if (!srv || srv === ASSET_VERSION || _dismissedAssetVersion === srv) {
+    banner.style.display = "none";
+    return;
+  }
+  banner.dataset.serverAssetVersion = srv;
+  banner.style.display = "flex";
+}
+
+async function applyUiUpdateNow() {
+  const btn = document.getElementById("btn-ui-update-apply");
+  if (btn) btn.disabled = true;
+  try {
+    if ("serviceWorker" in navigator) {
+      const reg = await navigator.serviceWorker.getRegistration();
+      if (reg) {
+        await reg.update().catch(() => {});
+        const swWaiting = reg.waiting;
+        if (swWaiting) {
+          await new Promise((resolve) => {
+            let done = false;
+            const finish = () => {
+              if (!done) {
+                done = true;
+                resolve();
+              }
+            };
+            navigator.serviceWorker.addEventListener("controllerchange", finish, { once: true });
+            swWaiting.postMessage({ type: "SKIP_WAITING" });
+            setTimeout(finish, 1500);
+          });
+        }
+      }
+      if (typeof caches !== "undefined" && caches.keys) {
+        const keys = await caches.keys().catch(() => []);
+        await Promise.all(
+          keys.filter((k) => k.startsWith("prisonbot-assets-")).map((k) => caches.delete(k).catch(() => {}))
+        );
+      }
+    }
+  } catch (e) {
+    console.debug("applyUiUpdateNow:", e);
+  }
+  window.location.reload();
+}
+
+function openSleepSettings() {
+  if (typeof switchTab === "function") {
+    switchTab("settings");
+  }
+  setTimeout(() => {
+    const el = document.getElementById("settings-sleep-section");
+    if (!el) return;
+    el.scrollIntoView({ behavior: "smooth", block: "center" });
+    el.classList.remove("highlight-focus-pulse");
+    void el.offsetWidth;
+    el.classList.add("highlight-focus-pulse");
+    setTimeout(() => {
+      el.classList.remove("highlight-focus-pulse");
+    }, 2000);
+  }, 60);
 }
 
 async function refreshState() {
@@ -7750,6 +7863,9 @@ const liveSyncClient = (() => {
     } else if (eventType === "social_updated") {
       if (typeof applySocialUpdatedEvent === "function") applySocialUpdatedEvent(payload);
     } else if (eventType === "domain_sync") {
+      if (payload?.asset_version && typeof checkUiAssetVersion === "function") {
+        checkUiAssetVersion(payload.asset_version);
+      }
       applyDomainSyncEvent(payload);
     } else if (eventType === "snapshot" && payload) {
       const vers = payload.versions || {};
@@ -8404,9 +8520,11 @@ function renderBossDropHtml(b, mode) {
       <div class="boss-drop-items">
         ${items.map((it, idx) => {
       const fallbackIcon = resolveAppAssetUrl(
-        it.kind === "stash"
-          ? "/static/assets/icons/stash.webp"
-          : (it.kind === "camera" ? "/static/assets/icons/room_reward.webp" : "/static/assets/icons/complect.webp")
+        it.kind === "stashed_gear"
+          ? "/static/assets/icons/stashed_gear.webp"
+          : (it.kind === "stash"
+            ? "/static/assets/icons/stash.webp"
+            : (it.kind === "camera" ? "/static/assets/icons/room_reward.webp" : "/static/assets/icons/complect.webp"))
       );
       const thumb = it.previewUrl ? proxyAssetUrl(it.previewUrl) : fallbackIcon;
       const isOwned = Boolean(it.owned);
@@ -12168,8 +12286,8 @@ function renderMenyalaState(data) {
   if (!st.is_active) {
     if (subEl) setTextIfChanged(subEl, "Ожидание приезда (каждую пятницу)");
     if (waitBox) {
-      waitBox.style.display = "block";
-      waitBox.innerHTML = `Фургон Менялы ещё в пути. До следующего приезда: <b style="color:#fbbf24;">${escapeHtml(_formatMenyalaCountdown(st.next_arrival_ts))}</b>`;
+      waitBox.style.display = "none";
+      waitBox.innerHTML = "";
     }
     if (activeBox) activeBox.style.display = "none";
     return;
@@ -12377,95 +12495,54 @@ function handleDomainRevisionsSync(nextRevs) {
 
 
 // ============================================================================
-// UI THEME MANAGER ("Бетон и Медь" <-> "Сток")
+// UI THEME & HUD INTERACTIONS (Единый стиль "Бетон и Медь")
 // ============================================================================
-const UI_THEME_STORAGE_KEY = "prisonbot_ui_theme";
-const UI_THEME_DEFAULT = "concrete-copper";
-
-function getUiTheme() {
-  try {
-    if (typeof localStorage !== "undefined") {
-      const saved = localStorage.getItem(UI_THEME_STORAGE_KEY);
-      if (saved === "stock" || saved === "concrete-copper") {
-        return saved;
-      }
-    }
-  } catch (e) {
-    // Ignore storage errors in restricted environments
-  }
-  const attr = typeof document !== "undefined" ? document.documentElement?.getAttribute?.("data-theme") : null;
-  return attr === "stock" || attr === "concrete-copper" ? attr : UI_THEME_DEFAULT;
-}
-
-function syncUiThemeControls(theme) {
-  const quickBtn = typeof document !== "undefined" ? document.getElementById("btn-theme-quick-toggle") : null;
-  if (quickBtn) {
-    quickBtn.textContent = theme === "stock" ? "Тема: Сток" : "Тема: Бетон и Медь";
-  }
-  if (typeof document?.querySelectorAll === "function") {
-    document.querySelectorAll(".theme-seg-btn[data-theme-choice]").forEach((btn) => {
-      const choice = btn.getAttribute("data-theme-choice");
-      btn.classList.toggle("active", choice === theme);
-      btn.setAttribute("aria-pressed", choice === theme ? "true" : "false");
-    });
-  }
-}
-
-function applyUiTheme(theme, persist = true) {
-  const resolved = theme === "stock" ? "stock" : "concrete-copper";
+function initConcreteCopperUi() {
   if (typeof document !== "undefined" && document.documentElement?.setAttribute) {
-    document.documentElement.setAttribute("data-theme", resolved);
+    document.documentElement.setAttribute("data-theme", "concrete-copper");
   }
-  if (persist) {
-    try {
-      if (typeof localStorage !== "undefined") {
-        localStorage.setItem(UI_THEME_STORAGE_KEY, resolved);
+  const hudStatusBadge = typeof document !== "undefined" ? document.getElementById("hud-status-badge") : null;
+  if (hudStatusBadge && !hudStatusBadge.dataset?.sleepBound && typeof openSleepSettings === "function") {
+    if (!hudStatusBadge.dataset) hudStatusBadge.dataset = {};
+    hudStatusBadge.dataset.sleepBound = "1";
+    hudStatusBadge.addEventListener("click", openSleepSettings);
+    hudStatusBadge.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        openSleepSettings();
       }
-    } catch (e) {
-      // Ignore storage errors
-    }
-  }
-  syncUiThemeControls(resolved);
-  return resolved;
-}
-
-function initUiThemeControls() {
-  const current = applyUiTheme(getUiTheme(), false);
-  const quickBtn = typeof document !== "undefined" ? document.getElementById("btn-theme-quick-toggle") : null;
-  if (quickBtn && !quickBtn.dataset?.themeBound) {
-    if (!quickBtn.dataset) quickBtn.dataset = {};
-    quickBtn.dataset.themeBound = "1";
-    quickBtn.addEventListener("click", () => {
-      const next = getUiTheme() === "stock" ? "concrete-copper" : "stock";
-      applyUiTheme(next, true);
     });
   }
-  if (typeof document?.querySelectorAll === "function") {
-    document.querySelectorAll(".theme-seg-btn[data-theme-choice]").forEach((btn) => {
-      if (btn.dataset?.themeBound) return;
-      if (!btn.dataset) btn.dataset = {};
-      btn.dataset.themeBound = "1";
-      btn.addEventListener("click", () => {
-        const choice = btn.getAttribute("data-theme-choice");
-        applyUiTheme(choice, true);
-      });
+  const updateBtn = typeof document !== "undefined" ? document.getElementById("btn-ui-update-apply") : null;
+  if (updateBtn && !updateBtn.dataset?.updBound && typeof applyUiUpdateNow === "function") {
+    if (!updateBtn.dataset) updateBtn.dataset = {};
+    updateBtn.dataset.updBound = "1";
+    updateBtn.addEventListener("click", applyUiUpdateNow);
+  }
+  const dismissBtn = typeof document !== "undefined" ? document.getElementById("btn-ui-update-dismiss") : null;
+  if (dismissBtn && !dismissBtn.dataset?.updBound) {
+    if (!dismissBtn.dataset) dismissBtn.dataset = {};
+    dismissBtn.dataset.updBound = "1";
+    dismissBtn.addEventListener("click", () => {
+      const banner = document.getElementById("ui-update-banner");
+      if (banner) {
+        _dismissedAssetVersion = banner.dataset?.serverAssetVersion || null;
+        banner.style.display = "none";
+      }
     });
   }
-  return current;
 }
 
 if (typeof window !== "undefined") {
-  window.getUiTheme = getUiTheme;
-  window.applyUiTheme = applyUiTheme;
-  window.initUiThemeControls = initUiThemeControls;
+  if (typeof openSleepSettings === "function") window.openSleepSettings = openSleepSettings;
+  if (typeof checkUiAssetVersion === "function") window.checkUiAssetVersion = checkUiAssetVersion;
+  if (typeof applyUiUpdateNow === "function") window.applyUiUpdateNow = applyUiUpdateNow;
 }
 
 if (typeof document !== "undefined") {
   if (document.readyState === "loading" && typeof document.addEventListener === "function") {
-    document.addEventListener("DOMContentLoaded", () => {
-      initUiThemeControls();
-    });
+    document.addEventListener("DOMContentLoaded", initConcreteCopperUi);
   } else {
-    initUiThemeControls();
+    initConcreteCopperUi();
   }
 }

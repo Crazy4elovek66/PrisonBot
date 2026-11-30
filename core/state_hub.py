@@ -547,11 +547,13 @@ class LiveStateHub:
             except Exception as cb_err:
                 logger.debug("invalidation callback error: %s", cb_err)
 
+        from core.version import get_client_asset_version
         ts = time.time()
         event = {
             "type": "domain_sync",
             "accountId": account_id,
             "server_now_ts": self._server_now_ts(),
+            "asset_version": get_client_asset_version(),
             "domains": list(domains),
             "revisions": domain_revs,
             "ts": ts,

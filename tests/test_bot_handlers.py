@@ -202,3 +202,103 @@ def test_format_boss_outcome_telegram_message_escapes_html():
     assert "Заныканный шмот: Заныканный шмот" not in msg
     assert "⏱️ Бой продлился: 00:22:33" in msg
     assert "—" not in msg
+
+
+@pytest.mark.asyncio
+async def test_dispatch_notification_simultaneous_db_sse_tg_and_error_isolation(tmp_path):
+    """
+    Проверяет единый диспетчер dispatch_notification:
+    1) Одновременно сохраняет в SQLite, пушит SSE в LiveStateHub и шлет в Telegram.
+    2) При выключенном флаге tg_notifications_enabled сохраняет в БД и SSE, но не шлет в Telegram.
+    3) При ошибке Telegram API БД и SSE всё равно доставляются без падения.
+    """
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, MagicMock
+    from sqlalchemy import select
+    from bot.notifier import dispatch_notification
+    from core.database import get_engine, get_session, init_db
+    from core.models import Notification
+
+    db_path = tmp_path / "dispatch_notif.db"
+    engine = get_engine(f"sqlite+aiosqlite:///{db_path.as_posix()}")
+    await init_db(engine)
+
+    hub = MagicMock()
+    hub.notify_mutation = MagicMock()
+    notifier = SimpleNamespace(notify=AsyncMock(return_value=True))
+
+    parsed = {
+        "category": "bosses",
+        "title": "Победа над боссом: Бурят",
+        "subtitle": "Пацанский",
+        "rewards": [{"currency": "authority", "label": "Авторитет", "amount": 200}],
+        "drops": [{"kind": "tattoo", "title": 'Комплект "Восток" 2/34'}],
+        "meta_json": {"type": "boss_victory"},
+        "event_key": "disp_ev_1",
+    }
+
+    res1 = await dispatch_notification(
+        1,
+        parsed,
+        db_engine=engine,
+        notifier=notifier,
+        state_hub=hub,
+        tg_text="<b>Победа</b>\nВосток 2/34",
+        config=SimpleNamespace(tg_notifications_enabled=True),
+        dedup_keys=set(),
+    )
+    assert res1["saved"] is not None
+    assert res1["sse_pushed"] is True
+    assert res1["tg_sent"] is True
+    hub.notify_mutation.assert_called_once()
+    notifier.notify.assert_awaited_once()
+
+    # Выключенный TG-флаг
+    notifier.notify.reset_mock()
+    hub.notify_mutation.reset_mock()
+    parsed2 = {
+        **parsed,
+        "title": "Победа над боссом: Кирпич",
+        "meta_json": {"type": "boss_victory", "boss_id": 2},
+        "event_key": "disp_ev_2",
+    }
+    res2 = await dispatch_notification(
+        1,
+        parsed2,
+        db_engine=engine,
+        notifier=notifier,
+        state_hub=hub,
+        tg_text="<b>Победа 2</b>",
+        config=SimpleNamespace(tg_notifications_enabled=False),
+    )
+    assert res2["saved"] is not None
+    assert res2["sse_pushed"] is True
+    assert res2["tg_sent"] is False
+    notifier.notify.assert_not_awaited()
+
+    # Ошибка Telegram API -> не роняет диспетчер, БД и SSE доставлены
+    failing_notifier = SimpleNamespace(notify=AsyncMock(side_effect=RuntimeError("TG timeout")))
+    parsed3 = {
+        **parsed,
+        "title": "Победа над боссом: Сизый",
+        "meta_json": {"type": "boss_victory", "boss_id": 3},
+        "event_key": "disp_ev_3",
+    }
+    res3 = await dispatch_notification(
+        1,
+        parsed3,
+        db_engine=engine,
+        notifier=failing_notifier,
+        state_hub=hub,
+        tg_text="<b>Победа 3</b>",
+        config=SimpleNamespace(tg_notifications_enabled=True),
+    )
+    assert res3["saved"] is not None
+    assert res3["sse_pushed"] is True
+    assert res3["tg_sent"] is False
+
+    async with get_session(engine) as session:
+        rows = (await session.execute(select(Notification))).scalars().all()
+        assert len(rows) == 3
+
+    await engine.dispose()

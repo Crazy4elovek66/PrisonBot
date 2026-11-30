@@ -2,7 +2,7 @@ import asyncio
 import html
 import logging
 import re
-from typing import Optional, Any
+from typing import Any, Dict, Optional, Set
 
 logger = logging.getLogger(__name__)
 
@@ -129,3 +129,114 @@ class TelegramNotifier:
                 return False
 
         return False
+
+
+def should_send_telegram_for_notification(
+    config: Optional[Any],
+    category: str = "other",
+    tg_flag: Optional[str] = None,
+) -> bool:
+    """Проверяет, разрешена ли отправка уведомления в Telegram согласно настройкам BotConfig."""
+    if config is None:
+        return True
+    if getattr(config, "tg_notifications_enabled", True) is False:
+        return False
+    if tg_flag and getattr(config, tg_flag, True) is False:
+        return False
+    return True
+
+
+def _format_fallback_tg_text(parsed_data: Dict[str, Any]) -> str:
+    """Формирует компактное HTML-уведомление для Telegram из parsed_data, если явный tg_text не передан."""
+    title = html.escape(str(parsed_data.get("title") or "").strip(), quote=False)
+    subtitle = html.escape(str(parsed_data.get("subtitle") or "").strip(), quote=False)
+    lines = []
+    if title:
+        lines.append(f"<b>{title}</b>")
+    if subtitle:
+        lines.append(subtitle)
+    meta = parsed_data.get("meta_json") if isinstance(parsed_data.get("meta_json"), dict) else {}
+    reward_lines = meta.get("reward_lines") or []
+    for rl in reward_lines:
+        rl_str = html.escape(str(rl or "").strip(), quote=False)
+        if rl_str:
+            lines.append(rl_str)
+    return "\n".join(lines).strip()
+
+
+async def dispatch_notification(
+    account_id: int,
+    parsed_data: Dict[str, Any],
+    *,
+    db_engine: Optional[Any] = None,
+    notifier: Optional[TelegramNotifier] = None,
+    state_hub: Optional[Any] = None,
+    tg_text: Optional[str] = None,
+    config: Optional[Any] = None,
+    tg_flag: Optional[str] = None,
+    dedup_keys: Optional[Set[str]] = None,
+) -> Dict[str, Any]:
+    """
+    Единый синхронный диспетчер уведомлений (SQLite + WebApp SSE + Telegram):
+    1. Сохраняет уведомление в SQLite с валидацией и дедупликацией.
+    2. Одновременно (asyncio.gather) отправляет SSE-обновление в LiveStateHub и сообщение в Telegram
+       (с проверкой BotConfig и изоляцией сетевых ошибок Telegram).
+    """
+    from core.drop_parser import DropParser
+
+    saved_notif = None
+    if db_engine is not None:
+        try:
+            saved_notif = await DropParser.save_notification(account_id, parsed_data, db_engine)
+        except Exception as db_err:
+            logger.warning("dispatch_notification: ошибка записи в БД: %s", db_err)
+
+    if config is None and db_engine is not None:
+        try:
+            from core.database import get_or_create_config
+            config = await get_or_create_config(account_id, db_engine)
+        except Exception:
+            config = None
+
+    ev_key = str(parsed_data.get("event_key") or "").strip()
+    already_sent_tg = bool(ev_key and isinstance(dedup_keys, set) and ev_key in dedup_keys)
+    category = str(parsed_data.get("category") or "other")
+    allow_tg = bool(
+        notifier is not None
+        and not already_sent_tg
+        and should_send_telegram_for_notification(config, category=category, tg_flag=tg_flag)
+    )
+    final_tg_text = (tg_text if tg_text is not None else _format_fallback_tg_text(parsed_data)).strip()
+
+    async def _push_sse() -> bool:
+        if state_hub is None:
+            return False
+        try:
+            if hasattr(state_hub, "notify_mutation"):
+                state_hub.notify_mutation(account_id, "notification_created", extra_domains=["notifications"])
+                return True
+            if hasattr(state_hub, "emit_change"):
+                state_hub.emit_change(account_id, ["notifications"], reason="notification_created")
+                return True
+        except Exception as sse_err:
+            logger.debug("dispatch_notification: ошибка SSE push: %s", sse_err)
+        return False
+
+    async def _send_tg() -> bool:
+        if not allow_tg or not final_tg_text:
+            return False
+        try:
+            sent = await notifier.notify(final_tg_text)
+            if sent and ev_key and isinstance(dedup_keys, set):
+                dedup_keys.add(ev_key)
+            return bool(sent)
+        except Exception as tg_err:
+            logger.warning("dispatch_notification: ошибка отправки в Telegram: %s", tg_err)
+            return False
+
+    sse_res, tg_res = await asyncio.gather(_push_sse(), _send_tg(), return_exceptions=True)
+    return {
+        "saved": saved_notif,
+        "sse_pushed": bool(sse_res) if not isinstance(sse_res, Exception) else False,
+        "tg_sent": bool(tg_res) if not isinstance(tg_res, Exception) else False,
+    }
