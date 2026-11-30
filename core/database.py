@@ -1,4 +1,5 @@
 from contextlib import asynccontextmanager
+import json
 from pathlib import Path
 import re
 from typing import Any, AsyncGenerator, Dict, List, Optional
@@ -339,6 +340,12 @@ async def init_db(engine: Optional[AsyncEngine] = None) -> None:
         for extra_col in _OPTIONAL_DAILY_EXTRA_KEYS:
             if extra_col not in existing_snapshot_cols:
                 await conn.execute(text(f"ALTER TABLE daily_resource_snapshots ADD COLUMN {extra_col} INTEGER DEFAULT NULL"))
+        res_bot_cols = await conn.execute(text("PRAGMA table_info(bot_configs)"))
+        existing_bot_cols = {row[1] for row in res_bot_cols.fetchall()}
+        if "tg_fartovy_goat_bonus" not in existing_bot_cols:
+            await conn.execute(text("ALTER TABLE bot_configs ADD COLUMN tg_fartovy_goat_bonus BOOLEAN NOT NULL DEFAULT 1"))
+        if "fartovy_goat_bonus_notified" not in existing_bot_cols:
+            await conn.execute(text("ALTER TABLE bot_configs ADD COLUMN fartovy_goat_bonus_notified BOOLEAN NOT NULL DEFAULT 0"))
         await conn.execute(text("CREATE INDEX IF NOT EXISTS idx_player_snapshots_acc_created ON player_snapshots (account_id, created_at);"))
         await conn.execute(text("CREATE INDEX IF NOT EXISTS idx_action_logs_acc_created ON action_logs (account_id, created_at);"))
         await conn.execute(text("CREATE INDEX IF NOT EXISTS idx_tracked_candidates_acc_obshak_seen ON tracked_candidates (account_id, obshak_type, last_seen_at);"))
@@ -716,7 +723,7 @@ async def compact_database(engine: Optional[AsyncEngine] = None) -> Dict[str, An
     from sqlalchemy import text
     from sqlalchemy.exc import OperationalError
 
-    target_engine = engine or _default_engine
+    target_engine = engine or _engine or get_engine()
     db_path = getattr(getattr(target_engine, "url", None), "database", None) if target_engine is not None else None
     if not db_path or str(db_path).strip() == ":memory:":
         return {

@@ -302,7 +302,11 @@ def _proxy_asset_url(path: str) -> str:
 
 
 @public_router.api_route("/assets/proxy", methods=["GET", "HEAD"])
-async def proxy_game_asset(request: Request, path: str = Query(..., description="Относительный путь ассета игры")) -> Any:
+async def proxy_game_asset(
+    request: Request,
+    path: str = Query(..., description="Относительный путь ассета игры"),
+    thumb: int = Query(0, description="1 = вернуть сжатую WebP-миниатюру <=160px"),
+) -> Any:
     """
     Безопасный публичный прокси для загрузки спрайтов с CDN игры с дисковым кэшированием, LRU в RAM и CORS.
     Не требует заголовков авторизации (X-Admin-Token), чтобы теги <img> и <canvas> работали без ошибок.
@@ -330,16 +334,39 @@ async def proxy_game_asset(request: Request, path: str = Query(..., description=
         "Cache-Control": "public, max-age=31536000, immutable",
         "Access-Control-Allow-Origin": "*",
         "Access-Control-Allow-Methods": "GET, OPTIONS",
-        "ETag": f'"{path_hash}"',
+        "ETag": f'"{path_hash}{"_t160" if int(thumb or 0) == 1 else ""}"',
     }
 
-    if ext not in (".json", ".atlas", ".bundle"):
+    matched_static: Optional[Path] = None
+    if ext not in (".json", ".atlas", ".bundle", ".skel"):
         for folder, static_file in STATIC_ROOM_FILES.items():
             if clean_path.endswith(f"RoomCameraUrl/{folder}/1.png") or clean_path.endswith(f"room_{folder}.webp"):
                 if static_file.exists():
-                    return FileResponse(static_file, media_type="image/webp", headers={**base_headers, "X-Asset-Cache": "HIT-STATIC"})
+                    matched_static = static_file
+                    break
 
+    room_fallback = Path(__file__).resolve().parent / "static" / "assets" / "icons" / "room_reward.webp"
     mgr = get_asset_cache_manager()
+
+    if int(thumb or 0) == 1:
+        if ext in (".json", ".atlas", ".bundle", ".skel"):
+            if room_fallback.exists():
+                return FileResponse(room_fallback, media_type="image/webp", headers={**base_headers, "X-Asset-Cache": "FALLBACK-THUMB"})
+            return Response(content=b"", media_type="image/webp", headers=base_headers)
+        t_file, t_bytes, t_type = await mgr.get_or_create_thumbnail(
+            clean_path,
+            _fetch_asset_from_cdn,
+            static_file=matched_static,
+            fallback_file=room_fallback,
+            max_width=160,
+        )
+        if t_file is not None:
+            return FileResponse(t_file, media_type=t_type, headers={**base_headers, "X-Asset-Cache": "HIT-THUMB"})
+        return Response(content=t_bytes or b"", media_type=t_type, headers={**base_headers, "X-Asset-Cache": "MISS-THUMB"})
+
+    if matched_static is not None:
+        return FileResponse(matched_static, media_type="image/webp", headers={**base_headers, "X-Asset-Cache": "HIT-STATIC"})
+
     cached_file, mem_bytes, content_type = await mgr.get_or_fetch(clean_path, _fetch_asset_from_cdn)
     if cached_file is not None:
         is_behind_nginx = bool(
@@ -418,6 +445,12 @@ async def serve_direct_cached_asset(
     }
 
     mgr = get_asset_cache_manager()
+    if raw_path and ext not in (".json", ".atlas", ".bundle", ".skel"):
+        for folder, static_file in STATIC_ROOM_FILES.items():
+            if raw_path.endswith(f"RoomCameraUrl/{folder}/1.png") or raw_path.endswith(f"room_{folder}.webp"):
+                if static_file.exists():
+                    return FileResponse(static_file, media_type="image/webp", headers={**base_headers, "X-Asset-Cache": "HIT-STATIC"})
+
     direct_file = mgr.cache_dir / filename
     if direct_file.exists() and direct_file.stat().st_size > 0:
         return FileResponse(direct_file, media_type=c_type, headers={**base_headers, "X-Asset-Cache": "HIT-DISK"})
@@ -5547,6 +5580,17 @@ async def get_fartovy_state(account_id: int = 1) -> Dict[str, Any]:
     try:
         raw = await f_api.get_state()
         parsed = parse_fartovy_state(raw)
+        try:
+            from workers.fartovy_worker import notify_fartovy_goat_bonus_if_needed
+            await notify_fartovy_goat_bonus_if_needed(
+                account_id,
+                raw,
+                db_engine=bot_context.db_engine,
+                notifier=getattr(bot_context, "notifier", None),
+                state_hub=_get_hub(),
+            )
+        except Exception as fg_err:
+            logger.debug("notify_fartovy_goat_bonus_if_needed(state) failed: %s", fg_err)
         guard_obj = await get_game_guard_state(account_id, "fartovy", engine=bot_context.db_engine) if bot_context.db_engine else None
         guard = {
             "guard_tripped": bool(getattr(guard_obj, "guard_tripped", False)) if guard_obj else False,
@@ -5580,7 +5624,19 @@ async def post_fartovy_spin(account_id: int = 1) -> Dict[str, Any]:
     if isinstance(res, dict) and res.get("skipped"):
         return {"success": False, "skipped": True, "reason": res.get("reason"), "message": "Нет зеленых спичек"}
     bon = analyze_spin_bonuses(res)
-    parsed = parse_fartovy_state(await f_api.get_state())
+    raw_after = await f_api.get_state()
+    parsed = parse_fartovy_state(raw_after)
+    try:
+        from workers.fartovy_worker import notify_fartovy_goat_bonus_if_needed
+        await notify_fartovy_goat_bonus_if_needed(
+            account_id,
+            res if bon.get("is_goat_bonus") else raw_after,
+            db_engine=bot_context.db_engine,
+            notifier=getattr(bot_context, "notifier", None),
+            state_hub=_get_hub(),
+        )
+    except Exception as fg_err:
+        logger.debug("notify_fartovy_goat_bonus_if_needed(spin) failed: %s", fg_err)
     _update_game_resources_hub(account_id, {
         "fartovy_green": parsed["green_matches"],
         "fartovy_max_green": parsed["max_green_matches"],

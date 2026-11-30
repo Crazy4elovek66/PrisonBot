@@ -146,6 +146,20 @@ def should_send_telegram_for_notification(
     return True
 
 
+def format_fartovy_goat_bonus_telegram_message(details: Optional[Dict[str, Any]] = None) -> str:
+    """Форматирует HTML-сообщение для Telegram при активации бонуса «Козёл» в Фартовом."""
+    info = details if isinstance(details, dict) else {}
+    boxes = int(info.get("bonus_boxes_remaining") or 0)
+    mult = info.get("multiplier")
+    lines = ["🐐 <b>Фартовый: активен бонус «Козёл»!</b>"]
+    if boxes > 0:
+        lines.append(f"🎁 Осталось сундуков: <b>{boxes}</b>")
+    if mult:
+        lines.append(f"✨ Множитель: <b>x{html.escape(str(mult), quote=False)}</b>")
+    lines.append("🎲 Зайдите в раздел «Игры» -> «Фартовый», чтобы открыть бонусные сундуки.")
+    return "\n".join(lines)
+
+
 def _format_fallback_tg_text(parsed_data: Dict[str, Any]) -> str:
     """Формирует компактное HTML-уведомление для Telegram из parsed_data, если явный tg_text не передан."""
     title = html.escape(str(parsed_data.get("title") or "").strip(), quote=False)

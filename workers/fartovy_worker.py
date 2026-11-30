@@ -9,10 +9,10 @@ import logging
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, Optional
 
-from core.database import get_game_guard_state, get_or_create_config, is_worker_active, trip_game_guard
+from core.database import get_game_guard_state, get_or_create_config, get_session, is_worker_active, trip_game_guard
 from core.drop_parser import DropParser
 from core.server_health import GameMaintenanceError, server_health_monitor
-from client.api.fartovy import FartovyAPI, analyze_spin_bonuses, parse_fartovy_state
+from client.api.fartovy import FartovyAPI, analyze_spin_bonuses, is_fartovy_goat_bonus_active, parse_fartovy_state
 
 logger = logging.getLogger(__name__)
 
@@ -30,6 +30,97 @@ async def _fetch_rubles_safe(player_api: Any) -> Optional[int]:
     return None
 
 
+_MEM_GOAT_NOTIFIED: Dict[int, bool] = {}
+
+
+async def notify_fartovy_goat_bonus_if_needed(
+    account_id: int,
+    payload: Any,
+    *,
+    db_engine: Optional[Any] = None,
+    notifier: Optional[Any] = None,
+    state_hub: Optional[Any] = None,
+    config: Optional[Any] = None,
+) -> bool:
+    """
+    Детектирует переход бонуса «Козёл» inactive -> active и отправляет ровно 1 уведомление
+    через dispatch_notification (Telegram + WebApp). При active -> inactive сбрасывает флаг.
+    Возвращает True, если уведомление было отправлено в этом вызове.
+    """
+    from bot.notifier import dispatch_notification, format_fartovy_goat_bonus_telegram_message
+
+    active, details = is_fartovy_goat_bonus_active(payload)
+
+    was_notified = bool(_MEM_GOAT_NOTIFIED.get(account_id, False))
+    if db_engine is not None:
+        try:
+            cfg = config or await get_or_create_config(account_id, db_engine)
+            was_notified = bool(getattr(cfg, "fartovy_goat_bonus_notified", False))
+        except Exception:
+            pass
+
+    if not active:
+        if was_notified:
+            _MEM_GOAT_NOTIFIED[account_id] = False
+            if db_engine is not None:
+                try:
+                    async with get_session(db_engine) as session:
+                        cfg_row = await get_or_create_config(account_id, db_engine)
+                        db_cfg = await session.get(type(cfg_row), cfg_row.id)
+                        if db_cfg is not None:
+                            db_cfg.fartovy_goat_bonus_notified = False
+                            await session.commit()
+                except Exception:
+                    pass
+        return False
+
+    if was_notified:
+        return False
+
+    _MEM_GOAT_NOTIFIED[account_id] = True
+    if db_engine is not None:
+        try:
+            async with get_session(db_engine) as session:
+                cfg_row = await get_or_create_config(account_id, db_engine)
+                db_cfg = await session.get(type(cfg_row), cfg_row.id)
+                if db_cfg is not None:
+                    db_cfg.fartovy_goat_bonus_notified = True
+                    await session.commit()
+        except Exception:
+            pass
+
+    boxes = int(details.get("bonus_boxes_remaining") or 0)
+    body = (
+        f"Активен бонус «Козёл»! Осталось сундуков: {boxes}. Откройте сундуки в разделе Фартовый."
+        if boxes > 0
+        else "Активен бонус «Козёл»! Зайдите в раздел Фартовый, чтобы открыть бонусные сундуки."
+    )
+    tg_text = format_fartovy_goat_bonus_telegram_message(details)
+    parsed_notif = {
+        "category": "other",
+        "event_type": "fartovy_goat_bonus",
+        "title": "Фартовый: активен бонус Козёл!",
+        "subtitle": body,
+        "body": body,
+        "drops": [{"kind": "bonus", "type": "bonus", "title": "Бонус «Козёл»", "subtitle": body}],
+        "meta_json": {
+            "event_type": "fartovy_goat_bonus",
+            **details,
+        },
+    }
+    await dispatch_notification(
+        account_id,
+        parsed_notif,
+        db_engine=db_engine,
+        notifier=notifier,
+        state_hub=state_hub,
+        tg_text=tg_text,
+        config=config,
+        tg_flag="tg_fartovy_goat_bonus",
+    )
+    return True
+
+
 class FartovyWorker:
     def __init__(
         self,
@@ -40,6 +131,7 @@ class FartovyWorker:
         notifier: Optional[Any] = None,
         on_wakeup_schedule: Optional[Callable[[str, datetime], Any]] = None,
         enable_jitter: bool = True,
+        state_hub: Optional[Any] = None,
     ) -> None:
         self.account_id = account_id
         self.fartovy_api = fartovy_api
@@ -48,23 +140,26 @@ class FartovyWorker:
         self.notifier = notifier
         self.on_wakeup_schedule = on_wakeup_schedule
         self.enable_jitter = enable_jitter
+        self.state_hub = state_hub
         self._lock = asyncio.Lock()
 
     async def _notify_bonus(self, title: str, body: str, event_type: str, meta: Dict[str, Any]) -> None:
-        if self.notifier is not None:
-            try:
-                await self.notifier.notify(f"<b>{title}</b>\n{body}")
-            except Exception:
-                pass
-        if self.db_engine is not None:
-            try:
-                await DropParser.save_notification(
-                    self.account_id,
-                    {"category": "business", "event_type": event_type, "title": title, "body": body, "meta_json": meta},
-                    self.db_engine,
-                )
-            except Exception:
-                pass
+        from bot.notifier import dispatch_notification
+        await dispatch_notification(
+            self.account_id,
+            {
+                "category": "business",
+                "event_type": event_type,
+                "title": title,
+                "subtitle": body,
+                "body": body,
+                "meta_json": {"event_type": event_type, **(meta or {})},
+            },
+            db_engine=self.db_engine,
+            notifier=self.notifier,
+            state_hub=self.state_hub,
+            tg_text=f"<b>{title}</b>\n{body}",
+        )
 
     async def run_cycle(self, config: Optional[Any] = None) -> Dict[str, Any]:
         if server_health_monitor.is_maintenance:
@@ -92,6 +187,14 @@ class FartovyWorker:
                 for _ in range(30):
                     raw_info = await self.fartovy_api.get_state()
                     st = parse_fartovy_state(raw_info)
+                    await notify_fartovy_goat_bonus_if_needed(
+                        self.account_id,
+                        raw_info,
+                        db_engine=self.db_engine,
+                        notifier=self.notifier,
+                        state_hub=self.state_hub,
+                        config=config,
+                    )
 
                     # 1. Активная бонус-игра «Козёл»
                     if st["bonus_active"] or st["bonus_boxes_remaining"] > 0:
@@ -121,6 +224,15 @@ class FartovyWorker:
                             spins_done += 1
 
                         bon = analyze_spin_bonuses(spin_res)
+                        if bon["is_goat_bonus"]:
+                            await notify_fartovy_goat_bonus_if_needed(
+                                self.account_id,
+                                spin_res,
+                                db_engine=self.db_engine,
+                                notifier=self.notifier,
+                                state_hub=self.state_hub,
+                                config=config,
+                            )
                         if bon["is_stalin_jackpot"]:
                             bonuses_triggered += 1
                             await self._notify_bonus(

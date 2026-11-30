@@ -133,7 +133,7 @@ async def test_prewarm_dry_run_and_disk_guard():
 def test_sw_js_rules_and_network_only():
     root = Path(__file__).resolve().parent.parent
     sw_text = (root / "web" / "static" / "sw.js").read_text(encoding="utf-8")
-    assert "prisonbot-assets-v54" in sw_text
+    assert "prisonbot-assets-v55" in sw_text
     assert "/api/v1/news/media/" in sw_text
     assert "/assets_cache/" in sw_text
     assert "/api/v1/assets/proxy" in sw_text
@@ -246,3 +246,62 @@ def test_config_defaults_and_no_hover_prefetch():
     app_js = (root / "web" / "static" / "app.js").read_text(encoding="utf-8")
     assert "mouseenter" not in app_js.lower()
     assert "hoverprefetch" not in app_js.lower()
+
+
+def test_room_thumbnails_catalog_and_webp_thumb_proxy(tmp_path, monkeypatch):
+    """
+    Проверяет:
+    1) У всех хат в bosses_catalog.json (включая «Воркута» и «Змей») валидные image URL, не .bundle/.json.
+    2) GET /api/v1/assets/proxy?path=...&thumb=1 сжимает большой PNG (1000x700) в <=160px WebP и кэширует на диск.
+    """
+    import json
+    from io import BytesIO
+    from PIL import Image
+    from fastapi.testclient import TestClient
+    import web.routes as routes_mod
+    from core.asset_cache import AssetCacheManager
+    from web.app import create_app
+
+    cat = json.loads(Path("storage/bosses_catalog.json").read_text(encoding="utf-8"))
+    cams = {}
+    def _walk(o):
+        if isinstance(o, dict):
+            if o.get("kind") in ("camera", "room"):
+                cams[str(o.get("name") or "")] = str(o.get("previewUrl") or "")
+            for v in o.values():
+                _walk(v)
+        elif isinstance(o, list):
+            for v in o:
+                _walk(v)
+    _walk(cat)
+    assert any("Воркута" in k for k in cams)
+    assert any("Змей" in k for k in cams)
+    for cname, url in cams.items():
+        assert url, f"Empty previewUrl for {cname}"
+        assert not url.endswith((".bundle", ".json")), f"Non-image URL for {cname}: {url}"
+
+    # Тестовый большой PNG 1000x700
+    buf = BytesIO()
+    Image.new("RGB", (1000, 700), color=(180, 90, 40)).save(buf, format="PNG")
+    big_png = buf.getvalue()
+
+    mgr = AssetCacheManager(cache_dir=tmp_path, max_mb=50, min_free_gb=0.0, nginx_accel_prefix="")
+    monkeypatch.setattr(routes_mod, "_ASSET_CACHE_MANAGER", mgr)
+
+    async def _fake_fetch(_):
+        return big_png, "image/png", True
+
+    monkeypatch.setattr(routes_mod, "_fetch_asset_from_cdn", _fake_fetch)
+
+    client = TestClient(create_app())
+    r1 = client.get("/api/v1/assets/proxy?path=assets/PrisonV3/RoomCameraUrl/99/1.png&thumb=1")
+    assert r1.status_code == 200
+    assert r1.headers.get("content-type", "").startswith("image/webp")
+    assert len(r1.content) < len(big_png)
+    with Image.open(BytesIO(r1.content)) as out_img:
+        assert out_img.width <= 160
+        assert out_img.height <= 160
+
+    r2 = client.get("/api/v1/assets/proxy?path=assets/PrisonV3/RoomCameraUrl/99/1.png&thumb=1")
+    assert r2.status_code == 200
+    assert r2.headers.get("X-Asset-Cache") == "HIT-THUMB"

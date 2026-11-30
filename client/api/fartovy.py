@@ -120,6 +120,46 @@ def analyze_spin_bonuses(spin_res: Any) -> Dict[str, Any]:
     }
 
 
+def is_fartovy_goat_bonus_active(payload: Any) -> Tuple[bool, Dict[str, Any]]:
+    """
+    Детерминированно определяет активность бонус-игры «Козёл» из ответа
+    /api/slots-game/info или /api/slots-game/spin.
+    Возвращает (is_active, details).
+    """
+    raw = payload if isinstance(payload, dict) else {}
+    data = raw.get("data") if isinstance(raw.get("data"), dict) else raw
+    st = data.get("state") if isinstance(data.get("state"), dict) else data
+
+    bonus_boxes_rem = int(st.get("bonusBoxesRemaining") or data.get("bonusBoxesRemaining") or st.get("bonus_boxes_remaining") or 0)
+    bonus_type = str(st.get("bonusType") or data.get("bonusType") or st.get("activeBonus") or data.get("activeBonus") or "").lower().strip()
+    goat_flag = bool(st.get("goatBonus") or data.get("goatBonus") or bonus_type in ("goat", "kozel", "козёл", "козел"))
+    bonus_active = bool(
+        st.get("bonusActive")
+        or data.get("bonusActive")
+        or st.get("bonus_active")
+        or data.get("bonus_active")
+        or bonus_boxes_rem > 0
+        or goat_flag
+    )
+    bonus_id = (
+        st.get("bonusSessionId")
+        or data.get("bonusSessionId")
+        or st.get("bonusId")
+        or data.get("bonusId")
+        or ""
+    )
+    multiplier = st.get("multiplier") or data.get("multiplier")
+    expires_at = st.get("bonusExpiresAt") or data.get("bonusExpiresAt") or st.get("expiresAt") or data.get("expiresAt")
+
+    details: Dict[str, Any] = {
+        "bonus_boxes_remaining": bonus_boxes_rem,
+        "bonus_id": str(bonus_id) if bonus_id else "",
+        "multiplier": multiplier,
+        "expires_at": expires_at,
+    }
+    return bonus_active, details
+
+
 class FartovyAPI:
     """Клиент эндпоинтов Фартового (/api/slots-game/*)."""
 

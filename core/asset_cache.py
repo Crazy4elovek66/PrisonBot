@@ -48,6 +48,25 @@ def content_type_for_ext(ext: str) -> str:
     return "image/png"
 
 
+def make_webp_thumbnail_sync(raw_bytes: bytes, max_width: int = 160, quality: int = 80) -> Optional[bytes]:
+    """Сжимает исходное изображение до легкой WebP-миниатюры (<= max_width px)."""
+    if not raw_bytes:
+        return None
+    try:
+        from io import BytesIO
+        from PIL import Image
+
+        with Image.open(BytesIO(raw_bytes)) as img:
+            if img.mode not in ("RGB", "RGBA"):
+                img = img.convert("RGBA" if "A" in img.getbands() else "RGB")
+            img.thumbnail((max_width, max_width), Image.Resampling.LANCZOS)
+            out = BytesIO()
+            img.save(out, format="WEBP", quality=quality, method=4)
+            return out.getvalue()
+    except Exception:
+        return None
+
+
 class AssetCacheManager:
     """
     Потокобезопасный и асинхронный менеджер дискового кэша игровых ассетов:
@@ -177,6 +196,54 @@ class AssetCacheManager:
             lock = asyncio.Lock()
             self._inflight_locks[key] = lock
         return lock
+
+    async def get_or_create_thumbnail(
+        self,
+        clean_path: str,
+        fetcher: Callable[[str], Awaitable[Tuple[bytes, str, bool]]],
+        *,
+        static_file: Optional[Path] = None,
+        fallback_file: Optional[Path] = None,
+        max_width: int = 160,
+    ) -> Tuple[Optional[Path], Optional[bytes], str]:
+        """Возвращает или создает в фоне сжатую WebP-миниатюру с дисковым кэшированием."""
+        normalized = clean_path.lstrip("/").strip()
+        thumb_key = f"thumb_{int(max_width)}:{normalized}.webp"
+        thumb_path = self.get_cached_path(thumb_key)
+        if thumb_path.exists() and thumb_path.stat().st_size > 0:
+            return thumb_path, None, "image/webp"
+
+        lock = self._get_lock(thumb_key)
+        async with lock:
+            if thumb_path.exists() and thumb_path.stat().st_size > 0:
+                return thumb_path, None, "image/webp"
+
+            orig_bytes: Optional[bytes] = None
+            if static_file is not None and static_file.exists():
+                try:
+                    orig_bytes = await asyncio.to_thread(static_file.read_bytes)
+                except Exception:
+                    orig_bytes = None
+            else:
+                try:
+                    c_file, mem_bytes, _ = await self.get_or_fetch(normalized, fetcher)
+                    if c_file is not None and c_file.exists():
+                        orig_bytes = await asyncio.to_thread(c_file.read_bytes)
+                    elif mem_bytes:
+                        orig_bytes = mem_bytes
+                except Exception as e:
+                    logger.debug("Ошибка загрузки оригинала для миниатюры %s: %s", normalized, e)
+
+            thumb_bytes = await asyncio.to_thread(make_webp_thumbnail_sync, orig_bytes or b"", int(max_width))
+            if thumb_bytes:
+                stored = await asyncio.to_thread(self._atomic_write_sync, thumb_path, thumb_bytes)
+                if stored and thumb_path.exists():
+                    return thumb_path, None, "image/webp"
+                return None, thumb_bytes, "image/webp"
+
+        if fallback_file is not None and fallback_file.exists():
+            return fallback_file, None, "image/webp"
+        return None, b"", "image/webp"
 
     async def get_or_fetch(
         self,

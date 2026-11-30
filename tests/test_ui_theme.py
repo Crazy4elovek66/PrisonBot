@@ -53,7 +53,7 @@ def test_ui_theme_css_strictly_isolated():
 
 def test_sw_version_updated():
     sw = Path("web/static/sw.js").read_text(encoding="utf-8")
-    assert "prisonbot-assets-v54" in sw
+    assert "prisonbot-assets-v55" in sw
     assert "SKIP_WAITING" in sw
 
 
@@ -594,3 +594,31 @@ console.log('AUDIT_ICONS_OK');
     res = subprocess.run(["node"], input=script, capture_output=True, text=True, encoding="utf-8")
     assert res.returncode == 0, res.stderr
     assert "AUDIT_ICONS_OK" in res.stdout
+
+
+def test_stashed_gear_non_clickable_and_mobile_weapons_css():
+    """Проверяет строгую некликабельность stashed_gear/stash и адаптивную верстку платного оружия."""
+    app_js = Path("web/static/app.js").read_text(encoding="utf-8")
+    fn_start = app_js.index("function isWardrobePreviewableReward(item)")
+    fn_end = app_js.index("function proxyAssetUrl(")
+    fn_code = app_js[fn_start:fn_end]
+
+    script = f"""
+{fn_code}
+if (isWardrobePreviewableReward({{ kind: 'stashed_gear', name: 'Шайтан' }}) !== false) throw new Error('stashed_gear must not be previewable');
+if (isWardrobePreviewableReward({{ kind: 'stash', name: 'Нычка' }}) !== false) throw new Error('stash must not be previewable');
+if (isWardrobePreviewableReward({{ kind: 'currency', name: 'Рубли' }}) !== false) throw new Error('currency must not be previewable');
+if (isWardrobePreviewableReward({{ kind: 'tattoo', id: 1 }}) !== true) throw new Error('tattoo must be previewable');
+if (isWardrobePreviewableReward({{ kind: 'clothing_set', id: 2 }}) !== true) throw new Error('clothing_set must be previewable');
+if (isWardrobePreviewableReward({{ kind: 'camera', id: 33 }}) !== true) throw new Error('camera must be previewable');
+console.log('PREVIEW_GUARD_OK');
+"""
+    proc = subprocess.run(["node"], input=script, capture_output=True, text=True, encoding="utf-8", check=False)
+    assert proc.returncode == 0, f"Node preview guard failed: {proc.stderr or proc.stdout}"
+    assert "PREVIEW_GUARD_OK" in proc.stdout
+
+    styles_css = Path("web/static/styles.css").read_text(encoding="utf-8")
+    assert "repeat(3, minmax(0, 1fr))" in styles_css
+    assert "@media (max-width: 480px)" in styles_css
+    assert "boss-loot-item-chip-clickable" in styles_css
+    assert "overflow-x: hidden" in styles_css

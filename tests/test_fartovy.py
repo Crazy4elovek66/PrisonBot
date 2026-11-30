@@ -1,3 +1,4 @@
+import pytest
 from datetime import datetime, timezone
 from client.api.fartovy import FARTOVY_REGEN_INTERVAL_SEC, parse_fartovy_state, analyze_spin_bonuses
 
@@ -64,3 +65,65 @@ def test_analyze_spin_bonuses_detects_all_4_features():
     assert res["has_wild_top"] is True
     assert res["is_bell_freespins"] is True
     assert res["is_goat_bonus"] is True
+
+
+@pytest.mark.asyncio
+async def test_fartovy_goat_bonus_notification_dedup_and_reset(tmp_path):
+    """
+    Проверяет оповещение в Telegram + WebApp при выпадении бонуса «Козёл» в Фартовом:
+    - inactive -> active отправляет ровно 1 уведомление через dispatch_notification;
+    - повторная проверка при том же активном бонусе не шлет дубль;
+    - после завершения бонуса (active -> inactive) и нового выпадения уведомление уходит снова.
+    """
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, MagicMock
+    from sqlalchemy import func, select
+    from core.database import get_engine, get_session, init_db
+    from core.models import Notification
+    from workers.fartovy_worker import notify_fartovy_goat_bonus_if_needed
+
+    db_path = tmp_path / "fartovy_goat.db"
+    engine = get_engine(f"sqlite+aiosqlite:///{db_path.as_posix()}")
+    await init_db(engine)
+
+    notifier = SimpleNamespace(notify=AsyncMock(return_value=True))
+    hub = MagicMock()
+    hub.notify_mutation = MagicMock()
+
+    active_payload = {"data": {"state": {"bonusActive": True, "bonusBoxesRemaining": 3, "multiplier": 2}}}
+    inactive_payload = {"data": {"state": {"bonusActive": False, "bonusBoxesRemaining": 0}}}
+
+    # 1. Первое обнаружение -> уведомление ушло в TG + БД + SSE
+    sent1 = await notify_fartovy_goat_bonus_if_needed(
+        1, active_payload, db_engine=engine, notifier=notifier, state_hub=hub
+    )
+    assert sent1 is True
+    notifier.notify.assert_awaited_once()
+    hub.notify_mutation.assert_called_once()
+
+    # 2. Повторный тик пока бонус активен -> дубля НЕТ
+    notifier.notify.reset_mock()
+    sent2 = await notify_fartovy_goat_bonus_if_needed(
+        1, active_payload, db_engine=engine, notifier=notifier, state_hub=hub
+    )
+    assert sent2 is False
+    notifier.notify.assert_not_awaited()
+
+    # 3. Бонус завершился -> сброс трекера
+    sent3 = await notify_fartovy_goat_bonus_if_needed(
+        1, inactive_payload, db_engine=engine, notifier=notifier, state_hub=hub
+    )
+    assert sent3 is False
+
+    # 4. Новое выпадение «Козла» -> снова отправляет уведомление
+    sent4 = await notify_fartovy_goat_bonus_if_needed(
+        1, active_payload, db_engine=engine, notifier=notifier, state_hub=hub
+    )
+    assert sent4 is True
+    notifier.notify.assert_awaited_once()
+
+    async with get_session(engine) as session:
+        cnt = (await session.execute(select(func.count(Notification.id)))).scalar_one()
+        assert cnt == 2
+
+    await engine.dispose()

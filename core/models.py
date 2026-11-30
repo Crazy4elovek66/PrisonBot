@@ -159,6 +159,8 @@ class BotConfig(Base):
     # Games & Zaruby
     auto_poker_enabled = Column(Boolean, default=False, nullable=False)
     auto_fartovy_enabled = Column(Boolean, default=False, nullable=False)
+    tg_fartovy_goat_bonus = Column(Boolean, default=True, nullable=False)
+    fartovy_goat_bonus_notified = Column(Boolean, default=False, nullable=False)
     auto_zaruby_enabled = Column(Boolean, default=False, nullable=False)
     auto_zaruby_tier = Column(String(32), default="pacan", nullable=False)
     last_notified_menyala_cycle = Column(String(64), default="", nullable=False)

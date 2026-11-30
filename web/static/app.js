@@ -4,7 +4,7 @@
  */
 
 const API_BASE = "/api/v1";
-const ASSET_VERSION = "20261130_02";
+const ASSET_VERSION = "20261130_03";
 
 function escapeHtml(str) {
   if (str === null || str === undefined) return "";
@@ -1239,7 +1239,7 @@ async function applyUiUpdateNow() {
     if ("serviceWorker" in navigator) {
       const reg = await navigator.serviceWorker.getRegistration();
       if (reg) {
-        await reg.update().catch(() => {});
+        await reg.update().catch(() => { });
         const swWaiting = reg.waiting;
         if (swWaiting) {
           await new Promise((resolve) => {
@@ -1259,7 +1259,7 @@ async function applyUiUpdateNow() {
       if (typeof caches !== "undefined" && caches.keys) {
         const keys = await caches.keys().catch(() => []);
         await Promise.all(
-          keys.filter((k) => k.startsWith("prisonbot-assets-")).map((k) => caches.delete(k).catch(() => {}))
+          keys.filter((k) => k.startsWith("prisonbot-assets-")).map((k) => caches.delete(k).catch(() => { }))
         );
       }
     }
@@ -2975,15 +2975,15 @@ function buildNotificationCard(n) {
   const completedSets = Array.isArray(meta.completed_sets) && meta.completed_sets.length > 0
     ? meta.completed_sets
     : rawDrops
-        .filter((d) => d && d.set_completed === true)
-        .map((d) => ({
-          set_id: d.set_id || d.setId || d.set_name || d.setName,
-          set_name: d.set_name || d.setName || d.title || "Комплект",
-          owned_count: d.owned_count ?? d.setOwnedCount,
-          total_parts: d.total_parts ?? d.setTotalCount,
-          bonus_text: d.set_bonus_text || "",
-          kind: d.kind || "tattoo",
-        }));
+      .filter((d) => d && d.set_completed === true)
+      .map((d) => ({
+        set_id: d.set_id || d.setId || d.set_name || d.setName,
+        set_name: d.set_name || d.setName || d.title || "Комплект",
+        owned_count: d.owned_count ?? d.setOwnedCount,
+        total_parts: d.total_parts ?? d.setTotalCount,
+        bonus_text: d.set_bonus_text || "",
+        kind: d.kind || "tattoo",
+      }));
 
   if (completedSets.length > 0 && card.classList) {
     card.classList.add("notif-card-set-completed");
@@ -5709,7 +5709,43 @@ function _assetExtFromPath(relPath) {
   return base.slice(dot).toLowerCase() || ".png";
 }
 
-function proxyAssetUrl(url) {
+function isWardrobePreviewableReward(item) {
+  if (!item || typeof item !== "object") return false;
+  if (item.previewable === false) return false;
+  const kind = String(item.kind || item.type || "").toLowerCase().trim();
+  if (
+    kind === "stashed_gear" ||
+    kind === "stash_gear" ||
+    kind === "stashgear" ||
+    kind === "stashgear_reward" ||
+    kind === "hidden_item" ||
+    kind === "zanykanny" ||
+    kind === "stash" ||
+    kind === "nycka" ||
+    kind === "hides" ||
+    kind === "currency" ||
+    kind === "key" ||
+    kind === "keys"
+  ) {
+    return false;
+  }
+  const icon = String(item.icon || item.previewUrl || "").toLowerCase();
+  if (icon.includes("stashed_gear.webp") || icon.includes("stash.webp")) {
+    return false;
+  }
+  return (
+    kind === "tattoo" ||
+    kind === "tattoo_set" ||
+    kind === "tattoo_pool" ||
+    kind === "clothing" ||
+    kind === "clothing_set" ||
+    kind === "complect" ||
+    kind === "camera" ||
+    kind === "room"
+  );
+}
+
+function proxyAssetUrl(url, opts = {}) {
   if (!url) return "";
   const clean = String(url).trim();
   if (clean.startsWith("/static") || clean.includes("/assets_cache/")) {
@@ -5719,6 +5755,12 @@ function proxyAssetUrl(url) {
   if (!relPath) return "";
   const basePrefix = (typeof API_BASE === "string" ? API_BASE : "/api/v1").replace(/\/api\/v1\/?$/, "");
   const ext = _assetExtFromPath(relPath);
+  if (opts && opts.thumb) {
+    if (ext === ".json" || ext === ".atlas" || ext === ".bundle" || ext === ".skel") {
+      return `${basePrefix}/static/assets/icons/room_reward.webp?v=${ASSET_VERSION}`;
+    }
+    return `${basePrefix}/api/v1/assets/proxy?path=${encodeURIComponent(relPath)}&thumb=1`;
+  }
   const hash = sha256Hex(relPath);
   return `${basePrefix}/assets_cache/${hash}${ext}?path=${encodeURIComponent(relPath)}`;
 }
@@ -5727,6 +5769,7 @@ if (typeof window !== "undefined") {
   window.prisonSha256Hex = sha256Hex;
   window.normalizeAssetRelPath = normalizeAssetRelPath;
   window.proxyAssetUrl = proxyAssetUrl;
+  window.isWardrobePreviewableReward = isWardrobePreviewableReward;
 }
 
 function extractRawAssetPath(url) {
@@ -6914,6 +6957,9 @@ async function prepareFittingRoomLayers(currentToken = null) {
 }
 
 function openFittingRoom(previewData = null) {
+  if (typeof isWardrobePreviewableReward === "function" && previewData && previewData.item && !isWardrobePreviewableReward(previewData.item)) {
+    return;
+  }
   fittingRoomPreview = previewData;
   const currentToken = ++fittingRenderToken;
 
@@ -8526,8 +8572,12 @@ function renderBossDropHtml(b, mode) {
             ? "/static/assets/icons/stash.webp"
             : (it.kind === "camera" ? "/static/assets/icons/room_reward.webp" : "/static/assets/icons/complect.webp"))
       );
-      const thumb = it.previewUrl ? proxyAssetUrl(it.previewUrl) : fallbackIcon;
+      const isCam = it.kind === "camera" || it.kind === "room";
+      const thumb = it.previewUrl ? proxyAssetUrl(it.previewUrl, { thumb: isCam }) : fallbackIcon;
       const isOwned = Boolean(it.owned);
+      const isPreviewable = (typeof isWardrobePreviewableReward === "function")
+        ? isWardrobePreviewableReward(it)
+        : !["stashed_gear", "stash_gear", "stashgear", "stashgear_reward", "stash", "nycka", "hides"].includes(String(it.kind || it.type || "").toLowerCase());
       const mTotal = Number(it.modeTotalCount ?? it.totalCount ?? 0);
       const mOwned = Number(it.modeOwnedCount ?? it.ownedCount ?? 0);
       const sTotal = Number(it.setTotalCount ?? 0);
@@ -8544,11 +8594,11 @@ function renderBossDropHtml(b, mode) {
         : "";
       const detailLines = Array.isArray(it.itemsDetail) && it.itemsDetail.length
         ? it.itemsDetail.map(d => `${d.name || "#" + d.id}: ${d.owned ? "Получено" : "Не получено"}`).join("\n")
-        : "Кликните для примерки в Примерочной";
+        : (isPreviewable ? "Кликните для примерки в Примерочной" : (it.bonusText || it.name || ""));
       const checkBadge = isOwned ? '<span class="boss-loot-owned-badge"></span>' : '';
       return `
-            <div class="boss-loot-item-chip ${isOwned ? 'owned' : ''}" data-boss-id="${b.id}" data-item-idx="${idx}" title="${escapeHtml(detailLines)}">
-              <img src="${thumb}" class="boss-loot-item-thumb" onerror="this.src='${fallbackIcon}'">
+            <div class="boss-loot-item-chip ${isOwned ? 'owned' : ''} ${isPreviewable ? 'boss-loot-item-chip-clickable' : ''}" data-boss-id="${b.id}" ${isPreviewable ? `data-item-idx="${idx}"` : ''} title="${escapeHtml(detailLines)}">
+              <img src="${thumb}" class="boss-loot-item-thumb" loading="lazy" decoding="async" onerror="this.onerror=null;this.src='${fallbackIcon}'">
               <div class="boss-loot-item-info">
                 <span class="boss-loot-item-name">${escapeHtml(it.name || "")}</span>
                 <span class="boss-loot-item-bonus">${escapeHtml(it.bonusText || '')}</span>
@@ -8573,13 +8623,13 @@ function renderBossDropHtml(b, mode) {
 function bindLootClickHandlers(cardEl, bossObj, modeKey) {
   const modeInfo = (bossObj.modes && bossObj.modes[modeKey]) || {};
   const items = modeInfo.items || [];
-  cardEl.querySelectorAll(".boss-loot-item-chip").forEach(chip => {
+  cardEl.querySelectorAll(".boss-loot-item-chip-clickable[data-item-idx]").forEach(chip => {
     let prefetchTimer = null;
     chip.addEventListener("pointerenter", () => {
       prefetchTimer = setTimeout(() => {
         const idx = Number(chip.getAttribute("data-item-idx"));
         const itm = items[idx];
-        if (itm) {
+        if (itm && (typeof isWardrobePreviewableReward !== "function" || isWardrobePreviewableReward(itm))) {
           const urls = [
             itm.previewUrl,
             itm.imageUrl,
@@ -8596,7 +8646,7 @@ function bindLootClickHandlers(cardEl, bossObj, modeKey) {
     chip.addEventListener("click", () => {
       const idx = Number(chip.getAttribute("data-item-idx"));
       const itm = items[idx];
-      if (itm) {
+      if (itm && (typeof isWardrobePreviewableReward !== "function" || isWardrobePreviewableReward(itm))) {
         openFittingRoom({ type: "loot", item: itm, boss: bossObj });
       }
     });
@@ -11514,6 +11564,58 @@ async function parseRaidText() {
         await loadSafetyStatus();
       } catch (err) {
         showToast(`Ошибка пакетной отправки: ${err.message}`, "error");
+      }
+    });
+
+  } catch (err) {
+    showToast(`Ошибка парсинга: ${err.message}`, "error");
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "Распознавать участников";
+  }
+}
+
+// --- Subview 4: Импорт текста рейда ---
+async function parseRaidText() {
+  const input = document.getElementById("import-raid-text");
+  const container = document.getElementById("import-results-container");
+  const btn = document.getElementById("btn-parse-raid-text");
+  if (!input || !container) return;
+
+  const text = (input.value || "").trim();
+  if (!text) {
+    showToast("Вставьте текст поста с рейдом", "warning");
+    return;
+  }
+
+  btn.disabled = true;
+  btn.textContent = "Распознавание...";
+
+  try {
+    const res = await apiFetch("/raids/parse-text", {
+      method: "POST",
+      body: JSON.stringify({ text: text }),
+    });
+
+    const parsed = res.result || {};
+    const participants = parsed.participants || [];
+
+    if (participants.length === 0) {
+      container.style.display = "block";
+      container.innerHTML = '<div class="card" style="padding: 16px; text-align: center; color: var(--muted-foreground); font-size: 12px;">Не удалось распознать участников или ID игроков из текста</div>';
+      return;
+    }
+
+    container.style.display = "block";
+    let partHtml = "";
+    participants.forEach(p => {
+      let actionBtn = "";
+      if (p.friendStatus === "friend") {
+        actionBtn = '<button class="btn btn-sm btn-friend-added"disabled> В друзьях</button>';
+      } else if (p.friendStatus === "sent") {
+        actionBtn = '<button class="btn btn-sm btn-friend-sent"disabled> Заявка</button>';
+      } else {
+        actionBtn = `<button class="btn btn-primary btn-sm btn-add-friend" data-user-id="${escapeHtml(p.userId)}" data-nickname="${escapeHtml(p.nickname || '')}">+ В друзья</button>`;
       }
     });
 

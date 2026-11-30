@@ -843,20 +843,31 @@ html[data-active-sec="settings"] .section-pane:not(#sec-settings) {
 /* Weapons Grid */
 .weapons-grid {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 8px;
+  width: 100%;
+  max-width: 100%;
 }
 
 .weapon-card {
   background-color: var(--secondary);
   border: 1px solid var(--border);
   border-radius: 8px;
-  padding: 10px;
+  padding: 10px 8px;
   text-align: center;
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+.weapon-card .btn {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
 }
 
 .weapon-icon {
@@ -1264,6 +1275,91 @@ html[data-active-sec="settings"] .section-pane:not(#sec-settings) {
 .highlight-focus-pulse {
   box-shadow: 0 0 0 2px rgba(217, 119, 54, 0.9), 0 0 18px rgba(217, 119, 54, 0.45);
   background: rgba(217, 119, 54, 0.08);
+}
+
+/* Global Mobile & Cross-Viewport Overflow Guard */
+html,
+body {
+  max-width: 100%;
+  overflow-x: hidden;
+}
+
+.app-container,
+.section-pane,
+.card,
+.hud-header,
+.boss-drop-items,
+.boss-drop-currencies {
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+.boss-drop-items,
+.boss-drop-currencies {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+@media (max-width: 480px) {
+  .weapons-grid {
+    gap: 6px;
+  }
+
+  .weapon-card {
+    padding: 8px 6px;
+    gap: 4px;
+  }
+
+  .weapon-name {
+    font-size: 11px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 100%;
+  }
+
+  .weapon-stats-row {
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+  }
+
+  .weapon-count {
+    font-size: 12px;
+    white-space: nowrap;
+  }
+
+  .boss-weapon-damage,
+  .weapon-dmg-badge {
+    font-size: 12px;
+    padding: 3px 6px;
+    gap: 3px;
+    max-width: 100%;
+  }
+
+  .weapon-card .btn {
+    padding: 7px 4px;
+    font-size: 12px;
+  }
+
+  .attacks-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .hud-header {
+    padding-left: 8px;
+    padding-right: 8px;
+    gap: 6px;
+  }
+}
+
+@media (max-width: 340px) {
+  .weapons-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 
 /* ==========================================================================
@@ -3948,15 +4044,27 @@ html[data-active-sec="settings"] .section-pane:not(#sec-settings) {
   padding: 3px 8px;
   font-size: 11px;
   color: #fff;
-  cursor: pointer;
+  cursor: default;
   transition: all 0.2s ease;
   position: relative;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
 }
 
-.boss-loot-item-chip:hover {
+.boss-loot-item-chip.boss-loot-item-chip-clickable {
+  cursor: pointer;
+}
+
+.boss-loot-item-chip.boss-loot-item-chip-clickable:hover {
   background: rgba(234, 179, 8, 0.15);
   border-color: rgba(234, 179, 8, 0.5);
   transform: translateY(-1px);
+}
+
+.drop-pill-stashed-gear,
+.drop-pill:not(.drop-pill-clickable) {
+  cursor: default;
 }
 
 .boss-loot-item-chip.owned {
