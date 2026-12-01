@@ -1405,6 +1405,7 @@ async def get_notifications(
             enriched_drops,
             owned_tattoo_ids=owned_tt,
             owned_clothing_ids=owned_cl,
+            preserve_existing_progress=True,
         )
         if not norm_meta.get("completed_sets"):
             cs_list = []
@@ -2227,18 +2228,59 @@ async def get_live_boss(account_id: int = 1, force: bool = Query(False)) -> Dict
 
     weapon_stats = weapons_data.get("weaponStatsEffective") or bootstrap.get("weaponStatsEffective") or {}
 
-    melee_ts = {
-        "lastPunchChestTime": weapons_data.get("lastPunchChestTime") or bootstrap.get("lastPunchChestTime"),
-        "lastKickBallsTime": weapons_data.get("lastKickBallsTime") or bootstrap.get("lastKickBallsTime"),
-        "lastPokeEyesTime": weapons_data.get("lastPokeEyesTime") or bootstrap.get("lastPokeEyesTime"),
-        "lastKneeEarTime": weapons_data.get("lastKneeEarTime") or bootstrap.get("lastKneeEarTime"),
-    }
+    def _pick_freshest_iso(*candidates: Optional[str]) -> Optional[str]:
+        best_val: Optional[str] = None
+        best_dt = None
+        for cand in candidates:
+            if not cand or not isinstance(cand, str):
+                continue
+            s = cand.strip()
+            if not s:
+                continue
+            try:
+                dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
+                if dt.tzinfo is None:
+                    from datetime import timezone
+                    dt = dt.replace(tzinfo=timezone.utc)
+                if best_dt is None or dt > best_dt:
+                    best_dt = dt
+                    best_val = s
+            except Exception:
+                if best_val is None:
+                    best_val = s
+        return best_val
 
     cooldowns = {
         "punchChestCooldownSec": weapons_data.get("punchChestCooldownSec", 28800),
         "kickBallsCooldownSec": weapons_data.get("kickBallsCooldownSec", 28800),
         "pokeEyesCooldownSec": weapons_data.get("pokeEyesCooldownSec", 28800),
         "kneeEarCooldownSec": weapons_data.get("kneeEarCooldownSec", 28800),
+    }
+
+    hub_boss_entry = hub.get_slice(account_id, "boss")
+    hub_melee_ts = (hub_boss_entry.data.get("meleeTimestamps") or {}) if (hub_boss_entry and isinstance(hub_boss_entry.data, dict)) else {}
+
+    bw = getattr(bot_context, "boss_worker", None)
+    worker_ts_map: Dict[str, Optional[str]] = {}
+    if bw is not None and getattr(bw, "account_id", account_id) == account_id:
+        ready_map = getattr(bw, "melee_ready_at", None) or {}
+        now_epoch = time.time()
+        from datetime import timezone
+        for w_name, ts_key, cd_key in (
+            ("punchChest", "lastPunchChestTime", "punchChestCooldownSec"),
+            ("kickBalls", "lastKickBallsTime", "kickBallsCooldownSec"),
+            ("pokeEyes", "lastPokeEyesTime", "pokeEyesCooldownSec"),
+            ("kneeEar", "lastKneeEarTime", "kneeEarCooldownSec"),
+        ):
+            ready_ts = float(ready_map.get(w_name, 0.0) or 0.0)
+            if ready_ts > now_epoch:
+                cd_val = int(cooldowns.get(cd_key, 28800) or 28800)
+                inferred_dt = datetime.fromtimestamp(ready_ts - cd_val, tz=timezone.utc)
+                worker_ts_map[ts_key] = inferred_dt.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+
+    melee_ts = {
+        k: _pick_freshest_iso(weapons_data.get(k), bootstrap.get(k), hub_melee_ts.get(k), worker_ts_map.get(k))
+        for k in ("lastPunchChestTime", "lastKickBallsTime", "lastPokeEyesTime", "lastKneeEarTime")
     }
 
     player_stats = bootstrap.get("playerStats") or {}
@@ -3006,14 +3048,60 @@ async def action_boss_hit(payload: Dict[str, Any] = Body(...), account_id: int =
         await _log_action(account_id, "manual_boss_hit", "/api/boss/use-weapon", 200, True, {
             "weapon": weapon, "count": count, "result": res
         })
-        return {"success": True, "result": res}
+        from datetime import timezone
+        melee_key_map = {
+            "punchChest": ("lastPunchChestTime", "punchChestCooldownSec"),
+            "kickBalls": ("lastKickBallsTime", "kickBallsCooldownSec"),
+            "pokeEyes": ("lastPokeEyesTime", "pokeEyesCooldownSec"),
+            "kneeEar": ("lastKneeEarTime", "kneeEarCooldownSec"),
+        }
+        now_utc = datetime.now(timezone.utc)
+        resp_payload: Dict[str, Any] = {"success": True, "result": res, "server_now_ts": now_utc.timestamp()}
+        if isinstance(res, dict) and res.get("currentHp") is not None:
+            resp_payload["currentHp"] = res.get("currentHp")
+        if weapon in melee_key_map:
+            ts_key, cd_key = melee_key_map[weapon]
+            raw_ts = res.get(ts_key) or res.get("hitTimestamp") if isinstance(res, dict) else None
+            hit_ts = str(raw_ts) if raw_ts else now_utc.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+            cd_sec = 28800
+            if isinstance(res, dict) and res.get(cd_key) is not None:
+                try:
+                    cd_sec = max(60, int(res.get(cd_key) or 28800))
+                except (TypeError, ValueError):
+                    cd_sec = 28800
+
+            bw = getattr(bot_context, "boss_worker", None)
+            if bw is not None and getattr(bw, "account_id", account_id) == account_id:
+                ready_dt = now_utc + timedelta(seconds=cd_sec)
+                if hasattr(bw, "melee_ready_at") and isinstance(bw.melee_ready_at, dict):
+                    bw.melee_ready_at[weapon] = max(float(bw.melee_ready_at.get(weapon, 0.0)), ready_dt.timestamp())
+                if hasattr(bw, "_melee_next_ready_at") and isinstance(bw._melee_next_ready_at, dict):
+                    bw._melee_next_ready_at[weapon] = ready_dt
+
+            hub = _get_hub()
+            boss_entry = hub.get_slice(account_id, "boss")
+            melee_ts_map = dict((boss_entry.data.get("meleeTimestamps") or {}) if (boss_entry and isinstance(boss_entry.data, dict)) else {})
+            melee_ts_map[ts_key] = hit_ts
+            if boss_entry and isinstance(boss_entry.data, dict):
+                patched = dict(boss_entry.data)
+                patched["meleeTimestamps"] = melee_ts_map
+                if resp_payload.get("currentHp") is not None and isinstance(patched.get("session"), dict):
+                    sess_copy = dict(patched["session"])
+                    sess_copy["currentHp"] = resp_payload["currentHp"]
+                    patched["session"] = sess_copy
+                hub.update_slice(account_id, "boss", patched)
+            hub.emit_change(account_id, ["boss"], patch={"meleeTimestamps": melee_ts_map}, reason="manual_boss_hit")
+            resp_payload["hitTimestamp"] = hit_ts
+            resp_payload["cooldownSec"] = cd_sec
+            resp_payload["meleeTimestamps"] = melee_ts_map
+        return resp_payload
     except Exception as e:
         await _log_action(account_id, "manual_boss_hit", "/api/boss/use-weapon", 500, False, {
             "weapon": weapon, "count": count, "error": str(e)
         })
         raise HTTPException(status_code=500, detail=str(e))
     finally:
-        _flight_cache.invalidate(f"boss:{account_id}")
+        _flight_cache.invalidate(f"boss:{account_id}", f"boss_bootstrap:{account_id}", f"boss_weapons:{account_id}")
         invalidate_subcaches(account_id, "boss_weapons")
         _schedule_hub_refresh(account_id, "boss", "profile")
 
@@ -3047,6 +3135,12 @@ async def action_boss_start(payload: Dict[str, Any] = Body(...), account_id: int
         await _log_action(account_id, "manual_boss_start", "/api/boss/start-attack", 200, True, {
             "bossId": boss_id, "mode": mode, "result": res
         })
+        ctrl = getattr(bot_context, "scheduler_controller", None)
+        if ctrl is not None and hasattr(ctrl, "set_boss_fast_mode"):
+            try:
+                ctrl.set_boss_fast_mode(True)
+            except Exception:
+                pass
         engine = bot_context.db_engine
         if engine and bot_context.boss_worker:
             cfg = await get_or_create_config(account_id, engine)
@@ -3059,8 +3153,8 @@ async def action_boss_start(payload: Dict[str, Any] = Body(...), account_id: int
         })
         raise HTTPException(status_code=500, detail=str(e))
     finally:
-        _flight_cache.invalidate(f"boss:{account_id}")
-        invalidate_subcaches(account_id, "boss_weapons")
+        _flight_cache.invalidate(f"boss:{account_id}", f"boss_bootstrap:{account_id}", f"boss_weapons:{account_id}", f"boss_list:{account_id}")
+        invalidate_subcaches(account_id, "boss_list", "boss_weapons")
         _schedule_hub_refresh(account_id, "boss", "profile")
 
 
@@ -3090,6 +3184,7 @@ async def action_boss_claim(payload: Optional[Dict[str, Any]] = Body(None), acco
             except Exception:
                 before_inv = None
         res = await boss_api.claim_reward(claim_id)
+        invalidate_subcaches(account_id, "wardrobe_inv", "boss_list", "boss_weapons")
         parsed = DropParser.parse_boss_claim(res, boss_name=boss_name, mode=mode)
         if isinstance(before_inv, dict) and bot_context.player_api and hasattr(bot_context.player_api, "get_wardrobe_inventory"):
             try:

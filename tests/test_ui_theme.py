@@ -53,7 +53,7 @@ def test_ui_theme_css_strictly_isolated():
 
 def test_sw_version_updated():
     sw = Path("web/static/sw.js").read_text(encoding="utf-8")
-    assert "prisonbot-assets-v57" in sw
+    assert "prisonbot-assets-v58" in sw
     assert "SKIP_WAITING" in sw
 
 
@@ -599,7 +599,7 @@ console.log('AUDIT_ICONS_OK');
 def test_stashed_gear_non_clickable_and_mobile_weapons_css():
     """Проверяет строгую некликабельность stashed_gear/stash и адаптивную верстку платного оружия."""
     app_js = Path("web/static/app.js").read_text(encoding="utf-8")
-    fn_start = app_js.index("function isWardrobePreviewableReward(item)")
+    fn_start = app_js.index("function isWardrobePreviewableReward(")
     fn_end = app_js.index("function proxyAssetUrl(")
     fn_code = app_js[fn_start:fn_end]
 

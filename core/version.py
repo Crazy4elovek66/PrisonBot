@@ -469,7 +469,7 @@ def invalidate_version_cache() -> None:
     _CLIENT_ASSET_VERSION_CACHE = None
 
 
-CLIENT_ASSET_VERSION = "20261130_05"
+CLIENT_ASSET_VERSION = "20261201_01"
 _CLIENT_ASSET_VERSION_CACHE: Optional[str] = None
 
 

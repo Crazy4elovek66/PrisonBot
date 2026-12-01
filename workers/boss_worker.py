@@ -33,10 +33,12 @@ def format_boss_outcome_telegram_message(
         raw_boss = str(vic.get("boss_name") or "Босс")
         title_str = html.escape(f"{raw_boss} ({m_str})" if m_str else raw_boss, quote=False)
         lines.append(f"👊 <b>Победа над боссом: {title_str}</b>")
-        reward_summary = DropParser.format_boss_rewards_inline(vic)
-        safe_rewards = html.escape(reward_summary or "нет данных от сервера", quote=False)
-        lines.append(f"🔥 Награды: {safe_rewards}")
         v_drops = vic.get("drops") or []
+        reward_summary = DropParser.format_boss_rewards_inline(vic, include_drops=False)
+        if reward_summary:
+            lines.append(f"🔥 Награды: {html.escape(reward_summary, quote=False)}")
+        elif not v_drops:
+            lines.append("🔥 Награды: нет данных от сервера")
         cloth_drops = [
             html.escape(str(d.get("display_name") or d.get("title") or d.get("name") or ""), quote=False).replace("—", "-")
             for d in v_drops
@@ -1553,6 +1555,13 @@ class BossWorker:
                     sess_copy["currentHp"] = results["boss_hp_remaining"]
                     patched["session"] = sess_copy
                 self.state_hub.update_slice(self.account_id, "boss", patched)
+                if hasattr(self.state_hub, "emit_change"):
+                    self.state_hub.emit_change(
+                        self.account_id,
+                        ["boss"],
+                        patch={"meleeTimestamps": ts_map},
+                        reason="boss_auto_melee",
+                    )
 
         if (
             not results["killed"]
@@ -2674,9 +2683,9 @@ class BossWorker:
             logger.info(f"Автодокуп ключей отклонён (босс ID={b_meta.get('id')}, режим={mode}): {elig_reason}")
             return False
 
-        missing_keys = int(b_meta.get("missingKeysCount") or 0)
+        mode_key = str(mode or "pacansky").strip().lower()
         req_key_boss_id = b_meta.get("requiredKeyBossId")
-        if missing_keys <= 0 or not req_key_boss_id:
+        if not req_key_boss_id:
             return False
 
         try:
@@ -2684,8 +2693,30 @@ class BossWorker:
         except (TypeError, ValueError):
             return False
 
+        # Пересчитываем точную нехватку ключей по свежему bootstrap (если передан) и modesAccess
+        modes_acc = b_meta.get("modesAccess") or {}
+        mode_obj = modes_acc.get(mode_key) if isinstance(modes_acc, dict) else None
+        req_keys_count = (
+            int(mode_obj.get("requiredKeysCount"))
+            if isinstance(mode_obj, dict) and mode_obj.get("requiredKeysCount") is not None
+            else int(b_meta.get("requiredKeysCount") or 1)
+        )
+        p_stats = bootstrap.get("playerStats") if isinstance(bootstrap, dict) else None
+        keys_map = (p_stats.get("keys") if isinstance(p_stats, dict) else None) or {}
+        if isinstance(keys_map, dict) and (str(key_boss_id) in keys_map or key_boss_id in keys_map):
+            owned_keys = int(keys_map.get(str(key_boss_id)) if str(key_boss_id) in keys_map else keys_map.get(key_boss_id) or 0)
+            missing_keys = max(0, req_keys_count - owned_keys)
+            b_meta["missingKeysCount"] = missing_keys
+        else:
+            owned_keys = int(b_meta.get("ownedKeysCount") or 0)
+            missing_keys = int(b_meta.get("missingKeysCount") or 0)
+
+        if missing_keys <= 0:
+            b_meta["missingKeysCount"] = 0
+            b_meta["canAttack"] = True
+            return False
+
         target_boss_id = int(b_meta.get("id") or 0)
-        mode_key = str(mode or "pacansky").strip().lower()
         if cycle_bought_keys is not None and (target_boss_id, mode_key) in cycle_bought_keys:
             logger.warning(
                 f"Автодокуп ключей заблокирован: повторная покупка для (boss_id={target_boss_id}, mode={mode_key}) в одном цикле."
@@ -2792,6 +2823,12 @@ class BossWorker:
         if bought > 0:
             if self.player_api and hasattr(self.player_api, "invalidate_init_cache"):
                 self.player_api.invalidate_init_cache()
+            if isinstance(bootstrap, dict):
+                ps = bootstrap.setdefault("playerStats", {})
+                if isinstance(ps, dict):
+                    km = ps.setdefault("keys", {})
+                    if isinstance(km, dict):
+                        km[str(key_boss_id)] = owned_keys + bought
             b_meta["missingKeysCount"] = max(0, missing_keys - bought)
             if b_meta["missingKeysCount"] == 0:
                 b_meta["canAttack"] = True
@@ -3003,30 +3040,7 @@ class BossWorker:
                     logger.info(f"Пропуск босса ID={b_id_int} ({b_name}, режим {b_mode}): {elig_reason}.")
                     continue
 
-                # Шаг Б/В: докупка ключей только для подтверждённого доступного босса
-                if int(b_meta.get("missingKeysCount") or 0) > 0:
-                    bought_ok = await self._maybe_auto_buy_keys_for_boss(
-                        config,
-                        b_meta,
-                        bootstrap,
-                        mode=b_mode,
-                        user_limit=b_limit,
-                        cycle_bought_keys=cycle_bought_keys,
-                    )
-                    if not bought_ok:
-                        logger.info(f"Пропуск босса ID={b_id_int} ({b_name}): недостаточно ключей или средств.")
-                        continue
-
-                mode_access = (b_meta.get("modesAccess") or {}).get(b_mode, {})
-                if not b_meta.get("canAttack", True) or (mode_access and not mode_access.get("canAttack", True)):
-                    reason = mode_access.get("reason") or b_meta.get("attackBlockReason") or "Недоступен для атаки"
-                    logger.info(f"Пропуск босса ID={b_id_int} ({b_name}): {reason}.")
-                    continue
-
-                if is_conveyor_transition:
-                    await self._transition_pause()
-
-                # Контрольная сверка перед отправкой запроса старта боя
+                # Контрольная сверка перед покупкой ключей и отправкой запроса старта боя
                 latest_cfg = await self._load_fresh_boss_config()
                 if latest_cfg is not None:
                     latest_summon = bool(
@@ -3044,6 +3058,31 @@ class BossWorker:
                         config = latest_cfg
                         restart_selection = True
                         break
+
+                # Шаг Б/В: Just-in-Time докупка ключей строго перед атакой подтверждённого доступного босса
+                bought_in_step = False
+                if int(b_meta.get("missingKeysCount") or 0) > 0:
+                    bought_ok = await self._maybe_auto_buy_keys_for_boss(
+                        config,
+                        b_meta,
+                        bootstrap,
+                        mode=b_mode,
+                        user_limit=b_limit,
+                        cycle_bought_keys=cycle_bought_keys,
+                    )
+                    if not bought_ok:
+                        logger.info(f"Пропуск босса ID={b_id_int} ({b_name}): недостаточно ключей или средств.")
+                        continue
+                    bought_in_step = True
+
+                mode_access = (b_meta.get("modesAccess") or {}).get(b_mode, {})
+                if not b_meta.get("canAttack", True) or (mode_access and not mode_access.get("canAttack", True)):
+                    reason = mode_access.get("reason") or b_meta.get("attackBlockReason") or "Недоступен для атаки"
+                    logger.info(f"Пропуск босса ID={b_id_int} ({b_name}): {reason}.")
+                    continue
+
+                if is_conveyor_transition:
+                    await self._transition_pause()
 
                 try:
                     logger.info(
@@ -3085,6 +3124,8 @@ class BossWorker:
                                 "daily_limit": b_limit,
                             },
                         )
+                        if self.state_hub and hasattr(self.state_hub, "emit_change"):
+                            self.state_hub.emit_change(self.account_id, ["boss"], reason="boss_summoned")
                         refreshed = await self._fetch_bootstrap_ready()
                         return True, refreshed, active_preset
                     await self._record_daily_buy_block(
@@ -3095,7 +3136,7 @@ class BossWorker:
                     )
                 except Exception as err:
                     logger.warning(f"Не удалось призвать босса {b_id_int}, пробуем следующего: {err}")
-                    if self._is_business_start_rejection(err):
+                    if bought_in_step or self._is_business_start_rejection(err):
                         await self._record_daily_buy_block(config, b_id_int, b_mode, str(err))
                     continue
 

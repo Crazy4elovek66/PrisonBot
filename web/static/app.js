@@ -4,7 +4,7 @@
  */
 
 const API_BASE = "/api/v1";
-const ASSET_VERSION = "20261130_05";
+const ASSET_VERSION = "20261201_01";
 
 function escapeHtml(str) {
   if (str === null || str === undefined) return "";
@@ -2000,9 +2000,9 @@ function renderBossData(data) {
   loadBossPresets();
 }
 
-async function loadBoss() {
+async function loadBoss(force = false) {
   try {
-    const data = await apiFetch("/live/boss");
+    const data = await apiFetch(force ? "/live/boss?force=true" : "/live/boss");
     renderBossData(data);
     if (!window._lastTalentsState || Date.now() - (window._lastTalentsFetchTs || 0) > 10000) {
       loadTalents();
@@ -4301,20 +4301,41 @@ document.querySelectorAll(".btn-melee-hit").forEach(btn => {
   btn.addEventListener("click", async () => {
     const weapon = btn.getAttribute("data-weapon");
     btn.disabled = true;
+    let hitSucceeded = false;
     try {
       const res = await apiFetch("/actions/boss/hit", {
         method: "POST",
         body: JSON.stringify({ weapon, count: 1 }),
       });
       if (res.success) {
+        hitSucceeded = true;
+        const tsMap = {
+          punchChest: "lastPunchChestTime",
+          kickBalls: "lastKickBallsTime",
+          pokeEyes: "lastPokeEyesTime",
+          kneeEar: "lastKneeEarTime",
+        };
+        const timeKey = tsMap[weapon];
+        if (bossData && timeKey) {
+          bossData.meleeTimestamps = {
+            ...(bossData.meleeTimestamps || {}),
+            ...(res.meleeTimestamps || {}),
+            [timeKey]: res.hitTimestamp || (res.meleeTimestamps && res.meleeTimestamps[timeKey]) || new Date(getSyncedNowMs()).toISOString(),
+          };
+          if (typeof updateMeleeTimers === "function") updateMeleeTimers();
+        }
         showToast(`Удар нанесен!`, "success");
-        loadBoss();
+        await loadBoss(true);
         loadTalents();
       }
     } catch (e) {
       showToast(`Ошибка удара: ${e.message}`, "error");
     } finally {
-      btn.disabled = false;
+      if (!hitSucceeded) {
+        btn.disabled = false;
+      } else if (typeof updateMeleeTimers === "function") {
+        updateMeleeTimers();
+      }
     }
   });
 });
@@ -5709,10 +5730,10 @@ function _assetExtFromPath(relPath) {
   return base.slice(dot).toLowerCase() || ".png";
 }
 
-function isWardrobePreviewableReward(item) {
+function isWardrobePreviewableReward(item, fallbackKind = "") {
   if (!item || typeof item !== "object") return false;
   if (item.previewable === false) return false;
-  const kind = String(item.kind || item.type || "").toLowerCase().trim();
+  const kind = String(item.kind || item.type || fallbackKind || "").toLowerCase().trim();
   if (
     kind === "stashed_gear" ||
     kind === "stash_gear" ||
@@ -5725,16 +5746,21 @@ function isWardrobePreviewableReward(item) {
     kind === "hides" ||
     kind === "currency" ||
     kind === "key" ||
-    kind === "keys"
+    kind === "keys" ||
+    kind === "resource" ||
+    kind === "weapon" ||
+    kind === "other"
   ) {
     return false;
   }
   const icon = String(item.icon || item.previewUrl || "").toLowerCase();
-  if (icon.includes("stashed_gear.webp") || icon.includes("stash.webp")) {
+  const title = String(item.title || item.name || "").toLowerCase();
+  if (icon.includes("stashed_gear.webp") || icon.includes("stash.webp") || title.includes("заныкан")) {
     return false;
   }
   return (
     kind === "tattoo" ||
+    kind === "tattoos" ||
     kind === "tattoo_set" ||
     kind === "tattoo_pool" ||
     kind === "clothing" ||
@@ -6957,7 +6983,12 @@ async function prepareFittingRoomLayers(currentToken = null) {
 }
 
 function openFittingRoom(previewData = null) {
-  if (typeof isWardrobePreviewableReward === "function" && previewData && previewData.item && !isWardrobePreviewableReward(previewData.item)) {
+  if (
+    typeof isWardrobePreviewableReward === "function" &&
+    previewData &&
+    previewData.item &&
+    !isWardrobePreviewableReward(previewData.item, previewData.kind || previewData.type || "")
+  ) {
     return;
   }
   fittingRoomPreview = previewData;
@@ -7187,9 +7218,9 @@ function isDropItemPreviewable(item) {
   ) {
     return false;
   }
-  const allowedCosmetic = ["clothing", "clothing_set", "complect", "tattoo", "tattoo_set", "room", "camera"].includes(kind);
+  const allowedCosmetic = ["clothing", "clothing_set", "complect", "tattoo", "tattoos", "tattoo_set", "tattoo_pool", "room", "camera"].includes(kind);
   if (!allowedCosmetic) return false;
-  return Boolean(item.itemId || item.id || item.clothingId || item.tattooId || item.cameraId || item.roomId || item.setId);
+  return Boolean(item.itemId || item.id || item.clothingId || item.tattooId || item.cameraId || item.roomId || item.setId || item.setName || item.set_name);
 }
 window.isDropItemPreviewable = isDropItemPreviewable;
 
@@ -7322,10 +7353,14 @@ async function openItemPreviewModal(opts = {}) {
   }
 
   if (matchedPart) {
+    const partItem = isSingleDrop ? { ...matchedPart, owned: true } : { ...matchedPart };
+    if (!partItem.kind && !partItem.type) {
+      partItem.kind = matchedKind === "clothing" ? "clothing" : "tattoo";
+    }
     openFittingRoom({
       type: "item",
       mode: isSingleDrop ? "single_drop" : "auto",
-      item: isSingleDrop ? { ...matchedPart, owned: true } : matchedPart,
+      item: partItem,
       kind: matchedKind,
       parentSet: matchedParentSet,
       dropMeta: { setName: setName || setId || matchedParentSet?.setName || "", zoneLabel },
@@ -7347,6 +7382,7 @@ async function openItemPreviewModal(opts = {}) {
       dropMeta: { setName: setName || setId || "", zoneLabel },
       item: {
         id: resolvedId,
+        kind: subKind === "clothing" ? "clothing" : "tattoo",
         name: name || zoneLabel || "Предмет",
         zone: numZone,
         side: isBack ? "back" : "front",
@@ -9152,7 +9188,7 @@ document.getElementById("btn-execute-single-boss-attack")?.addEventListener("cli
     if (res.success) {
       showToast("Бой с боссом успешно запущен!", "success");
       closeSingleBossAttackModal();
-      loadBoss();
+      loadBoss(true);
       refreshState();
     }
   } catch (err) {

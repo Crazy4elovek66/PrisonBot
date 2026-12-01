@@ -80,10 +80,15 @@ class _AsyncTokenBucket:
 
 
 def _clone_httpx_response(resp: httpx.Response) -> httpx.Response:
-    """Создает независимую копию httpx.Response для безопасного Singleflight-шаринга."""
+    """Создает независимую копию httpx.Response без заголовка content-encoding (тело уже распаковано)."""
+    clean_headers = [
+        (k, v)
+        for k, v in resp.headers.raw
+        if k.lower() not in (b"content-encoding", b"content-length")
+    ]
     return httpx.Response(
         status_code=resp.status_code,
-        headers=resp.headers,
+        headers=clean_headers,
         content=resp.content,
         request=resp.request,
     )

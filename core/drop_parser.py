@@ -94,6 +94,8 @@ def is_stashed_gear_item(
 ) -> bool:
     """Точно определяет, относится ли предмет к деталям Заныканного шмота (stashgear)."""
     k = str(kind or "").lower().strip()
+    if k in ("stash", "nycka", "hides"):
+        return False
     if k in ("stashed_gear", "stash_gear", "stashgear", "stashgear_reward", "hidden_item", "zanykanny"):
         return True
     ic = str(icon or "").lower()
@@ -641,15 +643,15 @@ class DropParser:
                 "previewable": False,
             }
 
-            if kind in ("stash", "nycka", "hides"):
-                clean_d = {k: v for k, v in drop.items() if k != "_explicit_stash"}
-                return {
-                    **clean_d,
-                    "kind": "stash",
-                    "type": "stash",
-                    "icon": "/static/assets/icons/stash.webp",
-                    "previewable": False,
-                }
+        if kind in ("stash", "nycka", "hides"):
+            clean_d = {k: v for k, v in drop.items() if k != "_explicit_stash"}
+            return {
+                **clean_d,
+                "kind": "stash",
+                "type": "stash",
+                "icon": "/static/assets/icons/stash.webp",
+                "previewable": False,
+            }
 
         if kind in ("clothing", "clothing_set", "complect", "tattoo", "tattoo_set", "room", "camera"):
             has_target = any(
@@ -728,6 +730,7 @@ class DropParser:
         before_tattoo_ids: Optional[Set[int]] = None,
         before_clothing_ids: Optional[Set[int]] = None,
         already_completed_set_ids: Optional[Set[str]] = None,
+        preserve_existing_progress: bool = False,
     ) -> List[Dict[str, Any]]:
         """Обогащает дропы наколок и одежды точным прогрессом X/N, эффектами сета и флагом полного сбора."""
         if not isinstance(drops, list):
@@ -777,7 +780,15 @@ class DropParser:
             before_set_arg = before_tattoo_ids if is_tattoo else before_clothing_ids
             owned_count: Optional[int] = None
             owned_before: Optional[int] = None
-            if owned_set_arg is not None:
+            prev_owned_raw = merged.get("owned_count") if merged.get("owned_count") is not None else merged.get("setOwnedCount")
+            if preserve_existing_progress and prev_owned_raw is not None:
+                try:
+                    owned_count = int(prev_owned_raw)
+                    if total_parts:
+                        owned_count = min(total_parts, max(0, owned_count))
+                except (TypeError, ValueError):
+                    owned_count = None
+            if owned_count is None and owned_set_arg is not None:
                 owned_ints = {int(x) for x in owned_set_arg if x is not None}
                 matched = (owned_ints & part_ids) if part_ids else set()
                 if item_id_int is not None and (not part_ids or item_id_int in part_ids):
@@ -786,11 +797,10 @@ class DropParser:
                 if before_set_arg is not None and part_ids:
                     before_ints = {int(x) for x in before_set_arg if x is not None}
                     owned_before = min(total_parts, len(before_ints & part_ids)) if total_parts else len(before_ints & part_ids)
-            else:
-                prev_owned = merged.get("owned_count") if merged.get("owned_count") is not None else merged.get("setOwnedCount")
-                if prev_owned is not None:
+            elif owned_count is None:
+                if prev_owned_raw is not None:
                     try:
-                        owned_count = int(prev_owned)
+                        owned_count = int(prev_owned_raw)
                         if total_parts:
                             owned_count = min(total_parts, max(0, owned_count))
                     except (TypeError, ValueError):
@@ -1065,13 +1075,15 @@ class DropParser:
         return lines
 
     @staticmethod
-    def format_boss_rewards_inline(parsed: Dict[str, Any]) -> str:
-        """Форматирует награды и выпавшие предметы в одну строку для Telegram."""
+    def format_boss_rewards_inline(parsed: Dict[str, Any], *, include_drops: bool = True) -> str:
+        """Форматирует награды (и опционально выпавшие предметы) в одну строку для Telegram."""
         parts: List[str] = []
         for rw in parsed.get("rewards") or []:
             lbl = rw.get("label") or rw.get("name") or rw.get("currency") or "Ресурс"
             amt = rw.get("amount") or 0
             parts.append(f"{lbl} +{amt}")
+        if not include_drops:
+            return ", ".join(parts)
         for dr in parsed.get("drops") or []:
             kind = str(dr.get("kind") or dr.get("type") or "").lower()
             if kind == "stashed_gear":

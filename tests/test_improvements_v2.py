@@ -205,9 +205,9 @@ def test_wardrobe_headwear_zones_and_cache_busting():
     root = Path(__file__).resolve().parent.parent
     index_html = (root / "web" / "static" / "index.html").read_text(encoding="utf-8")
     app_js = (root / "web" / "static" / "app.js").read_text(encoding="utf-8")
-    assert "styles.css?v=20261130_05" in index_html
-    assert "app.js?v=20261130_05" in index_html
-    assert "spine_room_player.js?v=20261130_05" in index_html
+    assert "styles.css?v=20261201_01" in index_html
+    assert "app.js?v=20261201_01" in index_html
+    assert "spine_room_player.js?v=20261201_01" in index_html
     assert 'overEyes: (z === "1" || z === "2")' in app_js
     assert 'for (const z of ["7", "5"])' in app_js
     assert "scale: 1.192" in app_js
@@ -449,7 +449,7 @@ def test_auto_interactions_and_boss_talents_ui_and_config_flags():
     for key in ('"auto_biceps"', '"auto_spit_balanda"', '"auto_throw_yeast"'):
         assert js.count(key) >= 2
 
-    boss_fn_start = js.index("async function loadBoss()")
+    boss_fn_start = js.index("async function loadBoss(")
     boss_fn_end = js.index("async function ", boss_fn_start + 10)
     assert "loadTalents()" in js[boss_fn_start:boss_fn_end]
     assert "mergeTalentsState" in js
