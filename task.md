@@ -1,179 +1,163 @@
-# ТЕХНИЧЕСКОЕ ЗАДАНИЕ: ФАЗА 2А - ДЕКОМПОЗИЦИЯ `core/database.py` НА ДОМЕННЫЕ МОДУЛИ `core/db/` И ВНЕДРЕНИЕ МУЛЬТИАККАУНТНОГО РЕЕСТРА `AccountRuntimeRegistry`
+# ТЕХНИЧЕСКОЕ ЗАДАНИЕ: ФАЗА 2Б - ДЕКОМПОЗИЦИЯ `web/routes.py` НА ДОМЕННЫЕ РОУТЕРЫ `web/routers/` И ПЕРЕВОД ЭНДПОИНТОВ НА `AccountRuntimeRegistry`
 
-Ты выступаешь в роли Senior Principal Backend архитектора (Python / AsyncIO / SQLAlchemy / FastAPI / Pytest).
+Ты выступаешь в роли Senior Principal Backend & FastAPI архитектора (Python / AsyncIO / FastAPI / SQLAlchemy / Pytest).
 
-Это первый этап **Фазы 2** (архитектурная нормализация и подготовка к многопользовательскому режиму на 100-1000 аккаунтов). Необходимо разбить монолитный файл `core/database.py` (2238 строк, 52 функции) на чистые тематические модули внутри пакета `core/db/` и ввести многопользовательский реестр рантаймов `core/runtime_registry.py` (`AccountRuntime` + `AccountRuntimeRegistry`), сохранив **100% обратной совместимости** со всеми существующими импортами, `bot_context`, игровыми таймерами и всеми `442` автотестами.
+Это второй этап **Фазы 2** (подготовка кодовой базы к многопользовательской платформе на 100-1000 аккаунтов). После успешного разделения `core/database.py` и внедрения `AccountRuntimeRegistry` (Фаза 2А) необходимо разбить крупнейший бэкенд-монолит `web/routes.py` (8427 строк, 103 HTTP-маршрута, 44 вспомогательные функции) на тематические модули `web/deps.py` и `web/routers/*`, переведя маршруты с глобального `bot_context` и хардкодов `account_id = 1` на многоаккаунтный резолвер `get_runtime(account_id)`.
 
 **Жесткие ограничения и правила безопасности:**
-- **Строго структурный рефакторинг (Zero Behavior Change):** НЕ изменять бизнес-логику SQL-запросов, схемы таблиц, миграции, игровые таймеры воркеров, API-контракты и существующие значения по умолчанию.
-- **100% обратная совместимость импортов:** все существующие импорты вида `from core.database import ...` (включая используемые в тестах внутренние функции `_measure_sqlite_files_mb`, `_migrate_tracked_candidates`, `_last_known_resources`, `_engine`, `_session_factory`) и `from bot.handlers import bot_context, BotContext` обязаны продолжать работать без единой правки в существующих модулях и тестах.
-- **НЕ изменять** файлы фронтенда (`web/static/*`), **НЕ поднимать** `ASSET_VERSION` и `sw.js`, **НЕ трогать** `version.json` вручную и изолированную админ-панель `/admin`.
+- **Zero Breaking Changes для HTTP API и UI:** абсолютно все 103 URL-маршрута (`/api/v1/...`), HTTP-методы, коды ответов, структуры JSON, заголовки (`Cache-Control`, `X-Asset-Cache`, `X-Accel-Redirect`, `Retry-After`) и права доступа (`verify_admin`, `verify_live_stream_auth`) должны остаться **100% идентичными**.
+- **100% обратная совместимость импортов и `monkeypatch` в тестах:** `web/routes.py` остается тонким фасадом (< 250 строк), который собирает `api_router` / `public_router` и реэкспортирует все символы, используемые в `web/app.py`, `web/admin_routes.py`, `core/scheduler.py`, `workers/boss_worker.py` и в тестах (включая корректную работу `monkeypatch.setattr(web.routes, ...)` для `_get_asset_client`, `get_asset_cache_manager`, `_fetch_asset_from_cdn`, `_ASSET_CACHE_MANAGER`).
+- **НЕ изменять** игровые таймеры, бизнес-логику воркеров, файлы фронтенда (`web/static/*`), `ASSET_VERSION`, `sw.js`, `version.json` вручную и изолированную админ-панель `/admin`.
 - **НЕ выполнять** `git commit`, `git push` и ручной SSH/SFTP-деплой на VPS.
-- В `RELEASE_NOTES.md` написать строго нейтральный пользовательский текст (`<!-- bump: patch -->`) без упоминания админ-панели и внутренних архитектурных терминов.
+- В `RELEASE_NOTES.md` написать строго нейтральный пользовательский текст (`<!-- bump: patch -->`) без упоминания админ-панели и внутренних архитектурных деталей.
 - Во всех файлах, комментариях, тестах и `RELEASE_NOTES.md` использовать обычный дефис `-` вместо длинного тире.
 
 ---
 
 ## 1. ЦЕЛЬ И БИЗНЕС-ТРЕБОВАНИЯ
 
-1. **Декомпозиция `core/database.py` в пакет `core/db/`:**
-   - Разделить 2238 строк `core/database.py` на 7 логических модулей по зонам ответственности:
-     - `core/db/engine.py` - подключение БД, `normalize_db_url`, PRAGMA SQLite, `get_engine`, `get_session_factory`, `get_session`, `init_db`;
-     - `core/db/migrations.py` - все идемпотентные миграции таблиц (`_migrate_bot_configs`, `normalize_energy_target_flags`, `_migrate_notifications`, `_migrate_tracked_candidates`, `_migrate_sent_friend_requests`, `_migrate_boss_presets`);
-     - `core/db/config_repo.py` - `get_or_create_config`, `normalize_boss_mode`, `normalize_boss_targets`, `is_worker_active`, `is_module_admin_enabled`, `is_night_mode_active`, `log_admin_action`;
-     - `core/db/snapshots_repo.py` - `save_player_snapshot`, суточные базовые линии и дельты ресурсов (`get_daily_resource_baseline`, `ensure_daily_resource_baseline`, `compute_daily_resource_deltas`), валидация и очистка уведомлений (`validate_notification_payload`, `prune_old_notifications`);
-     - `core/db/maintenance.py` - измерение и сжатие SQLite (`_measure_sqlite_files_mb`, `compact_database`, `prune_old_records`);
-     - `core/db/games_repo.py` - месячные делюги (`upsert_monthly_tasks`, `get_monthly_tasks`) и предохранители мини-игр (`get_katala_guard_state`, `mark_katala_free_played_today`, `trip_katala_rubles_guard`, `reset_katala_rubles_guard`, `get_game_guard_state`, `trip_game_guard`, `reset_game_guard`);
-     - `core/db/social_repo.py` - рассылка заявок в друзья, аналитика источников корешей и трекинг кандидатов (`normalize_outreach_source`, `normalize_outreach_criteria`, `count_outreach_sent_last_24h`, `get_outreach_excluded_ids`, `record_outreach_history`, `record_incoming_friend_request`, `mark_friends_removed_in_outreach`, `reconcile_friend_requests_with_friends`, `get_friends_source_analytics`, `upsert_tracked_candidate`, `get_candidates_needing_profile_enrichment`, `get_obshak_coverage_stats`).
-   - Превратить `core/database.py` в компактный фасад (< 150 строк), реэкспортирующий все публичные и используемые приватные символы из `core/db/*` с корректным `__all__`.
-   - Убедиться, что все внутренние кэши (например `_last_known_resources`) строго индексируются по `account_id` и не смешивают данные разных пользователей.
+1. **Выделение общего слоя зависимостей `web/deps.py`:**
+   - Вынести общую инфраструктуру маршрутов из `web/routes.py` в `web/deps.py`:
+     - многоаккаунтный резолвер `get_runtime(account_id: int = 1) -> AccountRuntime` поверх `core.runtime_registry.get_account_runtime(account_id, fallback_default=True)` (при `account_id=1` возвращает тот же объект `bot_context`, а при `account_id=N` - изолированный рантайм аккаунта `N` без смешивания данных);
+     - `_SingleFlightCache`, `_flight_cache`, `invalidate_subcaches`, `_on_hub_invalidation`;
+     - `_get_hub(account_id: int = 1)`, `_hub_source_tag(account_id: int = 1)`, `_schedule_hub_refresh`, `_log_action`, `_finalize_resource_deltas`, `_get_game_http_client`, `_update_game_resources_hub`;
+     - разделяемые кэши/константы: `_last_live_player_data`, `_last_live_biz_data`, `_ping_probe_lock`, `ALLOWED_WEAPONS`, `ALLOWED_ROUTINE_TARGETS`.
 
-2. **Внедрение многопользовательского реестра `AccountRuntimeRegistry` (`core/runtime_registry.py`):**
-   - Создать класс `AccountRuntime`, инкапсулирующий все зависимости одного игрового аккаунта (`account_id`, `db_engine`, `auth_provider`, `http_client`, `notifier`, `scheduler`, `scheduler_controller`, `state_hub`, API-клиенты `player_api`, `boss_api`, `prison_api`, `social_api`, `poker_api`, `fartovy_api`, `wheel_api`, `zaruby_api`, все 9 воркеров, `module_registry`, `server_health`, методы `is_paused()`, `pause()`, `resume()`, `aclose()`).
-   - Создать потокобезопасный `AccountRuntimeRegistry` с глобальным экземпляром `runtime_registry` и методами `register()`, `get()`, `get_or_create()`, `unregister()`, `list_account_ids()`, `all_runtimes()`, `set_default_account_id()`, `reset()`.
-   - Связать существующий `BotContext` / `bot_context` (`bot/handlers.py`) с `AccountRuntime` и `runtime_registry`:
-     - `BotContext` наследуется от `AccountRuntime` (сохраняя `account_id: int = 1` и все прежние свойства `player_api`, `boss_api`, `prison_api`, `social_api` с fallback на воркеров);
-     - `bot_context` регистрируется в `runtime_registry` как рантайм для `account_id = 1` (тот же самый объект в памяти!), поэтому любая запись `bot_context.boss_api = ...` в `main.py`, `web/app.py` или тестах мгновенно видна через `runtime_registry.get(1)` и наоборот.
-   - Зарегистрировать активный аккаунт в `runtime_registry` при запуске в `main.py` и `web/app.py` (и корректно вызывать очистку/закрытие при остановке).
+2. **Разбиение 103 маршрутов `web/routes.py` на 9 логических доменных роутеров в `web/routers/`:**
+   - `web/routers/assets.py` - прокси игровых ассетов, локальные иконки, negative-кэш, per-IP rate-limiter, `proxy_game_asset`, `batch_game_assets`, `get_asset_cache_stats`, `serve_direct_cached_asset`, `close_asset_client`.
+   - `web/routers/system.py` - `/ping`, `/state`, `/version`, `/config` (`GET`, `PATCH`), `/actions/run-now`, `/server-health`, `/server-health/check`, `/workers/status`, `/live/delta`, `/live/ticket`, `/live/stream`, `refresh_hub_slice`, `_parse_client_versions`, `StatusGuardUpdatePayload`, `StatusGuardApplyPayload`.
+   - `web/routers/notifications.py` - `/notifications` (`GET`, `DELETE`), `/notifications/read-all`.
+   - `web/routers/profile.py` - `/live/profile`, `/catalogs`, `/talents`, `/actions/talents/upgrade`, `/collections`, `/live/collections`, `/actions/collections/exchange`, `/bauls`, `/actions/bauls/buy`, `/actions/routine/collect`, `/actions/business/upgrade`, `/monthly/state`, `/monthly/claim`, `/daily/toilet-paper`, `/daily/podogrev-send`, `/daily/katala-status`, `/daily/katala-guard/reset`, `/daily/katala-play`, `/daily/monthly-claim`, `/actions/kolsik/roll`, `_build_character_layers`.
+   - `web/routers/bosses.py` - `/bosses/catalog`, `/live/boss`, `/boss/presets` (`GET`, `POST`, `PATCH`, `DELETE`, `/run`, `/stop`), `/actions/boss/buy-key`, `/actions/boss/hit`, `/actions/boss/start`, `/actions/boss/claim`, `/boss/friend-damage` и `/actions/boss/friend-damage`, `/boss/buffs`, `/actions/boss/buffs/activate`, `_enrich_boss_mode_rewards`, `TIME_MSK_REGEX`.
+   - `web/routers/prisons.py` - `/live/prisons`, `/prisons/drain`, `/actions/prison/work`, `/actions/master/work`, `/actions/master/drain`, `PrisonDrainRequest`, `MasterDrainRequest`.
+   - `web/routers/wardrobe.py` - `/wardrobe/overview`, `/actions/wardrobe/equip`, `/actions/wardrobe/buy`, `/wardrobe/room-render/{room_id}`, `_classify_wardrobe_source`, `_is_blind_kolsik`, `parse_set_description`, `_extract_item_bonuses`, `_build_wardrobe_sets`, `_calc_wardrobe_summary`, `_zone_matches_expected`, константы `SET_TIER_STAT_MAP`, `SET_TIER_STAT_PATTERNS`, `_SPINE_ROOM_IDS`, `_SPINE_ALT_ROOT_IDS`, `_BUNDLE_ROOM_IDS`, `_EFFECT_ROOM_IDS`.
+   - `web/routers/games.py` - `/poker/*` (`state`, `play`, `box/open`), `/fartovy/*` (`state`, `spin`, `chest/open`), `/wheel/*` (`state`, `spin`, `case/open`), `/zaruby/*` (`state`, `start`, `claim`), `/menyala/*` (`state`, `promo/claim`, `exchange`).
+   - `web/routers/social.py` - `/friendship/requests`, `/actions/friendship/*` (`accept`, `decline`, `send`, `send-batch`), `/friends/*` (`summary`, `stats`, `audit`, `whitelist`, `cleanup/preview`, `cleanup/run`), `/news`, `/news/media/{media_id}`, `/raids*` (все 11 маршрутов рейдов/радара/сканеров), `/outreach/*` (`status`, `criteria`, `run-now`), `_raids_api`, `_sync_social_request_decision`, `_get_current_friends_count`, `_handle_friendship_decision`, `_build_outreach_status_payload`, `_sync_friends_stats_to_db`.
+
+3. **Устранение хардкодов `account_id = 1` и перевод на `get_runtime(account_id)`:**
+   - Заменить обращения к глобальному `bot_context` внутри доменных роутеров на `rt = get_runtime(account_id)` (при сохранении `account_id: int = 1` по умолчанию в параметрах эндпоинтов для 100% совместимости текущего клиента).
+   - Убрать все оставшиеся захардкоженные `1` в логике маршрутов:
+     - `get_catalogs(account_id: int = 1)` - заменить `hub.get_slice(1, ...)`, `hub.get_domain_state(1, ...)`, `hub.set_domain_data(1, ...)` на `account_id`;
+     - `get_wardrobe_overview(account_id: int = 1)` - заменить `_last_live_player_data.get(1)`, `PlayerSnapshot.account_id == 1`, `_last_live_player_data[1] = init_data` и ключ `_flight_cache` `"wardrobe_overview"` на `f"wardrobe_overview:{account_id}"` (сохранив инвалидацию по префиксу `"wardrobe_overview"`);
+     - `get_workers_status(account_id: int = 1)` - заменить `hub.get_domains_telemetry(1)` на `account_id`;
+     - `get_talents(account_id: int = 1)` и остальные эндпоинты без параметра `account_id` - добавить опциональный `account_id: int = 1` (с сохранением вызова без аргументов, как в `refresh_hub_slice`).
+
+4. **Обновление классификатора доменов версионирования (`core/version.py`):**
+   - В `core/version.py:_file_domain()` добавить распознавание `web/deps.py` и `web/routers/` как домена `"web_backend"` наряду с `web/routes.py`, `web/app.py`, `web/auth.py`.
 
 ---
 
 ## 2. КОНФИГУРАЦИЯ
 
 ### Создаваемые файлы
-- `core/db/__init__.py` - агрегирующий экспорт всех символов пакета `core/db/`.
-- `core/db/engine.py` - фабрика движка/сессий SQLAlchemy, PRAGMA SQLite и `init_db()`.
-- `core/db/migrations.py` - миграции существующих SQLite-таблиц и нормализация флагов.
-- `core/db/config_repo.py` - операции над `BotConfig`, режимы/очереди боссов, статус воркеров, ночной режим и `log_admin_action()`.
-- `core/db/snapshots_repo.py` - снимки игрока, суточные дельты ресурсов, валидация и чистка уведомлений.
-- `core/db/maintenance.py` - измерение размера SQLite, `compact_database()`, `prune_old_records()`.
-- `core/db/games_repo.py` - месячные задания и предохранители Каталы/мини-игр.
-- `core/db/social_repo.py` - история исходящих/входящих заявок в друзья, аналитика источников и кэш кандидатов общака.
-- `core/runtime_registry.py` - `AccountRuntime`, `AccountRuntimeRegistry`, `runtime_registry`, хелпер `get_account_runtime(account_id: int = 1)`.
-- `tests/test_phase2a_db_and_registry.py` - тесты на декомпозицию `core/db/`, обратную совместимость `core/database.py` и многопользовательскую изоляцию `AccountRuntimeRegistry`.
+- `web/deps.py` - общий слой зависимостей, `get_runtime(account_id)`, `_SingleFlightCache`, `_flight_cache`, `invalidate_subcaches`, `_get_hub`, `_hub_source_tag`, `_schedule_hub_refresh`, `_log_action`, `_last_live_player_data`, `_last_live_biz_data`.
+- `web/routers/__init__.py` - регистрация всех доменных роутеров (`register_routers(api_router, public_router)`).
+- `web/routers/assets.py` - CDN-прокси, локальные иконки, negative cache и rate limiter.
+- `web/routers/system.py` - системные маршруты, конфиг, SSE `/live/stream`, `/live/delta`, `/live/ticket` и `refresh_hub_slice`.
+- `web/routers/notifications.py` - маршруты уведомлений.
+- `web/routers/profile.py` - профиль, каталоги, таланты, коллекции, баулы, рутина, бизнесы, дейлики и месячные делюги.
+- `web/routers/bosses.py` - боссы, пресеты, баффы, удары, призыв, сбор наград, докуп ключей.
+- `web/routers/prisons.py` - ходки, слив энергии и мастера.
+- `web/routers/wardrobe.py` - гардероб, Примерочная, рендер хат.
+- `web/routers/games.py` - мини-игры (Покер, Фартовый, Колесо, Зарубы, Меняла).
+- `web/routers/social.py` - кореша, заявки, аудит, новости, рейды, радар и рассылка.
+- `tests/test_phase2b_routers.py` - тесты полноты маршрутов, обратной совместимости фасада `web/routes.py`, многоаккаунтной изоляции `get_runtime(account_id)` и работы `core/version.py`.
 
 ### Изменяемые файлы
-- `core/database.py` - компактный фасад реэкспорта поверх `core/db/`.
-- `bot/handlers.py` - перевод `BotContext` на наследование от `AccountRuntime` и регистрация `bot_context` в `runtime_registry`.
-- `main.py` - регистрация рантайма аккаунта в `runtime_registry` при старте и аккуратный `aclose()` при остановке.
-- `web/app.py` - регистрация standalone-рантайма в `runtime_registry` при запуске дашборда.
+- `web/routes.py` - компактный фасад (< 250 строк), создающий `public_router` и `api_router`, подключающий `web/routers/*` и реэкспортирующий все публичные и используемые приватные символы.
+- `core/version.py` - включение `web/deps.py` и `web/routers/` в домен `"web_backend"`.
 - `RELEASE_NOTES.md` - нейтральная заметка `<!-- bump: patch -->`.
 
 ---
 
 ## 3. ЛОГИКА / АРХИТЕКТУРА
 
-### 3.1. Архитектура пакета `core/db/` и синхронизация фасада `core/database.py`
-1. **Защита от циклических импортов:**
-   - Граф зависимостей внутри `core/db/` строго ациклический:
-     - `engine.py` -> импортирует `migrations.py` (внутри `init_db` или на верхнем уровне) и `core.models`, `core.config`;
-     - `migrations.py` -> импортирует только стандартную библиотеку и `sqlalchemy`;
-     - `config_repo.py`, `snapshots_repo.py`, `maintenance.py`, `games_repo.py`, `social_repo.py` -> импортируют `get_session`, `get_engine` из `core.db.engine` и модели из `core.models`.
-2. **Точное сохранение всех констант, типов и сигнатур:**
-   - Проверить через `ast` или интроспекцию перед переносом полный список всех 52 функций и всех констант из текущего `core/database.py` (`PROJECT_ROOT`, `_engine`, `_session_factory`, `_VALID_BOSS_MODES`, `_BOSS_MODE_ALIASES`, `TRACKED_SNAPSHOT_FIELDS`, `_DAILY_RESOURCE_KEYS`, `_REQUIRED_DAILY_RESOURCE_KEYS`, `_OPTIONAL_DAILY_EXTRA_KEYS`, `_last_known_resources`, `DEFAULT_OUTREACH_SOURCES`, `OUTREACH_SOURCE_LABELS`, `_OUTREACH_SOURCE_ALIAS_MAP`, `_DROP_NOTIFICATION_CATEGORIES`).
-   - Убедиться, что если какой-либо тест делает `monkeypatch.setattr(core.database, ...)` или сбрасывает `_engine`/`_session_factory` или читает `_last_known_resources`:
-     - `_last_known_resources` - один и тот же разделяемый `dict` объект в `core.db.snapshots_repo` и `core.database`;
-     - в `core/db/engine.py` предусмотреть чистую работу `get_engine()` и `get_session_factory()`, а в `core/database.py` реэкспортировать все символы (и для изменяемых `_engine`/`_session_factory` при необходимости добавить `reset_engine_cache()` в `core/db/engine.py`).
-3. **Учет `PROJECT_ROOT` при переносе в подпапку `core/db/`:**
-   - Внимание! В `core/database.py` путь `PROJECT_ROOT` вычислялся как `Path(__file__).resolve().parent.parent`.
-   - При переносе в `core/db/engine.py` глубина файла увеличится на 1 уровень, поэтому в `core/db/engine.py` обязательно использовать `Path(__file__).resolve().parent.parent.parent` (корень репозитория `PrisonBot`), иначе `normalize_db_url()` и `_measure_sqlite_files_mb()` начнут искать `storage/prison_bot.db` внутри `core/storage/`! Обязательно покрыть это отдельным assert в тесте!
-4. **Чистая проверка изоляции по `account_id` в `core/db/*`:**
-   - Проверить все репозитории в `core/db/` на отсутствие скрытых глобальных состояний без ключа `account_id` (`_last_known_resources` уже keyed by `account_id`, проверить все запросы `SELECT`/`UPDATE`/`DELETE` на явную фильтрацию по `account_id`).
-
-### 3.2. Многопользовательский реестр `core/runtime_registry.py`
-1. **`class AccountRuntime`:**
+### 3.1. Схема сборки роутеров без дублирования префиксов (`web/routes.py` + `web/routers/*`)
+1. В `web/routes.py` создаются корневые роутеры точно так же, как сейчас:
    ```python
-   class AccountRuntime:
-       """Изолированный контейнер рантайм-зависимостей одного игрового аккаунта."""
-       def __init__(
-           self,
-           account_id: int = 1,
-           db_engine: Optional[Any] = None,
-           scheduler: Optional[Any] = None,
-           routine_worker: Optional[Any] = None,
-           boss_worker: Optional[Any] = None,
-           prison_worker: Optional[Any] = None,
-           social_worker: Optional[Any] = None,
-           state_hub: Optional[Any] = None,
-       ) -> None: ...
+   public_router = APIRouter(prefix="/api/v1")
+   api_router = APIRouter(prefix="/api/v1", dependencies=[Depends(verify_admin)])
    ```
-   - Хранит поля: `account_id`, `db_engine`, `auth_provider`, `http_client`, `notifier`, `scheduler`, `scheduler_controller`, `state_hub`, `_player_api`, `_boss_api`, `_prison_api`, `_social_api`, `poker_api`, `fartovy_api`, `wheel_api`, `zaruby_api`, `routine_worker`, `boss_worker`, `prison_worker`, `social_worker`, `friend_outreach_worker`, `poker_worker`, `fartovy_worker`, `zaruby_worker`, `status_guard_worker`, `module_registry`, `server_health`, `_is_paused`, `_is_running_manual`.
-   - Сохраняет свойства `player_api`, `boss_api`, `prison_api`, `social_api` с fallback на соответствующего воркера (`getattr(self.routine_worker, "api", None)` и т.д.), а также методы `is_paused()`, `pause()`, `resume()`.
-   - Метод `async def aclose(self) -> None`: мягко закрывает `http_client.aclose()` и `auth_provider.aclose()` (с перехватом исключений, не падая если `None`).
-2. **`class AccountRuntimeRegistry`:**
-   - Хранит `self._runtimes: Dict[int, AccountRuntime] = {}` и `self._default_account_id: int = 1`.
-   - Методы:
-     - `register(self, account_id: int, runtime: AccountRuntime, *, make_default: bool = False) -> AccountRuntime`
-     - `get(self, account_id: Optional[int] = None, *, fallback_default: bool = True) -> Optional[AccountRuntime]`
-     - `get_or_create(self, account_id: int = 1) -> AccountRuntime`
-     - `unregister(self, account_id: int) -> Optional[AccountRuntime]`
-     - `list_account_ids(self) -> List[int]`
-     - `all_runtimes(self) -> List[AccountRuntime]`
-     - `set_default_account_id(self, account_id: int) -> None`
-     - `reset(self, keep_default: bool = False) -> None`
-   - Глобальный экземпляр `runtime_registry = AccountRuntimeRegistry()`.
-   - Удобная функция-хелпер `get_account_runtime(account_id: Optional[int] = None, *, fallback_default: bool = True) -> AccountRuntime`: возвращает рантайм указанного `account_id` из `runtime_registry` (или создает/возвращает default, гарантируя непустой объект для совместимости).
-3. **Интеграция с `bot/handlers.py`, `main.py`, `web/app.py`:**
-   - В `bot/handlers.py`:
-     - `class BotContext(AccountRuntime):` наследует все методы и свойства `AccountRuntime` с `account_id: int = 1` и `state_hub = global_state_hub`.
-     - `bot_context = BotContext(account_id=1)`
-     - `runtime_registry.register(1, bot_context, make_default=True)`
-   - В `main.py`:
-     - после создания воркеров и заполнения `bot_context` выполнить `bot_context.account_id = acc_id`, `bot_context.http_client = http_client`, `runtime_registry.register(acc_id, bot_context, make_default=True)`.
-   - В `web/app.py`:
-     - в `lifespan` при авто-инициализации standalone-контекста регистрировать `runtime_registry.register(acc_id, bot_context, make_default=True)`.
+2. Каждый доменный модуль `web/routers/<domain>.py` объявляет локальный `router = APIRouter()` (без префикса `/api/v1` и без повторных зависимостей, чтобы не дублировать `verify_admin`).
+   - Для публичных маршрутов (`GET/HEAD /assets/proxy` в `assets.py`, `GET /news/media/{media_id}` в `social.py`, `GET /live/stream` с `dependencies=[Depends(verify_live_stream_auth)]` в `system.py`) в соответствующем модуле объявляется отдельный `public_subrouter = APIRouter()`.
+3. В `web/routers/__init__.py` функция `include_all_routers(api_router, public_router)` подключает все 9 `router` в `api_router` и все `public_subrouter` в `public_router`.
+4. **Инвариант полноты маршрутов:** множество `(method, path)` на `app.routes` ДО и ПОСЛЕ рефакторинга должно совпадать **1-в-1** (ни одного потерянного, переименованного или дублирующегося маршрута!).
 
-### 3.3. Обновление `RELEASE_NOTES.md`
-- Файлы фронтенда и `ASSET_VERSION` не трогать (чистый бэкенд-релиз).
-- Обновить `RELEASE_NOTES.md`:
-  ```markdown
-  <!-- bump: patch -->
-  Проведена модульная оптимизация слоя хранения данных и внутренней структуры управления игровыми сессиями без изменения игровых механик и таймеров.
-  ```
+### 3.2. Совместимость `monkeypatch.setattr(web.routes, ...)` в существующих тестах
+Существующие тесты патчат модульные атрибуты напрямую на `web.routes`:
+- `tests/test_asset_cache.py`: `routes_mod.get_asset_cache_manager`, `routes_mod._fetch_asset_from_cdn`, `routes_mod._ASSET_CACHE_MANAGER`;
+- `tests/test_security_phase1a.py` и `tests/test_web_api.py`: `web.routes._get_asset_client`;
+- `tests/test_web_api.py`, `tests/test_web_endpoints.py`, `tests/test_social_worker.py`, `tests/test_performance_phase1b.py`, `web/admin_routes.py`, `workers/boss_worker.py`: `_flight_cache`, `invalidate_subcaches`, `_get_hub`, `bot_context`, `ASSET_CACHE_DIR`, `_ASSET_LRU_CACHE`, `_lru_get`, `_lru_set`, `_ASSET_NEGATIVE_CACHE`, `_AssetProxyRateLimiter`, `asset_proxy_rate_limiter`, `_SingleFlightCache`, `refresh_hub_slice`, `_enrich_boss_mode_rewards`, `_is_blind_kolsik`, `_build_wardrobe_sets`, `_calc_wardrobe_summary`, `parse_set_description`, `_build_character_layers`, `get_live_boss`, `get_friends_stats`, `get_friends_summary`, `get_app_version`, `proxy_game_asset`, `close_asset_client`, `serve_direct_cached_asset`.
+
+**Правило реализации совместимости:**
+1. В `web/routers/assets.py` для 4 мокаемых символов (`get_asset_cache_manager`, `_ASSET_CACHE_MANAGER`, `_fetch_asset_from_cdn`, `_get_asset_client`) сделать легкие резолверы (например `_resolve_routes_override("get_asset_cache_manager", get_asset_cache_manager)`), которые проверяют `sys.modules.get("web.routes")` и, если атрибут был переопределен на `web.routes` (отличается от исходного объекта), используют переопределенное значение!
+2. Все разделяемые изменяемые структуры (`_flight_cache`, `_ASSET_LRU_CACHE`, `_ASSET_NEGATIVE_CACHE`, `asset_proxy_rate_limiter`, `_last_live_player_data`, `_last_live_biz_data`, `bot_context`) должны быть **одними и теми же экземплярами объектов (`is`)** в `web/deps.py`, `web/routers/*` и `web/routes.py`.
+3. В `web/deps.py`:
+   ```python
+   def get_runtime(account_id: int = 1) -> AccountRuntime:
+       return get_account_runtime(account_id, fallback_default=True)
+   ```
+   При `account_id == 1` это гарантированно возвращает `bot_context`, а при регистрации второго аккаунта (`runtime_registry.register(2, rt2)`) любой эндпоинт с `account_id=2` автоматически работает с `rt2.player_api`, `rt2.boss_api`, `rt2.db_engine`, `rt2.boss_worker` и т.д. без пересечения с аккаунтом `1`.
+
+### 3.3. Отсутствие циклических импортов
+- Граф зависимостей строго однонаправленный:
+  - `web/deps.py` -> `core.runtime_registry`, `core.state_hub`, `core.database`, `core.models`, `bot.handlers` (`bot_context`)
+  - `web/routers/*.py` -> `web/deps.py`, `core.*`, `client.*`, `workers.*`
+  - `web/routers/system.py:refresh_hub_slice` -> импортирует хендлеры нужных роутеров лениво или напрямую из `web.routers.{profile,bosses,prisons,social,wardrobe}` (без обратного импорта `system.py` из них!)
+  - `web/routers/__init__.py` -> импортирует все 9 роутеров
+  - `web/routes.py` -> импортирует `web/deps.py` и `web/routers/*`, регистрирует роутеры и реэкспортирует фасад.
+
+### 3.4. Обновление `core/version.py` и `RELEASE_NOTES.md`
+1. В `core/version.py:_file_domain()`:
+   ```python
+   if low in ("web/routes.py", "web/app.py", "web/auth.py", "web/deps.py") or low.startswith("web/routers/"):
+       return "web_backend"
+   ```
+2. Обновить `RELEASE_NOTES.md` (без изменения `ASSET_VERSION`, `sw.js` и фронтенда):
+   ```markdown
+   <!-- bump: patch -->
+   Проведена модульная реструктуризация серверного API по игровым разделам и улучшена изоляция данных аккаунтов без изменения интерфейса и игровых таймеров.
+   ```
 
 ---
 
 ## 4. ТЕСТИРОВАНИЕ
 
-Создать `tests/test_phase2a_db_and_registry.py` и прогнать весь тестовый набор:
+Создать `tests/test_phase2b_routers.py` и прогнать весь тестовый набор:
 
-1. **Проверка корректности `PROJECT_ROOT` и `normalize_db_url` после переноса в `core/db/engine.py`:**
-   - `PROJECT_ROOT` указывает строго на корень репозитория (в нем существуют `main.py` и `core/database.py`, а не `core/`).
-   - `normalize_db_url("sqlite+aiosqlite:///./storage/prison_bot.db")` резолвит путь в `<repo_root>/storage/prison_bot.db`.
-2. **Проверка 100% обратной совместимости фасада `core/database.py` и прямых импортов `core/db/*`:**
-   - Все 52 функции и ключевые константы импортируются как из `core.database`, так и из соответствующих модулей `core.db.*` и являются идентичными объектами (`is`).
-   - `core.database._last_known_resources is core.db.snapshots_repo._last_known_resources`.
-   - Цикл `init_db` -> `get_or_create_config` -> `save_player_snapshot` -> `ensure_daily_resource_baseline` -> `compute_daily_resource_deltas` -> `upsert_monthly_tasks` -> `trip_game_guard` -> `record_outreach_history` -> `prune_old_records` -> `compact_database` работает полностью на временной БД `tmp_path` для двух независимых аккаунтов (`account_id=1` и `account_id=2`) без пересечения данных.
-3. **Проверка многопользовательского `AccountRuntimeRegistry` и совместимости с `bot_context`:**
-   - `runtime_registry.get(1) is bot_context` (любые изменения атрибутов на `bot_context` сразу видны через `runtime_registry.get(1)`).
-   - Регистрация второго независимого аккаунта `rt2 = AccountRuntime(account_id=2)` -> `runtime_registry.get(2) is rt2`, `rt2.player_api` полностью изолирован от `bot_context.player_api`, `list_account_ids()` содержит `[1, 2]`.
-   - `get(999, fallback_default=False)` возвращает `None`, а `get(999, fallback_default=True)` возвращает дефолтный рантайм.
-   - `await rt2.aclose()` корректно вызывает `aclose()` на `http_client` и `auth_provider` и не падает, если они `None`.
-   - После тестов реестр приводится в исходное состояние (`unregister(2)`), не влияя на остальные тесты!
-4. **Проверка объема фасада и полный регрессионный прогон:**
-   - Размер `core/database.py` < 200 строк (фасад, без дублирования логики).
+1. **Инвариант полноты и уникальности маршрутов:**
+   - На собранном `create_app()` присутствуют все ключевые маршруты всех 9 доменов (`/api/v1/assets/proxy`, `/api/v1/ping`, `/api/v1/state`, `/api/v1/config`, `/api/v1/notifications`, `/api/v1/live/profile`, `/api/v1/live/boss`, `/api/v1/live/prisons`, `/api/v1/wardrobe/overview`, `/api/v1/poker/state`, `/api/v1/raids/players`, `/api/v1/friends/summary`, `/api/v1/live/stream`, `/api/v1/news/media/{media_id}` и др.), отсутствуют дубликаты `(method, path)` и общее число HTTP-маршрутов под `/api/v1` совпадает с эталонным (не меньше 103).
+   - Проверить, что публичные маршруты (`/api/v1/assets/proxy`, `/api/v1/news/media/{media_id}`, `/api/v1/live/stream`) сохранили прежнюю политику авторизации, а защищенные по-прежнему требуют `verify_admin`.
+2. **Обратная совместимость фасада `web/routes.py`:**
+   - Размер `web/routes.py` < 250 строк.
+   - Все критичные символы (`api_router`, `public_router`, `bot_context`, `_flight_cache`, `invalidate_subcaches`, `_get_hub`, `refresh_hub_slice`, `proxy_game_asset`, `serve_direct_cached_asset`, `close_asset_client`, `ASSET_CACHE_DIR`, `_ASSET_LRU_CACHE`, `_ASSET_NEGATIVE_CACHE`, `asset_proxy_rate_limiter`, `_enrich_boss_mode_rewards`, `_build_character_layers`, `_build_wardrobe_sets`, `parse_set_description`, `get_live_boss`, `get_friends_stats`, `get_friends_summary`) импортируются из `web.routes` и идентичны (`is`) объектам в `web/deps.py` / `web/routers/*`.
+3. **Многопользовательская изоляция через `get_runtime(account_id)`:**
+   - Зарегистрировать в `runtime_registry` временный `AccountRuntime(account_id=2)` со своим мок-`player_api` / `boss_api` и отдельным `tmp_path` движком БД.
+   - Проверить, что вызовы маршрутов с `account_id=2` (например `GET /api/v1/live/profile?account_id=2`, `GET /api/v1/wardrobe/overview?account_id=2`, `GET /api/v1/catalogs?account_id=2`) используют именно рантайм и кэши аккаунта `2` (`_last_live_player_data[2]`, `wardrobe_overview:2`), не затрагивая данные `account_id=1`. Обязательно очистить `runtime_registry.unregister(2)` в `finally`.
+4. **Классификатор `core/version.py`:**
+   - `_file_domain("web/deps.py") == "web_backend"` и `_file_domain("web/routers/bosses.py") == "web_backend"`.
+5. **Полный регрессионный прогон:**
    - `node --check web/static/app.js && node --check web/static/sw.js && node --check web/static/admin/admin.js` -> код `0`.
-   - `python -m pytest -q tests/` -> `0 failed` (все 442+ тестов зеленые).
+   - `python -m pytest -q tests/` -> `0 failed` (все 446+ тестов зеленые, включая `test_asset_cache.py`, `test_security_phase1a.py`, `test_web_api.py`, `test_web_endpoints.py`, `test_wardrobe_api.py`, `test_raids_api.py`, `test_versioning.py`).
 
 ---
 
 ## 5. ПОРЯДОК РЕАЛИЗАЦИИ ДЛЯ АГЕНТА
 
-- [ ] **Шаг 1. Создание пакета `core/db/` и перенос логики из `core/database.py`**:
-  - Инвентаризировать все функции и константы `core/database.py` (52 функции + константы), чтобы ни один символ не был утерян.
-  - Создать `core/db/engine.py` (с корректным `PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent`), `core/db/migrations.py`, `core/db/config_repo.py`, `core/db/snapshots_repo.py`, `core/db/maintenance.py`, `core/db/games_repo.py`, `core/db/social_repo.py` и `core/db/__init__.py`.
-  - Превратить `core/database.py` в чистый реэкспортирующий фасад.
-- [ ] **Шаг 2. Создание `core/runtime_registry.py` и интеграция с `BotContext`**:
-  - Реализовать `AccountRuntime`, `AccountRuntimeRegistry`, `runtime_registry` и `get_account_runtime()`.
-  - Наследовать `BotContext` в `bot/handlers.py` от `AccountRuntime` и зарегистрировать `bot_context` в `runtime_registry` под `account_id=1`.
-  - Подключить регистрацию в `main.py` и `web/app.py`.
-- [ ] **Шаг 3. Тестирование и `RELEASE_NOTES.md`**:
-  - Написать `tests/test_phase2a_db_and_registry.py` (проверка `PROJECT_ROOT`, реэкспортов, изоляции `account_id=1` vs `account_id=2` в БД и в `AccountRuntimeRegistry`, совместимости `bot_context`).
-  - Обновить `RELEASE_NOTES.md` (`<!-- bump: patch -->`), не трогая фронтенд, `ASSET_VERSION`, `sw.js` и `version.json`.
-- [ ] **Шаг 4. Верификация и очистка**:
-  - Прогнать целевые тесты, `node --check` и полный `python -m pytest -q tests/` (`0 failed`).
+- [ ] **Шаг 1. Снятие контрольного снимка маршрутов и создание `web/deps.py`**:
+  - Зафиксировать точный список всех `(methods, path)` на `app.routes` до рефакторинга (чтобы в конце сверить 1-в-1).
+  - Создать `web/deps.py` с `get_runtime(account_id)`, `_SingleFlightCache`, `_flight_cache`, `invalidate_subcaches`, `_on_hub_invalidation`, `_get_hub`, `_hub_source_tag`, `_schedule_hub_refresh`, `_log_action`, `_finalize_resource_deltas`, `_get_game_http_client`, `_update_game_resources_hub`, `_last_live_player_data`, `_last_live_biz_data`, `_ping_probe_lock`.
+- [ ] **Шаг 2. Перенос маршрутов и хелперов в 9 модулей `web/routers/`**:
+  - Создать `web/routers/assets.py` (с поддержкой `monkeypatch` через `web.routes`), `system.py`, `notifications.py`, `profile.py`, `bosses.py`, `prisons.py`, `wardrobe.py`, `games.py`, `social.py` и `web/routers/__init__.py`.
+  - Перевести обращения внутри роутеров с глобального `bot_context` на `get_runtime(account_id)` и устранить хардкоды `1` в `get_catalogs`, `get_wardrobe_overview`, `get_workers_status`.
+- [ ] **Шаг 3. Сборка компактного фасада `web/routes.py` и обновление `core/version.py`**:
+  - Заменить монолит `web/routes.py` на тонкий фасад (< 250 строк) со всеми реэкспортами и подключением роутеров.
+  - Обновить `_file_domain()` в `core/version.py` для `web/deps.py` и `web/routers/`.
+- [ ] **Шаг 4. Тестирование, `RELEASE_NOTES.md` и проверка чистоты**:
+  - Написать `tests/test_phase2b_routers.py` и обновить `RELEASE_NOTES.md` (`<!-- bump: patch -->`), не трогая фронтенд, `ASSET_VERSION`, `sw.js` и `version.json`.
+  - Прогнать `node --check`, целевые наборы (`test_phase2b_routers.py`, `test_asset_cache.py`, `test_security_phase1a.py`, `test_wardrobe_api.py`, `test_raids_api.py`, `test_web_api.py`, `test_web_endpoints.py`, `test_versioning.py`) и полный `python -m pytest -q tests/` (`0 failed`).
   - Удалить `__pycache__` и `.pytest_cache`, проверить `git status --short` (сам агент `git commit` и `git push` НЕ делает!).
-  - В итоговом отчете привести таблицу новых модулей `core/db/` с числом строк (до/после), подтверждение работы `AccountRuntimeRegistry`, результаты тестов и рекомендованное нейтральное русскоязычное commit-сообщение.
+  - В итоговом отчете привести таблицу новых модулей `web/deps.py` и `web/routers/*.py` с числом строк и маршрутов (до/после), подтверждение 1-в-1 совпадения всех маршрутов, результаты тестов и рекомендованное нейтральное русскоязычное commit-сообщение.
 
 ### Команды верификации
 
@@ -181,7 +165,7 @@
 node --check web/static/app.js
 node --check web/static/sw.js
 node --check web/static/admin/admin.js
-python -m pytest -v tests/test_phase2a_db_and_registry.py tests/test_db_optimization.py tests/test_bot_handlers.py tests/test_admin_panel.py tests/test_security_phase1a.py
+python -m pytest -v tests/test_phase2b_routers.py tests/test_asset_cache.py tests/test_security_phase1a.py tests/test_wardrobe_api.py tests/test_raids_api.py tests/test_versioning.py
 python -m pytest -q tests/
 git status --short
 ```
