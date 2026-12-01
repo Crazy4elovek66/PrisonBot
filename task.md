@@ -1,150 +1,233 @@
-# ТЕХНИЧЕСКОЕ ЗАДАНИЕ: ИСПРАВЛЕНИЕ `proxy_headers` В UVICORN (ВОССТАНОВЛЕНИЕ ИКОНОК `/prison/static/`) И УСТРАНЕНИЕ 8-СЕКУНДНОГО ХОЛОСТОГО ЦИКЛА `BattleWatcher` В НОЧНОМ РЕЖИМЕ
+# ТЕХНИЧЕСКОЕ ЗАДАНИЕ: СТАБИЛИЗАЦИЯ ИГРОВОЙ ЛОГИКИ БОССОВ, УВЕДОМЛЕНИЙ, ПРИМЕРОЧНОЙ, РУКОПАШНЫХ ТАЙМЕРОВ И ИКОНОК ДЕЛЮГ ПЕРЕД ФАЗОЙ 2
 
-Ты выступаешь в роли Senior Principal Backend & FastAPI архитектора (Python / AsyncIO / Uvicorn / FastAPI / Pytest).
+Ты выступаешь в роли Senior Principal Full-Stack & Backend инженера (Python / AsyncIO / FastAPI / HTTPX / SQLAlchemy / JavaScript / Chrome DevTools MCP).
 
-Анализ свежего продакшн-лога (`prisonbot-logs-2026-12-01T00-11-00.txt`) и DevTools (`https://zvezdoed.space/prison/`) выявил две точные, независимые первопричины:
+Перед переходом к Фазе 2 (декомпозиция монолитов и подготовка к многопользовательской платформе) необходимо полностью устранить 5 выявленных функциональных багов и регрессий после последних оптимизаций (плюс 1 точечный фикс `Singleflight` GZip-клонирования из живого лога).
 
-1. **Причина `404` на всех иконках `/static/assets/icons/...` (Uvicorn `proxy_headers=True` по умолчанию):**
-   - В `main.py` объект `uvicorn.Config(...)` создается без параметра `proxy_headers=False`.
-   - По умолчанию Uvicorn включает собственный `ProxyHeadersMiddleware` (`proxy_headers=True`, `forwarded_allow_ips="127.0.0.1"`), который запускается **до** FastAPI и при подключении Nginx (`127.0.0.1`) с заголовком `X-Forwarded-For` перезаписывает `request.client.host` на внешний IP клиента/Cloudflare (`188.114.96.3`).
-   - Из-за этого внутри FastAPI проверка `_is_trusted_proxy_peer(request)` в `forwarded_prefix_middleware` (и `is_trusted_proxy_ip` в `get_client_ip()`) видит внешний IP вместо `127.0.0.1`, возвращает `False` и **пропускает переписывание `/static/` -> `/prison/static/` в `index.html`**.
-2. **Причина лишних ~200 запросов в ночном режиме (холостой цикл `BattleWatcher` каждые 8 секунд):**
-   - Оптимизации Фазы 1В на VPS уже заработали (`Boss Worker` перешел на 30с, `0` запросов тюрем внутри боя, `0` повторных `player/view`, `0` ошибок `429`).
-   - Однако в `BossWorker.watch_active_battle_tick()` флаг `melee_ready = any(now_ts >= float(ts) for ts in self.melee_ready_at.values())` возвращается как `needs_action = True` **без проверки ночного режима (`is_night_mode_active`) и активности авто-рукопашки**.
-   - Пока бот на ночной паузе, готовый удар не выполняется, `melee_ready` остается `True` бесконечно, и каждые `8` секунд `BattleWatcher` сбрасывает кэш `bootstrap`, запускает `BossWorker.run_cycle()` (который ничего не делает) и следом дергает полный `refresh_tier1()` (`5` тяжелых HTTP-запросов: `talent/status`, `business/all`, `boss/bootstrap`, `player/init`, `stew/status`).
+**Обязательный источник истины:**
+- В браузере пользователя уже открыто оригинальное приложение «Тюряга» в Telegram WebApp с включенным `--remote-debugging-port=9222`. **Подключайся через Chrome DevTools MCP (`http://127.0.0.1:9222`)** для проверки реальных контрактов API, структуры ответов (`/api/boss/bootstrap`, `/api/boss/list`, `/api/boss/weapons`, `/api/boss/use-weapon`, `/api/boss/buy-keys`, `/api/boss/start-attack`, `/api/clothing/inventory`), реального состояния сета «Ураган» и получения оригинальных игровых иконок.
+- Также используй локальный эталонный дамп `reference_archive/pro_prison_bot/` и `parsed_js/bundle.js` (если присутствует локально). **Ничего не выдумывай и не подставляй на глаз - опирайся только на факты из живой игры и кода.**
 
 **Жесткие ограничения и правила безопасности:**
-- **НЕ ослаблять** защиту от спуфинга `X-Forwarded-Prefix` и `X-Forwarded-For` от внешних недоверенных IP - `TRUSTED_PROXIES` остается активным.
-- **НЕ трогать** файлы фронтенда (`web/static/*`), `ASSET_VERSION`, `version.json` и изолированную админ-панель `/admin`.
-- **НЕ ломать** немедленное отслеживание завершения боя (`HP <= 0`, `reward`, `defeat`) в ночном режиме - `BattleWatcher` по-прежнему обязан сразу запускать `run_cycle()` при победе/поражении босса.
-- **НЕ выполнять** `git commit`, `git push` и SSH/SFTP-деплой на VPS.
-- В `RELEASE_NOTES.md` написать строго нейтральный пользовательский патч (`<!-- bump: patch -->`) без упоминания админ-панели и внутренней инфраструктуры.
+- **Мультитенантный задел:** все новые кэши, трекеры кулдаунов, блокировки покупок ключей и состояния инвентаря обязаны быть строго привязаны к `account_id` (никаких глобальных переменных «на одного пользователя»).
+- **Никаких лишних трат валюты в живой игре через CDP:** при диагностике через `--remote-debugging-port=9222` использовать **только read-only** запросы / инспекцию сети и DOM (не тратить рубли/бумагу/оружие пользователя впустую!).
+- **НЕ ухудшать** сетевые оптимизации Фазы 1А/1Б/1В и **НЕ замедлять** таймеры живого эфира.
+- **НЕ трогать** изолированную админ-панель `/admin`, `version.json` вручную, **НЕ выполнять** `git commit`, `git push` и SSH/SFTP-деплой на VPS.
+- В `RELEASE_NOTES.md` написать строго нейтральный пользовательский текст (`<!-- bump: patch -->`) без упоминания админ-панели и внутренних деталей.
 - Во всех строках, коде, комментариях и `RELEASE_NOTES.md` использовать обычный дефис `-` вместо длинного тире.
 
 ---
 
 ## 1. ЦЕЛЬ И БИЗНЕС-ТРЕБОВАНИЯ
 
-1. **Восстановление 100% загрузки иконок и статики под `/prison/` на продакшне (`main.py`):**
-   - Отключить перезапись `scope["client"]` внутри Uvicorn (`proxy_headers=False` в `uvicorn.Config` в `main.py`), чтобы FastAPI (`forwarded_prefix_middleware` и `web/auth.py:get_client_ip`) всегда видел настоящий TCP-адрес сокета (`127.0.0.1` от Nginx).
-   - Убедиться, что HTTPS-определение для cookie в `web/admin_routes.py` сохраняется (там уже проверяется заголовок `X-Forwarded-Proto: https`).
-2. **Устранение холостого 8-секундного цикла `BattleWatcher` в ночном режиме и при выключенной рукопашке (`workers/boss_worker.py`, `core/scheduler.py`):**
-   - `watch_active_battle_tick()` должен возвращать `needs_action = True` по готовности рукопашки (`melee_ready`) **только если** бот активен, не в ночном сне и включена автоатака (`boss_auto_melee` или `auto_boss_enabled`).
-   - В `_battle_watcher_loop()` вызывать `await self.refresh_tier1()` после `run_cycle()` **только если** есть активные SSE-подписчики (`state_hub.has_active_subscribers(account_id)`) И `run_cycle()` реально выполнил действие (`hits_performed`, `rewards_claimed`, `summoned_bosses` или `victories`), чтобы холостые прогоны никогда не порождали каскад из 5 лишних HTTP-запросов каждые 8 секунд.
+0. **Попутный фикс `Singleflight` GZip-клонирования (`client/http_client.py`):**
+   - В живом логе зафиксирована ошибка `Error -3 while decompressing data: incorrect header check` в `_clone_httpx_response()`: `resp.content` уже распакован `httpx`, но заголовок `Content-Encoding: gzip` переносился в клон и вызывал повторную декомпрессию.
+   - Очищать `content-encoding` и `content-length` при клонировании `httpx.Response`.
+
+1. **Убрать дублирование текста комплекта (и заныканного шмота) в Telegram-уведомлениях о победе над боссом (`workers/boss_worker.py`, `core/drop_parser.py`):**
+   - Сейчас в Telegram-уведомлении строка `🔥 Награды:` содержит `Заныканный шмот: Лезвие, Комплект "Супермен" 1/3 - Подкинуть яда +45`, а сразу ниже эти же позиции дублируются отдельными строками `👕 Шмот комплекта: Комплект "Супермен" 1/3 - ...`, `🧩 Наколки: Комплект "Чикано" 1/34 - ...`, `🎒 Заныканный шмот: Лезвие`.
+   - В строке `🔥 Награды:` оставить **только валюты/ресурсы** (Сахар, Шпроты, Авторитет, Ключи и т.п.), полностью убрав оттуда дублирующийся текст комплектов, наколок, хат и заныканного шмота - оставить их **ровно один раз** на своих выделенных строках с эмодзи (`👕 Шмот комплекта:`, `🧩 Наколки:`, `🏠 Хата:`, `🎒 Заныканный шмот:`).
+
+2. **Исправление счетчика комплектов/сетов (скачок `14/34 -> 15/34 -> 19/34`) И восстановление открытия Примерочной по клику на наколки/шмот (`core/drop_parser.py`, `workers/boss_worker.py`, `web/routes.py`, `web/static/app.js`):**
+   - **2А. Точный и исторически неизменный счетчик прогресса сетов (`X/N`):**
+     - Проверить через CDP (`9222`) и анализ кода (`core/drop_parser.py`, `workers/boss_worker.py`, `web/routes.py`, `storage/tattoo_clothing_cache.json`), почему на 3 победах над Раисой прогресс `Комплект "Ураган"` (34 части) показал `14/34` (`15:30`), `15/34` (`15:32`) и внезапно `19/34` (`15:34`) вместо `16/34`.
+     - Устранить все причины рассинхрона:
+       - в `GET /api/v1/notifications` (`web/routes.py`) **запретить перезаписывать исторический `owned_count` / `set_progress`** уже сохраненных уведомлений текущим состоянием инвентаря - каждое уведомление должно показывать прогресс именно на момент того боя;
+       - в момент `claim_reward` (`workers/boss_worker.py` и `web/routes.py:action_boss_claim`) принудительно запрашивать свежий `clothing/inventory` (минуя кэши `wardrobe_inv:{account_id}` и не склеивая `before_inv` и `after_inv` через `Singleflight`), проверять реальный diff `after_set - before_set` внутри `part_ids` целевого сета и валидировать точность `part_ids` в `SetCatalogIndex` (сравнив с живыми данными из игры через CDP `9222`);
+       - гарантировать отсутствие смешения `owned_tattoos` / `owned_clothing` между разными `account_id`.
+   - **2Б. Восстановление кликабельности и открытия Примерочной для наколок, шмота и хат:**
+     - Найдена конкретная регрессия в `web/static/app.js`: в `openFittingRoom(previewData)` стоит guard `!isWardrobePreviewableReward(previewData.item)`, но `openItemPreviewModal()` передает `item: matchedPart` (или fallback-объект), у которого **нет поля `kind`/`type`** (оно лежит уровнем выше в `previewData.kind` в виде `"tattoos"` / `"clothing"`). В итоге `isWardrobePreviewableReward` возвращает `false`, и Примерочная молча не открывается для наколок и шмота (а хаты открываются, потому что у них `previewData.camera`, а не `previewData.item`).
+     - Также исправить мертвый блок `if kind in ("stash", "nycka", "hides"):` с ошибочным отступом в `core/drop_parser.py` (~L644).
+     - Сделать так, чтобы в уведомлениях и карточках боссов **наколки, шмот комплектов и хаты всегда прокликивались и открывались в Примерочной**, а нычки (`stash`), заныканный шмот (`stashed_gear`), валюты, ключи и прочие не-косметические дропы строго **не** прокликивались и не открывали Примерочную.
+
+3. **Запуск таймеров рукопашных атак после ручного удара и аудит автоударов (`web/routes.py`, `workers/boss_worker.py`, `web/static/app.js`):**
+   - Сейчас при ручном ударе (`POST /api/v1/actions/boss/hit`) урон наносится (`Личный урон: 75`), но все 4 кнопки рукопашки остаются в состоянии `Готов! Ударить` без запуска таймера отката.
+   - Найдена первопричина + нужно проверить живой ответ `/api/boss/use-weapon` через CDP `9222`:
+     - `action_boss_hit` не инвалидировал срез `boss` в `LiveStateHub` и подкэш `boss_bootstrap:{account_id}`, а `app.js` вызывал `loadBoss()` без `?force=true`, мгновенно получая старый срез из `LiveStateHub` со старыми `meleeTimestamps` (и вдобавок в `finally` разблокировал `btn.disabled = false`).
+     - Также проверить в `web/routes.py:get_live_boss()`, откуда берутся самые свежие `lastPunchChestTime` / `lastKickBallsTime` / `lastPokeEyesTime` / `lastKneeEarTime` (сравнив `bootstrap` и `weapons` в живой игре через CDP `9222`), чтобы кэш `boss_weapons` (TTL 300с) никогда не перетирал свежие таймстампы рукопашки устаревшими значениями!
+   - Обеспечить:
+     - мгновенный запуск таймера и блокировку нажатой кнопки сразу после успешного ручного удара (с подтверждением реальными серверными таймстампами через `force=true` обновление и синхронизацией `BossWorker.melee_ready_at`, чтобы авто-рукопашка знала о ручном ударе и не пыталась бить повторно в КД);
+     - полную проверку корректности логики автоударов рукопашки (`trigger_auto_melee` / `execute_ready_melee_hits` / `compute_melee_weapon_cooldowns`) с изоляцией по `account_id`.
+
+4. **Замена SVG-иконок «Плевать в баланду» и «Кидать дрожжи» на оригинальные игровые иконки без красного фона (`web/static/assets/icons/`, `web/static/index.html`, `web/static/app.js`, `web/static/sw.js`, `core/version.py`):**
+   - Подключиться к открытой игре через `--remote-debugging-port=9222` (и проверить CDN / `reference_archive`), найти оригинальные ассеты для действий **«Плевать в баланду»** (голова верблюда) и **«Кидать дрожжи»** (пачка дрожжей).
+   - Если у найденного спрайта есть красный фон/рамка - аккуратно удалить красный фон с помощью `Pillow` (сохранив чистый прозрачный альфа-канал, антиалиасинг и пропорции объекта); если на CDN спрайт уже на прозрачном фоне - сохранить оригинал в оптимизированный `.webp`.
+   - Сохранить иконки в `web/static/assets/icons/spit_balanda.webp` и `web/static/assets/icons/throw_yeast.webp`.
+   - Заменить `<svg class="ui-svg-icon"...>` рядом с «Плевать в баланду» и «Кидать дрожжи» в `web/static/index.html` (и при наличии упоминаний в `web/static/app.js`) на `<img src="/static/assets/icons/spit_balanda.webp?v=..." class="game-icon-sm" alt="Плевать в баланду">` и `<img src="/static/assets/icons/throw_yeast.webp?v=..." class="game-icon-sm" alt="Кидать дрожжи">`.
+
+5. **Нормализация очереди автоатаки боссов и жесткий Just-in-Time автодокуп ключей (`workers/boss_worker.py`, `client/api/boss.py`, `web/routes.py`):**
+   - Проверить через CDP `9222` реальные ответы `/api/boss/list`, `/api/boss/bootstrap`, `/api/boss/buy-keys`, `/api/boss/start-attack` и провести полный аудит, **почему при включенном автодокупе ключи покупаются (рубли списываются), но босс с лимитом `2/7` и имеющимися ключами не атакуется**.
+   - Проверить все возможные точки отказа:
+     - корректность маппинга `bossId` vs `requiredKeyBossId`, `requiredKeysCount` (в том числе по режимам `pacansky`/`blotnoy`/`avtoritetny`/`odin`) и структуры `playerStats.keys` / `dailyWins` / `dailyAttacks` / `dailyLimit` в `evaluate_bosses_availability()` и `check_boss_attack_eligibility()`;
+     - корректность логики обхода очереди `boss_targets` (добивать доступного босса по очереди до его лимита, затем переходить к следующему, не застревая на первом и не пропуская атакуемого босса с лимитом `2/7`);
+     - почему рубли могли уходить без атаки (например: повторный вызов `_maybe_auto_buy_keys_for_boss` на следующих тиках из-за локального `cycle_bought_keys`, несоответствие требуемого числа ключей реальной стоимости старта, покупка ключей до проверки `canAttack` конкретного режима, либо неинвалидированный кэш ключей).
+   - Внедрить строгую двухфакторную **Just-in-Time покупку ключей строго перед атакой на конкретного босса**:
+     1) **Условие 1 (Доступность и суточный лимит):** босс открыт, выбранный режим доступен, нет активного боя/кулдауна, и `daily_count < min(server_daily_limit, user_limit)` (суточный лимит `7` атак не исчерпан).
+     2) **Условие 2 (Точечный докуп только недостающих ключей ровно перед вызовом `start_battle`):**
+        - перечитать свежие `keys` (не из старого кэша!) и вычислить точную нехватку `missing = max(0, req_keys_for_this_attack - owned_keys)`;
+        - если `missing == 0` -> **не покупать ничего**, сразу атаковать;
+        - если `missing > 0` -> проверить `All-or-Nothing` баланс + резерв рублей/бумаги, купить **ровно `missing` ключей** (не хватает 1 -> купить 1 и сразу атаковать; не хватает 3 -> купить 3 и сразу атаковать; **полный запрет на массовую закупку впрок**!) и **немедленно** в том же шаге вызвать `start_battle(boss_id, mode)`.
+     3) **Anti-Drain Circuit Breaker:** если после покупки ключей `start_battle` вернул ошибку или отказ -> немедленно записать блокировку автодокупа для `(account_id, boss_id, mode)` с подробным логированием причины (чтобы на следующем тике рубли гарантированно НЕ списывались повторно!), а при успешной покупке обновить остаток ключей в `bootstrap`/`StateHub` и инвалидировать `boss_list:{account_id}` и `boss_bootstrap:{account_id}`.
 
 ---
 
 ## 2. КОНФИГУРАЦИЯ
 
-### Изменяемые файлы
-- `main.py` - явная передача `proxy_headers=False` в `uvicorn.Config(...)`.
-- `workers/boss_worker.py` - проверка `is_worker_active(cfg)`, `not is_night_mode_active(cfg)` и флагов авто-рукопашки перед выставлением `needs_action = True` по `melee_ready` в `watch_active_battle_tick()`.
-- `core/scheduler.py` - защита от холостого `refresh_tier1()` в `_battle_watcher_loop()` (запускать только при реальных действиях `run_cycle()` и наличии SSE-подписчиков).
-- `RELEASE_NOTES.md` - краткая нейтральная заметка (`<!-- bump: patch -->`).
-- `tests/test_web_api.py` и `tests/test_performance_phase1c.py` - регрессионные тесты на `proxy_headers=False` и на отсутствие 8-секундного спама `BattleWatcher` в ночном режиме.
+### Изменяемые и создаваемые файлы
+- `client/http_client.py` - очистка `content-encoding` и `content-length` в `_clone_httpx_response()`.
+- `core/drop_parser.py` - параметр `include_drops` в `format_boss_rewards_inline()`, фикс отступа `stash` в `normalize_drop_item()`, аудит и исправление `SetCatalogIndex` / `enrich_drops_with_set_progress()` (без перезаписи исторического `owned_count`).
+- `workers/boss_worker.py` - чистое Telegram-уведомление без дублирования комплекта/заныканного шмота в `🔥 Награды:`, свежий некэшированный `after_inv` при `claim_reward`, синхронизация `melee_ready_at` при ручном ударе, нормализация очереди `boss_targets` и двухфакторный Just-in-Time автодокуп ключей с Anti-Drain Guard (per `account_id`).
+- `client/api/boss.py` - сверка и фикс `evaluate_bosses_availability()`, `check_boss_attack_eligibility()` и контракта `buy_key()` / `start_battle()` по живым данным из CDP `9222`.
+- `web/routes.py` - запрет перезаписи исторического `owned_count`/`set_progress` в `GET /api/v1/notifications`, фикс `action_boss_hit()` (мгновенная инвалидация `LiveStateHub` среза `boss`, `boss_bootstrap`, `boss_weapons`, синхронизация `BossWorker.melee_ready_at`, возврат свежих `meleeTimestamps`), приоритет самых свежих `meleeTimestamps` в `get_live_boss()`.
+- `web/static/assets/icons/spit_balanda.webp` (новый) и `web/static/assets/icons/throw_yeast.webp` (новый) - игровые иконки с прозрачным фоном (без красной рамки/фона).
+- `web/static/index.html`, `web/static/app.js`, `web/static/sw.js`, `core/version.py` - фикс `isWardrobePreviewableReward` / `openFittingRoom` / `openItemPreviewModal` (восстановление открытия Примерочной для наколок и шмота при сохранении запрета для нычек и заныканного шмота), мгновенный запуск и обновление таймеров рукопашки после ручного удара (`loadBoss(true)` / `?force=true` + локальный старт таймера), замена SVG «Плевать в баланду» и «Кидать дрожжи» на новые игровые `.webp` иконки, синхронный бамп `ASSET_VERSION = "20261201_01"` и `sw.js` (`prisonbot-assets-v58`).
+- `RELEASE_NOTES.md` - нейтральная заметка `<!-- bump: patch -->`.
+- `tests/test_pre_phase2_fixes.py` (новый) + точечное обновление затронутых тестов (`test_boss_keys_and_stashed_gear.py`, `test_boss_worker.py`, `test_drop_parser.py`, `test_ui_theme.py`, `test_web_api.py`).
 
 ---
 
 ## 3. ЛОГИКА / АРХИТЕКТУРА
 
-### 3.1. Исправление `uvicorn.Config` в `main.py`
-1. В `main.py` при создании `uvicorn.Config(...)` добавить `proxy_headers=False`:
-   ```python
-   web_config = uvicorn.Config(
-       app=web_app,
-       host=settings.WEB_HOST,
-       port=settings.WEB_PORT,
-       log_level="warning",
-       loop="asyncio",
-       proxy_headers=False,
-       timeout_graceful_shutdown=5,
-   )
-   ```
-2. Проверить в кодовой базе, что больше нигде `uvicorn.Config` / `uvicorn.run` не поднимает сервер без `proxy_headers=False`, и что `web/auth.py:get_client_ip()` и `web/app.py:_is_trusted_proxy_peer()` при подключении от `127.0.0.1` с `X-Forwarded-For: 188.114.96.3` и `X-Forwarded-Prefix: /prison`:
-   - считают сокет доверенным прокси (`_is_trusted_proxy_peer(request) == True`);
-   - корректно переписывают `src="/static/assets/icons/..."` -> `src="/prison/static/assets/icons/..."` в `GET /` и `API_BASE` в `GET /app.js`;
-   - корректно извлекают реальный IP клиента `188.114.96.3` в `get_client_ip(request)`.
+### 3.1. Исследование живой игры через Chrome DevTools MCP (`--remote-debugging-port=9222`)
+Перед внесением правок выполнить read-only диагностику через подключенный Chrome DevTools MCP:
+1. Сверить реальную структуру ответов игрового API:
+   - `GET /api/boss/bootstrap` и `GET /api/boss/weapons` (где именно и в каком формате приходят `lastPunchChestTime`..`lastKneeEarTime`, `cooldownSec`, `playerStats.keys`, `dailyWins`, `dailyAttacks`, `dailyBossBattleLimit`);
+   - `GET /api/boss/list?categoryId=1..3` (поля `requiredKeyBossId`, `requiredKeysCount`, `keyPrice`, `dailyLimit`, `dailyWins`, `modes` и требования ключей по режимам);
+   - `GET /api/clothing/inventory` и `storage/tattoo_clothing_cache.json` для сета `Комплект "Ураган"` (сколько реально наколок этого сета у игрока сейчас и почему счетчик прыгнул с `15/34` на `19/34`!).
+2. Найти в игре / CDN / сети оригинальные иконки для **«Плевать в баланду»** (верблюд) и **«Кидать дрожжи»** (дрожжи), скачать их и обработать (удалить красный фон/рамку при наличии, сохранить прозрачный `RGBA` -> `.webp`).
 
-### 3.2. Исправление `watch_active_battle_tick()` в `workers/boss_worker.py`
-1. В `BossWorker.watch_active_battle_tick()` внутри ветки `state in ("active", "in_progress")` (при `cur_hp > 0`):
-   ```python
-   now_ts = datetime.now(timezone.utc).timestamp()
-   melee_ready = any(now_ts >= float(ts) for ts in self.melee_ready_at.values())
-   can_auto_melee = True
-   if melee_ready and self.db_engine is not None:
-       try:
-           cfg = await self._load_fresh_boss_config()
-           if cfg is not None:
-               can_auto_melee = (
-                   is_worker_active(cfg)
-                   and not is_night_mode_active(cfg)
-                   and bool(
-                       getattr(cfg, "boss_auto_melee", False)
-                       or getattr(cfg, "auto_boss_enabled", False)
-                   )
-               )
-       except Exception:
-           can_auto_melee = True
+### 3.2. Singleflight GZip Fix (`client/http_client.py`)
+В `_clone_httpx_response(resp: httpx.Response) -> httpx.Response`:
+```python
+def _clone_httpx_response(resp: httpx.Response) -> httpx.Response:
+    """Создает независимую копию httpx.Response без заголовка content-encoding (тело уже распаковано)."""
+    clean_headers = [
+        (k, v)
+        for k, v in resp.headers.raw
+        if k.lower() not in (b"content-encoding", b"content-length")
+    ]
+    return httpx.Response(
+        status_code=resp.status_code,
+        headers=clean_headers,
+        content=resp.content,
+        request=resp.request,
+    )
+```
 
-   return {
-       "active": True,
-       "needs_action": bool(melee_ready and can_auto_melee),
-       "current_hp": cur_hp,
-       "max_hp": max_hp,
-   }
-   ```
-2. Убедиться, что:
-   - при `state in ("reward", "reward_processing", "defeat", "lost", "timeout", "failed")` или `cur_hp <= 0` по-прежнему возвращается `needs_action = True` даже во время ночного сна (победа и завершение боя обрабатываются мгновенно);
-   - если `self.db_engine is None` (в изолированных unit-тестах без БД), `can_auto_melee` остается `True` (полная обратная совместимость со всеми существующими тестами).
+### 3.3. Telegram-уведомление без дублирования комплектов (`workers/boss_worker.py`, `core/drop_parser.py`)
+1. В `DropParser.format_boss_rewards_inline(parsed: Dict[str, Any], *, include_drops: bool = True) -> str`:
+   - Если `include_drops=False`, форматировать **только** `parsed.get("rewards") or []` (валюты/ресурсы: Сахар, Шпроты, Авторитет, Ключи и т.п.).
+   - Если `include_drops=True` (дефолт для обратной совместимости), сохранять прежнее поведение.
+2. В `workers/boss_worker.py:format_boss_victory_message()`:
+   - Вызывать `DropParser.format_boss_rewards_inline(vic, include_drops=False)` для строки `🔥 Награды: ...` (если валют нет, но есть дропы - либо не выводить пустую строку `🔥 Награды: нет данных`, либо выводить только непустые валюты).
+   - Выпавшие предметы выводятся ровно один раз ниже:
+     - `👕 Шмот комплекта: ...`
+     - `🧩 Наколки: ...`
+     - `🏠 Хата: ...`
+     - `🎒 Заныканный шмот: ...`
+     - и прочие редкие дропы (если есть) без дублирования.
 
-### 3.3. Устранение холостого `refresh_tier1()` в `core/scheduler.py`
-1. В `SchedulerController._battle_watcher_loop()`:
-   ```python
-   tick = await self.boss_worker.watch_active_battle_tick()
-   if tick.get("needs_action"):
-       if hasattr(self.boss_worker, "invalidate_bootstrap_cache"):
-           self.boss_worker.invalidate_bootstrap_cache()
-       cycle_res = await self.boss_worker.run_cycle()
-       did_mutate = isinstance(cycle_res, dict) and bool(
-           cycle_res.get("hits_performed")
-           or cycle_res.get("rewards_claimed")
-           or cycle_res.get("summoned_bosses")
-           or cycle_res.get("victories")
-       )
-       if did_mutate and self.state_hub.has_active_subscribers(self.account_id):
-           await self.refresh_tier1()
-   elif not tick.get("active"):
-       self.set_boss_fast_mode(False)
-       break
-   ```
-2. При обычном живом бое:
-   - `BattleWatcher` обновляет HP/урон/таймер в `StateHub` -> SSE на каждом тике (живой эфир на экране сохраняется на 100%);
-   - в ночном режиме `BattleWatcher` делает только 1 легкий `GET /api/boss/bootstrap` раз в `8` сек (0 лишних `run_cycle()` и 0 лишних `refresh_tier1()` каждые 8 сек!);
-   - при реальном ударе, победе или сборе награды `did_mutate == True`, и при открытой вкладке `refresh_tier1()` мгновенно обновляет интерфейс.
+### 3.4. Точный счетчик сетов и Примерочная по клику (`core/drop_parser.py`, `web/routes.py`, `web/static/app.js`)
+1. **Историческая неизменность и точность `X/N`:**
+   - В `core/drop_parser.py:enrich_drops_with_set_progress()` добавить параметр `preserve_existing_progress: bool = False` (или определять автоматически): если у дропа уже зафиксирован валидный исторический `owned_count` / `set_progress` (из момента получения награды в БД), то при чтении в `GET /api/v1/notifications` (`web/routes.py`) **не перезаписывать** его текущим инвентарем! Пересчитывать только если в старой записи БД прогресс вообще отсутствует (`None`).
+   - Проверить в `workers/boss_worker.py:_claim_pending_rewards()` и `web/routes.py:action_boss_claim()`:
+     - перед `after_inv = await self._fetch_wardrobe_inventory_safe()` сбрасывать кэш `wardrobe_inv:{account_id}` и не допускать возврата устаревшего ответа;
+     - проверить, как `SetCatalogIndex` считает `part_ids` для сетов наколок и шмота (в частности `Комплект "Ураган"`): убедиться, что не происходит ложного слияния с другими сетами и что дублирующиеся ID или несетовые тату не искажают `owned_count`;
+     - проверить, не возвращает ли сам ответ `/api/boss/claim` поле `owned` / `total` (или несколько тату за раз) - зафиксировать точную причину скачка `15/34 -> 19/34` в отчете и гарантировать корректный подсчет.
+2. **Восстановление кликабельности и открытия Примерочной:**
+   - В `core/drop_parser.py:normalize_drop_item()` исправить ошибочный отступ у блока `if kind in ("stash", "nycka", "hides"):` (вынести на уровень выше из-под `if is_stashed_gear:`).
+   - В `web/static/app.js`:
+     - Обновить `isWardrobePreviewableReward(item, fallbackKind = "")`:
+       - разрешить `kind` из `item.kind || item.type || fallbackKind`, включая `"tattoos"`, `"tattoo"`, `"tattoo_set"`, `"tattoo_pool"`, `"clothing"`, `"clothing_set"`, `"complect"`, `"camera"`, `"room"`;
+       - строго возвращать `false` для `stashed_gear`, `stash_gear`, `stashgear`, `stash`, `nycka`, `hides`, `currency`, `key`, `keys`, `resource`, `weapon`, `other`, а также если `item.previewable === false` или в `icon`/`title` есть `stashed_gear`/`stash.webp`/`заныкан`.
+     - В `openFittingRoom(previewData)`: передавать `previewData.kind || previewData.type` вторым аргументом в `isWardrobePreviewableReward(previewData.item, previewData.kind || previewData.type)`.
+     - В `openItemPreviewModal(opts)`: явно прокидывать `kind: matchedKind === "clothing" ? "clothing" : "tattoo"` внутрь объекта `item`, передаваемого в `openFittingRoom(...)`, а в `isDropItemPreviewable(item)` гарантировать `true` для наколок, шмота и хат из уведомлений (даже если присутствует только `setName`/`set_name`/`setId` или `tattooId`/`clothingId`/`itemId`/`id`) и `false` для нычек, заныканного шмота и валют.
 
-### 3.4. Обновление `RELEASE_NOTES.md`
-- `ASSET_VERSION`, `web/static/*` и `version.json` не трогать.
-- Обновить `RELEASE_NOTES.md`:
-  ```markdown
-  <!-- bump: patch -->
-  Восстановлена загрузка иконок интерфейса за прокси-сервером и устранены лишние фоновые проверки во время ночной паузы в активном бою.
-  ```
+### 3.5. Таймеры рукопашки после ручного удара и аудит автоударов (`web/routes.py`, `workers/boss_worker.py`, `web/static/app.js`)
+1. В `web/routes.py:action_boss_hit()`:
+   - Если `weapon in ("punchChest", "kickBalls", "pokeEyes", "kneeEar")`:
+     - после успешного `boss_api.hit_boss(weapon, count)` немедленно обновить `melee_ts` (из ответа `res`, либо свежим `now_utc.isoformat()`, если сервер не вернул timestamp в ответе удара);
+     - синхронизировать `bot_context.boss_worker` (если существует и относится к тому же `account_id`): обновить `melee_ready_at[weapon]` и `_melee_next_ready_at[weapon]` на `now + cd_sec`, чтобы авто-рукопашка не пыталась бить в КД и перепланировала следующее пробуждение точно к откату;
+     - немедленно **инвалидировать** в `LiveStateHub` срез `boss` (или пропатчить его новым `meleeTimestamps[last_key]` и `currentHp` из `res`) и сбросить `_flight_cache` ключи `boss:{account_id}`, `boss_bootstrap:{account_id}`, `boss_weapons:{account_id}`;
+     - вернуть в ответе `action_boss_hit` поля `meleeTimestamps` (или `hitTimestamp` + `cooldownSec`), `currentHp` и `server_now_ts`, чтобы фронтенд мог запустить таймер за `0 мс`.
+2. В `web/routes.py:get_live_boss()`:
+   - При слиянии `melee_ts` из `weapons_data` и `bootstrap` выбирать **более свежую (максимальную по timestamp)** дату из обоих источников (а не слепо предпочитать закэшированный `weapons_data`, если в свежем `bootstrap` есть более новая метка!). Проверить через CDP `9222`, какой именно эндпоинт отдает реальные метки времени ударов - если это только `GET /api/boss/weapons`, убедиться, что `boss_weapons:{account_id}` всегда инвалидируется и после ручного удара, и после автоудара `BossWorker`.
+3. В `web/static/app.js`:
+   - В `loadBoss(force = false)`: передавать `?force=true`, когда `force === true`.
+   - В обработчике `.btn-melee-hit`:
+     - после успешного `POST /actions/boss/hit` немедленно записать `bossData.meleeTimestamps[timeKey] = res.hitTimestamp || new Date(getSyncedNowMs()).toISOString()`, вызвать `updateMeleeTimers()` (который сам выставит `btn.disabled = true` и запустит обратный отсчет!) и следом выполнить `await loadBoss(true)` для синхронизации с сервером;
+     - в блоке `finally` разблокировать кнопку **только при ошибке** (или делегировать состояние `disabled` вызову `updateMeleeTimers()`), чтобы кнопка не разблокировалась поверх запущенного КД!
+
+### 3.6. Новые игровые иконки «Плевать в баланду» и «Кидать дрожжи»
+1. Получить оригинальные спрайты верблюда («Плевать в баланду») и дрожжей («Кидать дрожжи») через CDP `9222` / CDN игры.
+2. Очистить красный фон/рамку (если присутствует) через `Pillow` до чистого прозрачного `RGBA`, обрезать лишние пустые поля с небольшим отступом, привести к четкому квадратному виду (например `64x64` или `96x96` `.webp`) и сохранить в:
+   - `web/static/assets/icons/spit_balanda.webp`
+   - `web/static/assets/icons/throw_yeast.webp`
+3. В `web/static/index.html` (строки ~1481 и ~1496) заменить `<svg class="ui-svg-icon"...>` на:
+   - `<img src="/static/assets/icons/spit_balanda.webp?v=20261201_01" class="game-icon-sm" alt="Плевать в баланду">`
+   - `<img src="/static/assets/icons/throw_yeast.webp?v=20261201_01" class="game-icon-sm" alt="Кидать дрожжи">`
+4. Проверить в `web/static/app.js`, нет ли еще SVG/эмодзи заглушек для «Плевать в баланду» и «Кидать дрожжи` (в уведомлениях, тостах, `GAME_ICONS`) и подключить те же `.webp`.
+5. Синхронно обновить `ASSET_VERSION = "20261201_01"` (`web/static/app.js`, `web/static/index.html`, `core/version.py`) и `ASSET_CACHE_NAME = "prisonbot-assets-v58"` (`web/static/sw.js`).
+
+### 3.7. Нормализация очереди автоатаки боссов и Just-in-Time автодокуп ключей (`workers/boss_worker.py`, `client/api/boss.py`)
+1. **Диагностика и фикс причины «ключи купились, но босс `2/7` не атакован»:**
+   - Сверить с живым ответом игры (`--remote-debugging-port=9222`) поля `playerStats.keys`, `dailyWins`, `dailyAttacks`, `dailyBossBattleLimit`, `requiredKeyBossId`, `requiredKeysCount`, `modes` и ответ `POST /api/boss/buy-keys` (сколько ключей дает 1 вызов и обновляется ли `keys` сразу!).
+   - Проверить все места в `BossWorker._try_summon_next_boss()` и `_maybe_auto_buy_keys_for_boss()`:
+     - Перед покупкой ключей для цели `(b_id_int, b_mode)` проверять **полную готовность цели к немедленной атаке**:
+       - `eligible == True` (лимит `daily_count < min(server_limit, b_limit)`, нет кулдауна, босс не в блоклисте);
+       - `is_locked == False`;
+       - конкретный режим `b_mode` в `modesAccess` имеет `available != False` и не заблокирован ни по какой причине, кроме нехватки ключей;
+       - автопризыв (`auto_boss_enabled` или `auto_boss_summon`) активен и конфиг очереди свежий.
+     - Пересчитывать `missing_keys = max(0, req_keys_count - current_owned_keys)` по **свежему** `bootstrap` (не по устаревшему кэшу!).
+     - Покупать **ровно `missing_keys`** штук (не впрок, не сверх текущей атаки!), предварительно проверив `All-or-Nothing` (баланс хватает на все `missing_keys` с учетом резерва `min_rubles`/`min_paper`).
+     - Сразу после успешной покупки `bought == missing_keys`:
+       - обновить локальный `keys_map` и `b_meta` (`missingKeysCount = 0`, `canAttack = True`, `modesAccess[b_mode]["canAttack"] = True`);
+       - **немедленно** вызвать `await self.api.start_battle(boss_id=b_id_int, mode=b_mode)` без промежуточного выхода/пропуска;
+       - если `start_battle` вернул отказ или ошибку -> зафиксировать в `daily_buy_blocklist` для `(b_id_int, b_mode)` (с привязкой к `account_id` в `BotConfig`!), чтобы на следующих тиках **полностью исключить повторную трату рублей** на того же проблемного босса, и перейти к следующему боссу в очереди!
+       - если `start_battle` успешен -> сбросить кэши `boss_list:{account_id}`, `boss_bootstrap:{account_id}`, `boss_weapons:{account_id}` и вернуть свежий `bootstrap`.
+   - Убедиться, что если у босса в очереди `missing_keys == 0` и `daily_count < b_limit` (например `2/7`), он гарантированно атакуется до достижения лимита, и только потом очередь переходит к следующему боссу.
+
+### 3.8. Обновление `RELEASE_NOTES.md`
+```markdown
+<!-- bump: patch -->
+Устранено дублирование описания комплектов в уведомлениях о победе над боссами, исправлен подсчет прогресса комплектов и открытие Примерочной для выпавших наколок и шмота, починен запуск таймеров рукопашных атак после ручного удара, обновлены игровые иконки делюг и улучшена логика очереди боссов с точечной докупкой ключей.
+```
 
 ---
 
 ## 4. ТЕСТИРОВАНИЕ
 
-Добавить регрессионные тесты и прогнать всю тестовую базу:
+Создать `tests/test_pre_phase2_fixes.py` и убедиться в 100% прохождении всех тестов:
 
-1. **Тест конфигурации Uvicorn и прокси-префикса (`tests/test_web_api.py`):**
-   - Проверить (через AST/инспекцию `main.py`), что `uvicorn.Config` вызывается с `proxy_headers=False`.
-   - Проверить `GET /` от `127.0.0.1` с одновременными заголовками `X-Forwarded-For: 188.114.96.3`, `X-Real-IP: 188.114.96.3`, `X-Forwarded-Proto: https`, `X-Forwarded-Prefix: /prison` -> все `/static/assets/icons/` переписаны в `/prison/static/assets/icons/` (`0` непереписанных ссылок) и `get_client_ip(request)` возвращает `188.114.96.3`.
-2. **Тест `BattleWatcher` в ночном режиме и при выключенной рукопашке (`tests/test_performance_phase1c.py`):**
-   - При активном бое (`HP > 0`), готовом ударе (`melee_ready_at` в прошлом) и активном ночном сне (`is_night_mode_active == True`): `watch_active_battle_tick()` возвращает `active=True`, **`needs_action=False`**.
-   - При тех же условиях, но `HP == 0` или `state == "reward"`: `watch_active_battle_tick()` все равно возвращает **`needs_action=True`**.
-   - При активном бое, дневном времени (`is_night_mode_active == False`), `auto_boss_enabled=True` и готовом ударе: `watch_active_battle_tick()` возвращает **`needs_action=True`**.
-   - В `_battle_watcher_loop()` при `did_mutate == False` (например, `run_cycle()` вернул пустые `hits_performed`/`rewards_claimed`) `refresh_tier1()` **не вызывается**.
-3. **Полный регрессионный прогон:**
+1. **Singleflight GZip клон (`client/http_client.py`):**
+   - Два параллельных `GET` запроса на транспорт, возвращающий gzip-сжатый JSON с заголовком `Content-Encoding: gzip`, оба успешно декодируют `.json()` без `Error -3 while decompressing data`.
+2. **Уведомления о победе над боссом без дублирования (`workers/boss_worker.py`, `core/drop_parser.py`):**
+   - `format_boss_victory_message()` для победы с валютами + заныканным шмотом + комплектом одежды (`👕`) + наколками (`🧩`):
+     - строка `🔥 Награды:` содержит только валюты (`Сахар +500, Шпроты +3, Авторитет +500, Ключи +1`) и **НЕ** содержит `Комплект "Супермен"` и `Заныканный шмот: Лезвие`;
+     - ниже ровно один раз присутствуют `👕 Шмот комплекта: Комплект "Супермен" 1/3 - ...` и `🎒 Заныканный шмот: Лезвие`.
+3. **Точность и историческая неизменность счетчика сетов (`core/drop_parser.py`, `web/routes.py`):**
+   - Три последовательных уведомления о победе над Раисой с выпадением разных частей `Комплект "Ураган"` сохраняют и отдают через `GET /api/v1/notifications` строго `14/34`, `15/34`, `16/34` (старые записи не перезаписываются на `16/34` или `19/34`!).
+   - `normalize_drop_item` корректно обрабатывает `stash` (`previewable=False`) - мертвый блок исправлен.
+4. **Кликабельность и открытие Примерочной (JS-логика через Node или unit-тест + Python-тесты):**
+   - `isWardrobePreviewableReward({ id: 298, name: "Ураган", zone: 2 }, "tattoos")` -> `true`.
+   - `isWardrobePreviewableReward({ id: 13, name: "Куртка", zone: 4 }, "clothing")` -> `true`.
+   - `isWardrobePreviewableReward({ kind: "stashed_gear", name: "Гвоздь" })` -> `false`.
+   - `isWardrobePreviewableReward({ kind: "stash", name: "Нычка" })` -> `false`.
+   - Проверить в `app.js`, что `openFittingRoom` передает `previewData.kind || previewData.type` и что `isDropItemPreviewable` возвращает `true` для наколок, шмота и хат и `false` для заныканного шмота и нычек.
+5. **Ручной удар рукопашкой и запуск таймера (`web/routes.py`, `workers/boss_worker.py`):**
+   - После `POST /api/v1/actions/boss/hit` с `{"weapon": "punchChest", "count": 1}`:
+     - ответ содержит свежий timestamp удара / обновленные `meleeTimestamps`;
+     - сразу следующий `GET /api/v1/live/boss` (даже без `force=true`!) возвращает непустой свежий `meleeTimestamps.lastPunchChestTime`, а не старый закэшированный срез;
+     - `BossWorker.melee_ready_at["punchChest"]` обновляется в будущее (авто-рукопашка не бьет повторно в КД).
+6. **Новые игровые иконки делюг:**
+   - Файлы `web/static/assets/icons/spit_balanda.webp` и `web/static/assets/icons/throw_yeast.webp` существуют, являются валидными изображениями `RGBA` (проверка через `PIL.Image`, наличие прозрачности и отсутствие сплошного красного фона по углам), и подключены в `web/static/index.html` вместо `<svg>`.
+7. **Очередь автоатаки боссов и Just-in-Time докуп ключей (`workers/boss_worker.py`):**
+   - Босс в очереди с `dailyWins=2/7` и `missingKeysCount=0` -> атакуется без покупки ключей.
+   - Босс в очереди с `dailyWins=2/7` и `missingKeysCount=1` -> покупается ровно `1` ключ и сразу вызывается `start_battle`.
+   - Босс в очереди с `dailyWins=2/7` и `missingKeysCount=3` -> покупается ровно `3` ключа (при достаточном балансе) и сразу вызывается `start_battle` (не больше `3`, никакой массовой закупки!).
+   - Босс в очереди с `dailyWins=7/7` -> `0` покупок ключей, переход к следующему боссу в очереди.
+   - Если после покупки ключей `start_battle` вернул ошибку -> на следующем тике `run_cycle()` повторной покупки ключей для этого босса **не происходит** (Anti-Drain Guard).
+8. **Полный регрессионный прогон:**
    - `node --check web/static/app.js && node --check web/static/sw.js && node --check web/static/admin/admin.js`
    - `python -m pytest -q tests/` -> `0 failed`.
 
@@ -152,16 +235,22 @@
 
 ## 5. ПОРЯДОК РЕАЛИЗАЦИИ ДЛЯ АГЕНТА
 
-- [ ] **Шаг 1. Фикс `proxy_headers=False` в `main.py`**:
-  - Передать `proxy_headers=False` в `uvicorn.Config(...)` в `main.py`, чтобы Uvicorn не подменял `request.client.host` на внешний IP до проверки `TRUSTED_PROXIES` в FastAPI.
-- [ ] **Шаг 2. Фикс ночного цикла `BattleWatcher` (`workers/boss_worker.py`, `core/scheduler.py`)**:
-  - В `BossWorker.watch_active_battle_tick()` проверять `is_worker_active(cfg)`, `not is_night_mode_active(cfg)` и флаги авто-рукопашки перед выставлением `needs_action=True` по `melee_ready` (сохраняя немедленный `needs_action=True` при `HP <= 0` / `reward` / `defeat`).
-  - В `SchedulerController._battle_watcher_loop()` вызывать `refresh_tier1()` только при реальных мутациях из `run_cycle()` и наличии SSE-подписчиков.
-- [ ] **Шаг 3. Регрессионные тесты и `RELEASE_NOTES.md`**:
-  - Дописать тесты в `tests/test_web_api.py` и `tests/test_performance_phase1c.py`, обновить `RELEASE_NOTES.md` (`<!-- bump: patch -->`), не трогая фронтенд, `ASSET_VERSION` и `version.json`.
-- [ ] **Шаг 4. Верификация и очистка**:
-  - Прогнать `node --check` и полный `python -m pytest -q tests/` (`0 failed`), удалить `__pycache__` и `.pytest_cache`, проверить `git status --short` (сам агент `git commit` и `git push` НЕ делает!).
-  - В итоговом отчете привести подтверждение обоих фиксов, результаты тестов и рекомендованное русскоязычное commit-сообщение.
+- [ ] **Шаг 1. Read-only диагностика через Chrome DevTools MCP (`--remote-debugging-port=9222`)**:
+  - Подключиться к открытой игре, проверить живые структуры `/api/boss/bootstrap`, `/api/boss/list`, `/api/boss/weapons`, `/api/clothing/inventory` (включая реальное состояние сета «Ураган» и ключей боссов), а также найти оригинальные иконки «Плевать в баланду» и «Кидать дрожжи».
+- [ ] **Шаг 2. Фикс Singleflight GZip + исправление текста уведомлений и счетчика сетов**:
+  - Очистить `content-encoding`/`content-length` в `client/http_client.py:_clone_httpx_response()`.
+  - Убрать дублирование комплекта и заныканного шмота в `workers/boss_worker.py:format_boss_victory_message()` и `core/drop_parser.py:format_boss_rewards_inline(include_drops=False)`.
+  - Устранить причину скачка счетчика сета (`14/34 -> 15/34 -> 19/34`), запретить перезапись исторического прогресса в `GET /api/v1/notifications`, обеспечить свежий `after_inv` при `claim_reward` и исправить отступ `stash` в `normalize_drop_item()`.
+- [ ] **Шаг 3. Фикс Примерочной для наколок/шмота, ручных таймеров рукопашки и новых иконок делюг**:
+  - Починить `isWardrobePreviewableReward` / `openFittingRoom` / `openItemPreviewModal` в `web/static/app.js` (открывать Примерочную для наколок, шмота и хат; блокировать для нычек и заныканного шмота).
+  - Починить запуск таймеров рукопашки после ручного удара в `web/routes.py` (`action_boss_hit`, `get_live_boss`), `workers/boss_worker.py` и `web/static/app.js` (мгновенный старт таймера + инвалидация `LiveStateHub` + `loadBoss(true)` + синхронизация `melee_ready_at`).
+  - Сохранить очищенные от красного фона игровые `.webp` иконки `spit_balanda.webp` и `throw_yeast.webp`, подключить их в `web/static/index.html` и `web/static/app.js`, синхронно обновить `ASSET_VERSION = "20261201_01"` и `sw.js` (`prisonbot-assets-v58`).
+- [ ] **Шаг 4. Нормализация очереди боссов и Just-in-Time автодокуп ключей**:
+  - Устранить причину, по которой покупались ключи, но босс `2/7` не атаковался; внедрить строгий двухфакторный Just-in-Time докуп (ровно `missing_keys` строго перед атакой доступного по лимитам босса) + Anti-Drain Guard (per `account_id`).
+- [ ] **Шаг 5. Тестирование, `RELEASE_NOTES.md` и проверка чистоты**:
+  - Написать `tests/test_pre_phase2_fixes.py`, обновить затронутые тесты и `RELEASE_NOTES.md` (`<!-- bump: patch -->`).
+  - Прогнать `node --check` и полный `python -m pytest -q tests/` (`0 failed`), очистить `__pycache__` и `.pytest_cache`, проверить `git status --short` (сам агент `git commit` и `git push` НЕ делает!).
+  - В итоговом отчете расписать найденные первопричины по каждому из 5 пунктов (включая причину скачка `15/34 -> 19/34` и причину списания рублей без атаки босса), перечень внесенных исправлений, результаты тестов и рекомендованное нейтральное русскоязычное commit-сообщение.
 
 ### Команды верификации
 
@@ -169,8 +258,7 @@
 node --check web/static/app.js
 node --check web/static/sw.js
 node --check web/static/admin/admin.js
-python -m pytest -v tests/test_web_api.py -k "forwarded_prefix or proxy_headers"
-python -m pytest -v tests/test_performance_phase1c.py tests/test_boss_worker.py tests/test_security_phase1a.py
+python -m pytest -v tests/test_pre_phase2_fixes.py tests/test_boss_keys_and_stashed_gear.py tests/test_boss_worker.py tests/test_drop_parser.py tests/test_ui_theme.py tests/test_web_api.py -k "not slow"
 python -m pytest -q tests/
 git status --short
 ```
