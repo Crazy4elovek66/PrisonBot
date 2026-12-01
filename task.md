@@ -1,110 +1,167 @@
-# ТЕХНИЧЕСКОЕ ЗАДАНИЕ: ИСПРАВЛЕНИЕ РЕГРЕССИИ ЗАГРУЗКИ ИКОНОК (`404 /static/assets/icons/...`) ЗА REVERSE-PROXY `/prison/` В `forwarded_prefix_middleware`
+# ТЕХНИЧЕСКОЕ ЗАДАНИЕ: ИСПРАВЛЕНИЕ `proxy_headers` В UVICORN (ВОССТАНОВЛЕНИЕ ИКОНОК `/prison/static/`) И УСТРАНЕНИЕ 8-СЕКУНДНОГО ХОЛОСТОГО ЦИКЛА `BattleWatcher` В НОЧНОМ РЕЖИМЕ
 
-Ты выступаешь в роли Senior Principal Backend & FastAPI инженера (Python / Starlette / FastAPI / Nginx Reverse Proxy / Pytest).
+Ты выступаешь в роли Senior Principal Backend & FastAPI архитектора (Python / AsyncIO / Uvicorn / FastAPI / Pytest).
 
-После выкатки Фазы 1А/1Б на продакшне (`https://zvezdoed.space/prison/`) проявилась регрессия: все иконки внутри `index.html`, указанные через `/static/assets/icons/...`, перестали переписываться на `/prison/static/assets/icons/...`. Браузер запрашивает их от корня домена (`GET https://zvezdoed.space/static/assets/icons/keys.webp?v=20261130_05`) и получает `404 Not Found` (`Content-Type: application/json`, `Content-Length: 22` от корневого сервиса).
+Анализ свежего продакшн-лога (`prisonbot-logs-2026-12-01T00-11-00.txt`) и DevTools (`https://zvezdoed.space/prison/`) выявил две точные, независимые первопричины:
 
-Твоя задача - найти точную причину поломки `forwarded_prefix_middleware` в `web/app.py`, исправить ее и закрыть жестким регрессионным тестом, воспроизводящим реальную последовательность запросов `deploy.yml` + Nginx + `Accept-Encoding: gzip`.
+1. **Причина `404` на всех иконках `/static/assets/icons/...` (Uvicorn `proxy_headers=True` по умолчанию):**
+   - В `main.py` объект `uvicorn.Config(...)` создается без параметра `proxy_headers=False`.
+   - По умолчанию Uvicorn включает собственный `ProxyHeadersMiddleware` (`proxy_headers=True`, `forwarded_allow_ips="127.0.0.1"`), который запускается **до** FastAPI и при подключении Nginx (`127.0.0.1`) с заголовком `X-Forwarded-For` перезаписывает `request.client.host` на внешний IP клиента/Cloudflare (`188.114.96.3`).
+   - Из-за этого внутри FastAPI проверка `_is_trusted_proxy_peer(request)` в `forwarded_prefix_middleware` (и `is_trusted_proxy_ip` в `get_client_ip()`) видит внешний IP вместо `127.0.0.1`, возвращает `False` и **пропускает переписывание `/static/` -> `/prison/static/` в `index.html`**.
+2. **Причина лишних ~200 запросов в ночном режиме (холостой цикл `BattleWatcher` каждые 8 секунд):**
+   - Оптимизации Фазы 1В на VPS уже заработали (`Boss Worker` перешел на 30с, `0` запросов тюрем внутри боя, `0` повторных `player/view`, `0` ошибок `429`).
+   - Однако в `BossWorker.watch_active_battle_tick()` флаг `melee_ready = any(now_ts >= float(ts) for ts in self.melee_ready_at.values())` возвращается как `needs_action = True` **без проверки ночного режима (`is_night_mode_active`) и активности авто-рукопашки**.
+   - Пока бот на ночной паузе, готовый удар не выполняется, `melee_ready` остается `True` бесконечно, и каждые `8` секунд `BattleWatcher` сбрасывает кэш `bootstrap`, запускает `BossWorker.run_cycle()` (который ничего не делает) и следом дергает полный `refresh_tier1()` (`5` тяжелых HTTP-запросов: `talent/status`, `business/all`, `boss/bootstrap`, `player/init`, `stew/status`).
 
 **Жесткие ограничения и правила безопасности:**
-- **НЕ ослаблять** защиту безопасности из Фазы 1А (недопустимо принимать `X-Forwarded-Prefix` от произвольных внешних IP - доверять только `TRUSTED_PROXIES`, включая `127.0.0.1`, `::1`, `::ffff:127.0.0.1`, `testclient`).
-- **НЕ трогать** игровые таймеры, бизнес-логику воркеров (включая все оптимизации Фазы 1Б и Фазы 1В), админ-панель `/admin`, `web/static/*`, `ASSET_VERSION` и `version.json`.
-- **НЕ выполнять** `git commit`, `git push` и ручной SSH/SFTP-деплой на VPS.
-- В `RELEASE_NOTES.md` написать строго нейтральный пользовательский текст (`<!-- bump: patch -->`) без упоминания админ-панели и внутренней инфраструктуры.
+- **НЕ ослаблять** защиту от спуфинга `X-Forwarded-Prefix` и `X-Forwarded-For` от внешних недоверенных IP - `TRUSTED_PROXIES` остается активным.
+- **НЕ трогать** файлы фронтенда (`web/static/*`), `ASSET_VERSION`, `version.json` и изолированную админ-панель `/admin`.
+- **НЕ ломать** немедленное отслеживание завершения боя (`HP <= 0`, `reward`, `defeat`) в ночном режиме - `BattleWatcher` по-прежнему обязан сразу запускать `run_cycle()` при победе/поражении босса.
+- **НЕ выполнять** `git commit`, `git push` и SSH/SFTP-деплой на VPS.
+- В `RELEASE_NOTES.md` написать строго нейтральный пользовательский патч (`<!-- bump: patch -->`) без упоминания админ-панели и внутренней инфраструктуры.
 - Во всех строках, коде, комментариях и `RELEASE_NOTES.md` использовать обычный дефис `-` вместо длинного тире.
 
 ---
 
 ## 1. ЦЕЛЬ И БИЗНЕС-ТРЕБОВАНИЯ
 
-1. **Восстановление 100% загрузки всех иконок и статики под `/prison/`:**
-   - При обращении к `GET /` (а также `GET /app.js`, `GET /static/app.js` и JSON-ответам `/api/v1/*`) за Nginx с заголовком `X-Forwarded-Prefix: /prison` (включая запросы с `Accept-Encoding: gzip` и после предварительного `curl http://127.0.0.1:8085/` без префикса из `deploy.yml`) все ссылки `"/static/...`, `'/static/...`, `` `/static/... `` и `"/api/v1...` в HTML/JS/JSON должны гарантированно переписываться на `"/prison/static/...` и `"/prison/api/v1...`.
-   - В итоговом HTML-ответе `GET /` за прокси `/prison` не должно оставаться ни одного непереписанного `src="/static/assets/icons/` (0 ошибок `404` по иконкам в консоли браузера).
-2. **Исключение отравления кэша между запросами с префиксом и без префикса:**
-   - Запрос без `X-Forwarded-Prefix` (например health check в `deploy.yml`) никогда не должен отравлять кэш для последующих запросов с `X-Forwarded-Prefix: /prison` и наоборот.
-   - На переписываемых HTML/JS/JSON ответах добавлять заголовок `Vary: X-Forwarded-Prefix`, чтобы браузер и промежуточные прокси (Cloudflare/Nginx) не смешивали версии ответа.
-3. **Сохранение скорости из Фазы 1Б:**
-   - Оставить байтовый fast-path для JSON-ответов без `/api/v1` и `/static`, а также RAM-кэш переписанных `/` и `/app.js` по корректному ключу `(prefix, req_path, mtime)`.
+1. **Восстановление 100% загрузки иконок и статики под `/prison/` на продакшне (`main.py`):**
+   - Отключить перезапись `scope["client"]` внутри Uvicorn (`proxy_headers=False` в `uvicorn.Config` в `main.py`), чтобы FastAPI (`forwarded_prefix_middleware` и `web/auth.py:get_client_ip`) всегда видел настоящий TCP-адрес сокета (`127.0.0.1` от Nginx).
+   - Убедиться, что HTTPS-определение для cookie в `web/admin_routes.py` сохраняется (там уже проверяется заголовок `X-Forwarded-Proto: https`).
+2. **Устранение холостого 8-секундного цикла `BattleWatcher` в ночном режиме и при выключенной рукопашке (`workers/boss_worker.py`, `core/scheduler.py`):**
+   - `watch_active_battle_tick()` должен возвращать `needs_action = True` по готовности рукопашки (`melee_ready`) **только если** бот активен, не в ночном сне и включена автоатака (`boss_auto_melee` или `auto_boss_enabled`).
+   - В `_battle_watcher_loop()` вызывать `await self.refresh_tier1()` после `run_cycle()` **только если** есть активные SSE-подписчики (`state_hub.has_active_subscribers(account_id)`) И `run_cycle()` реально выполнил действие (`hits_performed`, `rewards_claimed`, `summoned_bosses` или `victories`), чтобы холостые прогоны никогда не порождали каскад из 5 лишних HTTP-запросов каждые 8 секунд.
 
 ---
 
 ## 2. КОНФИГУРАЦИЯ
 
 ### Изменяемые файлы
-- `web/app.py` - диагностика и исправление `forwarded_prefix_middleware`, порядка middleware относительно `SSEAwareGZipMiddleware` / `security_headers_middleware`, нормализации IPv4-mapped IPv6 (`::ffff:127.0.0.1`) в проверке `TRUSTED_PROXIES`, кэша `_PREFIX_REWRITE_CACHE` и заголовка `Vary: X-Forwarded-Prefix`.
-- `web/auth.py` - при необходимости унифицировать хелпер проверки доверенного прокси (`is_trusted_proxy_ip(peer_ip)` с поддержкой `::ffff:127.0.0.1`), чтобы `web/auth.py` и `web/app.py` использовали единую надежную логику.
-- `RELEASE_NOTES.md` - краткий нейтральный патч (`<!-- bump: patch -->`).
-- `tests/test_web_api.py` и/или `tests/test_performance_phase1b.py` - полный регрессионный тест на последовательность `healthcheck без префикса -> браузер с X-Forwarded-Prefix: /prison + Accept-Encoding: gzip` и проверку отсутствия непереписанных `/static/assets/icons/`.
+- `main.py` - явная передача `proxy_headers=False` в `uvicorn.Config(...)`.
+- `workers/boss_worker.py` - проверка `is_worker_active(cfg)`, `not is_night_mode_active(cfg)` и флагов авто-рукопашки перед выставлением `needs_action = True` по `melee_ready` в `watch_active_battle_tick()`.
+- `core/scheduler.py` - защита от холостого `refresh_tier1()` в `_battle_watcher_loop()` (запускать только при реальных действиях `run_cycle()` и наличии SSE-подписчиков).
+- `RELEASE_NOTES.md` - краткая нейтральная заметка (`<!-- bump: patch -->`).
+- `tests/test_web_api.py` и `tests/test_performance_phase1c.py` - регрессионные тесты на `proxy_headers=False` и на отсутствие 8-секундного спама `BattleWatcher` в ночном режиме.
 
 ---
 
 ## 3. ЛОГИКА / АРХИТЕКТУРА
 
-### 3.1. Диагностика точной первопричины в `web/app.py`
-Перед правкой выполнить `git diff pre-phase1-stable..HEAD -- web/app.py web/auth.py` и проверить **все 5 вероятных причин** поломки переписывания `GET /`:
-1. **Порядок middleware относительно `SSEAwareGZipMiddleware`:**
-   - В Starlette последний добавленный middleware оборачивает предыдущие (LIFO). Если `forwarded_prefix_middleware` оказался **снаружи** `SSEAwareGZipMiddleware` (или после сжатия), он получает сжатые gzip-байты (`b"\x1f\x8b..."`), в которых `b"/static/" not in raw_body` всегда истинно -> fast-path пропускает переписывание!
-   - Убедиться, что `forwarded_prefix_middleware` выполняется **строго внутри** `SSEAwareGZipMiddleware` (работает с несжатым телом, а GZip сжимает уже переписанный ответ).
-2. **Проверка `TRUSTED_PROXIES` и `peer_ip`:**
-   - Проверить, что именно возвращает `request.client.host` (включая IPv4-mapped IPv6 `::ffff:127.0.0.1` и `localhost`).
-   - В едином хелпере `is_trusted_proxy_ip(peer_ip: str) -> bool`: нормализовать `::ffff:` префикс (`if ip.startswith("::ffff:"): ip = ip[7:]`) перед сравнением с `TRUSTED_PROXIES`.
-3. **Проверка `_PREFIX_REWRITE_CACHE` и `serve_index()`:**
-   - Проверить, не перезаписывает ли кэш `serve_index()` или `_PREFIX_REWRITE_CACHE` один и тот же буфер, не используется ли неверный `mtime` / `req_path` (например `/` vs `/index.html`) и не пропускается ли `HTMLResponse` из-за несовпадения `content-type` или `raw_body`.
-4. **Байтовый fast-path и замены:**
-   - Проверить все варианты кавычек и пробелов в `index.html` (`src="/static/assets/icons/..."`, `href="/static/..."`, `'/static/...'`, `` `/static/... ``, `"/api/v1...`).
-   - Проверить, что при переписывании через `bytes` корректно заменяются все 9 паттернов для кавычек `b'"'`, `b"'"`, `b"`"`:
-     - `quote + b"/api/v1"` -> `quote + prefix_b + b"/api/v1"`
-     - `quote + b"/static/"` -> `quote + prefix_b + b"/static/"`
-     - `quote + b"/static" + quote` -> `quote + prefix_b + b"/static" + quote`
-   - При переписывании обязательно удалять старый `content-length` из `raw_headers` и добавлять `Vary: X-Forwarded-Prefix` (не дублируя, если уже есть в `Vary`).
-5. **Надежная работа `X-Forwarded-Prefix` при повторном чтении `response.body_iterator`:**
-   - Убедиться, что `Response` пересоздается корректно с сохранением всех `Set-Cookie` заголовков (`raw_headers`), `media_type` и `status_code`.
+### 3.1. Исправление `uvicorn.Config` в `main.py`
+1. В `main.py` при создании `uvicorn.Config(...)` добавить `proxy_headers=False`:
+   ```python
+   web_config = uvicorn.Config(
+       app=web_app,
+       host=settings.WEB_HOST,
+       port=settings.WEB_PORT,
+       log_level="warning",
+       loop="asyncio",
+       proxy_headers=False,
+       timeout_graceful_shutdown=5,
+   )
+   ```
+2. Проверить в кодовой базе, что больше нигде `uvicorn.Config` / `uvicorn.run` не поднимает сервер без `proxy_headers=False`, и что `web/auth.py:get_client_ip()` и `web/app.py:_is_trusted_proxy_peer()` при подключении от `127.0.0.1` с `X-Forwarded-For: 188.114.96.3` и `X-Forwarded-Prefix: /prison`:
+   - считают сокет доверенным прокси (`_is_trusted_proxy_peer(request) == True`);
+   - корректно переписывают `src="/static/assets/icons/..."` -> `src="/prison/static/assets/icons/..."` в `GET /` и `API_BASE` в `GET /app.js`;
+   - корректно извлекают реальный IP клиента `188.114.96.3` в `get_client_ip(request)`.
 
-### 3.2. Проверка сохранности Фазы 1В
-- Проверить `git status --short` и `git log -n 3 --oneline`: убедиться, что все правки Фазы 1В (`workers/boss_worker.py`, `core/scheduler.py`, `client/api/social.py`, `core/config.py`) на месте и не потеряны.
+### 3.2. Исправление `watch_active_battle_tick()` в `workers/boss_worker.py`
+1. В `BossWorker.watch_active_battle_tick()` внутри ветки `state in ("active", "in_progress")` (при `cur_hp > 0`):
+   ```python
+   now_ts = datetime.now(timezone.utc).timestamp()
+   melee_ready = any(now_ts >= float(ts) for ts in self.melee_ready_at.values())
+   can_auto_melee = True
+   if melee_ready and self.db_engine is not None:
+       try:
+           cfg = await self._load_fresh_boss_config()
+           if cfg is not None:
+               can_auto_melee = (
+                   is_worker_active(cfg)
+                   and not is_night_mode_active(cfg)
+                   and bool(
+                       getattr(cfg, "boss_auto_melee", False)
+                       or getattr(cfg, "auto_boss_enabled", False)
+                   )
+               )
+       except Exception:
+           can_auto_melee = True
 
-### 3.3. Обновление `RELEASE_NOTES.md`
-- `ASSET_VERSION` не менять (если фронтенд-файлы не трогаются).
+   return {
+       "active": True,
+       "needs_action": bool(melee_ready and can_auto_melee),
+       "current_hp": cur_hp,
+       "max_hp": max_hp,
+   }
+   ```
+2. Убедиться, что:
+   - при `state in ("reward", "reward_processing", "defeat", "lost", "timeout", "failed")` или `cur_hp <= 0` по-прежнему возвращается `needs_action = True` даже во время ночного сна (победа и завершение боя обрабатываются мгновенно);
+   - если `self.db_engine is None` (в изолированных unit-тестах без БД), `can_auto_melee` остается `True` (полная обратная совместимость со всеми существующими тестами).
+
+### 3.3. Устранение холостого `refresh_tier1()` в `core/scheduler.py`
+1. В `SchedulerController._battle_watcher_loop()`:
+   ```python
+   tick = await self.boss_worker.watch_active_battle_tick()
+   if tick.get("needs_action"):
+       if hasattr(self.boss_worker, "invalidate_bootstrap_cache"):
+           self.boss_worker.invalidate_bootstrap_cache()
+       cycle_res = await self.boss_worker.run_cycle()
+       did_mutate = isinstance(cycle_res, dict) and bool(
+           cycle_res.get("hits_performed")
+           or cycle_res.get("rewards_claimed")
+           or cycle_res.get("summoned_bosses")
+           or cycle_res.get("victories")
+       )
+       if did_mutate and self.state_hub.has_active_subscribers(self.account_id):
+           await self.refresh_tier1()
+   elif not tick.get("active"):
+       self.set_boss_fast_mode(False)
+       break
+   ```
+2. При обычном живом бое:
+   - `BattleWatcher` обновляет HP/урон/таймер в `StateHub` -> SSE на каждом тике (живой эфир на экране сохраняется на 100%);
+   - в ночном режиме `BattleWatcher` делает только 1 легкий `GET /api/boss/bootstrap` раз в `8` сек (0 лишних `run_cycle()` и 0 лишних `refresh_tier1()` каждые 8 сек!);
+   - при реальном ударе, победе или сборе награды `did_mutate == True`, и при открытой вкладке `refresh_tier1()` мгновенно обновляет интерфейс.
+
+### 3.4. Обновление `RELEASE_NOTES.md`
+- `ASSET_VERSION`, `web/static/*` и `version.json` не трогать.
 - Обновить `RELEASE_NOTES.md`:
   ```markdown
   <!-- bump: patch -->
-  Исправлена загрузка статических иконок интерфейса при работе веб-версии за прокси-сервером.
+  Восстановлена загрузка иконок интерфейса за прокси-сервером и устранены лишние фоновые проверки во время ночной паузы в активном бою.
   ```
 
 ---
 
 ## 4. ТЕСТИРОВАНИЕ
 
-Добавить в `tests/test_web_api.py` (или `tests/test_performance_phase1b.py`) комплексный регрессионный тест:
+Добавить регрессионные тесты и прогнать всю тестовую базу:
 
-1. **Реальный сценарий деплоя и браузера (без префикса -> с префиксом + GZip):**
-   - Шаг 1: `GET /` без `X-Forwarded-Prefix` (имитация `curl http://127.0.0.1:8085/` из `deploy.yml`) -> `200 OK`, содержит `src="/static/assets/icons/`.
-   - Шаг 2: `GET /` с `X-Forwarded-Prefix: /prison` и `Accept-Encoding: gzip` -> `200 OK`, тело корректно распаковывается `httpx`, содержит `"/prison/static/assets/icons/keys.webp` и `"/prison/static/assets/icons/authority.webp`, и **НЕ содержит** ни одного непереписанного `src="/static/assets/icons/` и `href="/static/`!
-   - Шаг 3: `GET /app.js` без префикса, затем `GET /app.js` с `X-Forwarded-Prefix: /prison` и `Accept-Encoding: gzip` -> содержит `const API_BASE = "/prison/api/v1"`.
-   - Шаг 4: повторный `GET /` без префикса -> снова отдает чистые `/static/assets/icons/` (кэши с префиксом и без префикса изолированы).
-2. **Проверка IPv4-mapped IPv6 и недоверенного IP:**
-   - `is_trusted_proxy_ip("::ffff:127.0.0.1")` -> `True`.
-   - Запрос от внешнего недоверенного IP (например `203.0.113.10`) с поддельным `X-Forwarded-Prefix: /evil` -> префикс игнорируется (`"/evil/static/` отсутствует в ответе).
-3. **Проверка `Vary` и полного набора тестов:**
-   - Проверить наличие `X-Forwarded-Prefix` в заголовке `Vary` ответа `GET /`.
-   - Прогнать `node --check web/static/app.js && node --check web/static/sw.js && node --check web/static/admin/admin.js`.
-   - Полный `python -m pytest -q tests/` -> `0 failed`.
+1. **Тест конфигурации Uvicorn и прокси-префикса (`tests/test_web_api.py`):**
+   - Проверить (через AST/инспекцию `main.py`), что `uvicorn.Config` вызывается с `proxy_headers=False`.
+   - Проверить `GET /` от `127.0.0.1` с одновременными заголовками `X-Forwarded-For: 188.114.96.3`, `X-Real-IP: 188.114.96.3`, `X-Forwarded-Proto: https`, `X-Forwarded-Prefix: /prison` -> все `/static/assets/icons/` переписаны в `/prison/static/assets/icons/` (`0` непереписанных ссылок) и `get_client_ip(request)` возвращает `188.114.96.3`.
+2. **Тест `BattleWatcher` в ночном режиме и при выключенной рукопашке (`tests/test_performance_phase1c.py`):**
+   - При активном бое (`HP > 0`), готовом ударе (`melee_ready_at` в прошлом) и активном ночном сне (`is_night_mode_active == True`): `watch_active_battle_tick()` возвращает `active=True`, **`needs_action=False`**.
+   - При тех же условиях, но `HP == 0` или `state == "reward"`: `watch_active_battle_tick()` все равно возвращает **`needs_action=True`**.
+   - При активном бое, дневном времени (`is_night_mode_active == False`), `auto_boss_enabled=True` и готовом ударе: `watch_active_battle_tick()` возвращает **`needs_action=True`**.
+   - В `_battle_watcher_loop()` при `did_mutate == False` (например, `run_cycle()` вернул пустые `hits_performed`/`rewards_claimed`) `refresh_tier1()` **не вызывается**.
+3. **Полный регрессионный прогон:**
+   - `node --check web/static/app.js && node --check web/static/sw.js && node --check web/static/admin/admin.js`
+   - `python -m pytest -q tests/` -> `0 failed`.
 
 ---
 
 ## 5. ПОРЯДОК РЕАЛИЗАЦИИ ДЛЯ АГЕНТА
 
-- [ ] **Шаг 1. Диагностика первопричины (`git diff pre-phase1-stable..HEAD -- web/app.py web/auth.py`)**:
-  - Найти конкретный дефект, из-за которого `GET /` за Nginx с `X-Forwarded-Prefix: /prison` отдавал непереписанные `src="/static/assets/icons/..."`.
-- [ ] **Шаг 2. Точечный фикс в `web/app.py` (и `web/auth.py` при необходимости)**:
-  - Исправить порядок middleware / проверку `TRUSTED_PROXIES` (включая `::ffff:127.0.0.1`) / байтовый fast-path / `_PREFIX_REWRITE_CACHE` и добавить `Vary: X-Forwarded-Prefix`.
-  - Убедиться, что все оптимизации Фазы 1А, 1Б и 1В сохранены в целости.
-- [ ] **Шаг 3. Регрессионный тест и `RELEASE_NOTES.md`**:
-  - Написать тест на последовательность `GET / (no prefix) -> GET / (X-Forwarded-Prefix: /prison + Accept-Encoding: gzip)` с проверкой `0` непереписанных `src="/static/assets/icons/`.
-  - Обновить `RELEASE_NOTES.md` (`<!-- bump: patch -->`).
+- [ ] **Шаг 1. Фикс `proxy_headers=False` в `main.py`**:
+  - Передать `proxy_headers=False` в `uvicorn.Config(...)` в `main.py`, чтобы Uvicorn не подменял `request.client.host` на внешний IP до проверки `TRUSTED_PROXIES` в FastAPI.
+- [ ] **Шаг 2. Фикс ночного цикла `BattleWatcher` (`workers/boss_worker.py`, `core/scheduler.py`)**:
+  - В `BossWorker.watch_active_battle_tick()` проверять `is_worker_active(cfg)`, `not is_night_mode_active(cfg)` и флаги авто-рукопашки перед выставлением `needs_action=True` по `melee_ready` (сохраняя немедленный `needs_action=True` при `HP <= 0` / `reward` / `defeat`).
+  - В `SchedulerController._battle_watcher_loop()` вызывать `refresh_tier1()` только при реальных мутациях из `run_cycle()` и наличии SSE-подписчиков.
+- [ ] **Шаг 3. Регрессионные тесты и `RELEASE_NOTES.md`**:
+  - Дописать тесты в `tests/test_web_api.py` и `tests/test_performance_phase1c.py`, обновить `RELEASE_NOTES.md` (`<!-- bump: patch -->`), не трогая фронтенд, `ASSET_VERSION` и `version.json`.
 - [ ] **Шаг 4. Верификация и очистка**:
   - Прогнать `node --check` и полный `python -m pytest -q tests/` (`0 failed`), удалить `__pycache__` и `.pytest_cache`, проверить `git status --short` (сам агент `git commit` и `git push` НЕ делает!).
-  - В итоговом отчете точно назвать найденную первопричину `404` по иконкам, внесенный фикс, результаты тестов и рекомендованное русскоязычное commit-сообщение.
+  - В итоговом отчете привести подтверждение обоих фиксов, результаты тестов и рекомендованное русскоязычное commit-сообщение.
 
 ### Команды верификации
 
@@ -112,8 +169,8 @@
 node --check web/static/app.js
 node --check web/static/sw.js
 node --check web/static/admin/admin.js
-python -m pytest -v tests/test_web_api.py -k "forwarded_prefix"
-python -m pytest -v tests/test_performance_phase1b.py tests/test_security_phase1a.py tests/test_performance_phase1c.py
+python -m pytest -v tests/test_web_api.py -k "forwarded_prefix or proxy_headers"
+python -m pytest -v tests/test_performance_phase1c.py tests/test_boss_worker.py tests/test_security_phase1a.py
 python -m pytest -q tests/
 git status --short
 ```
