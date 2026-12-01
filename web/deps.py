@@ -1,0 +1,227 @@
+import asyncio
+import logging
+import time
+from typing import Any, Dict, List, Optional
+
+from bot.handlers import bot_context
+from core.database import get_session
+from core.models import ActionLog
+from core.runtime_registry import AccountRuntime, get_account_runtime
+from core.state_hub import state_hub as global_state_hub
+
+logger = logging.getLogger(__name__)
+
+ALLOWED_WEAPONS = {"punchChest", "kickBalls", "pokeEyes", "kneeEar", "poison", "gunshot", "knife"}
+ALLOWED_ROUTINE_TARGETS = {
+    "business",
+    "toilet_paper",
+    "beard",
+    "podogrev",
+    "gifts",
+    "friends",
+    "monthly",
+    "paper_roll",
+    "kolsik",
+}
+
+_ping_probe_lock = asyncio.Lock()
+_last_live_player_data: Dict[int, Dict[str, Any]] = {}
+_last_live_biz_data: Dict[int, Dict[str, Any]] = {}
+
+
+def get_runtime(account_id: int = 1) -> AccountRuntime:
+    """Возвращает изолированный рантайм указанного account_id (при 1 - bot_context)."""
+    return get_account_runtime(account_id, fallback_default=True)
+
+
+def _get_hub(account_id: int = 1):
+    rt = get_runtime(account_id)
+    return getattr(rt, "state_hub", None) or global_state_hub
+
+
+def _hub_source_tag(account_id: int = 1) -> str:
+    rt = get_runtime(account_id)
+    return (
+        f"{id(rt.player_api)}:{id(rt.boss_api)}:"
+        f"{id(rt.prison_api)}:{id(rt.social_api)}:{id(rt.db_engine)}"
+    )
+
+
+def _schedule_hub_refresh(account_id: int, *slice_names: str) -> None:
+    """Асинхронно обновляет указанные срезы LiveStateHub в фоне без блокировки HTTP-ответа."""
+    from web.routers.system import refresh_hub_slice
+
+    for s_name in slice_names:
+        try:
+            asyncio.create_task(refresh_hub_slice(account_id=account_id, slice_name=s_name, force=True))
+        except RuntimeError:
+            pass
+
+
+class _SingleFlightCache:
+    """
+    Потокобезопасный TTL-кэш с дедупликацией параллельных запросов (Single-Flight).
+    Предотвращает перегрузку игрового сервера при одновременных запросах с фронтенда.
+    """
+
+    def __init__(self):
+        self._cache: Dict[str, tuple[float, Any]] = {}
+        self._locks: Dict[str, asyncio.Lock] = {}
+        self._global_lock = asyncio.Lock()
+
+    async def get_or_set(self, key: str, ttl: float, corofn):
+        now = time.time()
+        if key in self._cache:
+            exp, val = self._cache[key]
+            if now < exp:
+                return val
+
+        async with self._global_lock:
+            if key not in self._locks:
+                self._locks[key] = asyncio.Lock()
+            lock = self._locks[key]
+
+        async with lock:
+            now = time.time()
+            if key in self._cache:
+                exp, val = self._cache[key]
+                if now < exp:
+                    return val
+
+            val = await corofn()
+            self._cache[key] = (now + ttl, val)
+            return val
+
+    def invalidate(self, *prefixes: str):
+        hub = _get_hub()
+        if not prefixes:
+            self._cache.clear()
+            hub.clear()
+            return
+        keys_to_del = [k for k in self._cache if any(k.startswith(p) for p in prefixes)]
+        for k in keys_to_del:
+            self._cache.pop(k, None)
+        # Синхронно очищаем соответствующие срезы LiveStateHub, чтобы ручная инвалидация в тестах и коде срабатывала сразу
+        for p in prefixes:
+            for acc_id in list(hub._slices.keys()):
+                acc_map = hub._slices.get(acc_id, {})
+                for s_name in list(acc_map.keys()):
+                    if s_name.startswith(p) or p.startswith(s_name):
+                        acc_map.pop(s_name, None)
+
+
+_flight_cache = _SingleFlightCache()
+
+
+def invalidate_subcaches(account_id: int = 1, *keys: str) -> None:
+    """Событийная инвалидация редко меняющихся подкэшей get_live_boss()."""
+    if not keys:
+        prefixes = (
+            f"boss_list:{account_id}",
+            f"boss_weapons:{account_id}",
+            f"prisons_all:{account_id}",
+            f"wardrobe_inv:{account_id}",
+        )
+    else:
+        prefixes = tuple(f"{k}:{account_id}" if ":" not in k else k for k in keys)
+    _flight_cache.invalidate(*prefixes)
+
+
+def _on_hub_invalidation(account_id: int, slices: List[str], _patch: Optional[Dict[str, Any]], _source: str) -> None:
+    if not slices:
+        invalidate_subcaches(account_id)
+        return
+    to_clear: List[str] = []
+    for s in slices:
+        if s == "boss":
+            to_clear.extend(("boss_list", "boss_weapons", "wardrobe_inv"))
+        elif s == "prisons":
+            to_clear.append("prisons_all")
+        elif s in ("wardrobe", "kolsik", "routine"):
+            to_clear.append("wardrobe_inv")
+    if to_clear:
+        invalidate_subcaches(account_id, *dict.fromkeys(to_clear))
+
+
+global_state_hub.register_invalidation_callback(_on_hub_invalidation)
+
+
+async def _log_action(
+    account_id: int,
+    action_type: str,
+    endpoint: str,
+    status_code: int = 200,
+    success: bool = True,
+    details: Optional[Dict[str, Any]] = None,
+) -> None:
+    """Вспомогательное сохранение записей ActionLog."""
+    engine = get_runtime(account_id).db_engine
+    if not engine:
+        return
+    try:
+        async with get_session(engine) as session:
+            log = ActionLog(
+                account_id=account_id,
+                action_type=action_type,
+                endpoint=endpoint,
+                status_code=status_code,
+                success=success,
+                details=details or {},
+            )
+            session.add(log)
+            await session.commit()
+        if success:
+            if "boss" in action_type:
+                _flight_cache.invalidate("boss", "profile")
+                invalidate_subcaches(account_id, "boss_list", "boss_weapons", "wardrobe_inv")
+            elif "prison" in action_type or "master" in action_type:
+                _flight_cache.invalidate("prisons", "profile")
+                invalidate_subcaches(account_id, "prisons_all")
+            elif "wardrobe" in action_type or "kolsik" in action_type or "baul" in action_type:
+                _flight_cache.invalidate("wardrobe", "profile")
+                invalidate_subcaches(account_id, "wardrobe_inv")
+            elif "friend" in action_type:
+                _flight_cache.invalidate("friends")
+            elif "routine" in action_type or "business" in action_type:
+                _flight_cache.invalidate("profile", "boss", "prisons")
+    except Exception as e:
+        logger.warning("Не удалось сохранить ActionLog: %s", e)
+
+
+def _finalize_resource_deltas(rd: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """Добавляет camelCase-алиасы ресурсов и исключает зеленые спички из дельт."""
+    if not isinstance(rd, dict):
+        return rd
+    deltas = dict(rd.get("deltas") or {})
+    baseline = dict(rd.get("baseline") or {})
+    deltas.pop("match_green", None)
+    deltas.pop("greenMatches", None)
+    baseline.pop("match_green", None)
+    if "match_red" in deltas:
+        deltas["redMatches"] = deltas["match_red"]
+    if "poker_chips" in deltas:
+        deltas["pokerChips"] = deltas["poker_chips"]
+    if "wheel_tickets" in deltas:
+        deltas["wheelTickets"] = deltas["wheel_tickets"]
+    if "match_blue" in deltas:
+        deltas["blueMatches"] = deltas["match_blue"]
+    return {**rd, "deltas": deltas, "baseline": baseline}
+
+
+def _get_game_http_client(account_id: int = 1) -> Any:
+    rt = get_runtime(account_id)
+    player_api = getattr(rt, "player_api", None)
+    if player_api is not None:
+        hc = getattr(player_api, "http", None) or getattr(player_api, "client", None) or getattr(player_api, "_client", None)
+        if hc is not None:
+            return hc
+    return getattr(rt, "game_client", None) or getattr(rt, "http_client", None)
+
+
+def _update_game_resources_hub(account_id: int, patch: Dict[str, Any]) -> None:
+    hub = _get_hub(account_id)
+    tag = _hub_source_tag(account_id)
+    cur_entry = hub.get_slice(account_id, "game_resources", source_tag=tag)
+    cur_data = dict(cur_entry.data) if (cur_entry and isinstance(cur_entry.data, dict)) else {}
+    cur_data.update(patch)
+    hub.update_slice(account_id, "game_resources", cur_data, source_tag=tag)

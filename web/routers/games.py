@@ -1,0 +1,445 @@
+import asyncio
+from datetime import datetime, timedelta
+import json
+import logging
+from pathlib import Path
+import random
+import re
+import time
+from typing import Any, Dict, List, Optional
+
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, status
+from fastapi.responses import JSONResponse, StreamingResponse
+from pydantic import BaseModel
+from sqlalchemy import delete, func, select, update
+
+from client.api.raids import RaidsAPI
+from core.database import get_engine, get_or_create_config, get_session, save_player_snapshot
+from core.drop_parser import CURRENCY_LABELS, DropParser
+from core.models import (
+    Account,
+    ActionLog,
+    BossFriendDamageLog,
+    BossPreset,
+    BotConfig,
+    CachedRaidPost,
+    FriendStats,
+    FriendsCountSnapshot,
+    Notification,
+    PlayerSnapshot,
+    SentFriendRequest,
+    TrackedCandidate,
+)
+from telegram.raid_channel_scanner import RaidChannelScanner
+from web.auth import (
+    get_client_ip,
+    is_admin_request,
+    issue_live_ticket,
+    require_admin,
+    verify_admin,
+    verify_live_stream_auth,
+)
+from web.deps import (
+    ALLOWED_ROUTINE_TARGETS,
+    ALLOWED_WEAPONS,
+    _finalize_resource_deltas,
+    _flight_cache,
+    _get_game_http_client,
+    _get_hub,
+    _hub_source_tag,
+    _last_live_biz_data,
+    _last_live_player_data,
+    _log_action,
+    _ping_probe_lock,
+    _schedule_hub_refresh,
+    _update_game_resources_hub,
+    get_runtime,
+    global_state_hub,
+    invalidate_subcaches,
+)
+
+logger = logging.getLogger(__name__)
+router = APIRouter()
+
+@router.get("/poker/state")
+async def get_poker_state(account_id: int = 1) -> Dict[str, Any]:
+    from client.api.poker import PokerAPI, POKER_COMBO_META
+    from core.database import get_game_guard_state
+    poker_api = getattr(get_runtime(account_id), "poker_api", None)
+    if poker_api is None:
+        hc = _get_game_http_client(account_id)
+        if not hc:
+            raise HTTPException(status_code=503, detail="PokerAPI not available")
+        poker_api = PokerAPI(hc)
+    try:
+        st = await poker_api.get_state()
+        try:
+            payouts = await poker_api.get_hand_payouts()
+        except Exception:
+            payouts = {"rows": []}
+        guard_obj = await get_game_guard_state(account_id, "poker", engine=get_runtime(account_id).db_engine) if get_runtime(account_id).db_engine else None
+        guard = {
+            "guard_tripped": bool(getattr(guard_obj, "guard_tripped", False)) if guard_obj else False,
+            "guard_reason": getattr(guard_obj, "guard_reason", None) if guard_obj else None,
+        }
+        _update_game_resources_hub(account_id, {"poker_chips": int(st.get("chips") or 0), "poker_level": int(st.get("level") or 0)})
+        return {
+            "success": True,
+            "state": st,
+            "payouts": payouts.get("rows") or [],
+            "combo_meta": [
+                {"rank": k, "code": v[0], "title": v[1]} for k, v in sorted(POKER_COMBO_META.items(), reverse=True)
+            ],
+            "guard": guard,
+            "guard_tripped": guard["guard_tripped"],
+            "guard_reason": guard["guard_reason"],
+        }
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post("/poker/play")
+async def post_poker_play(payload: Dict[str, Any] = Body(default_factory=dict), account_id: int = 1) -> Dict[str, Any]:
+    from client.api.poker import PokerAPI, play_free_poker_game
+    mode = str(payload.get("mode") or "chips").lower().strip()
+    allow_paid = bool(payload.get("allow_paid", False) or payload.get("confirm_paid", False))
+    if mode != "chips" and not allow_paid:
+        raise HTTPException(status_code=400, detail="Платная игра в Покер за мыло требует явного подтверждения")
+    poker_api = getattr(get_runtime(account_id), "poker_api", None)
+    if poker_api is None:
+        hc = _get_game_http_client(account_id)
+        if not hc:
+            raise HTTPException(status_code=503, detail="PokerAPI not available")
+        poker_api = PokerAPI(hc)
+    res = await play_free_poker_game(
+        poker_api=poker_api,
+        player_api=getattr(get_runtime(account_id), "player_api", None),
+        account_id=account_id,
+        allow_paid=allow_paid,
+        mode=mode,
+        db_engine=get_runtime(account_id).db_engine,
+    )
+    if res.get("success"):
+        _update_game_resources_hub(account_id, {"poker_chips": int(res.get("chips_left") or 0)})
+        _get_hub(account_id).notify_mutation(account_id, "poker_played", reason="manual_poker")
+    return {"success": bool(res.get("success")), "result": res}
+
+
+@router.post("/poker/box/open")
+async def post_poker_box_open(payload: Dict[str, Any] = Body(...), account_id: int = 1) -> Dict[str, Any]:
+    from client.api.poker import PokerAPI
+    case_id = int(payload.get("caseId") or 1)
+    poker_api = getattr(get_runtime(account_id), "poker_api", None) or PokerAPI(_get_game_http_client(account_id))
+    return {"success": True, "result": await poker_api.open_box(case_id)}
+
+
+@router.get("/fartovy/state")
+async def get_fartovy_state(account_id: int = 1) -> Dict[str, Any]:
+    from client.api.fartovy import FartovyAPI, parse_fartovy_state
+    from core.database import get_game_guard_state
+    f_api = getattr(get_runtime(account_id), "fartovy_api", None)
+    if f_api is None:
+        hc = _get_game_http_client(account_id)
+        if not hc:
+            raise HTTPException(status_code=503, detail="FartovyAPI not available")
+        f_api = FartovyAPI(hc)
+    try:
+        raw = await f_api.get_state()
+        parsed = parse_fartovy_state(raw)
+        try:
+            from workers.fartovy_worker import notify_fartovy_goat_bonus_if_needed
+            await notify_fartovy_goat_bonus_if_needed(
+                account_id,
+                raw,
+                db_engine=get_runtime(account_id).db_engine,
+                notifier=getattr(get_runtime(account_id), "notifier", None),
+                state_hub=_get_hub(account_id),
+            )
+        except Exception as fg_err:
+            logger.debug("notify_fartovy_goat_bonus_if_needed(state) failed: %s", fg_err)
+        guard_obj = await get_game_guard_state(account_id, "fartovy", engine=get_runtime(account_id).db_engine) if get_runtime(account_id).db_engine else None
+        guard = {
+            "guard_tripped": bool(getattr(guard_obj, "guard_tripped", False)) if guard_obj else False,
+            "guard_reason": getattr(guard_obj, "guard_reason", None) if guard_obj else None,
+        }
+        _update_game_resources_hub(account_id, {
+            "fartovy_green": parsed["green_matches"],
+            "fartovy_max_green": parsed["max_green_matches"],
+            "fartovy_next_green_at": parsed["next_green_match_at"],
+            "fartovy_seconds_to_next": parsed["seconds_to_next_green_match"],
+            "fartovy_red": parsed["red_matches"],
+        })
+        from client.http_client import get_game_now_ts
+        return {
+            "success": True,
+            "server_now_ts": round(get_game_now_ts(), 3),
+            "state": parsed,
+            "guard": guard,
+            "guard_tripped": guard["guard_tripped"],
+            "guard_reason": guard["guard_reason"],
+        }
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post("/fartovy/spin")
+async def post_fartovy_spin(account_id: int = 1) -> Dict[str, Any]:
+    from client.api.fartovy import FartovyAPI, analyze_spin_bonuses, parse_fartovy_state
+    f_api = getattr(get_runtime(account_id), "fartovy_api", None) or FartovyAPI(_get_game_http_client(account_id))
+    res = await f_api.spin(bet=1, allow_paid=False)
+    if isinstance(res, dict) and res.get("skipped"):
+        return {"success": False, "skipped": True, "reason": res.get("reason"), "message": "Нет зеленых спичек"}
+    bon = analyze_spin_bonuses(res)
+    raw_after = await f_api.get_state()
+    parsed = parse_fartovy_state(raw_after)
+    try:
+        from workers.fartovy_worker import notify_fartovy_goat_bonus_if_needed
+        await notify_fartovy_goat_bonus_if_needed(
+            account_id,
+            res if bon.get("is_goat_bonus") else raw_after,
+            db_engine=get_runtime(account_id).db_engine,
+            notifier=getattr(get_runtime(account_id), "notifier", None),
+            state_hub=_get_hub(account_id),
+        )
+    except Exception as fg_err:
+        logger.debug("notify_fartovy_goat_bonus_if_needed(spin) failed: %s", fg_err)
+    _update_game_resources_hub(account_id, {
+        "fartovy_green": parsed["green_matches"],
+        "fartovy_max_green": parsed["max_green_matches"],
+        "fartovy_next_green_at": parsed["next_green_match_at"],
+        "fartovy_seconds_to_next": parsed["seconds_to_next_green_match"],
+        "fartovy_red": parsed["red_matches"],
+    })
+    _get_hub(account_id).notify_mutation(account_id, "fartovy_spun", reason="manual_fartovy")
+    return {"success": True, "spin": res, "bonuses": bon, "state": parsed}
+
+
+@router.post("/fartovy/chest/open")
+async def post_fartovy_chest_open(payload: Dict[str, Any] = Body(...), account_id: int = 1) -> Dict[str, Any]:
+    from client.api.fartovy import FartovyAPI
+    chest_id = int(payload.get("chestId") or 1)
+    f_api = getattr(get_runtime(account_id), "fartovy_api", None) or FartovyAPI(_get_game_http_client(account_id))
+    return {"success": True, "result": await f_api.open_chest(chest_id)}
+
+
+@router.get("/wheel/state")
+async def get_wheel_state(account_id: int = 1) -> Dict[str, Any]:
+    from client.api.wheel import WheelAPI, parse_wheel_state
+    w_api = getattr(get_runtime(account_id), "wheel_api", None)
+    if w_api is None:
+        hc = _get_game_http_client(account_id)
+        if not hc:
+            raise HTTPException(status_code=503, detail="WheelAPI not available")
+        w_api = WheelAPI(hc)
+    try:
+        parsed = parse_wheel_state(await w_api.get_state())
+        _update_game_resources_hub(account_id, {
+            "wheel_tickets": parsed["tickets"],
+            "wheel_blue_matches": parsed["blue_matches"],
+        })
+        return {"success": True, "state": parsed}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post("/wheel/spin")
+async def post_wheel_spin(account_id: int = 1) -> Dict[str, Any]:
+    from client.api.wheel import WheelAPI, parse_wheel_state
+    w_api = getattr(get_runtime(account_id), "wheel_api", None) or WheelAPI(_get_game_http_client(account_id))
+    res = await w_api.spin(allow_buy=False)
+    if isinstance(res, dict) and res.get("skipped"):
+        return {"success": False, "skipped": True, "reason": res.get("reason"), "message": "Нет билетиков Колеса фортуны"}
+    parsed = parse_wheel_state(await w_api.get_state())
+    _update_game_resources_hub(account_id, {
+        "wheel_tickets": parsed["tickets"],
+        "wheel_blue_matches": parsed["blue_matches"],
+    })
+    _get_hub(account_id).notify_mutation(account_id, "wheel_spun", reason="manual_wheel")
+    return {"success": True, "spin": res, "state": parsed}
+
+
+@router.post("/wheel/case/open")
+async def post_wheel_case_open(payload: Dict[str, Any] = Body(...), account_id: int = 1) -> Dict[str, Any]:
+    from client.api.wheel import WheelAPI
+    case_id = int(payload.get("caseId") or 1)
+    w_api = getattr(get_runtime(account_id), "wheel_api", None) or WheelAPI(_get_game_http_client(account_id))
+    return {"success": True, "result": await w_api.open_case(case_id)}
+
+
+@router.get("/zaruby/state")
+async def get_zaruby_state(account_id: int = 1) -> Dict[str, Any]:
+    from client.api.zaruby import ZarubyAPI, parse_zaruby_state
+    z_api = getattr(get_runtime(account_id), "zaruby_api", None)
+    if z_api is None:
+        hc = _get_game_http_client(account_id)
+        if not hc:
+            raise HTTPException(status_code=503, detail="ZarubyAPI not available")
+        z_api = ZarubyAPI(hc)
+    try:
+        cfg = await get_or_create_config(account_id, get_runtime(account_id).db_engine) if get_runtime(account_id).db_engine else None
+        raw = await z_api.get_state()
+        hub = _get_hub(account_id)
+        p_snap = (hub.get_domain_state(account_id, "player").data or {}) if hasattr(hub, "get_domain_state") else {}
+        cur_uid = p_snap.get("userId") or p_snap.get("id")
+        parsed = parse_zaruby_state(raw, config=cfg, current_user_id=cur_uid)
+        try:
+            well = await z_api.get_well_state()
+        except Exception:
+            well = {}
+        hub.set_domain_data(account_id, "zaruby", parsed)
+        _update_game_resources_hub(account_id, {
+            "zaruby_summary_label": parsed["summary_label"],
+            "zaruby_active": parsed["active"],
+            "zaruby_seconds_left": parsed["seconds_left"],
+        })
+        from client.http_client import get_game_now_ts
+        return {"success": True, "server_now_ts": round(get_game_now_ts(), 3), "state": parsed, "well": well}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post("/zaruby/start")
+async def post_zaruby_start(payload: Dict[str, Any] = Body(default_factory=dict), account_id: int = 1) -> Dict[str, Any]:
+    from client.api.zaruby import ZarubyAPI, parse_zaruby_state
+    tier = str(payload.get("tier") or "pacan")
+    z_api = getattr(get_runtime(account_id), "zaruby_api", None) or ZarubyAPI(_get_game_http_client(account_id))
+    res = await z_api.start_zarub(tier=tier)
+    cfg = await get_or_create_config(account_id, get_runtime(account_id).db_engine) if get_runtime(account_id).db_engine else None
+    hub = _get_hub(account_id)
+    p_snap = (hub.get_domain_state(account_id, "player").data or {}) if hasattr(hub, "get_domain_state") else {}
+    parsed = parse_zaruby_state(await z_api.get_state(), config=cfg, current_user_id=p_snap.get("userId") or p_snap.get("id"))
+    hub.set_domain_data(account_id, "zaruby", parsed)
+    hub.notify_mutation(account_id, "zarub_started", reason="manual_zaruby_start")
+    return {"success": True, "result": res, "state": parsed}
+
+
+@router.post("/zaruby/claim")
+async def post_zaruby_claim(account_id: int = 1) -> Dict[str, Any]:
+    from client.api.zaruby import ZarubyAPI, parse_zaruby_state
+    z_api = getattr(get_runtime(account_id), "zaruby_api", None) or ZarubyAPI(_get_game_http_client(account_id))
+    res = await z_api.claim_reward()
+    cfg = await get_or_create_config(account_id, get_runtime(account_id).db_engine) if get_runtime(account_id).db_engine else None
+    hub = _get_hub(account_id)
+    p_snap = (hub.get_domain_state(account_id, "player").data or {}) if hasattr(hub, "get_domain_state") else {}
+    parsed = parse_zaruby_state(await z_api.get_state(), config=cfg, current_user_id=p_snap.get("userId") or p_snap.get("id"))
+    hub.set_domain_data(account_id, "zaruby", parsed)
+    hub.notify_mutation(account_id, "zarub_claimed", reason="manual_zaruby_claim")
+    return {"success": True, "result": res, "state": parsed}
+
+
+@router.get("/menyala/state")
+async def get_menyala_state(account_id: int = 1) -> Dict[str, Any]:
+    """Возвращает состояние Менялы и Акций (приехал/таймер, 4 набора, обмены)."""
+    from client.api.menyala import MenyalaAPI, parse_menyala_state
+    m_api = getattr(get_runtime(account_id), "menyala_api", None)
+    if m_api is None:
+        hc = _get_game_http_client(account_id)
+        if not hc:
+            raise HTTPException(status_code=503, detail="MenyalaAPI not available")
+        m_api = MenyalaAPI(hc)
+    try:
+        raw = await m_api.get_state()
+        parsed = parse_menyala_state(raw)
+        hub = _get_hub(account_id)
+        hub.set_domain_data(account_id, "menyala", parsed)
+        hub.update_slice(account_id, "menyala", parsed)
+        from client.http_client import get_game_now_ts
+        return {"success": True, "server_now_ts": round(get_game_now_ts(), 3), **parsed}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post("/menyala/promo/claim")
+async def post_menyala_promo_claim(
+    payload: Dict[str, Any] = Body(default_factory=dict),
+    account_id: int = 1,
+) -> Dict[str, Any]:
+    """Получение бесплатного набора или покупка платного акционного набора у Менялы."""
+    from client.api.menyala import MenyalaAPI, parse_menyala_state
+    promo_id = str(payload.get("promo_id") or payload.get("code") or "free").strip()
+    m_api = getattr(get_runtime(account_id), "menyala_api", None)
+    if m_api is None:
+        hc = _get_game_http_client(account_id)
+        if not hc:
+            raise HTTPException(status_code=503, detail="MenyalaAPI not available")
+        m_api = MenyalaAPI(hc)
+
+    try:
+        cur_state = parse_menyala_state(await m_api.get_state())
+        if not cur_state.get("is_active"):
+            raise HTTPException(status_code=400, detail="Меняла сейчас неактивен")
+        target = next(
+            (p for p in cur_state.get("promos", []) if p["id"] == promo_id or p["code"].lower() == promo_id.lower()),
+            None,
+        )
+        if not target:
+            raise HTTPException(status_code=400, detail=f"Неизвестный набор: {promo_id}")
+        if target.get("claimed"):
+            raise HTTPException(status_code=400, detail="Набор уже получен")
+        price_rub = int(target.get("price_rubles") or 0)
+        bal_rub = int((cur_state.get("balances") or {}).get("rubles") or 0)
+        if price_rub > 0 and bal_rub < price_rub:
+            raise HTTPException(status_code=400, detail=f"Недостаточно рублей: нужно {price_rub}, доступно {bal_rub}")
+
+        res = await m_api.claim_or_buy_promo(promo_id)
+        updated = parse_menyala_state(await m_api.get_state())
+        hub = _get_hub(account_id)
+        hub.set_domain_data(account_id, "menyala", updated)
+        hub.update_slice(account_id, "menyala", updated)
+        hub.notify_mutation(account_id, "menyala_changed", reason="manual_menyala_promo")
+        return {"success": True, "result": res, "state": updated, **updated}
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post("/menyala/exchange")
+async def post_menyala_exchange(
+    payload: Dict[str, Any] = Body(default_factory=dict),
+    account_id: int = 1,
+) -> Dict[str, Any]:
+    """Выполнение обмена ресурсов у Менялы."""
+    from client.api.menyala import MenyalaAPI, parse_menyala_state
+    exchange_id = str(payload.get("exchange_id") or payload.get("to") or "").strip()
+    try:
+        amount = int(payload.get("amount") or 1)
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="Некорректное количество")
+    if amount <= 0:
+        raise HTTPException(status_code=400, detail="Количество должно быть больше 0")
+
+    m_api = getattr(get_runtime(account_id), "menyala_api", None)
+    if m_api is None:
+        hc = _get_game_http_client(account_id)
+        if not hc:
+            raise HTTPException(status_code=503, detail="MenyalaAPI not available")
+        m_api = MenyalaAPI(hc)
+
+    try:
+        cur_state = parse_menyala_state(await m_api.get_state())
+        if not cur_state.get("is_active"):
+            raise HTTPException(status_code=400, detail="Меняла сейчас неактивен")
+        matched = next(
+            (e for e in cur_state.get("exchanges", []) if e["id"] == exchange_id or e["to_resource"] == exchange_id),
+            None,
+        )
+        if not matched:
+            raise HTTPException(status_code=400, detail=f"Недоступное направление обмена: {exchange_id}")
+        need_from = amount * int(matched["rate_from"])
+        bal_from = int(matched.get("from_balance") or 0)
+        if bal_from < need_from:
+            raise HTTPException(status_code=400, detail=f"Недостаточно ресурсов: нужно {need_from}, доступно {bal_from}")
+
+        res = await m_api.exchange_resource(matched["id"], amount, rate_from=matched["rate_from"])
+        updated = parse_menyala_state(await m_api.get_state())
+        hub = _get_hub(account_id)
+        hub.set_domain_data(account_id, "menyala", updated)
+        hub.update_slice(account_id, "menyala", updated)
+        hub.notify_mutation(account_id, "menyala_changed", reason="manual_menyala_exchange")
+        return {"success": True, "result": res, "state": updated, **updated}
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+

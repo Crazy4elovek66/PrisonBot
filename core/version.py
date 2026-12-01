@@ -229,7 +229,7 @@ def _file_domain(path: str) -> Optional[str]:
         return "client_api"
     if low.startswith("core/"):
         return "core"
-    if low in ("web/routes.py", "web/app.py", "web/auth.py"):
+    if low in ("web/routes.py", "web/app.py", "web/auth.py", "web/deps.py") or low.startswith("web/routers/"):
         return "web_backend"
     if low.startswith("web/static/assets/"):
         return "web_assets"
