@@ -780,9 +780,25 @@ class BossWorker:
 
                 now_ts = datetime.now(timezone.utc).timestamp()
                 melee_ready = any(now_ts >= float(ts) for ts in self.melee_ready_at.values())
+                can_auto_melee = True
+                if melee_ready and self.db_engine is not None:
+                    try:
+                        cfg = await self._load_fresh_boss_config()
+                        if cfg is not None:
+                            can_auto_melee = (
+                                is_worker_active(cfg)
+                                and not is_night_mode_active(cfg)
+                                and bool(
+                                    getattr(cfg, "boss_auto_melee", False)
+                                    or getattr(cfg, "auto_boss_enabled", False)
+                                )
+                            )
+                    except Exception:
+                        can_auto_melee = True
+
                 return {
                     "active": True,
-                    "needs_action": melee_ready,
+                    "needs_action": bool(melee_ready and can_auto_melee),
                     "current_hp": cur_hp,
                     "max_hp": max_hp,
                 }

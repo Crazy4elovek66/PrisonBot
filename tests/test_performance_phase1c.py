@@ -327,3 +327,107 @@ async def test_shared_player_view_lru_cache_and_no_biceps_refetch(monkeypatch):
     finally:
         await http1.aclose()
         await http2.aclose()
+
+
+@pytest.mark.asyncio
+async def test_battle_watcher_night_mode_skips_melee_but_keeps_reward(tmp_path, monkeypatch):
+    db_path = tmp_path / "phase1c_night_bw.db"
+    engine = create_async_engine(f"sqlite+aiosqlite:///{db_path}")
+    await init_db(engine)
+
+    async with get_session(engine) as session:
+        session.add(Account(id=1, phone="+70001112233", nickname="Hero"))
+        session.add(
+            BotConfig(
+                account_id=1,
+                is_paused=False,
+                auto_boss_enabled=True,
+                boss_auto_melee=True,
+            )
+        )
+
+    mock_boss_api = MagicMock()
+    mock_boss_api.get_bootstrap = AsyncMock(
+        return_value={
+            "state": "active",
+            "session": {"sessionId": "s_night", "bossId": 1, "currentHp": 5000, "maxHp": 10000},
+        }
+    )
+
+    worker = BossWorker(
+        account_id=1,
+        boss_api=mock_boss_api,
+        db_engine=engine,
+        enable_jitter=False,
+        state_hub=LiveStateHub(),
+    )
+    worker.melee_ready_at["punchChest"] = 0.0  # past timestamp -> ready
+
+    try:
+        # 1. Night mode active + HP > 0 -> needs_action=False
+        monkeypatch.setattr("workers.boss_worker.is_night_mode_active", lambda _cfg: True)
+        tick_night = await worker.watch_active_battle_tick()
+        assert tick_night["active"] is True
+        assert tick_night["needs_action"] is False
+
+        # 2. Night mode active + HP == 0 / state="reward" -> needs_action=True
+        mock_boss_api.get_bootstrap = AsyncMock(
+            return_value={"state": "reward", "hasReward": True, "session": {"sessionId": "s_night", "currentHp": 0}}
+        )
+        tick_reward = await worker.watch_active_battle_tick()
+        assert tick_reward["active"] is True
+        assert tick_reward["needs_action"] is True
+
+        # 3. Daytime + auto_boss_enabled=True + melee ready -> needs_action=True
+        mock_boss_api.get_bootstrap = AsyncMock(
+            return_value={
+                "state": "active",
+                "session": {"sessionId": "s_day", "bossId": 1, "currentHp": 5000, "maxHp": 10000},
+            }
+        )
+        monkeypatch.setattr("workers.boss_worker.is_night_mode_active", lambda _cfg: False)
+        tick_day = await worker.watch_active_battle_tick()
+        assert tick_day["active"] is True
+        assert tick_day["needs_action"] is True
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_battle_watcher_loop_skips_refresh_tier1_when_no_mutation(monkeypatch):
+    hub = LiveStateHub()
+    q = hub.subscribe(1)
+    routine_w = MagicMock(account_id=1, db_engine=None)
+    boss_w = MagicMock(account_id=1)
+
+    ticks = [
+        {"active": True, "needs_action": True},
+        {"active": False, "needs_action": False},
+    ]
+
+    async def _watch_tick():
+        return ticks.pop(0)
+
+    boss_w.watch_active_battle_tick = _watch_tick
+    boss_w.run_cycle = AsyncMock(return_value={"hits_performed": [], "rewards_claimed": 0, "summoned_bosses": [], "victories": []})
+    boss_w.invalidate_bootstrap_cache = MagicMock()
+
+    ctrl = SchedulerController(
+        scheduler=MagicMock(),
+        routine_worker=routine_w,
+        boss_worker=boss_w,
+        state_hub=hub,
+    )
+    ctrl._boss_fast_mode = True
+    ctrl.refresh_tier1 = AsyncMock()
+    ctrl.set_boss_fast_mode = MagicMock()
+
+    async def _fast_sleep(_sec):
+        return None
+
+    monkeypatch.setattr("core.scheduler.asyncio.sleep", _fast_sleep)
+    await ctrl._battle_watcher_loop()
+
+    assert boss_w.run_cycle.await_count == 1
+    assert ctrl.refresh_tier1.await_count == 0
+    hub.unsubscribe(1, q)

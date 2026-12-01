@@ -2784,6 +2784,65 @@ async def test_forwarded_prefix_healthcheck_then_gzip_and_ipv6_mapped(monkeypatc
         bot_context.__dict__.update(snapshot)
 
 
+def test_uvicorn_proxy_headers_disabled_and_nginx_headers_rewritten(monkeypatch):
+    """Проверяет proxy_headers=False в main.py и корректный rewrite + get_client_ip при всех Nginx-заголовках."""
+    import ast
+    from unittest.mock import MagicMock
+    from fastapi.testclient import TestClient
+    from web.app import create_app
+    from web.auth import get_client_ip
+
+    main_src = Path(__file__).resolve().parent.parent / "main.py"
+    tree = ast.parse(main_src.read_text(encoding="utf-8"))
+    found_proxy_headers_false = False
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            func = node.func
+            is_uvicorn_cfg = (
+                isinstance(func, ast.Attribute)
+                and func.attr == "Config"
+                and isinstance(func.value, ast.Name)
+                and func.value.id == "uvicorn"
+            )
+            if is_uvicorn_cfg:
+                for kw in node.keywords:
+                    if kw.arg == "proxy_headers" and isinstance(kw.value, ast.Constant) and kw.value.value is False:
+                        found_proxy_headers_false = True
+    assert found_proxy_headers_false, "uvicorn.Config в main.py обязан иметь proxy_headers=False"
+
+    snapshot = dict(bot_context.__dict__)
+    try:
+        monkeypatch.setattr(settings, "TRUSTED_PROXIES", "127.0.0.1,::1,testclient")
+        fake_req = MagicMock()
+        fake_req.client = MagicMock(host="127.0.0.1")
+        fake_req.headers = {
+            "x-forwarded-for": "188.114.96.3",
+            "x-real-ip": "188.114.96.3",
+            "x-forwarded-proto": "https",
+            "x-forwarded-prefix": "/prison",
+        }
+        assert get_client_ip(fake_req) == "188.114.96.3"
+
+        app = create_app()
+        with TestClient(app, client=("127.0.0.1", 54321)) as client:
+            resp = client.get(
+                "/",
+                headers={
+                    "X-Forwarded-For": "188.114.96.3",
+                    "X-Real-IP": "188.114.96.3",
+                    "X-Forwarded-Proto": "https",
+                    "X-Forwarded-Prefix": "/prison",
+                    "Accept-Encoding": "gzip",
+                },
+            )
+            assert resp.status_code == 200
+            assert '"/prison/static/assets/icons/keys.webp' in resp.text
+            assert 'src="/static/assets/icons/' not in resp.text
+    finally:
+        bot_context.__dict__.clear()
+        bot_context.__dict__.update(snapshot)
+
+
 @pytest.mark.asyncio
 async def test_prisons_drain_endpoint(web_setup):
     """POST /api/v1/prisons/drain сливает всю доступную энергию и возвращает runsCompleted / remainingEnergy."""

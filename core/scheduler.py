@@ -207,8 +207,15 @@ class SchedulerController:
                 if tick.get("needs_action"):
                     if hasattr(self.boss_worker, "invalidate_bootstrap_cache"):
                         self.boss_worker.invalidate_bootstrap_cache()
-                    await self.boss_worker.run_cycle()
-                    await self.refresh_tier1()
+                    cycle_res = await self.boss_worker.run_cycle()
+                    did_mutate = isinstance(cycle_res, dict) and bool(
+                        cycle_res.get("hits_performed")
+                        or cycle_res.get("rewards_claimed")
+                        or cycle_res.get("summoned_bosses")
+                        or cycle_res.get("victories")
+                    )
+                    if did_mutate and self.state_hub.has_active_subscribers(self.account_id):
+                        await self.refresh_tier1()
                 elif not tick.get("active"):
                     self.set_boss_fast_mode(False)
                     break
