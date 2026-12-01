@@ -1,8 +1,10 @@
+from datetime import datetime
 from pathlib import Path
 from unittest.mock import AsyncMock
 
 import pytest
 
+from core.config import MSK_TZ
 import core.database as legacy_db
 from core.db import (
     config_repo,
@@ -154,20 +156,37 @@ async def test_db_lifecycle_and_multi_account_isolation(tmp_path):
         assert snap1.account_id == 1 and snap2.account_id == 2
         assert snap1.level == 10 and snap2.level == 25
 
+        fixed_now_msk = datetime(2026, 12, 1, 12, 0, 0, tzinfo=MSK_TZ)
+        fixed_day_msk = fixed_now_msk.strftime("%Y-%m-%d")
+
         res1 = {"cigarettes": 100, "sugar": 20, "rubles": 5, "paper": 30, "soap": 2, "stew": 1}
         res2 = {"cigarettes": 500, "sugar": 80, "rubles": 15, "paper": 90, "soap": 7, "stew": 4}
-        await legacy_db.ensure_daily_resource_baseline("2026-12-01", res1, engine=eng, account_id=1)
-        await legacy_db.ensure_daily_resource_baseline("2026-12-01", res2, engine=eng, account_id=2)
+        await legacy_db.ensure_daily_resource_baseline(fixed_day_msk, res1, engine=eng, account_id=1)
+        await legacy_db.ensure_daily_resource_baseline(fixed_day_msk, res2, engine=eng, account_id=2)
         assert legacy_db._last_known_resources[1]["cigarettes"] == 100
         assert legacy_db._last_known_resources[2]["cigarettes"] == 500
 
-        deltas = await legacy_db.compute_daily_resource_deltas(
+        deltas1 = await legacy_db.compute_daily_resource_deltas(
             {"cigarettes": 125, "sugar": 20, "rubles": 5, "paper": 30, "soap": 2, "stew": 1},
+            now_msk=fixed_now_msk,
             engine=eng,
             account_id=1,
         )
-        assert deltas is not None
-        assert deltas["deltas"]["cigarettes"] == 25
+        assert deltas1 is not None
+        assert deltas1["day_msk"] == fixed_day_msk
+        assert deltas1["deltas"]["cigarettes"] == 25
+
+        deltas2 = await legacy_db.compute_daily_resource_deltas(
+            {"cigarettes": 510, "sugar": 80, "rubles": 15, "paper": 90, "soap": 7, "stew": 4},
+            now_msk=fixed_now_msk,
+            engine=eng,
+            account_id=2,
+        )
+        assert deltas2 is not None
+        assert deltas2["day_msk"] == fixed_day_msk
+        assert deltas2["deltas"]["cigarettes"] == 410
+        assert legacy_db._last_known_resources[1]["cigarettes"] == 125
+        assert legacy_db._last_known_resources[2]["cigarettes"] == 510
 
         up_cnt = await legacy_db.upsert_monthly_tasks(
             "2026-12",
