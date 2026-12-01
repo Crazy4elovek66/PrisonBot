@@ -2723,6 +2723,68 @@ async def test_forwarded_prefix_proxy_rewriting(web_setup):
 
 
 @pytest.mark.asyncio
+async def test_forwarded_prefix_healthcheck_then_gzip_and_ipv6_mapped(monkeypatch):
+    """Регрессия: healthcheck без префикса -> браузер с X-Forwarded-Prefix: /prison + gzip -> ::ffff:127.0.0.1 -> untrusted IP."""
+    from fastapi.testclient import TestClient
+    from web.app import create_app
+    from web.auth import is_trusted_proxy_ip
+
+    snapshot = dict(bot_context.__dict__)
+    try:
+        monkeypatch.setattr(settings, "TRUSTED_PROXIES", "127.0.0.1,::1,testclient")
+        assert is_trusted_proxy_ip("::ffff:127.0.0.1") is True
+        assert is_trusted_proxy_ip("203.0.113.10") is False
+
+        app = create_app()
+        with TestClient(app) as client:
+            # 1. Healthcheck без префикса
+            r_hc = client.get("/")
+            assert r_hc.status_code == 200
+            assert 'src="/static/assets/icons/' in r_hc.text
+            assert "x-forwarded-prefix" in r_hc.headers.get("vary", "").lower()
+
+            # 2. Запрос от браузера за Nginx с X-Forwarded-Prefix: /prison и Accept-Encoding: gzip
+            r_gz = client.get("/", headers={"X-Forwarded-Prefix": "/prison", "Accept-Encoding": "gzip"})
+            assert r_gz.status_code == 200
+            assert '"/prison/static/assets/icons/keys.webp' in r_gz.text
+            assert '"/prison/static/assets/icons/authority.webp' in r_gz.text
+            assert 'src="/static/assets/icons/' not in r_gz.text
+            assert 'href="/static/' not in r_gz.text
+            assert "x-forwarded-prefix" in r_gz.headers.get("vary", "").lower()
+
+            # 3. /app.js без префикса -> с префиксом + gzip
+            r_js_plain = client.get("/app.js")
+            assert r_js_plain.status_code == 200
+            assert 'const API_BASE = "/api/v1"' in r_js_plain.text
+
+            r_js_gz = client.get("/app.js", headers={"X-Forwarded-Prefix": "/prison", "Accept-Encoding": "gzip"})
+            assert r_js_gz.status_code == 200
+            assert 'const API_BASE = "/prison/api/v1"' in r_js_gz.text
+
+            # 4. Повторный GET / без префикса не отравлен кэшем префикса
+            r_hc2 = client.get("/")
+            assert r_hc2.status_code == 200
+            assert 'src="/static/assets/icons/' in r_hc2.text
+            assert '"/prison/static/' not in r_hc2.text
+
+        # 5. Запрос с ::ffff:127.0.0.1 принимается как доверенный прокси
+        with TestClient(app, client=("::ffff:127.0.0.1", 54321)) as v6_client:
+            r_v6 = v6_client.get("/", headers={"X-Forwarded-Prefix": "/prison", "Accept-Encoding": "gzip"})
+            assert r_v6.status_code == 200
+            assert '"/prison/static/assets/icons/keys.webp' in r_v6.text
+            assert 'src="/static/assets/icons/' not in r_v6.text
+
+        # 6. Внешний недоверенный IP не может подменить X-Forwarded-Prefix
+        with TestClient(app, client=("203.0.113.10", 54321)) as ext_client:
+            r_evil = ext_client.get("/", headers={"X-Forwarded-Prefix": "/evil"})
+            assert r_evil.status_code == 200
+            assert "/evil/static/" not in r_evil.text
+    finally:
+        bot_context.__dict__.clear()
+        bot_context.__dict__.update(snapshot)
+
+
+@pytest.mark.asyncio
 async def test_prisons_drain_endpoint(web_setup):
     """POST /api/v1/prisons/drain сливает всю доступную энергию и возвращает runsCompleted / remainingEnergy."""
     from unittest.mock import AsyncMock

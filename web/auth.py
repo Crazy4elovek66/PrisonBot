@@ -65,28 +65,48 @@ class _AdminLoginRateLimiter:
 admin_login_rate_limiter = _AdminLoginRateLimiter(max_attempts=5, window_sec=300.0)
 
 
+def is_trusted_proxy_ip(peer_ip: Optional[str]) -> bool:
+    """Checks whether peer_ip belongs to TRUSTED_PROXIES (normalizing ::ffff: IPv4-mapped IPv6)."""
+    ip = str(peer_ip or "").strip()
+    if not ip:
+        return False
+    if ip.startswith("::ffff:"):
+        ip = ip[7:]
+    trusted_raw = getattr(settings, "TRUSTED_PROXIES", "") or ""
+    trusted = set()
+    for x in trusted_raw.split(","):
+        t = x.strip()
+        if not t:
+            continue
+        if t.startswith("::ffff:"):
+            t = t[7:]
+        trusted.add(t)
+    return ip in trusted
+
+
 def get_client_ip(request: Optional[Request]) -> str:
     if request is None:
         return "unknown"
     peer_ip = str(request.client.host).strip() if (request.client and request.client.host) else ""
     if not peer_ip:
         return "unknown"
+    if peer_ip.startswith("::ffff:"):
+        peer_ip = peer_ip[7:]
 
-    trusted_raw = getattr(settings, "TRUSTED_PROXIES", "") or ""
-    trusted = {x.strip() for x in trusted_raw.split(",") if x.strip()}
-    if peer_ip not in trusted:
+    if not is_trusted_proxy_ip(peer_ip):
         return peer_ip
 
     x_real_ip = (request.headers.get("x-real-ip") or "").strip()
-    if x_real_ip and x_real_ip not in trusted:
-        return x_real_ip
+    if x_real_ip and not is_trusted_proxy_ip(x_real_ip):
+        return x_real_ip[7:] if x_real_ip.startswith("::ffff:") else x_real_ip
 
     xff = request.headers.get("x-forwarded-for", "")
     if xff:
         parts = [p.strip() for p in xff.split(",") if p.strip()]
         for ip in reversed(parts):
-            if ip not in trusted:
-                return ip
+            norm = ip[7:] if ip.startswith("::ffff:") else ip
+            if not is_trusted_proxy_ip(norm):
+                return norm
         if parts:
             return parts[0]
 

@@ -14,6 +14,7 @@ from core.config import settings
 from core.database import init_db, get_engine, prune_old_notifications
 from core.state_hub import state_hub
 from web.routes import api_router, public_router, proxy_game_asset, close_asset_client
+from web.auth import is_trusted_proxy_ip
 from web.admin_routes import admin_auth_router, admin_router
 
 logger = logging.getLogger(__name__)
@@ -209,11 +210,7 @@ def create_app() -> FastAPI:
 
     def _is_trusted_proxy_peer(request: Request) -> bool:
         peer_ip = str(request.client.host).strip() if (request.client and request.client.host) else ""
-        if not peer_ip:
-            return False
-        trusted_raw = getattr(settings, "TRUSTED_PROXIES", "") or ""
-        trusted = {x.strip() for x in trusted_raw.split(",") if x.strip()}
-        return peer_ip in trusted
+        return is_trusted_proxy_ip(peer_ip)
 
     def _get_static_cache_mtime(req_path: str) -> Optional[float]:
         try:
@@ -234,18 +231,27 @@ def create_app() -> FastAPI:
             return None
         return None
 
+    def _ensure_vary_prefix(resp) -> None:
+        existing_vary = resp.headers.get("vary") or ""
+        parts = [p.strip() for p in existing_vary.split(",") if p.strip()]
+        if not any(p.lower() == "x-forwarded-prefix" for p in parts):
+            parts.append("X-Forwarded-Prefix")
+            resp.headers["Vary"] = ", ".join(parts)
+
     # Prefix rewrite middleware для корректной работы за reverse-proxy с префиксом (например X-Forwarded-Prefix: /prison)
     # Регистрируется ДО GZipMiddleware, чтобы работать с несжатым телом ответа до его сжатия.
     @app.middleware("http")
     async def forwarded_prefix_middleware(request: Request, call_next):
         response = await call_next(request)
+        req_path = request.url.path
+        if req_path in ("/", "/app.js", "/static/app.js"):
+            _ensure_vary_prefix(response)
         prefix = (request.headers.get("x-forwarded-prefix") or "").strip().rstrip("/")
         if not prefix or not re.fullmatch(r"/[A-Za-z0-9_/-]+", prefix):
             return response
         if not _is_trusted_proxy_peer(request):
             return response
 
-        req_path = request.url.path
         if (
             "/vendor/" in req_path
             or req_path.startswith("/static/assets/")
@@ -274,6 +280,7 @@ def create_app() -> FastAPI:
             new_resp.raw_headers = [
                 (k, v) for k, v in response.raw_headers if k.lower() != b"content-length"
             ] + [(b"content-length", str(len(new_body)).encode("ascii"))]
+            _ensure_vary_prefix(new_resp)
             return new_resp
 
         static_mtime = _get_static_cache_mtime(req_path)
@@ -302,13 +309,13 @@ def create_app() -> FastAPI:
         ):
             return _rebuild_response(raw_body)
 
-        text = raw_body.decode("utf-8", errors="ignore")
-        for quote in ('"', "'", "`"):
-            text = text.replace(f"{quote}/api/v1", f"{quote}{prefix}/api/v1")
-            text = text.replace(f"{quote}/static/", f"{quote}{prefix}/static/")
-            text = text.replace(f'{quote}/static{quote}', f'{quote}{prefix}/static{quote}')
+        prefix_b = prefix.encode("utf-8")
+        encoded = raw_body
+        for quote in (b'"', b"'", b"`"):
+            encoded = encoded.replace(quote + b"/api/v1", quote + prefix_b + b"/api/v1")
+            encoded = encoded.replace(quote + b"/static/", quote + prefix_b + b"/static/")
+            encoded = encoded.replace(quote + b"/static" + quote, quote + prefix_b + b"/static" + quote)
 
-        encoded = text.encode("utf-8")
         if static_mtime is not None and response.status_code == 200:
             _prefix_rewrite_cache[cache_key] = (static_mtime, encoded)
         return _rebuild_response(encoded)
