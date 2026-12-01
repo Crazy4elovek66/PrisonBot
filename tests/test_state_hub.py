@@ -1,6 +1,7 @@
 import asyncio
 import sys
 from pathlib import Path
+from tests._frontend_helpers import read_all_frontend_js
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import pytest
@@ -337,7 +338,7 @@ async def test_state_hub_push_notification_and_js_realtime_prepend():
     assert queued["notification"]["id"] == 777
     hub.unsubscribe(1, q)
 
-    app_txt = Path("web/static/app.js").read_text(encoding="utf-8")
+    app_txt = read_all_frontend_js()
     block = app_txt[app_txt.index("function buildNotificationCard(n)"):app_txt.index("// Notification Filter Pills")]
     script = f"""
 const children = [];

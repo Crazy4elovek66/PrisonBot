@@ -3,6 +3,7 @@ import subprocess
 from pathlib import Path
 from fastapi.testclient import TestClient
 from web.app import create_app
+from tests._frontend_helpers import read_all_frontend_js
 
 
 def test_ui_theme_index_and_static_delivery():
@@ -53,15 +54,16 @@ def test_ui_theme_css_strictly_isolated():
 
 def test_sw_version_updated():
     sw = Path("web/static/sw.js").read_text(encoding="utf-8")
-    assert "prisonbot-assets-v58" in sw
+    assert "prisonbot-assets-v59" in sw
     assert "SKIP_WAITING" in sw
 
 
 def test_ui_theme_js_runtime_switching():
-    js = Path("web/static/app.js").read_text(encoding="utf-8")
+    js = read_all_frontend_js()
     assert "UI_THEME_STORAGE_KEY" not in js
-    idx = js.index("function initConcreteCopperUi()")
-    theme_block = js[idx:]
+    games_ui_js = Path("web/static/js/games_ui.js").read_text(encoding="utf-8")
+    idx = games_ui_js.index("function initConcreteCopperUi()")
+    theme_block = games_ui_js[idx:]
 
     script = f"""
 let currentAttr = null;
@@ -203,7 +205,7 @@ def test_zero_emoji_new_game_icons_and_notifications_toolbar():
     assert "assets/icons/fartovy_icon.webp" in drawer_html
     assert "assets/icons/wheel_icon.webp" in drawer_html
 
-    js = Path("web/static/app.js").read_text(encoding="utf-8")
+    js = read_all_frontend_js()
     assert not emoji_re.findall(js), f"Найдены emoji в app.js: {emoji_re.findall(js)[:10]}"
 
     app = create_app()
@@ -263,8 +265,7 @@ def test_split_flap_js_runtime_logic():
     """Node-тест порогов срочности, форматирования слотов и инкрементального DOM-апдейта сплит-табло."""
     js = Path("web/static/app.js").read_text(encoding="utf-8")
     start = js.index("function getSplitFlapUrgency(")
-    end = js.index("// ============================================================================\n// 4. DATA LOADERS & RENDERING")
-    split_block = js[start:end]
+    split_block = js[start:]
 
     script = f"""
 {split_block}
@@ -355,7 +356,7 @@ console.log("SPLIT_FLAP_OK");
 
 def test_notification_drop_pills_and_completed_set_banner_js():
     """Node-тест рендера плашек Заныканного шмота (без дубля), прогресса сета и баннера полного сбора (без Emoji)."""
-    js = Path("web/static/app.js").read_text(encoding="utf-8")
+    js = read_all_frontend_js()
     start = js.index("function _cleanStashedGearLabel(") if "function _cleanStashedGearLabel(" in js else js.index("function isDropItemPreviewable(")
     # Extract renderNotificationCard / buildNotificationCard block containing _cleanStashedGearLabel
     fn_idx = js.index("function _cleanStashedGearLabel(")
@@ -431,7 +432,7 @@ console.log("NOTIF_DROP_PILLS_OK");
 def test_html_no_empty_buttons_valid_svgs_and_assets():
     """Статический аудит index.html и app.js: нет пустых кнопок, битых SVG, битых путей ассетов и Emoji."""
     html = Path("web/static/index.html").read_text(encoding="utf-8")
-    js = Path("web/static/app.js").read_text(encoding="utf-8")
+    js = read_all_frontend_js()
 
     # 1. Все <button> в index.html непустые
     for m in re.finditer(r"<button([^>]*)>(.*?)</button>", html, re.S | re.I):
@@ -468,7 +469,7 @@ def test_html_no_empty_buttons_valid_svgs_and_assets():
 
 def test_ui_svg_registry_and_friends_audit_buttons_node():
     """Node-тест реестра UI_SVG_ICONS, fallback-защиты и рендера кнопок в блоке аудита друзей."""
-    js = Path("web/static/app.js").read_text(encoding="utf-8")
+    js = read_all_frontend_js()
 
     icon_start = js.index("const ASSET_VERSION =")
     icon_end = js.index("function getAppBasePrefix(")
@@ -598,7 +599,7 @@ console.log('AUDIT_ICONS_OK');
 
 def test_stashed_gear_non_clickable_and_mobile_weapons_css():
     """Проверяет строгую некликабельность stashed_gear/stash и адаптивную верстку платного оружия."""
-    app_js = Path("web/static/app.js").read_text(encoding="utf-8")
+    app_js = read_all_frontend_js()
     fn_start = app_js.index("function isWardrobePreviewableReward(")
     fn_end = app_js.index("function proxyAssetUrl(")
     fn_code = app_js[fn_start:fn_end]

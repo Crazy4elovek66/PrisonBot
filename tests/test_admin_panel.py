@@ -21,6 +21,7 @@ from core.database import (
     init_db,
     trip_katala_rubles_guard,
 )
+from tests._frontend_helpers import iter_frontend_js_files
 from core.models import Account, AdminAuditLog, BotConfig
 from core.module_registry import ModuleRegistry
 from core.scheduler import SchedulerController, create_scheduler
@@ -278,7 +279,7 @@ def test_admin_static_zero_emoji_and_sw_exclusion():
     for fpath in (
         Path("web/static/admin/index.html"),
         Path("web/static/admin/admin.js"),
-        Path("web/static/app.js"),
+        *iter_frontend_js_files(),
     ):
         txt = fpath.read_text(encoding="utf-8")
         assert not emoji_re.findall(txt), f"Найдены emoji в {fpath}: {emoji_re.findall(txt)}"

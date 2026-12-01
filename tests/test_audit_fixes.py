@@ -16,6 +16,7 @@ from core.database import get_or_create_config, get_session, init_db, prune_old_
 from core.models import ActionLog, DailyInteractionTarget, PlayerSnapshot
 from core.state_hub import LiveStateHub
 from workers.routine_worker import RoutineWorker
+from tests._frontend_helpers import read_all_frontend_js
 
 
 def test_catalog_cache_single_load(monkeypatch):
@@ -141,7 +142,7 @@ def test_security_routes_ping_ticket_docs_batch_and_xss(monkeypatch):
         r_asset = client.get("/assets/icons/boss.webp")
         assert r_asset.status_code in (200, 404)
 
-    js_text = Path("web/static/app.js").read_text(encoding="utf-8")
+    js_text = read_all_frontend_js()
     assert '"1488"' not in js_text
     assert "sanitizeNewsHtml(" in js_text
     assert "escapeHtml(p.nickname" in js_text

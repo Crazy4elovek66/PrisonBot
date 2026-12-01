@@ -11,6 +11,7 @@ from client.api.menyala import (
     check_and_notify_menyala_arrival,
     parse_menyala_state,
 )
+from tests._frontend_helpers import read_all_frontend_js
 from sqlalchemy.ext.asyncio import create_async_engine
 from core.database import get_or_create_config, get_session, init_db
 from core.models import Account, Notification
@@ -110,7 +111,7 @@ async def test_menyala_arrival_notifies_once_per_cycle(tmp_path):
 
 
 def test_js_runtime_menyala_both_states():
-    app_txt = Path("web/static/app.js").read_text(encoding="utf-8")
+    app_txt = read_all_frontend_js()
     block = app_txt[app_txt.index("let _menyalaLastState = null;"):app_txt.index("if (typeof module !== \"undefined\"")]
     script = f"""
 const elements = {{}};

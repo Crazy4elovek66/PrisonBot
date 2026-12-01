@@ -21,6 +21,7 @@ from core.state_hub import LiveStateHub
 from web.app import app
 from web.routes import _flight_cache
 from workers.boss_worker import BossWorker, format_boss_outcome_telegram_message
+from tests._frontend_helpers import read_all_frontend_js
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -161,7 +162,7 @@ async def test_notifications_preserve_historical_set_progress_and_stash_normaliz
 
 
 def test_app_js_fitting_room_previewable_contract():
-    app_js_text = (ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8")
+    app_js_text = read_all_frontend_js()
     assert "isWardrobePreviewableReward(previewData.item, previewData.kind || previewData.type" in app_js_text
 
     import re as _re
@@ -253,8 +254,8 @@ def test_new_routine_icons_rgba_transparent_and_referenced():
         assert img.getpixel((img.width - 1, img.height - 1))[3] == 0
 
     index_html = (ROOT / "web" / "static" / "index.html").read_text(encoding="utf-8")
-    assert "spit_balanda.webp?v=20261201_01" in index_html
-    assert "throw_yeast.webp?v=20261201_01" in index_html
+    assert "spit_balanda.webp?v=20261202_01" in index_html
+    assert "throw_yeast.webp?v=20261202_01" in index_html
 
 
 @pytest.mark.asyncio

@@ -10,6 +10,7 @@ from core.drop_parser import DropParser
 from core.models import Account, Notification
 from workers.boss_worker import BossWorker
 from workers.routine_worker import RoutineWorker
+from tests._frontend_helpers import read_all_frontend_js
 
 
 @pytest.mark.asyncio
@@ -204,10 +205,10 @@ def test_wardrobe_headwear_zones_and_cache_busting():
     from pathlib import Path
     root = Path(__file__).resolve().parent.parent
     index_html = (root / "web" / "static" / "index.html").read_text(encoding="utf-8")
-    app_js = (root / "web" / "static" / "app.js").read_text(encoding="utf-8")
-    assert "styles.css?v=20261201_01" in index_html
-    assert "app.js?v=20261201_01" in index_html
-    assert "spine_room_player.js?v=20261201_01" in index_html
+    app_js = read_all_frontend_js()
+    assert "styles.css?v=20261202_01" in index_html
+    assert "app.js?v=20261202_01" in index_html
+    assert "spine_room_player.js?v=20261202_01" in index_html
     assert 'overEyes: (z === "1" || z === "2")' in app_js
     assert 'for (const z of ["7", "5"])' in app_js
     assert "scale: 1.192" in app_js
@@ -217,7 +218,7 @@ def test_boss_talents_widget_present_between_active_and_melee():
     from pathlib import Path
     root = Path(__file__).resolve().parent.parent
     index_html = (root / "web" / "static" / "index.html").read_text(encoding="utf-8")
-    app_js = (root / "web" / "static" / "app.js").read_text(encoding="utf-8")
+    app_js = read_all_frontend_js()
     pos_active = index_html.index('id="boss-active-card"')
     pos_talents = index_html.index('id="boss-talents-widget"')
     pos_idle_talents = index_html.index('id="boss-talents-idle-card"')
@@ -441,7 +442,7 @@ def test_auto_interactions_and_boss_talents_ui_and_config_flags():
 
     root = Path(__file__).resolve().parent.parent
     html = (root / "web" / "static" / "index.html").read_text(encoding="utf-8")
-    js = (root / "web" / "static" / "app.js").read_text(encoding="utf-8")
+    js = read_all_frontend_js()
 
     for cid in ("cfg-auto_biceps", "cfg-auto_spit_balanda", "cfg-auto_throw_yeast"):
         assert cid in html

@@ -1,6 +1,7 @@
 import pytest
 from types import SimpleNamespace
 from client.api.zaruby import ZARUBA_TIERS, classify_zarub_task, parse_zaruby_state
+from tests._frontend_helpers import read_all_frontend_js
 
 
 def test_classify_zarub_task_respects_safety_and_energy_conflicts():
@@ -146,7 +147,7 @@ def test_parse_live_zaruby_payload_8_tasks_and_js_render():
     assert len(parsed["leaderboard"]) == 5
     assert any(p["is_self"] and p["progress_pct"] == parsed["overall_pct_exact"] for p in parsed["leaderboard"])
 
-    app_txt = Path("web/static/app.js").read_text(encoding="utf-8")
+    app_txt = read_all_frontend_js()
     block = app_txt[app_txt.index("let _zarubySelectedTaskId = null;"):app_txt.index("async function loadZarubyState()")]
     script = f"""
 const elements = {{}};

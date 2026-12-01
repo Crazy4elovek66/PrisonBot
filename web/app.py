@@ -252,10 +252,19 @@ def create_app() -> FastAPI:
                     fpath = static_dir / fname
                     if fpath.exists():
                         mtimes.append(fpath.stat().st_mtime)
+                js_dir = static_dir / "js"
+                if js_dir.is_dir():
+                    for js_file in js_dir.glob("*.js"):
+                        mtimes.append(js_file.stat().st_mtime)
                 return max(mtimes)
             if req_path in ("/app.js", "/static/app.js"):
                 app_f = static_dir / "app.js"
                 return app_f.stat().st_mtime if app_f.exists() else None
+            if req_path.startswith(("/js/", "/static/js/")) and req_path.endswith(".js"):
+                rel_name = req_path.split("/js/", 1)[1]
+                if "/" not in rel_name and ".." not in rel_name:
+                    js_f = static_dir / "js" / rel_name
+                    return js_f.stat().st_mtime if js_f.exists() else None
         except OSError:
             return None
         return None
@@ -273,7 +282,9 @@ def create_app() -> FastAPI:
     async def forwarded_prefix_middleware(request: Request, call_next):
         response = await call_next(request)
         req_path = request.url.path
-        if req_path in ("/", "/app.js", "/static/app.js"):
+        if req_path in ("/", "/app.js", "/static/app.js") or (
+            req_path.startswith(("/js/", "/static/js/")) and req_path.endswith(".js")
+        ):
             _ensure_vary_prefix(response)
         prefix = (request.headers.get("x-forwarded-prefix") or "").strip().rstrip("/")
         if not prefix or not re.fullmatch(r"/[A-Za-z0-9_/-]+", prefix):
@@ -504,6 +515,10 @@ def create_app() -> FastAPI:
             mtimes.append(theme_cc_file.stat().st_mtime)
         if app_file.exists():
             mtimes.append(app_file.stat().st_mtime)
+        js_dir = static_dir / "js"
+        if js_dir.is_dir():
+            for js_file in js_dir.glob("*.js"):
+                mtimes.append(js_file.stat().st_mtime)
         max_mtime = max(mtimes)
         if _index_html_cache.get("mtime") == max_mtime and _index_html_cache.get("content"):
             return HTMLResponse(content=_index_html_cache["content"], headers={"Cache-Control": "no-cache, must-revalidate"})
@@ -513,6 +528,7 @@ def create_app() -> FastAPI:
         content = re.sub(r'styles\.css(?:\?v=[^"\'\s>]+)?', f'styles.css?v={v_tag}', content)
         content = re.sub(r'theme_concrete_copper\.css(?:\?v=[^"\'\s>]+)?', f'theme_concrete_copper.css?v={v_tag}', content)
         content = re.sub(r'app\.js(?:\?v=[^"\'\s>]+)?', f'app.js?v={v_tag}', content)
+        content = re.sub(r'(js/[A-Za-z0-9_]+\.js)(?:\?v=[^"\'\s>]+)?', rf'\1?v={v_tag}', content)
         _index_html_cache["mtime"] = max_mtime
         _index_html_cache["content"] = content
         return HTMLResponse(content=content, headers={"Cache-Control": "no-cache, must-revalidate"})

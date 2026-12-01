@@ -67,7 +67,7 @@ def humanize_release_summary(
     domains: List[str] = []
     if any("boss" in f for f in files) or "boss" in raw_low:
         domains.append("Улучшена работа с боссами и наградами")
-    if any(k in f for f in files for k in ("app.js", "styles.css", "theme_concrete_copper.css", "index.html")) or any(
+    if any(k in f for f in files for k in ("app.js", "web/static/js/", "styles.css", "theme_concrete_copper.css", "index.html")) or any(
         k in raw_low for k in ("ui", "theme", "css", "icon", "modal", "button")
     ):
         domains.append("Обновлен интерфейс и улучшено отображение разделов")
@@ -469,7 +469,7 @@ def invalidate_version_cache() -> None:
     _CLIENT_ASSET_VERSION_CACHE = None
 
 
-CLIENT_ASSET_VERSION = "20261201_01"
+CLIENT_ASSET_VERSION = "20261202_01"
 _CLIENT_ASSET_VERSION_CACHE: Optional[str] = None
 
 

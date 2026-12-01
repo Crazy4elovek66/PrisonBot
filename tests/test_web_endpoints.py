@@ -5,6 +5,7 @@ from core.config import settings
 from core.database import get_engine, init_db
 from web.app import app
 from web.routes import bot_context
+from tests._frontend_helpers import iter_frontend_js_files, read_all_frontend_js
 
 AUTH_HEADERS = {"X-Admin-Token": "test_admin_token"}
 
@@ -152,7 +153,7 @@ async def test_brand_logo_and_favicon_endpoints():
 
         from pathlib import Path
         root = Path(__file__).resolve().parent.parent
-        js = (root / "web" / "static" / "app.js").read_text(encoding="utf-8")
+        js = read_all_frontend_js()
         css = (root / "web" / "static" / "styles.css").read_text(encoding="utf-8")
         assert "function renderCollectionsData(" in js
         assert "function getDropIconHtml(" in js
@@ -164,7 +165,7 @@ async def test_brand_logo_and_favicon_endpoints():
 def test_collection_icons_relative_resolution_and_nonblocking_startup():
     from pathlib import Path
     root = Path(__file__).resolve().parent.parent
-    js = (root / "web" / "static" / "app.js").read_text(encoding="utf-8")
+    js = read_all_frontend_js()
     main_py = (root / "main.py").read_text(encoding="utf-8")
 
     assert "function resolveAssetUrl(" in js
@@ -185,11 +186,11 @@ def test_resolve_app_asset_url_idempotency_and_sw_v7():
     from pathlib import Path
 
     root = Path(__file__).resolve().parent.parent
-    js = (root / "web" / "static" / "app.js").read_text(encoding="utf-8")
+    js = read_all_frontend_js()
     sw = (root / "web" / "static" / "sw.js").read_text(encoding="utf-8")
 
     # Проверка sw.js
-    assert "prisonbot-assets-v58" in sw
+    assert "prisonbot-assets-v59" in sw
     assert "skipWaiting" in sw
     assert "clients.claim" in sw
     assert "isCacheableAssetResponse" in sw
@@ -197,20 +198,20 @@ def test_resolve_app_asset_url_idempotency_and_sw_v7():
 
     # Синхронность версий в index.html, app.js и sw.js
     index_html = (root / "web" / "static" / "index.html").read_text(encoding="utf-8")
-    assert 'const ASSET_VERSION = "20261201_01";' in js
+    assert 'const ASSET_VERSION = "20261202_01";' in js
     assert "Ночной режим (только боссы)" in index_html
     assert "katala-free-status-badge" in index_html
     for icon_name in ("cigarettes.webp", "rubles.webp", "sugar.webp", "soap.webp"):
-        assert f"/static/assets/icons/{icon_name}?v=20261201_01" in index_html
+        assert f"/static/assets/icons/{icon_name}?v=20261202_01" in index_html
 
     # Проверка меню навигации и блока активного боя в index.html
     for expected_snippet in (
-        'src="assets/icons/boss.webp?v=20261201_01"',
-        'src="assets/icons/room_reward.webp?v=20261201_01"',
-        'src="assets/icons/complect.webp?v=20261201_01"',
-        'src="assets/icons/podogrev.webp?v=20261201_01"',
-        'src="assets/icons/authority.webp?v=20261201_01"',
-        'id="boss-title"><img class="boss-battle-icon" src="assets/icons/boss.webp?v=20261201_01"',
+        'src="assets/icons/boss.webp?v=20261202_01"',
+        'src="assets/icons/room_reward.webp?v=20261202_01"',
+        'src="assets/icons/complect.webp?v=20261202_01"',
+        'src="assets/icons/podogrev.webp?v=20261202_01"',
+        'src="assets/icons/authority.webp?v=20261202_01"',
+        'id="boss-title"><img class="boss-battle-icon" src="assets/icons/boss.webp?v=20261202_01"',
     ):
         assert expected_snippet in index_html
     assert "⚔️ Поиск активного рейда" not in index_html
@@ -312,7 +313,7 @@ def test_render_boss_data_runtime_node():
     from pathlib import Path
 
     root = Path(__file__).resolve().parent.parent
-    js = (root / "web" / "static" / "app.js").read_text(encoding="utf-8")
+    js = read_all_frontend_js()
 
     def extract_fn(name: str) -> str:
         start = js.index(f"function {name}(")
@@ -435,7 +436,7 @@ def test_render_boss_defeat_notification_runtime_node():
     from pathlib import Path
 
     root = Path(__file__).resolve().parent.parent
-    js = (root / "web" / "static" / "app.js").read_text(encoding="utf-8")
+    js = read_all_frontend_js()
 
     start = js.index("  let defeatBarHtml = \"\";")
     end = js.index("  if (meta.outcome === \"victory\")", start)
@@ -484,7 +485,7 @@ def test_wardrobe_currency_ru_hood_suppression_moscow_time_and_mobile_css():
     from pathlib import Path
 
     root = Path(__file__).resolve().parent.parent
-    js = (root / "web" / "static" / "app.js").read_text(encoding="utf-8")
+    js = read_all_frontend_js()
     css = (root / "web" / "static" / "styles.css").read_text(encoding="utf-8")
 
     def _extract_fn(src: str, name: str) -> str:
@@ -572,7 +573,7 @@ def test_prisons_energy_bar_and_wardrobe_stat_badges_runtime_node():
 
     root = Path(__file__).resolve().parent.parent
     html = (root / "web" / "static" / "index.html").read_text(encoding="utf-8")
-    js = (root / "web" / "static" / "app.js").read_text(encoding="utf-8")
+    js = read_all_frontend_js()
 
     # 1. Проверка разметки прогресс-бара энергии под кнопками в Ходках
     pos_btns = html.index('id="btn-prison-work-all"')
@@ -667,7 +668,7 @@ def test_home_resource_deltas_html_and_node_runtime():
 
     root = Path(__file__).resolve().parent.parent
     html = (root / "web" / "static" / "index.html").read_text(encoding="utf-8")
-    js = (root / "web" / "static" / "app.js").read_text(encoding="utf-8")
+    js = read_all_frontend_js()
 
     for rk in ("cigarettes", "sugar", "rubles", "paper", "soap"):
         assert f'id="res-{rk}-delta"' in html
@@ -754,7 +755,7 @@ def test_katala_fail_closed_ui_and_node_runtime():
 
     root = Path(__file__).resolve().parent.parent
     index_html = (root / "web" / "static" / "index.html").read_text(encoding="utf-8")
-    js = (root / "web" / "static" / "app.js").read_text(encoding="utf-8")
+    js = read_all_frontend_js()
 
     # 1. В исходном HTML нет ложного зеленого статуса и кнопка изначально disabled
     badge_idx = index_html.index('id="katala-free-status-badge"')
@@ -829,7 +830,7 @@ def test_friends_audit_and_requests_node_runtime():
 
     root = Path(__file__).resolve().parent.parent
     index_html = (root / "web" / "static" / "index.html").read_text(encoding="utf-8")
-    js = (root / "web" / "static" / "app.js").read_text(encoding="utf-8")
+    js = read_all_frontend_js()
 
     for snippet in (
         'id="audit-summary-chips"',
@@ -877,7 +878,7 @@ def test_maintenance_overlay_html_and_node_runtime():
 
     root = Path(__file__).resolve().parent.parent
     index_html = (root / "web" / "static" / "index.html").read_text(encoding="utf-8")
-    js = (root / "web" / "static" / "app.js").read_text(encoding="utf-8")
+    js = read_all_frontend_js()
 
     for snippet in (
         'id="maintenance-overlay"',
@@ -967,7 +968,7 @@ def test_new_game_ui_runtime_node():
     from pathlib import Path
 
     root = Path(__file__).resolve().parent.parent
-    app_js = (root / "web" / "static" / "app.js").read_text(encoding="utf-8")
+    app_js = read_all_frontend_js()
 
     node_script = """
 const elems = {};
@@ -986,8 +987,8 @@ globalThis.navigator = {};
 function setTextIfChanged(el, t) { if (el) el.textContent = String(t ?? ""); }
 function escapeHtml(s) { return String(s ?? ""); }
 """
-    # Extract only the pure helper block from the appended section + setTextIfChanged/escapeHtml
-    block = app_js[app_js.index("const FARTOVY_REGEN_INTERVAL_SEC"):]
+    games_ui_js = (root / "web" / "static" / "js" / "games_ui.js").read_text(encoding="utf-8")
+    block = games_ui_js[games_ui_js.index("const FARTOVY_REGEN_INTERVAL_SEC"):games_ui_js.index("let _lastDomainRevisions = {};")]
     test_runner = f"""
 const elems = {{}};
 function makeEl(id) {{
@@ -1000,6 +1001,7 @@ function escapeHtml(s) {{ return String(s ?? ""); }}
 function apiFetch() {{ return Promise.resolve({{}}); }}
 function showToast() {{}}
 function refreshState() {{}}
+function handleDomainRevisionsSync() {{}}
 {block}
 if (formatGreenMatchTimer(3665) !== "(+1 через 01:01:05)") throw new Error("Bad timer format");
 renderHomeGameResources({{ poker_chips: 3, fartovy_green: 15, fartovy_cap: 15, fartovy_red: 7, wheel_tickets: 2 }});
@@ -1021,8 +1023,8 @@ def test_handle_domain_revisions_sync_runtime_node():
     from pathlib import Path
 
     root = Path(__file__).resolve().parent.parent
-    app_js = (root / "web" / "static" / "app.js").read_text(encoding="utf-8")
-    block = app_js[app_js.index("let _lastDomainRevisions = {};"):]
+    games_ui_js = (root / "web" / "static" / "js" / "games_ui.js").read_text(encoding="utf-8")
+    block = games_ui_js[games_ui_js.index("let _lastDomainRevisions = {};"):games_ui_js.index("function initConcreteCopperUi()")]
 
     test_runner = f"""
 let activeSection = "bosses";
@@ -1053,7 +1055,7 @@ def test_boss_menu_live_sync_and_strategy_panel_ui_contract():
 
     root = Path(__file__).resolve().parent.parent
     html = (root / "web" / "static" / "index.html").read_text(encoding="utf-8")
-    js = (root / "web" / "static" / "app.js").read_text(encoding="utf-8")
+    js = read_all_frontend_js()
     css = (root / "web" / "static" / "styles.css").read_text(encoding="utf-8")
 
     for snippet in (
@@ -1097,7 +1099,7 @@ def test_boss_menu_js_runtime_smoke_6_bosses():
     from pathlib import Path
 
     root = Path(__file__).resolve().parent.parent
-    js_path = (root / "web" / "static" / "app.js").as_posix()
+    js_paths = [p.as_posix() for p in iter_frontend_js_files()]
 
     node_script = f"""
 const fs = require('fs');
@@ -1207,8 +1209,9 @@ const sandbox = {{
 }};
 sandbox.window = sandbox;
 vm.createContext(sandbox);
-const code = fs.readFileSync({json.dumps(js_path)}, 'utf8');
-vm.runInContext(code, sandbox);
+for (const _p of {json.dumps(js_paths)}) {{
+  vm.runInContext(fs.readFileSync(_p, 'utf8'), sandbox);
+}}
 
 const sampleCatalog = [
   {{ id: 1, name: 'Кирпич', categoryId: 1, sortOrder: 0, modes: {{ pacansky: {{ hp: 500 }}, blotnoy: {{ hp: 1000 }}, avtoritetny: {{ hp: 2000 }} }} }},
@@ -1283,7 +1286,7 @@ def test_home_stew_and_parcels_progress_runtime_node():
     from pathlib import Path
 
     root = Path(__file__).resolve().parent.parent
-    js_path = (root / "web" / "static" / "app.js").as_posix()
+    js_paths = [p.as_posix() for p in iter_frontend_js_files()]
 
     node_script = f"""
 const fs = require('fs');
@@ -1315,7 +1318,7 @@ const sandbox = {{
 }};
 sandbox.window = sandbox;
 vm.createContext(sandbox);
-vm.runInContext(fs.readFileSync({json.dumps(js_path)}, 'utf8'), sandbox);
+for (const _p of {json.dumps(js_paths)}) {{ vm.runInContext(fs.readFileSync(_p, 'utf8'), sandbox); }}
 
 vm.runInContext(`
   applyStateData({{
@@ -1360,7 +1363,7 @@ def test_js_smoke_friend_request_removal_and_news_raids_and_energy():
     from pathlib import Path
 
     root = Path(__file__).resolve().parent.parent
-    js_text = (root / "web" / "static" / "app.js").read_text(encoding="utf-8")
+    js_text = read_all_frontend_js()
     html = (root / "web" / "static" / "index.html").read_text(encoding="utf-8")
 
     # Вкладка Рейды и Новости: строго 2 основные вкладки
@@ -1620,9 +1623,9 @@ def test_js_runtime_timers_clock_skew_and_no_interval_leak():
     import subprocess
     from pathlib import Path
 
-    app_txt = Path("web/static/app.js").read_text(encoding="utf-8")
+    app_txt = read_all_frontend_js()
     clock_block = app_txt[app_txt.index("let serverClockOffsetMs = 0;"):app_txt.index("async function apiFetch")]
-    fmt_block = app_txt[app_txt.index("function formatCountdown(totalSeconds"):app_txt.index("// ============================================================================\n// 4. DATA LOADERS")]
+    fmt_block = app_txt[app_txt.index("function formatCountdown(totalSeconds"):app_txt.index("function getSplitFlapUrgency(")]
     menyala_block = app_txt[app_txt.index("let _menyalaLastState = null;"):app_txt.index("async function loadMenyalaState()")]
     zaruby_block = app_txt[app_txt.index("let _zarubySelectedTaskId = null;"):app_txt.index("async function loadZarubyState()")]
 
@@ -1646,6 +1649,7 @@ function formatNum(n) {{ return String(n ?? 0); }}
 function apiFetch() {{ return Promise.resolve({{}}); }}
 function showToast() {{}}
 function refreshState() {{}}
+function handleDomainRevisionsSync() {{}}
 function renderRoutineGameBadges() {{}}
 
 let intervalCount = 0;
@@ -1722,7 +1726,7 @@ def test_obshak_icons_exist_and_js_runtime_friend_requests():
         p = icons_dir / f"obshak_{tier}.webp"
         assert p.exists() and p.stat().st_size > 200, f"Missing or invalid icon: {p}"
 
-    app_txt = Path("web/static/app.js").read_text(encoding="utf-8")
+    app_txt = read_all_frontend_js()
 
     def _extract_fn(src: str, sig: str) -> str:
         idx = src.index(sig)
@@ -1836,7 +1840,7 @@ def test_js_runtime_monthly_rewards_and_accordion_sse_preserve():
     import subprocess
     from pathlib import Path
 
-    app_txt = Path("web/static/app.js").read_text(encoding="utf-8")
+    app_txt = read_all_frontend_js()
 
     def _extract_fn(src: str, sig: str) -> str:
         idx = src.index(sig)
@@ -1879,6 +1883,7 @@ function formatNum(n) {{ return String(n ?? 0); }}
 function apiFetch() {{ return Promise.resolve({{}}); }}
 function showToast() {{}}
 function refreshState() {{}}
+function handleDomainRevisionsSync() {{}}
 let monthlyScheduleExpanded = false;
 let _monthlyScrolledOnce = false;
 
@@ -1936,7 +1941,7 @@ def test_masters_cards_prisons_energy_and_xor_js_runtime():
     from pathlib import Path
 
     root = Path(__file__).resolve().parent.parent
-    app_js = (root / "web" / "static" / "app.js").read_text(encoding="utf-8")
+    app_js = read_all_frontend_js()
     script = f"""
 const fs = require('fs');
 const vm = require('vm');
@@ -2109,7 +2114,7 @@ def test_raids_clean_ui_and_outreach_criteria_panel_js_runtime():
 
     root = Path(__file__).resolve().parent.parent
     html = (root / "web" / "static" / "index.html").read_text(encoding="utf-8")
-    app_js = (root / "web" / "static" / "app.js").read_text(encoding="utf-8")
+    app_js = read_all_frontend_js()
 
     assert "Закрытый источник рейдов @pro_prison_bot" not in html
     assert "raids-source-banner" not in html
@@ -2217,7 +2222,7 @@ def test_outreach_reactive_filtering_dirty_state_and_dark_inputs_js():
 
     root = Path(__file__).resolve().parent.parent
     css = (root / "web" / "static" / "styles.css").read_text(encoding="utf-8")
-    app_js = (root / "web" / "static" / "app.js").read_text(encoding="utf-8")
+    app_js = read_all_frontend_js()
 
     # Проверка темных стилей инпутов (без белого фона)
     assert "#outreach-criteria-accordion input[type=\"number\"]" in css
@@ -2451,7 +2456,7 @@ def test_audit_nickname_onerror_and_conversion_sort_in_js():
     import subprocess
     from pathlib import Path
 
-    app_js = Path("web/static/app.js").read_text(encoding="utf-8")
+    app_js = read_all_frontend_js()
     assert '<span class="fa-avatar-wrap"><img' in app_js
     assert "conversion_desc" in app_js and "conversion_asc" in app_js
 
@@ -2486,7 +2491,7 @@ def test_limit_banner_removed_and_obshak_coverage_ui():
     assert "raids-safety-circuit-badge" not in html
     assert "obshak-coverage-pill" in html
 
-    app_js = Path("web/static/app.js").read_text(encoding="utf-8")
+    app_js = read_all_frontend_js()
     m_cov = re.search(r"function updateObshakCoverageUI\(cov, inProgressFlag\) \{[\s\S]*?\n\}", app_js)
     assert m_cov, "updateObshakCoverageUI not found"
 
@@ -2519,7 +2524,7 @@ def test_version_badge_and_shayba_mode_switch_runtime_js():
     assert 'id="app-version-badge"' in html
     assert 'id="version-changelog-modal"' in html
 
-    js = (root / "web" / "static" / "app.js").read_text(encoding="utf-8")
+    js = read_all_frontend_js()
     m_ver = re.search(r"function renderVersionChangelogModalHtml\(info\)\s*\{[\s\S]*?\n\}", js)
     m_drop = re.search(r"function renderBossDropHtml\(b, mode\)\s*\{[\s\S]*?\n\}", js)
     assert m_ver and m_drop
@@ -2569,7 +2574,7 @@ def test_destroyer_preview_parts_and_ui_sync_runtime_js():
     from pathlib import Path
 
     root = Path(__file__).resolve().parent.parent
-    js = (root / "web" / "static" / "app.js").read_text(encoding="utf-8")
+    js = read_all_frontend_js()
     m_drop_icon = re.search(r"function getDropIconHtml\(drop\)\s*\{[\s\S]*?\n\}", js)
     assert m_drop_icon
 
@@ -2614,7 +2619,7 @@ def test_single_drop_fitting_room_preview_node_runtime():
     from pathlib import Path
     import re
     import subprocess
-    js = Path("web/static/app.js").read_text(encoding="utf-8")
+    js = read_all_frontend_js()
     m_rot = re.search(r"function canRotateFittingPreview\(previewData\)\s*\{[\s\S]*?\n\}", js)
     m_open = re.search(r"function openFittingRoom\(previewData = null\)\s*\{[\s\S]*?\n\}", js)
     m_modal = re.search(r"async function openItemPreviewModal\(opts = \{\}\)\s*\{[\s\S]*?\n\}", js)
@@ -2740,7 +2745,7 @@ def test_green_match_timer_resource_deltas_and_non_clickable_stash_node():
     import re
     import subprocess
 
-    js = Path("web/static/app.js").read_text(encoding="utf-8")
+    js = read_all_frontend_js()
     assert "(+1 скоро)" not in js
 
     m_fmt = re.search(r"function formatGreenMatchTimer\(secondsLeft\)\s*\{[\s\S]*?\n\}", js)
@@ -2801,7 +2806,7 @@ def test_asset_version_consistency_across_backend_and_frontend():
     from core.version import get_client_asset_version
     from web.routes import get_app_version
 
-    app_js = Path("web/static/app.js").read_text(encoding="utf-8")
+    app_js = read_all_frontend_js()
     m_js = re.search(r'const\s+ASSET_VERSION\s*=\s*"([^"]+)"', app_js)
     assert m_js is not None
     js_ver = m_js.group(1)

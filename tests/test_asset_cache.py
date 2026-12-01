@@ -9,6 +9,7 @@ import pytest
 
 from core.asset_cache import AssetCacheManager, asset_cache_filename, asset_cache_key_and_ext
 from scripts.prewarm_asset_cache import collect_all_asset_paths, normalize_asset_path, prewarm
+from tests._frontend_helpers import read_all_frontend_js
 
 
 def test_deterministic_cache_key_matches_prewarmer():
@@ -133,7 +134,7 @@ async def test_prewarm_dry_run_and_disk_guard():
 def test_sw_js_rules_and_network_only():
     root = Path(__file__).resolve().parent.parent
     sw_text = (root / "web" / "static" / "sw.js").read_text(encoding="utf-8")
-    assert "prisonbot-assets-v58" in sw_text
+    assert "prisonbot-assets-v59" in sw_text
     assert "/api/v1/news/media/" in sw_text
     assert "/assets_cache/" in sw_text
     assert "/api/v1/assets/proxy" in sw_text
@@ -174,7 +175,7 @@ def test_resource_hud_icons_match_reference_archive():
 def test_python_and_js_sha256_hash_parity():
     import subprocess
     root = Path(__file__).resolve().parent.parent
-    app_js = (root / "web" / "static" / "app.js").read_text(encoding="utf-8")
+    app_js = read_all_frontend_js()
     start = app_js.index("function sha256Hex(ascii)")
     end = app_js.index("if (typeof window !== \"undefined\")", start)
     js_snippet = app_js[start:end]
@@ -243,7 +244,7 @@ def test_config_defaults_and_no_hover_prefetch():
     assert s.ASSET_CACHE_MIN_FREE_GB == 5.0
 
     root = Path(__file__).resolve().parent.parent
-    app_js = (root / "web" / "static" / "app.js").read_text(encoding="utf-8")
+    app_js = read_all_frontend_js()
     assert "mouseenter" not in app_js.lower()
     assert "hoverprefetch" not in app_js.lower()
 

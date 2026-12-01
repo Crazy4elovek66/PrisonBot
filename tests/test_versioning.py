@@ -206,7 +206,8 @@ def test_msk_version_date_and_humanize_summaries():
     rus = humanize_release_summary("fix: update boss_worker and app.js", changed_files=["workers/boss_worker.py", "web/static/app.js"])
     assert "боссами" in rus and "интерфейс" in rus
 
-    js = Path("web/static/app.js").read_text(encoding="utf-8")
+    from tests._frontend_helpers import read_all_frontend_js
+    js = read_all_frontend_js()
     m_fmt = re.search(r"function formatVersionDateMsk\(isoString\)\s*\{[\s\S]*?\n\}", js)
     m_ver = re.search(r"function renderVersionChangelogModalHtml\(info\)\s*\{[\s\S]*?\n\}", js)
     assert m_fmt and m_ver

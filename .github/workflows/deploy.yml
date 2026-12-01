@@ -52,6 +52,7 @@ jobs:
       - name: Check frontend JS syntax
         run: |
           node --check web/static/app.js
+          for f in web/static/js/*.js; do node --check "$f"; done
           node --check web/static/sw.js
 
       - name: Run pytest suite

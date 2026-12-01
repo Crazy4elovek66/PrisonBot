@@ -13,6 +13,7 @@ from core.database import get_or_create_config, get_session, init_db
 from core.drop_parser import DropParser
 from core.models import Account, BotConfig
 from workers.boss_worker import BossWorker
+from tests._frontend_helpers import read_all_frontend_js
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -64,7 +65,7 @@ def test_stashed_gear_parsing_and_reclassification():
 
 
 def test_js_drop_previewable_whitelist_node():
-    app_js = (ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8")
+    app_js = read_all_frontend_js()
     idx_start = app_js.index("function isDropItemPreviewable(item)")
     idx_end = app_js.index("window.isDropItemPreviewable = isDropItemPreviewable;") + len("window.isDropItemPreviewable = isDropItemPreviewable;")
     fn_block = app_js[idx_start:idx_end]
