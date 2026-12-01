@@ -1,0 +1,197 @@
+from typing import Optional
+from sqlalchemy import text
+
+
+def _migrate_bot_configs(connection) -> None:
+    """Автоматическая миграция новых колонок BotConfig при необходимости."""
+    cursor = connection.execute(text("PRAGMA table_info(bot_configs);"))
+    existing_cols = {row[1] for row in cursor.fetchall()}
+    if not existing_cols:
+        return
+
+    col_defs = [
+        ("friend_accept_all", "BOOLEAN DEFAULT 1 NOT NULL"),
+        ("friend_min_level", "INTEGER DEFAULT 0 NOT NULL"),
+        ("friend_min_authority", "BIGINT DEFAULT 0 NOT NULL"),
+        ("friend_min_biceps", "INTEGER DEFAULT 0 NOT NULL"),
+        ("friend_min_talents", "INTEGER DEFAULT 0 NOT NULL"),
+        ("friend_min_poison_damage", "INTEGER DEFAULT 0 NOT NULL"),
+        ("friend_min_total_damage", "INTEGER DEFAULT 0 NOT NULL"),
+        ("last_notified_menyala_cycle", "VARCHAR(64) DEFAULT '' NOT NULL"),
+        ("friend_auto_decline_below", "BOOLEAN DEFAULT 0 NOT NULL"),
+        ("auto_kolsik", "BOOLEAN DEFAULT 0 NOT NULL"),
+        ("kolsik_currency", "VARCHAR(20) DEFAULT 'paper' NOT NULL"),
+        ("auto_boss_enabled", "BOOLEAN DEFAULT 0 NOT NULL"),
+        ("auto_friend_outreach", "BOOLEAN DEFAULT 0 NOT NULL"),
+        ("friend_outreach_daily_limit", "INTEGER DEFAULT 50 NOT NULL"),
+        ("friend_outreach_min_damage", "BIGINT DEFAULT 0 NOT NULL"),
+        ("friend_outreach_max_damage", "BIGINT DEFAULT 0 NOT NULL"),
+        ("friend_outreach_only_active", "BOOLEAN DEFAULT 1 NOT NULL"),
+        ("raid_tg_channels", "JSON DEFAULT '[]' NOT NULL"),
+        ("guild_scan_cursor", "INTEGER DEFAULT 0 NOT NULL"),
+        ("friend_filter_mode", "VARCHAR(10) DEFAULT 'and' NOT NULL"),
+        ("auto_parse_news_raids", "BOOLEAN DEFAULT 0 NOT NULL"),
+        ("auto_friend_cleanup", "BOOLEAN DEFAULT 0 NOT NULL"),
+        ("friend_cleanup_inactive_days", "INTEGER DEFAULT 14 NOT NULL"),
+        ("friend_cleanup_daily_limit", "INTEGER DEFAULT 5 NOT NULL"),
+        ("friend_cleanup_trigger_threshold", "INTEGER DEFAULT 10 NOT NULL"),
+        ("auto_podogrev_send", "BOOLEAN DEFAULT 0 NOT NULL"),
+        ("auto_katala", "BOOLEAN DEFAULT 0 NOT NULL"),
+        ("auto_biceps", "BOOLEAN DEFAULT 0 NOT NULL"),
+        ("auto_spit_balanda", "BOOLEAN DEFAULT 0 NOT NULL"),
+        ("auto_throw_yeast", "BOOLEAN DEFAULT 0 NOT NULL"),
+        ("auto_monthly_tasks", "BOOLEAN DEFAULT 0 NOT NULL"),
+        ("boss_auto_melee", "BOOLEAN DEFAULT 0 NOT NULL"),
+        ("friends_parser_tier", "VARCHAR(20) DEFAULT 'accessible' NOT NULL"),
+        ("friends_parser_min_authority", "BIGINT DEFAULT 0 NOT NULL"),
+        ("friends_parser_max_authority", "BIGINT DEFAULT 0 NOT NULL"),
+        ("auto_poker_enabled", "BOOLEAN DEFAULT 0 NOT NULL"),
+        ("auto_fartovy_enabled", "BOOLEAN DEFAULT 0 NOT NULL"),
+        ("auto_zaruby_enabled", "BOOLEAN DEFAULT 0 NOT NULL"),
+        ("auto_zaruby_tier", "VARCHAR(32) DEFAULT 'pacan' NOT NULL"),
+        ("outreach_criteria", "JSON DEFAULT '{}' NOT NULL"),
+        ("boss_auto_buy_keys", "BOOLEAN DEFAULT 0 NOT NULL"),
+        ("boss_auto_buy_keys_ids", "TEXT DEFAULT '[]' NOT NULL"),
+        ("boss_auto_buy_min_rubles", "INTEGER DEFAULT 0 NOT NULL"),
+        ("boss_auto_buy_min_paper", "INTEGER DEFAULT 0 NOT NULL"),
+        ("boss_buy_blocklist", "JSON DEFAULT '{}' NOT NULL"),
+        ("active_boss_context_json", "JSON DEFAULT '{}' NOT NULL"),
+        ("status_guard_enabled", "BOOLEAN DEFAULT 0 NOT NULL"),
+        ("status_guard_text", "VARCHAR(55) DEFAULT '' NOT NULL"),
+        ("status_guard_interval_minutes", "INTEGER DEFAULT 10 NOT NULL"),
+        ("status_guard_last_observed", "VARCHAR(128) DEFAULT '' NOT NULL"),
+        ("status_guard_last_enforced_at", "DATETIME"),
+        ("admin_disabled_modules", "TEXT DEFAULT '[]' NOT NULL"),
+    ]
+
+    for col_name, col_type in col_defs:
+        if col_name not in existing_cols:
+            connection.execute(text(f"ALTER TABLE bot_configs ADD COLUMN {col_name} {col_type};"))
+
+    # Миграция старого дефолтного лимита 25 -> 50 (если не настраивался пользователем вручную)
+    if "friend_outreach_daily_limit" in existing_cols:
+        connection.execute(
+            text("UPDATE bot_configs SET friend_outreach_daily_limit = 50 WHERE friend_outreach_daily_limit = 25;")
+        )
+
+    # XOR-нормализация взаимоисключающих целей энергии при миграции
+    if "auto_prison" in existing_cols and "auto_masters" in existing_cols:
+        connection.execute(
+            text("UPDATE bot_configs SET auto_masters = 0 WHERE auto_prison = 1 AND auto_masters = 1;")
+        )
+
+
+def normalize_energy_target_flags(
+    auto_prison: bool,
+    auto_masters: bool,
+    prev_auto_prison: bool = False,
+    prev_auto_masters: bool = False,
+) -> tuple[bool, bool, Optional[str]]:
+    """
+    Гарантирует XOR-инвариант целей энергии: одновременно активен максимум один режим
+    (`auto_prison` или `auto_masters`). Возвращает `(auto_prison, auto_masters, disabled_conflict_target)`.
+    """
+    ap = bool(auto_prison)
+    am = bool(auto_masters)
+    if ap and am:
+        if not prev_auto_masters and am and prev_auto_prison:
+            return False, True, "auto_prison"
+        if not prev_auto_prison and ap and prev_auto_masters:
+            return True, False, "auto_masters"
+        # Если оба пришли True одновременно (из старого клиента или БД) - приоритет auto_prison
+        return True, False, "auto_masters"
+    return ap, am, None
+
+
+def _migrate_notifications(connection) -> None:
+    """Автоматическая миграция новых колонок Notification при необходимости."""
+    cursor = connection.execute(text("PRAGMA table_info(notifications);"))
+    existing_cols = {row[1] for row in cursor.fetchall()}
+    if not existing_cols:
+        return
+
+    if "event_key" not in existing_cols:
+        connection.execute(text("ALTER TABLE notifications ADD COLUMN event_key VARCHAR(128);"))
+        connection.execute(text("CREATE INDEX IF NOT EXISTS ix_notifications_event_key ON notifications (event_key);"))
+    if "meta_json" not in existing_cols:
+        connection.execute(text("ALTER TABLE notifications ADD COLUMN meta_json JSON DEFAULT '{}' NOT NULL;"))
+    connection.execute(text("DROP INDEX IF EXISTS idx_notifications_created_at;"))
+    connection.execute(text("DROP INDEX IF EXISTS idx_notifications_is_read;"))
+    connection.execute(text("CREATE INDEX IF NOT EXISTS ix_notifications_created_at ON notifications (created_at);"))
+    connection.execute(text("CREATE INDEX IF NOT EXISTS ix_notifications_is_read ON notifications (is_read);"))
+
+
+def _migrate_tracked_candidates(connection) -> None:
+    """Автоматическая миграция новых колонок TrackedCandidate при необходимости."""
+    cursor = connection.execute(text("PRAGMA table_info(tracked_candidates);"))
+    existing_cols = {row[1] for row in cursor.fetchall()}
+    if not existing_cols:
+        return
+
+    col_defs = [
+        ("prev_total_damage", "BIGINT DEFAULT 0 NOT NULL"),
+        ("damage_delta", "BIGINT DEFAULT 0 NOT NULL"),
+        ("camp_activity", "INTEGER DEFAULT 0 NOT NULL"),
+        ("talents", "INTEGER DEFAULT 0 NOT NULL"),
+        ("score", "INTEGER DEFAULT 0 NOT NULL"),
+        ("enriched_at", "DATETIME"),
+        ("brigade_name", "VARCHAR(128)"),
+        ("has_obshak", "BOOLEAN DEFAULT 0 NOT NULL"),
+        ("obshak_type", "VARCHAR(24) DEFAULT 'unknown' NOT NULL"),
+        ("obshak_checked_at", "REAL"),
+    ]
+
+    for col_name, col_type in col_defs:
+        if col_name not in existing_cols:
+            connection.execute(text(f"ALTER TABLE tracked_candidates ADD COLUMN {col_name} {col_type};"))
+
+    connection.execute(text("CREATE INDEX IF NOT EXISTS ix_tracked_candidates_score ON tracked_candidates (score);"))
+
+    # Сброс устаревших фиктивных значений урона 250/60/30, нулевых оружейных статов и нулевого авторитета для переобогащения реальными данными
+    connection.execute(
+        text(
+            "UPDATE tracked_candidates "
+            "SET poison_damage = 0, gunshot_damage = 0, knife_damage = 0, enriched_at = NULL "
+            "WHERE poison_damage = 250 AND gunshot_damage = 60 AND knife_damage = 30;"
+        )
+    )
+    connection.execute(
+        text(
+            "UPDATE tracked_candidates "
+            "SET enriched_at = NULL "
+            "WHERE authority = 0 OR (poison_damage = 0 AND gunshot_damage = 0 AND knife_damage = 0);"
+        )
+    )
+
+
+def _migrate_sent_friend_requests(connection) -> None:
+    """Автоматическая миграция новых колонок SentFriendRequest и friend_outreach_history при необходимости."""
+    cursor = connection.execute(text("PRAGMA table_info(sent_friend_requests);"))
+    existing_cols = {row[1] for row in cursor.fetchall()}
+    if existing_cols and "resolved_at" not in existing_cols:
+        connection.execute(text("ALTER TABLE sent_friend_requests ADD COLUMN resolved_at DATETIME;"))
+
+    cursor_h = connection.execute(text("PRAGMA table_info(friend_outreach_history);"))
+    hist_cols = {row[1] for row in cursor_h.fetchall()}
+    if hist_cols and "accepted_at" not in hist_cols:
+        connection.execute(text("ALTER TABLE friend_outreach_history ADD COLUMN accepted_at REAL;"))
+
+
+def _migrate_boss_presets(connection) -> None:
+    """Автоматическая миграция колонок таблицы boss_presets при необходимости."""
+    cursor = connection.execute(text("PRAGMA table_info(boss_presets);"))
+    existing_cols = {row[1] for row in cursor.fetchall()}
+    if not existing_cols:
+        return
+
+    col_defs = [
+        ("schedule_time_msk", "VARCHAR(5) DEFAULT '09:00' NOT NULL"),
+        ("last_run_date_msk", "VARCHAR(10)"),
+        ("is_running", "BOOLEAN DEFAULT 0 NOT NULL"),
+        ("current_step_index", "INTEGER DEFAULT 0 NOT NULL"),
+        ("last_status", "VARCHAR(255)"),
+    ]
+
+    for col_name, col_type in col_defs:
+        if col_name not in existing_cols:
+            connection.execute(text(f"ALTER TABLE boss_presets ADD COLUMN {col_name} {col_type};"))

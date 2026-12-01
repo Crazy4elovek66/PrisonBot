@@ -1,6 +1,7 @@
 from contextlib import asynccontextmanager
 import asyncio
 import logging
+import os
 import re
 from pathlib import Path
 from typing import Optional
@@ -12,6 +13,7 @@ from fastapi.staticfiles import StaticFiles
 
 from core.config import settings
 from core.database import init_db, get_engine, prune_old_notifications
+from core.runtime_registry import runtime_registry
 from core.state_hub import state_hub
 from web.routes import api_router, public_router, proxy_game_asset, close_asset_client
 from web.auth import is_trusted_proxy_ip
@@ -78,6 +80,8 @@ async def lifespan(app: FastAPI):
 
     standalone_scheduler = None
     standalone_auth_provider = None
+    standalone_warmup_task = None
+    standalone_initialized = False
     if bot_context.player_api is None and bot_context.boss_worker is None:
         try:
             from core.database import get_session
@@ -152,6 +156,9 @@ async def lifespan(app: FastAPI):
             social_worker = SocialWorker(account_id=acc_id, social_api=social_api, db_engine=engine, state_hub=state_hub)
             routine_worker.prison_worker = prison_worker
 
+            bot_context.account_id = acc_id
+            bot_context.auth_provider = auth_provider
+            bot_context.http_client = http_client
             bot_context.player_api = player_api
             bot_context.boss_api = boss_api
             bot_context.prison_api = prison_api
@@ -160,6 +167,8 @@ async def lifespan(app: FastAPI):
             bot_context.boss_worker = boss_worker
             bot_context.prison_worker = prison_worker
             bot_context.social_worker = social_worker
+            runtime_registry.register(acc_id, bot_context, make_default=True)
+            standalone_initialized = True
 
             if bot_context.scheduler is None:
                 standalone_scheduler = create_scheduler(
@@ -171,14 +180,20 @@ async def lifespan(app: FastAPI):
                 bot_context.scheduler = standalone_scheduler
                 bot_context.scheduler_controller = getattr(standalone_scheduler, "controller", None)
                 standalone_scheduler.start()
-                if has_token and bot_context.scheduler_controller is not None:
-                    asyncio.create_task(bot_context.scheduler_controller.warmup_all())
+                if has_token and bot_context.scheduler_controller is not None and not os.environ.get("PYTEST_CURRENT_TEST"):
+                    standalone_warmup_task = asyncio.create_task(bot_context.scheduler_controller.warmup_all())
         except Exception as e:
             logger.warning("Could not auto-initialize bot_context in web dashboard: %s", e)
 
     try:
         yield
     finally:
+        if standalone_warmup_task is not None and not standalone_warmup_task.done():
+            standalone_warmup_task.cancel()
+            try:
+                await asyncio.wait_for(standalone_warmup_task, timeout=1.0)
+            except (asyncio.CancelledError, asyncio.TimeoutError, Exception):
+                pass
         if standalone_scheduler is not None:
             try:
                 standalone_scheduler.shutdown(wait=False)
@@ -186,9 +201,23 @@ async def lifespan(app: FastAPI):
                 pass
         if standalone_auth_provider is not None:
             try:
-                await standalone_auth_provider.aclose()
-            except Exception:
+                await asyncio.wait_for(bot_context.aclose(), timeout=2.0)
+            except (asyncio.TimeoutError, Exception):
                 pass
+        if standalone_initialized:
+            bot_context.auth_provider = None
+            bot_context.http_client = None
+            bot_context.player_api = None
+            bot_context.boss_api = None
+            bot_context.prison_api = None
+            bot_context.social_api = None
+            bot_context.routine_worker = None
+            bot_context.boss_worker = None
+            bot_context.prison_worker = None
+            bot_context.social_worker = None
+            if standalone_scheduler is not None:
+                bot_context.scheduler = None
+                bot_context.scheduler_controller = None
         await close_asset_client()
 
 

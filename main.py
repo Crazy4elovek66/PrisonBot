@@ -13,6 +13,7 @@ from core.config import settings
 from core.database import init_db, get_session, get_engine
 from core.models import Account, SessionData
 from core.scheduler import create_scheduler
+from core.runtime_registry import runtime_registry
 from core.state_hub import state_hub
 from core.server_health import server_health_monitor, classify_server_failure, format_outage_duration
 from core.drop_parser import DropParser
@@ -217,8 +218,10 @@ async def run_bot(once_mode: bool = False) -> None:
     )
 
     # Обновление глобального контекста для Telegram-бота и WebApp
+    bot_context.account_id = account.id
     bot_context.db_engine = get_engine()
     bot_context.auth_provider = auth_provider
+    bot_context.http_client = http_client
     bot_context.notifier = notifier
     bot_context.scheduler = scheduler
     bot_context.scheduler_controller = getattr(scheduler, "controller", None)
@@ -242,6 +245,7 @@ async def run_bot(once_mode: bool = False) -> None:
     bot_context.status_guard_worker = status_guard_worker
     bot_context.module_registry = module_registry
     bot_context.server_health = server_health_monitor
+    runtime_registry.register(account.id, bot_context, make_default=True)
 
     async def _probe_game_server():
         try:
@@ -418,8 +422,7 @@ async def run_bot(once_mode: bool = False) -> None:
             pass
         await server_health_monitor.stop_watchdog()
         scheduler.shutdown(wait=False)
-        await http_client.aclose()
-        await auth_provider.aclose()
+        await bot_context.aclose()
         if bot:
             await bot.session.close()
         try:

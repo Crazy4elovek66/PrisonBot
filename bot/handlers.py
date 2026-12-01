@@ -12,6 +12,7 @@ from core.config import settings
 
 from core.database import get_session
 from core.models import PlayerSnapshot, ActionLog
+from core.runtime_registry import AccountRuntime, runtime_registry
 from core.state_hub import state_hub
 from bot.filters import AdminOnlyFilter
 
@@ -22,7 +23,7 @@ router.message.filter(AdminOnlyFilter())
 router.callback_query.filter(AdminOnlyFilter())
 
 
-class BotContext:
+class BotContext(AccountRuntime):
     """Контекст зависимостей Telegram-бота управления."""
 
     def __init__(
@@ -33,89 +34,22 @@ class BotContext:
         boss_worker: Optional[Any] = None,
         prison_worker: Optional[Any] = None,
         social_worker: Optional[Any] = None,
+        account_id: int = 1,
     ):
-        self.db_engine = db_engine
-        self.scheduler = scheduler
-        self.routine_worker = routine_worker
-        self.boss_worker = boss_worker
-        self.prison_worker = prison_worker
-        self.social_worker = social_worker
-        self._player_api = None
-        self._boss_api = None
-        self._prison_api = None
-        self._social_api = None
-        self._is_paused: bool = False
-        self._is_running_manual: bool = False
-        self.state_hub = state_hub
-        self.scheduler_controller = None
-        self.status_guard_worker = None
-
-    @property
-    def player_api(self):
-        if self._player_api is not None:
-            return self._player_api
-        return getattr(self.routine_worker, "api", None)
-
-    @player_api.setter
-    def player_api(self, value):
-        self._player_api = value
-
-    @property
-    def boss_api(self):
-        if self._boss_api is not None:
-            return self._boss_api
-        return getattr(self.boss_worker, "api", None)
-
-    @boss_api.setter
-    def boss_api(self, value):
-        self._boss_api = value
-
-    @property
-    def prison_api(self):
-        if self._prison_api is not None:
-            return self._prison_api
-        return getattr(self.prison_worker, "prison_api", None)
-
-    @prison_api.setter
-    def prison_api(self, value):
-        self._prison_api = value
-
-    @property
-    def social_api(self):
-        if self._social_api is not None:
-            return self._social_api
-        return getattr(self.social_worker, "api", None)
-
-    @social_api.setter
-    def social_api(self, value):
-        self._social_api = value
-
-    def is_paused(self) -> bool:
-        if self.scheduler is not None:
-            # 2 = STATE_PAUSED in apscheduler
-            state = getattr(self.scheduler, "state", None)
-            if state == 2:
-                return True
-        return self._is_paused
-
-    def pause(self) -> None:
-        self._is_paused = True
-        if self.scheduler is not None:
-            try:
-                self.scheduler.pause()
-            except Exception as e:
-                logger.warning("Ошибка вызова scheduler.pause(): %s", e)
-
-    def resume(self) -> None:
-        self._is_paused = False
-        if self.scheduler is not None:
-            try:
-                self.scheduler.resume()
-            except Exception as e:
-                logger.warning("Ошибка вызова scheduler.resume(): %s", e)
+        super().__init__(
+            account_id=account_id,
+            db_engine=db_engine,
+            scheduler=scheduler,
+            routine_worker=routine_worker,
+            boss_worker=boss_worker,
+            prison_worker=prison_worker,
+            social_worker=social_worker,
+            state_hub=state_hub,
+        )
 
 
-bot_context = BotContext()
+bot_context = BotContext(account_id=1)
+runtime_registry.register(1, bot_context, make_default=True)
 
 
 def get_main_keyboard(is_paused: bool = False) -> InlineKeyboardMarkup:

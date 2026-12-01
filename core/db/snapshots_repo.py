@@ -1,0 +1,417 @@
+from datetime import datetime, timedelta
+from typing import Any, Dict, List, Optional
+from sqlalchemy import delete, select, text, update
+from sqlalchemy.ext.asyncio import AsyncEngine
+
+from core.config import MSK_TZ
+from core.db.engine import get_session
+from core.models import Notification, PlayerSnapshot
+
+TRACKED_SNAPSHOT_FIELDS = (
+    "level",
+    "authority",
+    "biceps",
+    "energy",
+    "max_energy",
+    "cigarettes",
+    "sugar",
+    "rubles",
+    "paper",
+    "soap",
+    "can_claim_toilet_paper",
+)
+
+_DAILY_RESOURCE_KEYS = ("cigarettes", "sugar", "rubles", "paper", "soap", "stew")
+_REQUIRED_DAILY_RESOURCE_KEYS = ("cigarettes", "sugar", "rubles", "paper", "soap")
+_OPTIONAL_DAILY_EXTRA_KEYS = (
+    "match_red",
+    "match_green",
+    "match_blue",
+    "wheel_tickets",
+    "poker_chips",
+    "weapon_poison",
+    "weapon_gunshot",
+    "weapon_knife",
+)
+_last_known_resources: Dict[int, Dict[str, Any]] = {}
+
+_DROP_NOTIFICATION_CATEGORIES = {
+    "boss", "bosses", "prison", "prisons", "business",
+    "katala", "wheel", "poker", "fartovy", "daily", "monthly", "zaruby",
+}
+
+
+async def prune_old_notifications(engine: Optional[AsyncEngine] = None, days: int = 7) -> int:
+    """Удаляет уведомления старше `days` суток из таблицы notifications (политика ротации 7 дней)."""
+    cutoff = datetime.utcnow() - timedelta(days=max(1, int(days)))
+    async with get_session(engine) as session:
+        res = await session.execute(
+            delete(Notification).where(Notification.created_at < cutoff)
+        )
+        await session.commit()
+        return int(res.rowcount or 0)
+
+
+def _normalize_snapshot_payload(snapshot_data: Dict[str, Any]) -> Dict[str, Any]:
+    """Нормализует словарь из RoutineWorker/routes (/api/player/init) или прямой dict модели."""
+    data = snapshot_data if isinstance(snapshot_data, dict) else {}
+    currencies = data.get("currencies") if isinstance(data.get("currencies"), dict) else {}
+    raw_payload = data.get("raw_payload") if "raw_payload" in data else (data if data else None)
+    return {
+        "level": int(data.get("level", 0) or 0),
+        "authority": int(data.get("authority", 0) or 0),
+        "biceps": int(data.get("biceps", 0) or 0),
+        "energy": int(data.get("energy", 0) or 0),
+        "max_energy": int(data.get("max_energy", data.get("maxEnergy", 0)) or 0),
+        "cigarettes": int(data.get("cigarettes", currencies.get("cigarettes", 0)) or 0),
+        "sugar": int(data.get("sugar", currencies.get("sugar", 0)) or 0),
+        "rubles": int(data.get("rubles", currencies.get("rubles", 0)) or 0),
+        "paper": int(data.get("paper", currencies.get("paper", 0)) or 0),
+        "soap": int(data.get("soap", currencies.get("soap", 0)) or 0),
+        "can_claim_toilet_paper": bool(
+            data.get("can_claim_toilet_paper", data.get("canClaimToiletPaper", False))
+        ),
+        "last_business_collect_time": str(
+            data.get("last_business_collect_time", data.get("lastBusinessCollectTime", "")) or ""
+        ),
+        "raw_payload": raw_payload,
+    }
+
+
+async def save_player_snapshot(
+    engine: Optional[AsyncEngine],
+    account_id: int,
+    snapshot_data: Dict[str, Any],
+    *,
+    heartbeat_minutes: int = 15,
+    force_insert: bool = False,
+    created_at: Optional[Any] = None,
+) -> tuple:
+    """
+    Умная событийная запись PlayerSnapshot (CDC + Heartbeat):
+    - При любом изменении отслеживаемых игровых полей или истечении heartbeat_minutes создает новую строку
+      и очищает тяжелое поле raw_payload у предыдущих строк аккаунта.
+    - При идентичных данных в пределах heartbeat_minutes не создает дубликат и возвращает (latest, False).
+    """
+    norm = _normalize_snapshot_payload(snapshot_data)
+    now_utc = created_at or datetime.utcnow()
+
+    async with get_session(engine) as session:
+        latest = (
+            await session.execute(
+                select(PlayerSnapshot)
+                .where(PlayerSnapshot.account_id == account_id)
+                .order_by(PlayerSnapshot.created_at.desc(), PlayerSnapshot.id.desc())
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+
+        should_insert = force_insert or latest is None
+        if not should_insert and latest is not None:
+            for field in TRACKED_SNAPSHOT_FIELDS:
+                if getattr(latest, field) != norm[field]:
+                    should_insert = True
+                    break
+            if not should_insert:
+                hb_delta = timedelta(minutes=max(1, int(heartbeat_minutes)))
+                if latest.created_at is None or (now_utc - latest.created_at) >= hb_delta:
+                    should_insert = True
+
+        if not should_insert and latest is not None:
+            return latest, False
+
+        new_snap = PlayerSnapshot(
+            account_id=account_id,
+            level=norm["level"],
+            authority=norm["authority"],
+            biceps=norm["biceps"],
+            energy=norm["energy"],
+            max_energy=norm["max_energy"],
+            cigarettes=norm["cigarettes"],
+            sugar=norm["sugar"],
+            rubles=norm["rubles"],
+            paper=norm["paper"],
+            soap=norm["soap"],
+            can_claim_toilet_paper=norm["can_claim_toilet_paper"],
+            last_business_collect_time=norm["last_business_collect_time"],
+            raw_payload=norm["raw_payload"],
+            created_at=now_utc,
+        )
+        session.add(new_snap)
+        await session.flush()
+
+        await session.execute(
+            update(PlayerSnapshot)
+            .where(
+                PlayerSnapshot.account_id == account_id,
+                PlayerSnapshot.id < new_snap.id,
+                PlayerSnapshot.raw_payload.is_not(None),
+            )
+            .values(raw_payload=None)
+        )
+        await session.commit()
+        return new_snap, True
+
+
+def _extract_optional_daily_extras(resources: object) -> Dict[str, int]:
+    if not isinstance(resources, dict):
+        return {}
+    aliases = {
+        "match_red": ("match_red", "fartovy_red", "red_matches", "pink_matches"),
+        "match_green": ("match_green", "fartovy_green", "green_matches", "black_matches"),
+        "match_blue": ("match_blue", "wheel_blue_matches", "blue_matches"),
+        "wheel_tickets": ("wheel_tickets", "fortune_tickets"),
+        "poker_chips": ("poker_chips", "pokerChips", "chips"),
+        "weapon_poison": ("weapon_poison", "poison_count", "poison"),
+        "weapon_gunshot": ("weapon_gunshot", "gunshot_count", "gunshot"),
+        "weapon_knife": ("weapon_knife", "knife_count", "knife"),
+    }
+    extras: Dict[str, int] = {}
+    for canonical, cand_keys in aliases.items():
+        for ck in cand_keys:
+            raw = resources.get(ck)
+            if raw is None or isinstance(raw, bool):
+                continue
+            try:
+                val = int(raw)
+            except (TypeError, ValueError):
+                continue
+            if val >= 0:
+                extras[canonical] = val
+                break
+    return extras
+
+
+def _validate_daily_resources(resources: object) -> Optional[dict]:
+    """Проверяет, что словарь ресурсов содержит базовые ключи с целыми значениями >= 0 (stew и доп. ключи опциональны)."""
+    if not isinstance(resources, dict):
+        return None
+    out = {}
+    for k in _DAILY_RESOURCE_KEYS:
+        raw = resources.get(k)
+        if raw is None:
+            if k in _REQUIRED_DAILY_RESOURCE_KEYS:
+                return None
+            raw = 0
+        if isinstance(raw, bool):
+            return None
+        try:
+            val = int(raw)
+        except (TypeError, ValueError):
+            return None
+        if val < 0:
+            return None
+        out[k] = val
+    out.update(_extract_optional_daily_extras(resources))
+    return out
+
+
+async def get_daily_resource_baseline(
+    day_msk: str,
+    engine: Optional[AsyncEngine] = None,
+) -> Optional[dict]:
+    """Возвращает сохранённый базовый снимок ресурсов за указанную московскую дату (YYYY-MM-DD)."""
+    async with get_session(engine) as session:
+        cols_res = await session.execute(text("PRAGMA table_info(daily_resource_snapshots)"))
+        existing_cols = {row[1] for row in cols_res.fetchall()}
+        for extra_col in _OPTIONAL_DAILY_EXTRA_KEYS:
+            if extra_col not in existing_cols:
+                await session.execute(text(f"ALTER TABLE daily_resource_snapshots ADD COLUMN {extra_col} INTEGER DEFAULT NULL"))
+        res = await session.execute(
+            text(
+                "SELECT day_msk, cigarettes, sugar, rubles, paper, soap, stew, "
+                "match_red, match_green, match_blue, wheel_tickets, poker_chips, "
+                "weapon_poison, weapon_gunshot, weapon_knife, captured_at "
+                "FROM daily_resource_snapshots WHERE day_msk = :day_msk"
+            ),
+            {"day_msk": day_msk},
+        )
+        row = res.fetchone()
+        if not row:
+            return None
+        return {
+            "day_msk": row[0],
+            "cigarettes": int(row[1]),
+            "sugar": int(row[2]),
+            "rubles": int(row[3]),
+            "paper": int(row[4]),
+            "soap": int(row[5]),
+            "stew": int(row[6] or 0),
+            "match_red": int(row[7]) if row[7] is not None else None,
+            "match_green": int(row[8]) if row[8] is not None else None,
+            "match_blue": int(row[9]) if row[9] is not None else None,
+            "wheel_tickets": int(row[10]) if row[10] is not None else None,
+            "poker_chips": int(row[11]) if row[11] is not None else None,
+            "weapon_poison": int(row[12]) if row[12] is not None else None,
+            "weapon_gunshot": int(row[13]) if row[13] is not None else None,
+            "weapon_knife": int(row[14]) if row[14] is not None else None,
+            "captured_at": str(row[15]),
+        }
+
+
+async def ensure_daily_resource_baseline(
+    day_msk: str,
+    resources: dict,
+    captured_at: Optional[str] = None,
+    engine: Optional[AsyncEngine] = None,
+    account_id: int = 1,
+) -> Optional[dict]:
+    """
+    Атомарно (INSERT OR IGNORE) фиксирует базовый снимок ресурсов за day_msk, если его ещё нет,
+    и лениво инициализирует ранее отсутствовавшие (NULL) колонки текущим значением без ложной дельты.
+    """
+    valid = _validate_daily_resources(resources)
+    if valid is None:
+        return None
+
+    _last_known_resources[int(account_id or 1)] = {k: valid[k] for k in _DAILY_RESOURCE_KEYS}
+    cap_ts = captured_at or datetime.now(MSK_TZ).isoformat()
+    cutoff_day = (datetime.now(MSK_TZ) - timedelta(days=90)).strftime("%Y-%m-%d")
+
+    async with get_session(engine) as session:
+        cols_res = await session.execute(text("PRAGMA table_info(daily_resource_snapshots)"))
+        existing_cols = {row[1] for row in cols_res.fetchall()}
+        for extra_col in _OPTIONAL_DAILY_EXTRA_KEYS:
+            if extra_col not in existing_cols:
+                await session.execute(text(f"ALTER TABLE daily_resource_snapshots ADD COLUMN {extra_col} INTEGER DEFAULT NULL"))
+        await session.execute(
+            text(
+                "INSERT OR IGNORE INTO daily_resource_snapshots "
+                "(day_msk, cigarettes, sugar, rubles, paper, soap, stew, "
+                "match_red, match_green, match_blue, wheel_tickets, poker_chips, "
+                "weapon_poison, weapon_gunshot, weapon_knife, captured_at) "
+                "VALUES (:day_msk, :cigarettes, :sugar, :rubles, :paper, :soap, :stew, "
+                ":match_red, :match_green, :match_blue, :wheel_tickets, :poker_chips, "
+                ":weapon_poison, :weapon_gunshot, :weapon_knife, :captured_at)"
+            ),
+            {
+                "day_msk": day_msk,
+                "cigarettes": valid["cigarettes"],
+                "sugar": valid["sugar"],
+                "rubles": valid["rubles"],
+                "paper": valid["paper"],
+                "soap": valid["soap"],
+                "stew": valid["stew"],
+                "match_red": valid.get("match_red"),
+                "match_green": valid.get("match_green"),
+                "match_blue": valid.get("match_blue"),
+                "wheel_tickets": valid.get("wheel_tickets"),
+                "poker_chips": valid.get("poker_chips"),
+                "weapon_poison": valid.get("weapon_poison"),
+                "weapon_gunshot": valid.get("weapon_gunshot"),
+                "weapon_knife": valid.get("weapon_knife"),
+                "captured_at": cap_ts,
+            },
+        )
+        # Если строка уже существовала до миграции и новые колонки были NULL - инициализируем их текущим значением
+        for extra_col in _OPTIONAL_DAILY_EXTRA_KEYS:
+            if extra_col in valid:
+                await session.execute(
+                    text(
+                        f"UPDATE daily_resource_snapshots SET {extra_col} = :val "
+                        f"WHERE day_msk = :day_msk AND {extra_col} IS NULL"
+                    ),
+                    {"val": valid[extra_col], "day_msk": day_msk},
+                )
+        await session.execute(
+            text("DELETE FROM daily_resource_snapshots WHERE day_msk < :cutoff_day"),
+            {"cutoff_day": cutoff_day},
+        )
+        await session.commit()
+
+    return await get_daily_resource_baseline(day_msk, engine=engine)
+
+
+async def compute_daily_resource_deltas(
+    current_resources: dict,
+    now_msk=None,
+    engine: Optional[AsyncEngine] = None,
+    account_id: int = 1,
+) -> Optional[dict]:
+    """
+    Фиксирует/читает суточную базу по MSK_TZ (YYYY-MM-DD) и возвращает:
+    {day_msk, captured_at, baseline: {...}, deltas: {...}}.
+    """
+    valid = _validate_daily_resources(current_resources)
+    if valid is None:
+        return None
+
+    if now_msk is None:
+        now_dt = datetime.now(MSK_TZ)
+    elif now_msk.tzinfo is None:
+        now_dt = now_msk.replace(tzinfo=MSK_TZ)
+    else:
+        now_dt = now_msk.astimezone(MSK_TZ)
+
+    day_msk = now_dt.strftime("%Y-%m-%d")
+    baseline_row = await ensure_daily_resource_baseline(
+        day_msk,
+        valid,
+        captured_at=now_dt.isoformat(),
+        engine=engine,
+        account_id=account_id,
+    )
+    if not baseline_row:
+        return None
+
+    out_keys = list(_DAILY_RESOURCE_KEYS if (isinstance(current_resources, dict) and "stew" in current_resources) else _REQUIRED_DAILY_RESOURCE_KEYS)
+    for extra_col in _OPTIONAL_DAILY_EXTRA_KEYS:
+        if extra_col in valid and baseline_row.get(extra_col) is not None:
+            out_keys.append(extra_col)
+
+    baseline = {k: int(baseline_row[k]) for k in out_keys}
+    deltas = {k: int(valid[k]) - baseline[k] for k in out_keys}
+    return {
+        "day_msk": day_msk,
+        "captured_at": baseline_row["captured_at"],
+        "baseline": baseline,
+        "deltas": deltas,
+    }
+
+
+def validate_notification_payload(
+    category: str,
+    title: str,
+    message: Optional[str],
+    drops: Optional[List[Dict[str, Any]]] = None,
+    meta: Optional[Dict[str, Any]] = None,
+    rewards: Optional[List[Dict[str, Any]]] = None,
+) -> tuple[bool, str]:
+    """
+    Единый строгий валидатор уведомлений до записи в БД и отправки в Telegram.
+    Блокирует пустые заголовки, пустые дропы для игровых наград и безымянные заглушки боссов.
+    """
+    clean_title = str(title or "").strip()
+    clean_msg = str(message or "").strip()
+    if not clean_title or clean_title in {"Уведомление", "Босс", "Событие"}:
+        return False, "empty_or_placeholder_title"
+
+    meta_dict = meta if isinstance(meta, dict) else {}
+    if meta_dict.get("is_alert") is True:
+        if not clean_msg and not clean_title:
+            return False, "empty_alert_body"
+        return True, "ok"
+
+    cat = str(category or "").strip().lower()
+    is_defeat = meta_dict.get("type") == "boss_defeat" or "поражение" in clean_title.lower()
+
+    if cat in _DROP_NOTIFICATION_CATEGORIES and not is_defeat:
+        has_real_reward = any(
+            isinstance(r, dict) and float(r.get("amount") or 0) > 0
+            for r in (rewards or [])
+        )
+        has_real_drop = any(
+            isinstance(d, dict) and (
+                d.get("title") or d.get("name") or d.get("itemId") or d.get("id") or float(d.get("amount") or 0) > 0
+            )
+            for d in (drops or [])
+        )
+        if not has_real_reward and not has_real_drop:
+            return False, "empty_drops"
+
+    if cat in ("boss", "bosses") and not is_defeat:
+        lower_t = clean_title.lower()
+        if (lower_t == "победа над боссом: босс" or lower_t.startswith("победа над боссом: босс (")) and not meta_dict.get("boss_id"):
+            return False, "unresolved_boss_name"
+
+    return True, "ok"
