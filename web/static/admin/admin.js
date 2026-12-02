@@ -344,6 +344,7 @@ function initAdminUi() {
 
       if (target === "audit") loadAuditLogs();
       if (target === "stats") loadAdminStats();
+      if (target === "users") loadAdminAccounts();
       if (target === "system") {
         loadAdminTelemetry();
         startTelemetryTimer();
@@ -887,10 +888,168 @@ function disconnectAdminLogStream() {
   }
 }
 
+function _escAdmin(str) {
+  return String(str == null ? "" : str)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+async function loadAdminAccounts() {
+  try {
+    const data = await adminFetch("/accounts");
+    const slots = data.slots || {};
+    const accounts = Array.isArray(data.accounts) ? data.accounts : [];
+
+    const cntEl = document.getElementById("tab-cnt-users");
+    if (cntEl) cntEl.textContent = String(accounts.length);
+
+    const sumEl = document.getElementById("admin-slots-summary");
+    if (sumEl) {
+      sumEl.textContent = `Активные слоты: ${slots.active_user_slots || 0}/${slots.max_active_slots || 0} | Свободно: ${slots.free_slots_left || 0} | Очередь: ${slots.waitlist_count || 0}`;
+    }
+    const maxInput = document.getElementById("admin-slots-max");
+    if (maxInput && slots.max_active_slots != null) maxInput.value = String(slots.max_active_slots);
+    const modeSel = document.getElementById("admin-slots-mode");
+    if (modeSel && slots.registration_mode) modeSel.value = slots.registration_mode;
+
+    const tbody = document.getElementById("admin-users-tbody");
+    if (!tbody) return;
+    tbody.innerHTML = accounts
+      .map((acc) => {
+        const nameParts = [acc.nickname, acc.owner_username ? `@${acc.owner_username}` : "", acc.owner_tg_id ? `TG:${acc.owner_tg_id}` : ""].filter(Boolean);
+        const sessLabel = [
+          acc.has_tg_session ? "TG" : null,
+          acc.has_game_session ? "Game" : null,
+          acc.has_proxy ? "Proxy" : null,
+        ].filter(Boolean).join(" + ") || "Нет";
+        const rtLabel = acc.is_running ? (acc.is_paused ? "Пауза" : `Работает (${acc.jobs_count || 0})`) : "Остановлен";
+        return `
+          <tr>
+            <td>#${acc.id}</td>
+            <td>${_escAdmin(nameParts.join(" · ") || "Без имени")}</td>
+            <td><strong>${_escAdmin(acc.status)}</strong><br><small>${_escAdmin(rtLabel)}</small></td>
+            <td>
+              <select class="admin-input admin-input-sm" data-tier-acc="${acc.id}">
+                <option value="free" ${acc.tier === "free" ? "selected" : ""}>free</option>
+                <option value="paid" ${acc.tier === "paid" ? "selected" : ""}>paid</option>
+                <option value="vip" ${acc.tier === "vip" ? "selected" : ""}>vip</option>
+                <option value="admin" ${acc.tier === "admin" ? "selected" : ""}>admin</option>
+              </select>
+              <small>prio: ${acc.priority_score || 0}</small>
+            </td>
+            <td>${_escAdmin(sessLabel)}</td>
+            <td>
+              <div class="admin-user-actions">
+                <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-acc-act="pause" data-acc-id="${acc.id}">Пауза</button>
+                <button type="button" class="admin-btn admin-btn-primary admin-btn-sm" data-acc-act="resume" data-acc-id="${acc.id}">Старт</button>
+                <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-acc-act="reload" data-acc-id="${acc.id}">Рестарт</button>
+                <button type="button" class="admin-btn admin-btn-danger admin-btn-sm" data-acc-act="suspend" data-acc-id="${acc.id}">Блок</button>
+              </div>
+            </td>
+          </tr>
+        `;
+      })
+      .join("");
+
+    tbody.querySelectorAll("[data-acc-act]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const aid = Number(btn.getAttribute("data-acc-id"));
+        const act = btn.getAttribute("data-acc-act");
+        adminAccountAction(aid, act);
+      });
+    });
+    tbody.querySelectorAll("[data-tier-acc]").forEach((sel) => {
+      sel.addEventListener("change", () => {
+        const aid = Number(sel.getAttribute("data-tier-acc"));
+        adminChangeAccountTier(aid, sel.value);
+      });
+    });
+  } catch (e) {
+    if (typeof showAdminToast === "function") showAdminToast(e.message || "Ошибка загрузки аккаунтов", "error");
+  }
+}
+
+async function adminAccountAction(accountId, action) {
+  try {
+    await adminFetch(`/accounts/${accountId}/action`, {
+      method: "POST",
+      body: JSON.stringify({ action }),
+    });
+    if (typeof showAdminToast === "function") showAdminToast(`Аккаунт #${accountId}: ${action}`, "success");
+    await loadAdminAccounts();
+  } catch (e) {
+    if (typeof showAdminToast === "function") showAdminToast(e.message || "Ошибка действия", "error");
+  }
+}
+
+async function adminChangeAccountTier(accountId, tier) {
+  try {
+    await adminFetch(`/accounts/${accountId}/tier`, {
+      method: "POST",
+      body: JSON.stringify({ tier }),
+    });
+    if (typeof showAdminToast === "function") showAdminToast(`Тариф #${accountId}: ${tier}`, "success");
+    await loadAdminAccounts();
+  } catch (e) {
+    if (typeof showAdminToast === "function") showAdminToast(e.message || "Ошибка смены тарифа", "error");
+  }
+}
+
+async function adminPromoteNext() {
+  try {
+    const res = await adminFetch("/accounts/promote-next", { method: "POST" });
+    if (typeof showAdminToast === "function") {
+      showAdminToast(res.promoted ? `Продвинут #${res.promoted.id}` : (res.message || "Очередь пуста"), "info");
+    }
+    await loadAdminAccounts();
+  } catch (e) {
+    if (typeof showAdminToast === "function") showAdminToast(e.message || "Ошибка продвижения", "error");
+  }
+}
+
+async function adminSaveSlotsConfig() {
+  try {
+    const maxVal = Number(document.getElementById("admin-slots-max")?.value || 10);
+    const modeVal = document.getElementById("admin-slots-mode")?.value || "open";
+    await adminFetch("/slots/config", {
+      method: "POST",
+      body: JSON.stringify({ max_active_user_slots: maxVal, registration_mode: modeVal }),
+    });
+    if (typeof showAdminToast === "function") showAdminToast("Настройки слотов обновлены", "success");
+    await loadAdminAccounts();
+  } catch (e) {
+    if (typeof showAdminToast === "function") showAdminToast(e.message || "Ошибка сохранения слотов", "error");
+  }
+}
+
+function _bindAdminUsersControls() {
+  const btnProm = document.getElementById("btn-promote-next");
+  if (btnProm && !btnProm._bound) {
+    btnProm._bound = true;
+    btnProm.addEventListener("click", adminPromoteNext);
+  }
+  const btnUsrRef = document.getElementById("btn-users-refresh");
+  if (btnUsrRef && !btnUsrRef._bound) {
+    btnUsrRef._bound = true;
+    btnUsrRef.addEventListener("click", loadAdminAccounts);
+  }
+  const btnSlotsSave = document.getElementById("btn-slots-save");
+  if (btnSlotsSave && !btnSlotsSave._bound) {
+    btnSlotsSave._bound = true;
+    btnSlotsSave.addEventListener("click", adminSaveSlotsConfig);
+  }
+}
+
 if (typeof document !== "undefined") {
-  if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", initAdminUi);
-  } else {
+  const _bootUsersAndAdmin = () => {
     initAdminUi();
+    _bindAdminUsersControls();
+  };
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", _bootUsersAndAdmin);
+  } else {
+    _bootUsersAndAdmin();
   }
 }

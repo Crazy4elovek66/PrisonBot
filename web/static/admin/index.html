@@ -74,6 +74,7 @@
       <button type="button" class="admin-tab" data-tab="system">Система и Сервис</button>
       <button type="button" class="admin-tab" data-tab="logs">Логи (Live)</button>
       <button type="button" class="admin-tab" data-tab="status-guard">Мысль персонажа</button>
+      <button type="button" class="admin-tab" data-tab="users">Пользователи и слоты (<span id="tab-cnt-users">0</span>)</button>
       <button type="button" class="admin-tab" data-tab="audit">Журнал аудита</button>
     </nav>
 
@@ -239,6 +240,54 @@
               <button id="btn-save-status-guard" type="button" class="admin-btn admin-btn-primary">Сохранить настройки</button>
               <button id="btn-apply-status-guard" type="button" class="admin-btn admin-btn-secondary">Применить сейчас</button>
             </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Вкладка: Пользователи и слоты -->
+      <section id="tab-users" class="admin-pane">
+        <div class="admin-card">
+          <div class="admin-card-head">
+            <div>
+              <h2 class="admin-card-title">Пользователи и слоты</h2>
+              <p class="admin-card-sub" id="admin-slots-summary">Загрузка квот и очереди...</p>
+            </div>
+            <div class="admin-toolbar-row">
+              <button id="btn-promote-next" type="button" class="admin-btn admin-btn-primary admin-btn-sm">Продвинуть из очереди</button>
+              <button id="btn-users-refresh" type="button" class="admin-btn admin-btn-secondary admin-btn-sm">Обновить</button>
+            </div>
+          </div>
+
+          <div class="admin-slots-config-row">
+            <label class="admin-inline-field">
+              <span>Макс. слотов</span>
+              <input type="number" id="admin-slots-max" min="0" max="10000" class="admin-input admin-input-sm">
+            </label>
+            <label class="admin-inline-field">
+              <span>Режим регистрации</span>
+              <select id="admin-slots-mode" class="admin-input admin-input-sm">
+                <option value="open">open</option>
+                <option value="waitlist_only">waitlist_only</option>
+                <option value="closed">closed</option>
+              </select>
+            </label>
+            <button id="btn-slots-save" type="button" class="admin-btn admin-btn-secondary admin-btn-sm">Сохранить лимит</button>
+          </div>
+
+          <div class="admin-table-wrap">
+            <table class="admin-table">
+              <thead>
+                <tr>
+                  <th>ID</th>
+                  <th>Пользователь</th>
+                  <th>Статус / Рантайм</th>
+                  <th>Тариф / Приоритет</th>
+                  <th>Сессия</th>
+                  <th>Действия</th>
+                </tr>
+              </thead>
+              <tbody id="admin-users-tbody"></tbody>
+            </table>
           </div>
         </div>
       </section>

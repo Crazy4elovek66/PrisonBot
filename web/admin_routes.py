@@ -1129,3 +1129,291 @@ async def maintenance_prune_db(request: Request, account_id: int = 1) -> Dict[st
         "pruned": pruned,
         "compaction": compaction,
     }
+
+
+# ============================================================================
+# ПОЛЬЗОВАТЕЛИ И СЛОТЫ (/api/v1/admin/accounts*, /api/v1/admin/slots*)
+# ============================================================================
+
+
+class AdminAccountActionPayload(BaseModel):
+    action: str
+
+
+class AdminAccountTierPayload(BaseModel):
+    tier: str
+    priority_score: Optional[int] = None
+    expires_days: Optional[int] = None
+
+
+class AdminSlotsConfigPayload(BaseModel):
+    max_active_user_slots: Optional[int] = None
+    registration_mode: Optional[str] = None
+
+
+@admin_router.get("/accounts")
+async def get_admin_accounts() -> Dict[str, Any]:
+    """Возвращает сводку слотов, состояние рантаймов и список аккаунтов без секретов."""
+    engine = _get_engine()
+    from core.database import get_slot_capacity_stats, list_accounts
+    from core.runtime_registry import get_lifecycle_manager
+
+    slots = await get_slot_capacity_stats(engine=engine)
+    accounts = await list_accounts(engine=engine)
+    mgr = get_lifecycle_manager()
+    lifecycle_snapshot = mgr.get_status_snapshot() if mgr is not None else {
+        "running_account_ids": [],
+        "total_running": 0,
+        "accounts": {},
+    }
+
+    session_acc_ids: set[int] = set()
+    async with get_session(engine) as session:
+        s_res = await session.execute(select(SessionData.account_id, SessionData.access_token, SessionData.refresh_token))
+        for aid, atok, rtok in s_res.all():
+            if atok or rtok:
+                session_acc_ids.add(int(aid))
+
+    rt_accounts = lifecycle_snapshot.get("accounts") or {}
+    items: List[Dict[str, Any]] = []
+    for acc in accounts:
+        rt_info = rt_accounts.get(acc.id, {})
+        items.append({
+            "id": acc.id,
+            "owner_tg_id": acc.owner_tg_id,
+            "owner_username": acc.owner_username,
+            "nickname": acc.nickname,
+            "game_user_id": acc.game_user_id,
+            "role": acc.role,
+            "status": acc.status,
+            "tier": acc.tier,
+            "priority_score": int(acc.priority_score or 0),
+            "has_proxy": bool(acc.proxy_url),
+            "has_tg_session": bool(acc.session_name),
+            "has_game_session": acc.id in session_acc_ids,
+            "is_running": acc.id in rt_accounts,
+            "is_paused": bool(rt_info.get("is_paused", acc.status == "paused")),
+            "jobs_count": int(rt_info.get("jobs_count", 0)),
+            "expires_at": acc.expires_at.isoformat() if acc.expires_at else None,
+            "created_at": acc.created_at.isoformat() if acc.created_at else None,
+        })
+
+    return {
+        "success": True,
+        "slots": slots,
+        "lifecycle": lifecycle_snapshot,
+        "accounts": items,
+    }
+
+
+@admin_router.post("/accounts/promote-next")
+async def post_admin_promote_next(request: Request) -> Dict[str, Any]:
+    """Продвигает самого приоритетного пользователя из листа ожидания в pending_auth."""
+    engine = _get_engine()
+    from core.db.accounts_repo import get_slot_capacity_stats, promote_next_from_waitlist
+
+    promoted = await promote_next_from_waitlist(engine=engine)
+    slots = await get_slot_capacity_stats(engine=engine)
+    if promoted is None:
+        return {
+            "success": True,
+            "promoted": None,
+            "message": "Нет свободных слотов или очередь пуста",
+            "slots": slots,
+        }
+
+    notified = False
+    if promoted.owner_tg_id:
+        try:
+            bot = None
+            for cand_id in (1, promoted.id):
+                rt = runtime_registry.get(cand_id)
+                notifier = getattr(rt, "notifier", None) if rt is not None else None
+                if notifier is not None and getattr(notifier, "bot", None) is not None:
+                    bot = notifier.bot
+                    break
+            if bot is not None:
+                await bot.send_message(
+                    chat_id=int(promoted.owner_tg_id),
+                    text="Для вас освободился слот! Откройте панель и подключите игровой аккаунт.",
+                )
+                notified = True
+        except Exception as exc:
+            logger.warning("Не удалось уведомить пользователя %s о свободном слоте: %s", promoted.id, exc)
+
+    actor = await get_admin_actor(request=request) or "admin"
+    await log_admin_action(
+        engine,
+        promoted.id,
+        actor,
+        "admin_promote_waitlist",
+        target=str(promoted.id),
+        after={"status": promoted.status, "notified": notified},
+        ip_address=get_client_ip(request),
+    )
+    return {
+        "success": True,
+        "promoted": {
+            "id": promoted.id,
+            "owner_tg_id": promoted.owner_tg_id,
+            "owner_username": promoted.owner_username,
+            "status": promoted.status,
+            "tier": promoted.tier,
+        },
+        "notified": notified,
+        "slots": slots,
+    }
+
+
+@admin_router.post("/accounts/{account_id}/action")
+async def post_admin_account_action(
+    account_id: int,
+    payload: AdminAccountActionPayload,
+    request: Request,
+) -> Dict[str, Any]:
+    """Управляет статусом аккаунта и его рантаймом на лету."""
+    engine = _get_engine()
+    from core.db.accounts_repo import get_account_by_id, update_account_status
+    from core.runtime_registry import get_lifecycle_manager
+
+    action = str(payload.action or "").strip().lower()
+    if action not in ("pause", "resume", "activate", "suspend", "reload", "stop"):
+        raise HTTPException(status_code=422, detail=f"Неподдерживаемое действие: {action}")
+
+    acc = await get_account_by_id(account_id, engine=engine)
+    if acc is None:
+        raise HTTPException(status_code=404, detail="Аккаунт не найден")
+
+    before_status = acc.status
+    new_status = before_status
+    if action == "pause" or action == "stop":
+        new_status = "paused"
+    elif action in ("resume", "activate"):
+        new_status = "active"
+    elif action == "suspend":
+        new_status = "suspended"
+
+    if new_status != before_status:
+        acc = await update_account_status(account_id, new_status, engine=engine)
+
+    mgr = get_lifecycle_manager()
+    if mgr is not None:
+        running = getattr(mgr, "_runtimes", {})
+        if action == "pause" and account_id in running:
+            await mgr.pause_account(account_id)
+        elif action == "resume":
+            if account_id in running:
+                await mgr.resume_account(account_id)
+            else:
+                await mgr.start_account(account_id)
+        elif action == "activate":
+            if account_id not in running:
+                await mgr.start_account(account_id)
+            else:
+                await mgr.resume_account(account_id)
+        elif action in ("suspend", "stop") and account_id in running:
+            await mgr.stop_account(account_id)
+        elif action == "reload":
+            await mgr.reload_account(account_id)
+
+    actor = await get_admin_actor(request=request) or "admin"
+    await log_admin_action(
+        engine,
+        account_id,
+        actor,
+        "admin_account_action",
+        target=action,
+        before={"status": before_status},
+        after={"status": new_status, "action": action},
+        ip_address=get_client_ip(request),
+    )
+    return {"success": True, "account_id": account_id, "action": action, "status": new_status}
+
+
+@admin_router.post("/accounts/{account_id}/tier")
+async def post_admin_account_tier(
+    account_id: int,
+    payload: AdminAccountTierPayload,
+    request: Request,
+) -> Dict[str, Any]:
+    """Обновляет тариф, приоритет и срок действия аккаунта."""
+    engine = _get_engine()
+    from datetime import timedelta
+    from core.db.accounts_repo import get_account_by_id, upgrade_account_tier_and_priority
+
+    clean_tier = str(payload.tier or "").strip().lower()
+    if clean_tier not in ("free", "paid", "vip", "admin"):
+        raise HTTPException(status_code=422, detail="Допустимые тарифы: free, paid, vip, admin")
+
+    before_acc = await get_account_by_id(account_id, engine=engine)
+    if before_acc is None:
+        raise HTTPException(status_code=404, detail="Аккаунт не найден")
+
+    expires_at = None
+    if payload.expires_days is not None and int(payload.expires_days) > 0:
+        expires_at = datetime.utcnow() + timedelta(days=int(payload.expires_days))
+
+    updated = await upgrade_account_tier_and_priority(
+        account_id,
+        tier=clean_tier,
+        priority_score=payload.priority_score,
+        expires_at=expires_at,
+        engine=engine,
+    )
+    actor = await get_admin_actor(request=request) or "admin"
+    await log_admin_action(
+        engine,
+        account_id,
+        actor,
+        "admin_account_tier",
+        target=clean_tier,
+        before={"tier": before_acc.tier, "priority_score": before_acc.priority_score},
+        after={"tier": updated.tier, "priority_score": updated.priority_score},
+        ip_address=get_client_ip(request),
+    )
+    return {
+        "success": True,
+        "account_id": account_id,
+        "tier": updated.tier,
+        "priority_score": int(updated.priority_score),
+        "expires_at": updated.expires_at.isoformat() if updated.expires_at else None,
+    }
+
+
+@admin_router.post("/slots/config")
+async def post_admin_slots_config(
+    payload: AdminSlotsConfigPayload,
+    request: Request,
+) -> Dict[str, Any]:
+    """Оперативно обновляет лимит активных слотов и режим регистрации."""
+    engine = _get_engine()
+    from core.database import get_slot_capacity_stats
+
+    before_max = int(getattr(settings, "MAX_ACTIVE_USER_SLOTS", 10))
+    before_mode = str(getattr(settings, "REGISTRATION_MODE", "open"))
+
+    if payload.max_active_user_slots is not None:
+        val = int(payload.max_active_user_slots)
+        if val < 0 or val > 10000:
+            raise HTTPException(status_code=422, detail="Лимит слотов должен быть от 0 до 10000")
+        settings.MAX_ACTIVE_USER_SLOTS = val
+
+    if payload.registration_mode is not None:
+        mode = str(payload.registration_mode).strip().lower()
+        if mode not in ("open", "waitlist_only", "closed"):
+            raise HTTPException(status_code=422, detail="Допустимые режимы: open, waitlist_only, closed")
+        settings.REGISTRATION_MODE = mode
+
+    slots = await get_slot_capacity_stats(engine=engine)
+    actor = await get_admin_actor(request=request) or "admin"
+    await log_admin_action(
+        engine,
+        1,
+        actor,
+        "admin_slots_config",
+        target="slots",
+        before={"max_active_user_slots": before_max, "registration_mode": before_mode},
+        after={"max_active_user_slots": settings.MAX_ACTIVE_USER_SLOTS, "registration_mode": settings.REGISTRATION_MODE},
+        ip_address=get_client_ip(request),
+    )
+    return {"success": True, "slots": slots}

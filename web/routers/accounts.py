@@ -5,7 +5,9 @@ from __future__ import annotations
 import hmac
 from typing import Any, Dict, Optional
 
-from fastapi import APIRouter, Header, HTTPException, Request, status
+from fastapi import APIRouter, Body, Header, HTTPException, Request, status
+from pydantic import BaseModel
+from sqlalchemy import select
 
 from bot.handlers import bot_context
 from core.config import settings
@@ -14,10 +16,19 @@ from core.database import (
     get_account_by_id,
     get_account_by_tg_id,
     get_engine,
+    get_session,
     get_slot_capacity_stats,
     get_waitlist_position,
     register_or_get_telegram_user,
 )
+from core.models import Account, SessionData
+from core.onboarding import (
+    OnboardingError,
+    TelegramOnboardingManager,
+    connect_account_via_game_input,
+    telegram_onboarding_manager,
+)
+from core.runtime_registry import get_lifecycle_manager
 from web.auth import (
     AuthPrincipal,
     is_admin_token_allowed,
@@ -84,6 +95,16 @@ async def get_account_me(
     if acc is not None and acc.status == "waitlisted":
         waitlist_pos = await get_waitlist_position(acc.id, engine=eng)
 
+    has_game_session = False
+    has_tg_session = bool(acc is not None and acc.session_name)
+    if acc is not None:
+        async with get_session(eng) as session:
+            s_res = await session.execute(select(SessionData).where(SessionData.account_id == acc.id))
+            sess = s_res.scalar_one_or_none()
+            has_game_session = bool(sess and (sess.access_token or sess.refresh_token))
+
+    mgr = get_lifecycle_manager()
+    is_running = bool(acc is not None and mgr is not None and acc.id in getattr(mgr, "_runtimes", {}))
     slots = await get_slot_capacity_stats(engine=eng)
     return {
         "ok": True,
@@ -96,6 +117,11 @@ async def get_account_me(
         "priority_score": int(acc.priority_score) if acc is not None else 0,
         "waitlist_position": waitlist_pos,
         "is_superadmin": bool(principal.is_superadmin),
+        "nickname": acc.nickname if acc is not None else None,
+        "has_game_session": has_game_session,
+        "has_tg_session": has_tg_session,
+        "is_running": is_running,
+        "telethon_available": TelegramOnboardingManager.is_telethon_available(),
         "slots": slots,
     }
 
@@ -161,4 +187,205 @@ async def post_account_register(
         "registration_closed": bool(res["registration_closed"]),
         "is_superadmin": bool(res["role"] == "superadmin"),
         "slots": res["slots"],
+    }
+
+
+class InitDataConnectPayload(BaseModel):
+    raw_input: Optional[str] = None
+    init_data: Optional[str] = None
+    url: Optional[str] = None
+
+
+class TgPhoneStartPayload(BaseModel):
+    phone: str
+
+
+class TgPhoneVerifyPayload(BaseModel):
+    flow_id: str
+    code: Optional[str] = None
+    password: Optional[str] = None
+
+
+class TgQrPollPayload(BaseModel):
+    flow_id: str
+    password: Optional[str] = None
+
+
+class TgCancelPayload(BaseModel):
+    flow_id: Optional[str] = None
+
+
+async def _resolve_connectable_account(principal: AuthPrincipal, eng: Any) -> Account:
+    acc = None
+    if principal.tg_id is not None:
+        acc = await get_account_by_tg_id(principal.tg_id, engine=eng)
+    if acc is None and principal.account_id is not None:
+        acc = await get_account_by_id(principal.account_id, engine=eng)
+    if acc is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Аккаунт не зарегистрирован")
+    if acc.status in ("waitlisted", "suspended") and not principal.is_superadmin:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Подключение недоступно для текущего статуса аккаунта",
+        )
+    return acc
+
+
+def _raise_onboarding_http(exc: OnboardingError) -> None:
+    raise HTTPException(status_code=exc.status_code, detail=exc.message)
+
+
+@public_subrouter.post("/account/connect/init-data")
+async def post_account_connect_init_data(
+    payload: InitDataConnectPayload,
+    request: Request,
+    x_telegram_init_data: Optional[str] = Header(None, alias="X-Telegram-Init-Data"),
+    x_admin_token: Optional[str] = Header(None, alias="X-Admin-Token"),
+) -> Dict[str, Any]:
+    """Подключение или переподключение игрового аккаунта по ссылке WebView, initData или refreshToken."""
+    principal = await _require_account_caller(request, x_telegram_init_data, x_admin_token)
+    eng = _resolve_db_engine()
+    acc = await _resolve_connectable_account(principal, eng)
+    raw = payload.raw_input or payload.init_data or payload.url or ""
+    try:
+        return await connect_account_via_game_input(
+            acc.id,
+            raw,
+            db_engine=eng,
+            lifecycle_manager=get_lifecycle_manager(),
+        )
+    except OnboardingError as exc:
+        _raise_onboarding_http(exc)
+
+
+@public_subrouter.post("/account/connect/tg/phone/start")
+async def post_account_connect_tg_phone_start(
+    payload: TgPhoneStartPayload,
+    request: Request,
+    x_telegram_init_data: Optional[str] = Header(None, alias="X-Telegram-Init-Data"),
+    x_admin_token: Optional[str] = Header(None, alias="X-Admin-Token"),
+) -> Dict[str, Any]:
+    principal = await _require_account_caller(request, x_telegram_init_data, x_admin_token)
+    eng = _resolve_db_engine()
+    acc = await _resolve_connectable_account(principal, eng)
+    try:
+        res = await telegram_onboarding_manager.start_phone_login(acc.id, payload.phone)
+        return {"success": True, **res}
+    except OnboardingError as exc:
+        _raise_onboarding_http(exc)
+
+
+@public_subrouter.post("/account/connect/tg/phone/verify")
+async def post_account_connect_tg_phone_verify(
+    payload: TgPhoneVerifyPayload,
+    request: Request,
+    x_telegram_init_data: Optional[str] = Header(None, alias="X-Telegram-Init-Data"),
+    x_admin_token: Optional[str] = Header(None, alias="X-Admin-Token"),
+) -> Dict[str, Any]:
+    principal = await _require_account_caller(request, x_telegram_init_data, x_admin_token)
+    eng = _resolve_db_engine()
+    acc = await _resolve_connectable_account(principal, eng)
+    try:
+        res = await telegram_onboarding_manager.verify_phone_code(
+            acc.id,
+            payload.flow_id,
+            code=payload.code,
+            password=payload.password,
+            db_engine=eng,
+            lifecycle_manager=get_lifecycle_manager(),
+        )
+        return {"success": True, **res}
+    except OnboardingError as exc:
+        _raise_onboarding_http(exc)
+
+
+@public_subrouter.post("/account/connect/tg/qr/start")
+async def post_account_connect_tg_qr_start(
+    request: Request,
+    x_telegram_init_data: Optional[str] = Header(None, alias="X-Telegram-Init-Data"),
+    x_admin_token: Optional[str] = Header(None, alias="X-Admin-Token"),
+) -> Dict[str, Any]:
+    principal = await _require_account_caller(request, x_telegram_init_data, x_admin_token)
+    eng = _resolve_db_engine()
+    acc = await _resolve_connectable_account(principal, eng)
+    try:
+        res = await telegram_onboarding_manager.start_qr_login(acc.id)
+        return {"success": True, **res}
+    except OnboardingError as exc:
+        _raise_onboarding_http(exc)
+
+
+@public_subrouter.post("/account/connect/tg/qr/poll")
+async def post_account_connect_tg_qr_poll(
+    payload: TgQrPollPayload,
+    request: Request,
+    x_telegram_init_data: Optional[str] = Header(None, alias="X-Telegram-Init-Data"),
+    x_admin_token: Optional[str] = Header(None, alias="X-Admin-Token"),
+) -> Dict[str, Any]:
+    principal = await _require_account_caller(request, x_telegram_init_data, x_admin_token)
+    eng = _resolve_db_engine()
+    acc = await _resolve_connectable_account(principal, eng)
+    try:
+        res = await telegram_onboarding_manager.poll_qr_login(
+            acc.id,
+            payload.flow_id,
+            password=payload.password,
+            db_engine=eng,
+            lifecycle_manager=get_lifecycle_manager(),
+        )
+        return {"success": True, **res}
+    except OnboardingError as exc:
+        _raise_onboarding_http(exc)
+
+
+@public_subrouter.post("/account/connect/cancel")
+async def post_account_connect_cancel(
+    request: Request,
+    payload: Optional[TgCancelPayload] = Body(None),
+    x_telegram_init_data: Optional[str] = Header(None, alias="X-Telegram-Init-Data"),
+    x_admin_token: Optional[str] = Header(None, alias="X-Admin-Token"),
+) -> Dict[str, Any]:
+    principal = await _require_account_caller(request, x_telegram_init_data, x_admin_token)
+    eng = _resolve_db_engine()
+    acc = await _resolve_connectable_account(principal, eng)
+    await telegram_onboarding_manager.cancel_flow(acc.id, flow_id=payload.flow_id if payload else None)
+    return {"success": True}
+
+
+@public_subrouter.post("/account/disconnect")
+async def post_account_disconnect(
+    request: Request,
+    x_telegram_init_data: Optional[str] = Header(None, alias="X-Telegram-Init-Data"),
+    x_admin_token: Optional[str] = Header(None, alias="X-Admin-Token"),
+) -> Dict[str, Any]:
+    """Останавливает рантайм аккаунта, очищает токены и переводит в pending_auth."""
+    principal = await _require_account_caller(request, x_telegram_init_data, x_admin_token)
+    eng = _resolve_db_engine()
+    acc = await _resolve_connectable_account(principal, eng)
+
+    await telegram_onboarding_manager.cancel_flow(acc.id)
+    mgr = get_lifecycle_manager()
+    if mgr is not None and acc.id in getattr(mgr, "_runtimes", {}):
+        await mgr.stop_account(acc.id)
+
+    async with get_session(eng) as session:
+        s_res = await session.execute(select(SessionData).where(SessionData.account_id == acc.id))
+        sess = s_res.scalar_one_or_none()
+        if sess is not None:
+            sess.access_token = None
+            sess.refresh_token = None
+            sess.init_data = None
+            sess.access_exp = 0
+        a_res = await session.execute(select(Account).where(Account.id == acc.id))
+        db_acc = a_res.scalar_one_or_none()
+        if db_acc is not None:
+            db_acc.session_name = None
+            if db_acc.role != "superadmin":
+                db_acc.status = "pending_auth"
+                db_acc.is_active = True
+
+    return {
+        "success": True,
+        "account_id": acc.id,
+        "status": "active" if acc.role == "superadmin" else "pending_auth",
     }

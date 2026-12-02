@@ -467,6 +467,20 @@ window.addEventListener("DOMContentLoaded", async () => {
   // Switch to restored section immediately so drawer and HUD title are updated at 0 ms
   switchSection(savedSec);
 
+  if (typeof checkOnboardingGate === "function") {
+    const gateRes = await checkOnboardingGate({
+      onConnected: async () => {
+        liveSyncClient.start();
+        measurePing();
+        await refreshState();
+        await loadProfile();
+      },
+    });
+    if (gateRes && gateRes.allowed === false) {
+      return;
+    }
+  }
+
   // Start real-time LiveStateHub SSE sync
   liveSyncClient.start();
 

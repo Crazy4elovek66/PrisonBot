@@ -17,3 +17,4 @@ pyyaml>=6.0
 greenlet
 pillow>=10.0.0
 cryptography>=43.0.0
+segno>=1.6.0

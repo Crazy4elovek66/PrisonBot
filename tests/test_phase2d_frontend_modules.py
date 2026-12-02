@@ -15,6 +15,7 @@ from tests._frontend_helpers import JS_MODULES_DIR, ROOT, STATIC_DIR, iter_front
 EXPECTED_MODULES = [
     "notifications.js",
     "live_sse.js",
+    "onboarding.js",
     "profile_routine.js",
     "bosses_prisons.js",
     "friends.js",
@@ -54,9 +55,9 @@ def test_phase2d_index_html_script_order_and_versions():
     sw_js = (STATIC_DIR / "sw.js").read_text(encoding="utf-8")
 
     asset_ver = get_client_asset_version()
-    assert asset_ver == "20261202_01"
+    assert asset_ver == "20261202_02"
     assert f'const ASSET_VERSION = "{asset_ver}";' in app_js
-    assert "prisonbot-assets-v59" in sw_js
+    assert "prisonbot-assets-v60" in sw_js
 
     scripts = re.findall(r'<script\s+src="([^"]+)"\s*></script>', index_html)
     expected_app = f"app.js?v={asset_ver}"

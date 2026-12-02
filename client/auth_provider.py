@@ -13,6 +13,9 @@ from telegram.webview import WebViewExtractor
 
 logger = logging.getLogger(__name__)
 
+_EXPIRY_NOTIFY_COOLDOWN_SEC = 6 * 3600
+_EXPIRY_NOTIFY_LAST_TS: Dict[int, float] = {}
+
 
 class AuthError(Exception):
     """Общая ошибка аутентификации."""
@@ -164,9 +167,24 @@ class AuthProvider:
                 from core.server_health import server_health_monitor
                 await server_health_monitor.record_failure(exc=e)
 
-        # Шаг 2: Fallback — вход через initData
+        # Шаг 2: Fallback - вход через initData (строго с персональной сессией)
+        acc_session_name: Optional[str] = self.session_path
+        acc_owner_tg_id: Optional[int] = None
+        async with get_session(self.db_engine) as session:
+            acc_res = await session.execute(select(Account).where(Account.id == self.account_id))
+            acc = acc_res.scalar_one_or_none()
+            if acc is not None:
+                if acc.session_name:
+                    acc_session_name = str(acc.session_name).strip()
+                if acc.owner_tg_id:
+                    acc_owner_tg_id = int(acc.owner_tg_id)
+
+        if int(self.account_id) != 1 and not acc_session_name:
+            await self._notify_session_expired(acc_owner_tg_id)
+            raise AuthError("Game session expired: manual reconnect required")
+
         logger.info(f"Запуск резервного входа (fallback login) для аккаунта {self.account_id}...")
-        fresh_init_data = await self.webview_extractor.fetch_fresh_init_data()
+        fresh_init_data = await self.webview_extractor.fetch_fresh_init_data(session_path=acc_session_name)
 
         resp = await client.post(
             "/api/auth/login",
@@ -239,3 +257,47 @@ class AuthProvider:
                         acc.game_user_id = game_user_id
                     if nickname:
                         acc.nickname = nickname
+
+    async def _notify_session_expired(self, owner_tg_id: Optional[int]) -> None:
+        """Отправляет rate-limited уведомление в Telegram об истечении игровой сессии."""
+        now = time.time()
+        last_ts = _EXPIRY_NOTIFY_LAST_TS.get(int(self.account_id), 0.0)
+        if (now - last_ts) < _EXPIRY_NOTIFY_COOLDOWN_SEC:
+            return
+        _EXPIRY_NOTIFY_LAST_TS[int(self.account_id)] = now
+        if not owner_tg_id:
+            return
+
+        bot = None
+        try:
+            from core.runtime_registry import runtime_registry
+            for candidate_id in (self.account_id, 1):
+                rt = runtime_registry.get(candidate_id)
+                notifier = getattr(rt, "notifier", None) if rt is not None else None
+                if notifier is not None and getattr(notifier, "bot", None) is not None:
+                    bot = notifier.bot
+                    break
+        except Exception:
+            bot = None
+
+        if bot is None:
+            return
+
+        text = (
+            "Игровая сессия истекла, и автоматическое продление больше недоступно.\n"
+            "Откройте панель и переподключите игровой аккаунт за 10 секунд."
+        )
+        reply_markup = None
+        public_url = str(getattr(settings, "WEBAPP_PUBLIC_URL", "") or "").strip()
+        if public_url.startswith("https://"):
+            try:
+                from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, WebAppInfo
+                reply_markup = InlineKeyboardMarkup(
+                    inline_keyboard=[[InlineKeyboardButton(text="Переподключить игру", web_app=WebAppInfo(url=public_url))]]
+                )
+            except Exception:
+                reply_markup = None
+        try:
+            await bot.send_message(chat_id=int(owner_tg_id), text=text, reply_markup=reply_markup)
+        except Exception as exc:
+            logger.warning("Не удалось отправить уведомление об истечении сессии аккаунту %s: %s", self.account_id, exc)

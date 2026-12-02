@@ -399,3 +399,31 @@ svg.ui-svg-icon {
 .admin-log-ERROR, .admin-log-CRITICAL { color: #f87171; }
 .admin-log-DEBUG { color: #8c847c; }
 
+.admin-slots-config-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
+.admin-inline-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--admin-muted, #9a948c);
+}
+
+.admin-input-sm {
+  padding: 5px 8px;
+  font-size: 12px;
+  min-width: 110px;
+}
+
+.admin-user-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
