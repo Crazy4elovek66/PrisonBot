@@ -1,5 +1,6 @@
 import sys
 from pathlib import Path
+from tests._db_helpers import create_test_pg_engine, dispose_test_pg_engine, ensure_test_account
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import pytest
@@ -19,8 +20,9 @@ from workers.prison_worker import PrisonWorker
 
 @pytest_asyncio.fixture
 async def prison_setup():
-    engine = get_engine("sqlite+aiosqlite:///:memory:")
+    engine = await create_test_pg_engine()
     await init_db(engine)
+    await ensure_test_account(engine, 1)
     async with get_session(engine) as session:
         acc = Account(phone="+79997776655", nickname="PrisonHero")
         session.add(acc)
@@ -35,7 +37,7 @@ async def prison_setup():
         session.add(cfg)
         acc_id = acc.id
     yield engine, acc_id
-    await engine.dispose()
+    await dispose_test_pg_engine(engine)
 
 
 @pytest.mark.asyncio
@@ -594,8 +596,9 @@ async def test_prison_worker_xor_invariant_in_run_cycle(tmp_path):
     from core.database import get_or_create_config, get_session, init_db
     from workers.prison_worker import PrisonWorker
 
-    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'xor_worker.db'}")
+    engine = await create_test_pg_engine()
     await init_db(engine)
+    await ensure_test_account(engine, 1)
 
     # Принудительно создаём конфликтное состояние в БД: оба флага True
     cfg = await get_or_create_config(1, engine)
@@ -638,4 +641,4 @@ async def test_prison_worker_xor_invariant_in_run_cycle(tmp_path):
     res_m = await worker.run_cycle()
     assert res_m["status"] == "success"
     prison_api.do_master_work.assert_awaited()
-    await engine.dispose()
+    await dispose_test_pg_engine(engine)

@@ -17,6 +17,7 @@ from core.models import ActionLog, DailyInteractionTarget, PlayerSnapshot
 from core.state_hub import LiveStateHub
 from workers.routine_worker import RoutineWorker
 from tests._frontend_helpers import read_all_frontend_js
+from tests._db_helpers import create_test_pg_engine, dispose_test_pg_engine, ensure_test_account
 
 
 def test_catalog_cache_single_load(monkeypatch):
@@ -59,9 +60,10 @@ async def test_http_client_ewma_ping_and_429_backoff():
 
 @pytest.mark.asyncio
 async def test_routine_worker_daily_persistence_podogrev_and_business_400(tmp_path):
-    engine = create_async_engine(f"sqlite+aiosqlite:///{(tmp_path / 'routine_res.db').as_posix()}")
+    engine = await create_test_pg_engine()
     await init_db(engine)
     try:
+        await ensure_test_account(engine, 1)
         await get_or_create_config(1, engine)
         async with get_session(engine) as s:
             from core.models import BotConfig
@@ -100,7 +102,7 @@ async def test_routine_worker_daily_persistence_podogrev_and_business_400(tmp_pa
             rows = (await s.execute(select(DailyInteractionTarget))).scalars().all()
             assert len(rows) == 2
     finally:
-        await engine.dispose()
+        await dispose_test_pg_engine(engine)
 
 
 def test_security_routes_ping_ticket_docs_batch_and_xss(monkeypatch):
@@ -156,9 +158,10 @@ async def test_state_hub_begin_shutdown_and_prune_old_records(tmp_path):
     assert hub.is_shutting_down is True
     assert q.get_nowait() is None
 
-    engine = create_async_engine(f"sqlite+aiosqlite:///{(tmp_path / 'prune.db').as_posix()}")
+    engine = await create_test_pg_engine()
     await init_db(engine)
     try:
+        await ensure_test_account(engine, 1)
         old_dt = datetime.utcnow() - timedelta(days=20)
         fresh_dt = datetime.utcnow()
         async with get_session(engine) as s:
@@ -172,4 +175,4 @@ async def test_state_hub_begin_shutdown_and_prune_old_records(tmp_path):
         assert res["snapshots"] == 1
         assert res["action_logs"] == 1
     finally:
-        await engine.dispose()
+        await dispose_test_pg_engine(engine)

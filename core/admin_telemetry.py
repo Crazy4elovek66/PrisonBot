@@ -184,11 +184,14 @@ async def collect_system_telemetry(
         except Exception:
             pass
 
+    from core.database import measure_db_size_mb
+    db_size_mb = await measure_db_size_mb(engine)
+
     return {
         "process": os_metrics["process"],
         "system": os_metrics["system"],
         "database": {
-            "size_mb": _resolve_sqlite_size_mb(engine),
+            "size_mb": db_size_mb,
             "tables": table_counts,
         },
         "asset_cache": asset_stats,

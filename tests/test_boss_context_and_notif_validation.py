@@ -15,12 +15,13 @@ from core.drop_parser import DropParser
 from core.models import Account, Notification
 from web.app import app
 from workers.boss_worker import BossWorker, format_boss_outcome_telegram_message
+from tests._db_helpers import create_test_pg_engine, dispose_test_pg_engine, ensure_test_account
 
 
 @pytest.mark.asyncio
 async def test_boss_context_persists_across_worker_restart(tmp_path):
     db_path = tmp_path / "boss_restart.db"
-    engine = create_async_engine(f"sqlite+aiosqlite:///{db_path}")
+    engine = await create_test_pg_engine()
     await init_db(engine)
 
     async with get_session(engine) as session:
@@ -83,7 +84,7 @@ async def test_boss_context_persists_across_worker_restart(tmp_path):
     assert "Бой продлился:" in tg_msg
     assert "00:00:00" not in tg_msg
 
-    await engine.dispose()
+    await dispose_test_pg_engine(engine)
 
 
 def test_manual_boss_without_started_at_omits_zero_duration():
@@ -116,7 +117,7 @@ def test_manual_boss_without_started_at_omits_zero_duration():
 @pytest.mark.asyncio
 async def test_notification_validation_and_deduplication(tmp_path):
     db_path = tmp_path / "notif_gate.db"
-    engine = create_async_engine(f"sqlite+aiosqlite:///{db_path}")
+    engine = await create_test_pg_engine()
     await init_db(engine)
 
     async with get_session(engine) as session:
@@ -162,13 +163,13 @@ async def test_notification_validation_and_deduplication(tmp_path):
         rows = (await session.execute(select(Notification))).scalars().all()
         assert len(rows) == 1
 
-    await engine.dispose()
+    await dispose_test_pg_engine(engine)
 
 
 @pytest.mark.asyncio
 async def test_api_notifications_filters_empty_and_normalizes_legacy(tmp_path, monkeypatch):
     db_path = tmp_path / "notif_api.db"
-    engine = create_async_engine(f"sqlite+aiosqlite:///{db_path}")
+    engine = await create_test_pg_engine()
     await init_db(engine)
 
     async with get_session(engine) as session:
@@ -202,4 +203,4 @@ async def test_api_notifications_filters_empty_and_normalizes_legacy(tmp_path, m
             assert notifs[0]["subtitle"] is None or "00:00:00" not in notifs[0]["subtitle"]
     finally:
         bot_context.db_engine = orig_engine
-        await engine.dispose()
+        await dispose_test_pg_engine(engine)

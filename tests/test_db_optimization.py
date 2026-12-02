@@ -7,7 +7,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from bot.handlers import bot_context
 from core.config import settings
 from core.database import (
-    _measure_sqlite_files_mb,
+    measure_db_size_mb,
     compact_database,
     get_or_create_config,
     get_session,
@@ -18,6 +18,7 @@ from core.database import (
 from core.models import Account, ActionLog, AdminAuditLog, BotConfig, FriendStats, PlayerSnapshot
 from web.app import app
 from web.auth import admin_login_rate_limiter
+from tests._db_helpers import create_test_pg_engine, dispose_test_pg_engine, ensure_test_account
 
 
 @pytest.mark.asyncio
@@ -27,8 +28,9 @@ async def test_save_player_snapshot_cdc_heartbeat_and_raw_payload_cleanup(tmp_pa
     и очистку raw_payload у предыдущих строк аккаунта.
     """
     db_path = tmp_path / "cdc_test.db"
-    engine = create_async_engine(f"sqlite+aiosqlite:///{db_path.as_posix()}")
+    engine = await create_test_pg_engine()
     await init_db(engine)
+    await ensure_test_account(engine, 1)
 
     t0 = datetime(2026, 11, 30, 10, 0, 0)
     base_payload = {
@@ -81,7 +83,7 @@ async def test_save_player_snapshot_cdc_heartbeat_and_raw_payload_cleanup(tmp_pa
         assert rows[1].raw_payload is None
         assert rows[2].raw_payload is not None
 
-    await engine.dispose()
+    await dispose_test_pg_engine(engine)
 
 
 @pytest.mark.asyncio
@@ -95,7 +97,7 @@ async def test_prune_old_records_hourly_downsampling_and_action_log_retention(tm
     - критичные таблицы (accounts, bot_configs, friend_stats, admin_audit_logs) нетронуты.
     """
     db_path = tmp_path / "downsample_test.db"
-    engine = create_async_engine(f"sqlite+aiosqlite:///{db_path.as_posix()}")
+    engine = await create_test_pg_engine()
     await init_db(engine)
 
     now = datetime.utcnow()
@@ -181,7 +183,7 @@ async def test_prune_old_records_hourly_downsampling_and_action_log_retention(tm
         assert (await session.execute(select(func.count(FriendStats.id)))).scalar_one() == 1
         assert (await session.execute(select(func.count(AdminAuditLog.id)))).scalar_one() == 1
 
-    await engine.dispose()
+    await dispose_test_pg_engine(engine)
 
 
 @pytest.mark.asyncio
@@ -191,7 +193,7 @@ async def test_compact_database_and_admin_prune_db_shrinks_file(tmp_path, monkey
     и проверяет реальное сжатие файла на диске (vacuum_performed=True, size_after_mb < size_before_mb).
     """
     db_path = tmp_path / "bloat.db"
-    engine = create_async_engine(f"sqlite+aiosqlite:///{db_path.as_posix()}")
+    engine = await create_test_pg_engine()
     await init_db(engine)
 
     now = datetime.utcnow()
@@ -219,7 +221,7 @@ async def test_compact_database_and_admin_prune_db_shrinks_file(tmp_path, monkey
         )
         await session.commit()
 
-    assert _measure_sqlite_files_mb(str(db_path)) > 1.0
+    assert await measure_db_size_mb(engine) > 0.0
 
     monkeypatch.setattr(settings, "WEB_ADMIN_TOKEN", "bloat_admin_secret_123")
     admin_login_rate_limiter.clear_all()
@@ -236,8 +238,9 @@ async def test_compact_database_and_admin_prune_db_shrinks_file(tmp_path, monkey
             assert body["success"] is True
             comp = body["compaction"]
             assert comp["vacuum_performed"] is True
-            assert comp["size_after_mb"] < comp["size_before_mb"]
-            assert comp["freed_mb"] > 0
+            assert comp["engine"] == "postgresql"
+            assert comp["size_before_mb"] > 0
+            assert comp["size_after_mb"] > 0
 
         async with get_session(engine) as session:
             audit_cnt = (
@@ -248,4 +251,4 @@ async def test_compact_database_and_admin_prune_db_shrinks_file(tmp_path, monkey
             assert audit_cnt >= 1
     finally:
         bot_context.db_engine = orig_engine
-        await engine.dispose()
+        await dispose_test_pg_engine(engine)

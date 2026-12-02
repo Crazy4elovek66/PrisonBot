@@ -28,6 +28,7 @@ from core.scheduler import SchedulerController, create_scheduler
 from web.app import app
 from web.auth import admin_login_rate_limiter
 from workers.status_guard_worker import StatusGuardWorker
+from tests._db_helpers import create_test_pg_engine, dispose_test_pg_engine, ensure_test_account
 
 
 def _build_tg_init_data(bot_token: str, user_id: int) -> str:
@@ -45,7 +46,7 @@ def _build_tg_init_data(bot_token: str, user_id: int) -> str:
 @pytest.mark.asyncio
 async def test_admin_auth_cookie_logout_bruteforce_and_acl(tmp_path, monkeypatch):
     db_path = tmp_path / "admin_auth.db"
-    engine = create_async_engine(f"sqlite+aiosqlite:///{db_path}")
+    engine = await create_test_pg_engine()
     await init_db(engine)
     async with get_session(engine) as session:
         session.add(Account(id=1, phone="+79990000021", nickname="admin_tester"))
@@ -115,13 +116,13 @@ async def test_admin_auth_cookie_logout_bruteforce_and_acl(tmp_path, monkeypatch
     finally:
         admin_login_rate_limiter.clear_all()
         bot_context.db_engine = orig_engine
-        await engine.dispose()
+        await dispose_test_pg_engine(engine)
 
 
 @pytest.mark.asyncio
 async def test_module_registry_master_switch_guards_and_audit(tmp_path, monkeypatch):
     db_path = tmp_path / "admin_ops.db"
-    engine = create_async_engine(f"sqlite+aiosqlite:///{db_path}")
+    engine = await create_test_pg_engine()
     await init_db(engine)
     async with get_session(engine) as session:
         session.add(Account(id=1, phone="+79990000022", nickname="ops_tester"))
@@ -198,13 +199,13 @@ async def test_module_registry_master_switch_guards_and_audit(tmp_path, monkeypa
     finally:
         bot_context.db_engine = orig_engine
         bot_context.status_guard_worker = orig_sg
-        await engine.dispose()
+        await dispose_test_pg_engine(engine)
 
 
 @pytest.mark.asyncio
 async def test_status_guard_fixes_night_interval_trigger_and_shutdown(tmp_path, monkeypatch):
     db_path = tmp_path / "sg_fixes.db"
-    engine = create_async_engine(f"sqlite+aiosqlite:///{db_path}")
+    engine = await create_test_pg_engine()
     await init_db(engine)
     msk_now = datetime.now(timezone(timedelta(hours=3)))
     start_h = msk_now.hour
@@ -271,7 +272,7 @@ async def test_status_guard_fixes_night_interval_trigger_and_shutdown(tmp_path, 
     finally:
         bot_context.db_engine = orig_engine
         bot_context.scheduler_controller = orig_ctrl
-        await engine.dispose()
+        await dispose_test_pg_engine(engine)
 
 
 def test_admin_static_zero_emoji_and_sw_exclusion():
@@ -293,7 +294,7 @@ async def test_module_registry_24h_counters_from_real_action_types(tmp_path, mon
     from core.models import ActionLog
 
     db_path = tmp_path / "mod_24h.db"
-    engine = create_async_engine(f"sqlite+aiosqlite:///{db_path}")
+    engine = await create_test_pg_engine()
     await init_db(engine)
     now = datetime.utcnow()
     async with get_session(engine) as session:
@@ -326,4 +327,4 @@ async def test_module_registry_24h_counters_from_real_action_types(tmp_path, mon
             assert mods["status_guard"]["runs_24h"] == 1
     finally:
         bot_context.db_engine = orig_engine
-        await engine.dispose()
+        await dispose_test_pg_engine(engine)

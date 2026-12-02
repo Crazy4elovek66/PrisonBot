@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from core.database import get_or_create_config, get_session, init_db
 from core.models import Account, Notification
 from sqlalchemy import select
+from tests._db_helpers import create_test_pg_engine, dispose_test_pg_engine, ensure_test_account
 
 
 def test_parse_menyala_state_waiting_and_active():
@@ -70,7 +71,7 @@ def test_parse_menyala_state_waiting_and_active():
 @pytest.mark.asyncio
 async def test_menyala_arrival_notifies_once_per_cycle(tmp_path):
     db_path = tmp_path / "menyala_test.db"
-    engine = create_async_engine(f"sqlite+aiosqlite:///{db_path}")
+    engine = await create_test_pg_engine()
     await init_db(engine)
     async with get_session(engine) as session:
         session.add(Account(id=1, phone="+79990001199", nickname="MenyalaTester"))
@@ -107,7 +108,7 @@ async def test_menyala_arrival_notifies_once_per_cycle(tmp_path):
 
     cfg = await get_or_create_config(1, engine)
     assert cfg.last_notified_menyala_cycle == "smg-20261127"
-    await engine.dispose()
+    await dispose_test_pg_engine(engine)
 
 
 def test_js_runtime_menyala_both_states():

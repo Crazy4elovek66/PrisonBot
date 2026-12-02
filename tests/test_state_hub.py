@@ -1,3 +1,4 @@
+from tests._db_helpers import create_test_pg_engine, dispose_test_pg_engine
 import asyncio
 import sys
 from pathlib import Path
@@ -222,9 +223,7 @@ async def test_daily_resource_snapshots_persistence_msk_rollover_and_validation(
     )
     from core.state_hub import LiveStateHub
 
-    db_path = tmp_path / "daily_deltas.db"
-    db_url = f"sqlite+aiosqlite:///{db_path.as_posix()}"
-    engine1 = get_engine(db_url)
+    engine1 = await create_test_pg_engine()
     await init_db(engine1)
 
     t_2355_msk = datetime(2026, 11, 26, 23, 55, 0, tzinfo=MSK_TZ)
@@ -241,7 +240,7 @@ async def test_daily_resource_snapshots_persistence_msk_rollover_and_validation(
     await engine1.dispose()
 
     # Имитация перезапуска сервиса (новый engine на том же файле БД)
-    engine2 = get_engine(db_url)
+    engine2 = engine1
     d2_after_restart = await compute_daily_resource_deltas(upd_res, now_msk=t_2355_msk, engine=engine2)
     assert d2_after_restart["baseline"] == base_res
     assert d2_after_restart["deltas"] == {"cigarettes": 225, "sugar": -200, "rubles": 8, "paper": 0, "soap": 2}

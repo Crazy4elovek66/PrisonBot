@@ -1,5 +1,6 @@
 import sys
 from pathlib import Path
+from tests._db_helpers import create_test_pg_engine, dispose_test_pg_engine, ensure_test_account
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import pytest
@@ -13,7 +14,7 @@ from core.drop_parser import DropParser
 
 @pytest_asyncio.fixture
 async def drop_setup():
-    engine = get_engine("sqlite+aiosqlite:///:memory:")
+    engine = await create_test_pg_engine()
     await init_db(engine)
     async with get_session(engine) as session:
         acc = Account(phone="+79990001122", nickname="DropHero")
@@ -21,7 +22,7 @@ async def drop_setup():
         await session.flush()
         acc_id = acc.id
     yield engine, acc_id
-    await engine.dispose()
+    await dispose_test_pg_engine(engine)
 
 
 def test_parse_boss_claim_rewards_and_tattoo():

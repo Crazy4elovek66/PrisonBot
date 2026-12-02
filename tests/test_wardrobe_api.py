@@ -1,6 +1,7 @@
 import sys
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
+from tests._db_helpers import create_test_pg_engine, dispose_test_pg_engine, ensure_test_account
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import pytest
@@ -18,7 +19,7 @@ from web.routes import _is_blind_kolsik, _build_wardrobe_sets, _calc_wardrobe_su
 
 @pytest_asyncio.fixture
 async def wardrobe_setup(monkeypatch):
-    engine = get_engine("sqlite+aiosqlite:///:memory:")
+    engine = await create_test_pg_engine()
     await init_db(engine)
 
     monkeypatch.setattr(settings, "WEB_ADMIN_TOKEN", "test_admin_token")
@@ -53,7 +54,7 @@ async def wardrobe_setup(monkeypatch):
     bot_context.routine_worker = None
     bot_context.prison_worker = None
     bot_context.social_worker = None
-    await engine.dispose()
+    await dispose_test_pg_engine(engine)
 
 
 def test_is_blind_kolsik_separation():

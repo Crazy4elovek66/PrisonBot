@@ -2,6 +2,7 @@ import sys
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
+from tests._db_helpers import create_test_pg_engine, dispose_test_pg_engine, ensure_test_account
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import pytest
@@ -60,8 +61,9 @@ async def test_telegram_notifier_no_op_and_error_handling():
 
 @pytest_asyncio.fixture
 async def bot_test_setup():
-    engine = get_engine("sqlite+aiosqlite:///:memory:")
+    engine = await create_test_pg_engine()
     await init_db(engine)
+    await ensure_test_account(engine, 1)
 
     async with get_session(engine) as session:
         acc = Account(phone="+79991112233", nickname="BossHero")
@@ -94,7 +96,7 @@ async def bot_test_setup():
         session.add(action)
 
     yield engine
-    await engine.dispose()
+    await dispose_test_pg_engine(engine)
 
 
 @pytest.mark.asyncio
@@ -220,8 +222,9 @@ async def test_dispatch_notification_simultaneous_db_sse_tg_and_error_isolation(
     from core.models import Notification
 
     db_path = tmp_path / "dispatch_notif.db"
-    engine = get_engine(f"sqlite+aiosqlite:///{db_path.as_posix()}")
+    engine = await create_test_pg_engine()
     await init_db(engine)
+    await ensure_test_account(engine, 1)
 
     hub = MagicMock()
     hub.notify_mutation = MagicMock()
@@ -301,4 +304,4 @@ async def test_dispatch_notification_simultaneous_db_sse_tg_and_error_isolation(
         rows = (await session.execute(select(Notification))).scalars().all()
         assert len(rows) == 3
 
-    await engine.dispose()
+    await dispose_test_pg_engine(engine)

@@ -26,6 +26,9 @@ class Settings(BaseSettings):
 
     # Database Configuration
     DB_URL: str = "sqlite+aiosqlite:///storage/prison_bot.db"
+    DB_POOL_SIZE: int = 10
+    DB_MAX_OVERFLOW: int = 20
+    DB_POOL_RECYCLE_SEC: int = 1800
 
     # Client Emulation Settings
     CLIENT_PLATFORM: str = "web"

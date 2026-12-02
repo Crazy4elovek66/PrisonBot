@@ -1,5 +1,6 @@
 import sys
 from pathlib import Path
+from tests._db_helpers import create_test_pg_engine, dispose_test_pg_engine, ensure_test_account
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import pytest
@@ -192,8 +193,9 @@ async def test_raids_activity_detector_24h():
     from core.database import init_db, get_session
     from core.models import TrackedCandidate
 
-    test_engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
+    test_engine = await create_test_pg_engine()
     await init_db(test_engine)
+    await ensure_test_account(test_engine, 1)
 
     raids_api = RaidsAPI()
     mock_social = MagicMock(spec=SocialAPI)
@@ -251,8 +253,9 @@ async def test_scan_active_guilds_rotation_and_cooldown():
     from sqlalchemy.ext.asyncio import create_async_engine
     from core.database import init_db
 
-    test_engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
+    test_engine = await create_test_pg_engine()
     await init_db(test_engine)
+    await ensure_test_account(test_engine, 1)
 
     raids_api = RaidsAPI()
     mock_social = MagicMock(spec=SocialAPI)
@@ -288,8 +291,9 @@ async def test_outreach_rate_guard_and_circuit_breaker():
     from core.models import SentFriendRequest
     from client.api.raids import OutreachRateGuard
 
-    test_engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
+    test_engine = await create_test_pg_engine()
     await init_db(test_engine)
+    await ensure_test_account(test_engine, 1)
 
     guard = OutreachRateGuard()
 
@@ -321,7 +325,7 @@ async def test_outreach_rate_guard_and_circuit_breaker():
     guard.record_friends_limit_reached()
     assert guard.is_circuit_open() is True
     assert "лимит друзей" in guard._circuit_reason
-    await test_engine.dispose()
+    await dispose_test_pg_engine(test_engine)
 
 
 @pytest.mark.asyncio
@@ -332,8 +336,9 @@ async def test_raid_channel_scanner_success_and_flood_wait():
     from core.models import CachedRaidPost
     from telegram.raid_channel_scanner import RaidChannelScanner
 
-    test_engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
+    test_engine = await create_test_pg_engine()
     await init_db(test_engine)
+    await ensure_test_account(test_engine, 1)
 
     scanner = RaidChannelScanner()
     raids_api = RaidsAPI()
@@ -404,8 +409,9 @@ async def test_radar_enrichment_and_stats_caching_24h():
     from core.database import init_db, get_session
     from core.models import TrackedCandidate
 
-    test_engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
+    test_engine = await create_test_pg_engine()
     await init_db(test_engine)
+    await ensure_test_account(test_engine, 1)
 
     api = RaidsAPI()
     mock_social = MagicMock(spec=SocialAPI)
@@ -500,8 +506,9 @@ async def test_radar_no_fake_250_60_30_and_real_stats_extraction():
     assert real_stats["knifeDamage"] == 432
 
     # 2. Переобогащение кандидатов в RaidsAPI с реальными статами и сбросом старых 250/60/30
-    test_engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
+    test_engine = await create_test_pg_engine()
     await init_db(test_engine)
+    await ensure_test_account(test_engine, 1)
 
     # Имитируем устаревшую запись в БД с нулевым авторитетом и фейковыми 250/60/30
     from datetime import datetime
@@ -582,8 +589,9 @@ async def test_outreach_rate_guard_limit_50_plus():
     from core.models import SentFriendRequest
     from client.api.raids import OutreachRateGuard
 
-    test_engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
+    test_engine = await create_test_pg_engine()
     await init_db(test_engine)
+    await ensure_test_account(test_engine, 1)
 
     guard = OutreachRateGuard()
     async with get_session(test_engine) as session:
@@ -633,8 +641,9 @@ async def test_radar_weapon_damage_calculation_from_wearables_and_migration():
     assert stats["knifeDamage"] == 30 + 612
 
     # Проверка сброса enriched_at в _migrate_tracked_candidates для записей с 0/0/0 по 3 оружиям
-    test_engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
+    test_engine = await create_test_pg_engine()
     await init_db(test_engine)
+    await ensure_test_account(test_engine, 1)
     async with get_session(test_engine) as session:
         session.add(TrackedCandidate(
             account_id=1,
@@ -666,8 +675,9 @@ async def test_multi_tier_guild_scan_and_authority_bounds():
     from sqlalchemy.ext.asyncio import create_async_engine
     from core.database import init_db
 
-    test_engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
+    test_engine = await create_test_pg_engine()
     await init_db(test_engine)
+    await ensure_test_account(test_engine, 1)
 
     raids_api = RaidsAPI()
     mock_social = MagicMock(spec=SocialAPI)
@@ -708,7 +718,7 @@ async def test_multi_tier_guild_scan_and_authority_bounds():
     assert 9001 in uids and 9002 in uids
     assert 9003 not in uids  # > 2M отсечен доступным тиром
 
-    await test_engine.dispose()
+    await dispose_test_pg_engine(test_engine)
 
 
 def test_news_feed_service_parse_sanitize_and_ssrf():
@@ -781,8 +791,9 @@ async def test_web_news_media_range_and_raids_players_endpoint(tmp_path, monkeyp
         AsyncMock(return_value=(media_file, "video/mp4")),
     )
 
-    engine = get_engine("sqlite+aiosqlite:///:memory:")
+    engine = await create_test_pg_engine()
     await init_db(engine)
+    await ensure_test_account(engine, 1)
     async with get_session(engine) as session:
         acc = Account(phone="+79995554433", nickname="RaidsTester")
         session.add(acc)
@@ -829,7 +840,7 @@ async def test_web_news_media_range_and_raids_players_endpoint(tmp_path, monkeyp
     finally:
         news_feed_service.media_dir = orig_media_dir
         bot_context.db_engine = orig_engine
-        await engine.dispose()
+        await dispose_test_pg_engine(engine)
 
 
 
@@ -880,8 +891,9 @@ async def test_collect_top_brigades_and_enrich_obshak(tmp_path):
     from core.database import get_session, init_db
     from core.models import TrackedCandidate
 
-    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'brigades_obshak.db'}")
+    engine = await create_test_pg_engine()
     await init_db(engine)
+    await ensure_test_account(engine, 1)
 
     raids_api = RaidsAPI()
     mock_social = MagicMock(spec=SocialAPI)
@@ -915,7 +927,7 @@ async def test_collect_top_brigades_and_enrich_obshak(tmp_path):
         assert c1.obshak_type == "vor"
         assert c2.has_obshak is False
         assert c2.obshak_type == "none"
-    await engine.dispose()
+    await dispose_test_pg_engine(engine)
 
 
 @pytest.mark.asyncio
@@ -933,8 +945,9 @@ async def test_extract_obshak_from_payload_and_upsert_protection(tmp_path):
     assert extract_obshak_from_payload({"userId": 1, "vpiTier": None, "weaponDamage": {"poison": 250}}) == (False, "none")
     assert extract_obshak_from_payload({"userId": 1, "nickname": "ShortRow", "authority": 100}) == (None, "unknown")
 
-    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'upsert_obshak.db'}")
+    engine = await create_test_pg_engine()
     await init_db(engine)
+    await ensure_test_account(engine, 1)
     await upsert_tracked_candidate(1, 9001, nickname="VorGuy", source="weekly_top", has_obshak=True, obshak_type="vor", engine=engine)
     await upsert_tracked_candidate(1, 9001, nickname="VorGuy", source="weekly_top", has_obshak=None, obshak_type="unknown", authority=50000, engine=engine)
 
@@ -943,4 +956,4 @@ async def test_extract_obshak_from_payload_and_upsert_protection(tmp_path):
         assert cand.has_obshak is True
         assert cand.obshak_type == "vor"
         assert cand.authority == 50000
-    await engine.dispose()
+    await dispose_test_pg_engine(engine)

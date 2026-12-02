@@ -22,6 +22,7 @@ from web.app import app
 from web.routes import _flight_cache
 from workers.boss_worker import BossWorker, format_boss_outcome_telegram_message
 from tests._frontend_helpers import read_all_frontend_js
+from tests._db_helpers import create_test_pg_engine, dispose_test_pg_engine, ensure_test_account
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -108,7 +109,7 @@ async def test_notifications_preserve_historical_set_progress_and_stash_normaliz
     monkeypatch.setattr(settings, "WEB_ADMIN_TOKEN", "strong_test_token_123")
     monkeypatch.setattr(settings, "DEBUG", False)
     db_path = tmp_path / "hist_prog.db"
-    engine = create_async_engine(f"sqlite+aiosqlite:///{db_path}")
+    engine = await create_test_pg_engine()
     await init_db(engine)
 
     async with get_session(engine) as session:
@@ -154,7 +155,7 @@ async def test_notifications_preserve_historical_set_progress_and_stash_normaliz
             progress_vals = sorted(it["drops"][0]["set_progress"] for it in items)
             assert progress_vals == ["14/34", "15/34", "16/34"]
     finally:
-        await engine.dispose()
+        await dispose_test_pg_engine(engine)
 
     stash_norm = DropParser.normalize_drop_item({"kind": "stash", "title": "Нычка"})
     assert stash_norm["kind"] == "stash"
@@ -203,7 +204,7 @@ async def test_manual_melee_hit_starts_timer_and_updates_live_boss(tmp_path, mon
     monkeypatch.setattr(settings, "WEB_ADMIN_TOKEN", "strong_test_token_123")
     monkeypatch.setattr(settings, "DEBUG", False)
     db_path = tmp_path / "melee_hit.db"
-    engine = create_async_engine(f"sqlite+aiosqlite:///{db_path}")
+    engine = await create_test_pg_engine()
     await init_db(engine)
 
     mock_boss_api = MagicMock()
@@ -241,7 +242,7 @@ async def test_manual_melee_hit_starts_timer_and_updates_live_boss(tmp_path, mon
             assert live_resp.status_code == 200
             assert live_resp.json()["meleeTimestamps"]["lastPunchChestTime"] is not None
     finally:
-        await engine.dispose()
+        await dispose_test_pg_engine(engine)
 
 
 def test_new_routine_icons_rgba_transparent_and_referenced():
@@ -261,7 +262,7 @@ def test_new_routine_icons_rgba_transparent_and_referenced():
 @pytest.mark.asyncio
 async def test_boss_queue_jit_keys_and_anti_drain_circuit_breaker(tmp_path):
     db_path = tmp_path / "jit_keys.db"
-    engine = create_async_engine(f"sqlite+aiosqlite:///{db_path}")
+    engine = await create_test_pg_engine()
     await init_db(engine)
 
     async with get_session(engine) as session:
@@ -392,4 +393,4 @@ async def test_boss_queue_jit_keys_and_anti_drain_circuit_breaker(tmp_path):
         )
         assert mock_boss_api.buy_key.await_count == 0
     finally:
-        await engine.dispose()
+        await dispose_test_pg_engine(engine)

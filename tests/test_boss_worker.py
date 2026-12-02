@@ -1,6 +1,7 @@
 import sys
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
+from tests._db_helpers import create_test_pg_engine, dispose_test_pg_engine, ensure_test_account
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import pytest
@@ -17,8 +18,9 @@ from workers.boss_worker import BossWorker
 
 @pytest_asyncio.fixture
 async def boss_setup():
-    engine = get_engine("sqlite+aiosqlite:///:memory:")
+    engine = await create_test_pg_engine()
     await init_db(engine)
+    await ensure_test_account(engine, 1)
     async with get_session(engine) as session:
         acc = Account(phone="+79997776655", nickname="BossHero")
         session.add(acc)
@@ -33,7 +35,7 @@ async def boss_setup():
         session.add(cfg)
         acc_id = acc.id
     yield engine, acc_id
-    await engine.dispose()
+    await dispose_test_pg_engine(engine)
 
 
 @pytest.mark.asyncio
@@ -52,7 +54,7 @@ async def test_boss_vorkuta_0859_expired_defeat_not_classified_as_victory(tmp_pa
     from sqlalchemy import select
 
     db_path = tmp_path / "boss_vorkuta_defeat.db"
-    engine = get_engine(f"sqlite+aiosqlite:///{db_path.as_posix()}")
+    engine = await create_test_pg_engine()
     await init_db(engine)
     async with get_session(engine) as session:
         session.add(Account(id=1, phone="79001112233", nickname="Test"))
@@ -129,7 +131,7 @@ async def test_boss_vorkuta_0859_expired_defeat_not_classified_as_victory(tmp_pa
         assert notifs[0].title == "Поражение от босса: Воркута (Пацанский)"
         assert notifs[0].meta_json["outcome"] == "defeat"
 
-    await engine.dispose()
+    await dispose_test_pg_engine(engine)
 
 
 @pytest.mark.asyncio
@@ -144,8 +146,9 @@ async def test_boss_victory_empty_claim_uses_fresh_profile_currencies_delta(tmp_
     from workers.boss_worker import BossWorker
 
     db_path = tmp_path / "boss_delta_currencies.db"
-    engine = get_engine(f"sqlite+aiosqlite:///{db_path.as_posix()}")
+    engine = await create_test_pg_engine()
     await init_db(engine)
+    await ensure_test_account(engine, 1)
 
     notifier = SimpleNamespace(notify=AsyncMock())
     init_calls = 0
@@ -192,7 +195,7 @@ async def test_boss_victory_empty_claim_uses_fresh_profile_currencies_delta(tmp_
     assert "Авторитет +500" in tg_msg
     assert "получены" not in tg_msg
 
-    await engine.dispose()
+    await dispose_test_pg_engine(engine)
 
 
 def test_night_mode_windows_msk_and_worker_isolation():
@@ -227,9 +230,9 @@ async def test_boss_worker_night_mode_allows_claim_blocks_summon_and_attack(tmp_
     from core.models import BotConfig
     import workers.boss_worker as bw_mod
 
-    db_url = f"sqlite+aiosqlite:///{tmp_path / 'night_boss.db'}"
-    engine = get_engine(db_url)
+    engine = await create_test_pg_engine()
     await init_db(engine)
+    await ensure_test_account(engine, 1)
 
     cfg = await get_or_create_config(1, engine)
     async with get_session(engine) as s:
@@ -288,7 +291,7 @@ async def test_boss_worker_night_mode_allows_claim_blocks_summon_and_attack(tmp_
     assert summon_mock.await_count == 0
     assert attack_mock.await_count == 0
     assert notifier.notify.await_count == 1
-    await engine.dispose()
+    await dispose_test_pg_engine(engine)
 
 
 @pytest.mark.asyncio
@@ -307,7 +310,7 @@ async def test_boss_finalizing_retry_profile_delta_duration_and_tg_format(tmp_pa
     from sqlalchemy import select
 
     db_path = tmp_path / "boss_finalizing.db"
-    engine = get_engine(f"sqlite+aiosqlite:///{db_path.as_posix()}")
+    engine = await create_test_pg_engine()
     await init_db(engine)
     async with get_session(engine) as session:
         session.add(Account(id=1, phone="79001112233", nickname="Test"))
@@ -399,7 +402,7 @@ async def test_boss_finalizing_retry_profile_delta_duration_and_tg_format(tmp_pa
         assert notifs[0].meta_json.get("duration_formatted")
         assert len(notifs[0].meta_json.get("rewards") or []) >= 3
 
-    await engine.dispose()
+    await dispose_test_pg_engine(engine)
 
 
 @pytest.mark.asyncio
@@ -418,7 +421,7 @@ async def test_boss_vorkuta_0859_expired_defeat_not_classified_as_victory(tmp_pa
     from sqlalchemy import select
 
     db_path = tmp_path / "boss_vorkuta_defeat.db"
-    engine = get_engine(f"sqlite+aiosqlite:///{db_path.as_posix()}")
+    engine = await create_test_pg_engine()
     await init_db(engine)
     async with get_session(engine) as session:
         session.add(Account(id=1, phone="79001112233", nickname="Test"))
@@ -495,7 +498,7 @@ async def test_boss_vorkuta_0859_expired_defeat_not_classified_as_victory(tmp_pa
         assert notifs[0].title == "Поражение от босса: Воркута (Пацанский)"
         assert notifs[0].meta_json["outcome"] == "defeat"
 
-    await engine.dispose()
+    await dispose_test_pg_engine(engine)
 
 
 @pytest.mark.asyncio
@@ -510,8 +513,9 @@ async def test_boss_victory_empty_claim_uses_fresh_profile_currencies_delta(tmp_
     from workers.boss_worker import BossWorker
 
     db_path = tmp_path / "boss_delta_currencies.db"
-    engine = get_engine(f"sqlite+aiosqlite:///{db_path.as_posix()}")
+    engine = await create_test_pg_engine()
     await init_db(engine)
+    await ensure_test_account(engine, 1)
 
     notifier = SimpleNamespace(notify=AsyncMock())
     init_calls = 0
@@ -558,7 +562,7 @@ async def test_boss_victory_empty_claim_uses_fresh_profile_currencies_delta(tmp_
     assert "Авторитет +500" in tg_msg
     assert "получены" not in tg_msg
 
-    await engine.dispose()
+    await dispose_test_pg_engine(engine)
 
 
 def test_night_mode_windows_msk_and_worker_isolation():
@@ -593,9 +597,9 @@ async def test_boss_worker_night_mode_allows_claim_blocks_summon_and_attack(tmp_
     from core.models import BotConfig
     import workers.boss_worker as bw_mod
 
-    db_url = f"sqlite+aiosqlite:///{tmp_path / 'night_boss.db'}"
-    engine = get_engine(db_url)
+    engine = await create_test_pg_engine()
     await init_db(engine)
+    await ensure_test_account(engine, 1)
 
     cfg = await get_or_create_config(1, engine)
     async with get_session(engine) as s:
@@ -654,7 +658,7 @@ async def test_boss_worker_night_mode_allows_claim_blocks_summon_and_attack(tmp_
     assert summon_mock.await_count == 0
     assert attack_mock.await_count == 0
     assert notifier.notify.await_count == 1
-    await engine.dispose()
+    await dispose_test_pg_engine(engine)
 
 
 
@@ -1622,7 +1626,7 @@ async def test_boss_claim_defeat_does_not_emit_false_victory(tmp_path):
     from workers.boss_worker import BossWorker
 
     db_path = tmp_path / "boss_defeat_claim.db"
-    engine = get_engine(f"sqlite+aiosqlite:///{db_path.as_posix()}")
+    engine = await create_test_pg_engine()
     await init_db(engine)
     async with get_session(engine) as session:
         session.add(Account(id=1, phone="79001112233", nickname="Test"))
@@ -1663,7 +1667,7 @@ async def test_boss_claim_defeat_does_not_emit_false_victory(tmp_path):
     sync_evts = [e for e in evts if e.get("type") == "domain_sync"]
     assert any(set(e.get("domains", [])) >= {"boss", "profile", "talents", "notifications"} for e in sync_evts)
     state_hub.unsubscribe(1, q)
-    await engine.dispose()
+    await dispose_test_pg_engine(engine)
 
 
 @pytest.mark.asyncio
@@ -1682,7 +1686,7 @@ async def test_boss_vorkuta_0859_expired_defeat_not_classified_as_victory(tmp_pa
     from sqlalchemy import select
 
     db_path = tmp_path / "boss_vorkuta_defeat.db"
-    engine = get_engine(f"sqlite+aiosqlite:///{db_path.as_posix()}")
+    engine = await create_test_pg_engine()
     await init_db(engine)
     async with get_session(engine) as session:
         session.add(Account(id=1, phone="79001112233", nickname="Test"))
@@ -1759,7 +1763,7 @@ async def test_boss_vorkuta_0859_expired_defeat_not_classified_as_victory(tmp_pa
         assert notifs[0].title == "Поражение от босса: Воркута (Пацанский)"
         assert notifs[0].meta_json["outcome"] == "defeat"
 
-    await engine.dispose()
+    await dispose_test_pg_engine(engine)
 
 
 @pytest.mark.asyncio
@@ -1774,8 +1778,9 @@ async def test_boss_victory_empty_claim_uses_fresh_profile_currencies_delta(tmp_
     from workers.boss_worker import BossWorker
 
     db_path = tmp_path / "boss_delta_currencies.db"
-    engine = get_engine(f"sqlite+aiosqlite:///{db_path.as_posix()}")
+    engine = await create_test_pg_engine()
     await init_db(engine)
+    await ensure_test_account(engine, 1)
 
     notifier = SimpleNamespace(notify=AsyncMock())
     init_calls = 0
@@ -1822,7 +1827,7 @@ async def test_boss_victory_empty_claim_uses_fresh_profile_currencies_delta(tmp_
     assert "Авторитет +500" in tg_msg
     assert "получены" not in tg_msg
 
-    await engine.dispose()
+    await dispose_test_pg_engine(engine)
 
 
 def test_night_mode_windows_msk_and_worker_isolation():
@@ -1857,9 +1862,9 @@ async def test_boss_worker_night_mode_allows_claim_blocks_summon_and_attack(tmp_
     from core.models import BotConfig
     import workers.boss_worker as bw_mod
 
-    db_url = f"sqlite+aiosqlite:///{tmp_path / 'night_boss.db'}"
-    engine = get_engine(db_url)
+    engine = await create_test_pg_engine()
     await init_db(engine)
+    await ensure_test_account(engine, 1)
 
     cfg = await get_or_create_config(1, engine)
     async with get_session(engine) as s:
@@ -1918,7 +1923,7 @@ async def test_boss_worker_night_mode_allows_claim_blocks_summon_and_attack(tmp_
     assert summon_mock.await_count == 0
     assert attack_mock.await_count == 0
     assert notifier.notify.await_count == 1
-    await engine.dispose()
+    await dispose_test_pg_engine(engine)
 
 
 @pytest.mark.asyncio
@@ -1937,7 +1942,7 @@ async def test_boss_finalizing_retry_profile_delta_duration_and_tg_format(tmp_pa
     from sqlalchemy import select
 
     db_path = tmp_path / "boss_finalizing.db"
-    engine = get_engine(f"sqlite+aiosqlite:///{db_path.as_posix()}")
+    engine = await create_test_pg_engine()
     await init_db(engine)
     async with get_session(engine) as session:
         session.add(Account(id=1, phone="79001112233", nickname="Test"))
@@ -2029,7 +2034,7 @@ async def test_boss_finalizing_retry_profile_delta_duration_and_tg_format(tmp_pa
         assert notifs[0].meta_json.get("duration_formatted")
         assert len(notifs[0].meta_json.get("rewards") or []) >= 3
 
-    await engine.dispose()
+    await dispose_test_pg_engine(engine)
 
 
 @pytest.mark.asyncio
@@ -2048,7 +2053,7 @@ async def test_boss_vorkuta_0859_expired_defeat_not_classified_as_victory(tmp_pa
     from sqlalchemy import select
 
     db_path = tmp_path / "boss_vorkuta_defeat.db"
-    engine = get_engine(f"sqlite+aiosqlite:///{db_path.as_posix()}")
+    engine = await create_test_pg_engine()
     await init_db(engine)
     async with get_session(engine) as session:
         session.add(Account(id=1, phone="79001112233", nickname="Test"))
@@ -2125,7 +2130,7 @@ async def test_boss_vorkuta_0859_expired_defeat_not_classified_as_victory(tmp_pa
         assert notifs[0].title == "Поражение от босса: Воркута (Пацанский)"
         assert notifs[0].meta_json["outcome"] == "defeat"
 
-    await engine.dispose()
+    await dispose_test_pg_engine(engine)
 
 
 @pytest.mark.asyncio
@@ -2140,8 +2145,9 @@ async def test_boss_victory_empty_claim_uses_fresh_profile_currencies_delta(tmp_
     from workers.boss_worker import BossWorker
 
     db_path = tmp_path / "boss_delta_currencies.db"
-    engine = get_engine(f"sqlite+aiosqlite:///{db_path.as_posix()}")
+    engine = await create_test_pg_engine()
     await init_db(engine)
+    await ensure_test_account(engine, 1)
 
     notifier = SimpleNamespace(notify=AsyncMock())
     init_calls = 0
@@ -2188,7 +2194,7 @@ async def test_boss_victory_empty_claim_uses_fresh_profile_currencies_delta(tmp_
     assert "Авторитет +500" in tg_msg
     assert "получены" not in tg_msg
 
-    await engine.dispose()
+    await dispose_test_pg_engine(engine)
 
 
 def test_night_mode_windows_msk_and_worker_isolation():
@@ -2223,9 +2229,9 @@ async def test_boss_worker_night_mode_allows_claim_blocks_summon_and_attack(tmp_
     from core.models import BotConfig
     import workers.boss_worker as bw_mod
 
-    db_url = f"sqlite+aiosqlite:///{tmp_path / 'night_boss.db'}"
-    engine = get_engine(db_url)
+    engine = await create_test_pg_engine()
     await init_db(engine)
+    await ensure_test_account(engine, 1)
 
     cfg = await get_or_create_config(1, engine)
     async with get_session(engine) as s:
@@ -2284,7 +2290,7 @@ async def test_boss_worker_night_mode_allows_claim_blocks_summon_and_attack(tmp_
     assert summon_mock.await_count == 0
     assert attack_mock.await_count == 0
     assert notifier.notify.await_count == 1
-    await engine.dispose()
+    await dispose_test_pg_engine(engine)
 
 
 
@@ -2306,7 +2312,7 @@ async def test_boss_defeat_hp_cascade_all_cases(tmp_path):
     from workers.boss_worker import BossWorker, resolve_defeat_boss_hp
 
     db_path = tmp_path / "boss_defeat_cascade.db"
-    engine = get_engine(f"sqlite+aiosqlite:///{db_path.as_posix()}")
+    engine = await create_test_pg_engine()
     await init_db(engine)
     async with get_session(engine) as session:
         session.add(Account(id=1, phone="79001112233", nickname="Test"))
@@ -2375,7 +2381,7 @@ async def test_boss_defeat_hp_cascade_all_cases(tmp_path):
     assert parsed5["meta_json"]["remaining_hp"] is None
     assert parsed5["meta_json"]["max_hp"] is None
 
-    await engine.dispose()
+    await dispose_test_pg_engine(engine)
 
 
 @pytest.mark.asyncio
@@ -2394,7 +2400,7 @@ async def test_boss_vorkuta_0859_expired_defeat_not_classified_as_victory(tmp_pa
     from sqlalchemy import select
 
     db_path = tmp_path / "boss_vorkuta_defeat.db"
-    engine = get_engine(f"sqlite+aiosqlite:///{db_path.as_posix()}")
+    engine = await create_test_pg_engine()
     await init_db(engine)
     async with get_session(engine) as session:
         session.add(Account(id=1, phone="79001112233", nickname="Test"))
@@ -2471,7 +2477,7 @@ async def test_boss_vorkuta_0859_expired_defeat_not_classified_as_victory(tmp_pa
         assert notifs[0].title == "Поражение от босса: Воркута (Пацанский)"
         assert notifs[0].meta_json["outcome"] == "defeat"
 
-    await engine.dispose()
+    await dispose_test_pg_engine(engine)
 
 
 @pytest.mark.asyncio
@@ -2486,8 +2492,9 @@ async def test_boss_victory_empty_claim_uses_fresh_profile_currencies_delta(tmp_
     from workers.boss_worker import BossWorker
 
     db_path = tmp_path / "boss_delta_currencies.db"
-    engine = get_engine(f"sqlite+aiosqlite:///{db_path.as_posix()}")
+    engine = await create_test_pg_engine()
     await init_db(engine)
+    await ensure_test_account(engine, 1)
 
     notifier = SimpleNamespace(notify=AsyncMock())
     init_calls = 0
@@ -2534,7 +2541,7 @@ async def test_boss_victory_empty_claim_uses_fresh_profile_currencies_delta(tmp_
     assert "Авторитет +500" in tg_msg
     assert "получены" not in tg_msg
 
-    await engine.dispose()
+    await dispose_test_pg_engine(engine)
 
 
 def test_night_mode_windows_msk_and_worker_isolation():
@@ -2569,9 +2576,9 @@ async def test_boss_worker_night_mode_allows_claim_blocks_summon_and_attack(tmp_
     from core.models import BotConfig
     import workers.boss_worker as bw_mod
 
-    db_url = f"sqlite+aiosqlite:///{tmp_path / 'night_boss.db'}"
-    engine = get_engine(db_url)
+    engine = await create_test_pg_engine()
     await init_db(engine)
+    await ensure_test_account(engine, 1)
 
     cfg = await get_or_create_config(1, engine)
     async with get_session(engine) as s:
@@ -2630,7 +2637,7 @@ async def test_boss_worker_night_mode_allows_claim_blocks_summon_and_attack(tmp_
     assert summon_mock.await_count == 0
     assert attack_mock.await_count == 0
     assert notifier.notify.await_count == 1
-    await engine.dispose()
+    await dispose_test_pg_engine(engine)
 
 
 @pytest.mark.asyncio
@@ -2649,7 +2656,7 @@ async def test_boss_finalizing_retry_profile_delta_duration_and_tg_format(tmp_pa
     from sqlalchemy import select
 
     db_path = tmp_path / "boss_finalizing.db"
-    engine = get_engine(f"sqlite+aiosqlite:///{db_path.as_posix()}")
+    engine = await create_test_pg_engine()
     await init_db(engine)
     async with get_session(engine) as session:
         session.add(Account(id=1, phone="79001112233", nickname="Test"))
@@ -2741,7 +2748,7 @@ async def test_boss_finalizing_retry_profile_delta_duration_and_tg_format(tmp_pa
         assert notifs[0].meta_json.get("duration_formatted")
         assert len(notifs[0].meta_json.get("rewards") or []) >= 3
 
-    await engine.dispose()
+    await dispose_test_pg_engine(engine)
 
 
 @pytest.mark.asyncio
@@ -2760,7 +2767,7 @@ async def test_boss_vorkuta_0859_expired_defeat_not_classified_as_victory(tmp_pa
     from sqlalchemy import select
 
     db_path = tmp_path / "boss_vorkuta_defeat.db"
-    engine = get_engine(f"sqlite+aiosqlite:///{db_path.as_posix()}")
+    engine = await create_test_pg_engine()
     await init_db(engine)
     async with get_session(engine) as session:
         session.add(Account(id=1, phone="79001112233", nickname="Test"))
@@ -2837,7 +2844,7 @@ async def test_boss_vorkuta_0859_expired_defeat_not_classified_as_victory(tmp_pa
         assert notifs[0].title == "Поражение от босса: Воркута (Пацанский)"
         assert notifs[0].meta_json["outcome"] == "defeat"
 
-    await engine.dispose()
+    await dispose_test_pg_engine(engine)
 
 
 @pytest.mark.asyncio
@@ -2852,8 +2859,9 @@ async def test_boss_victory_empty_claim_uses_fresh_profile_currencies_delta(tmp_
     from workers.boss_worker import BossWorker
 
     db_path = tmp_path / "boss_delta_currencies.db"
-    engine = get_engine(f"sqlite+aiosqlite:///{db_path.as_posix()}")
+    engine = await create_test_pg_engine()
     await init_db(engine)
+    await ensure_test_account(engine, 1)
 
     notifier = SimpleNamespace(notify=AsyncMock())
     init_calls = 0
@@ -2900,7 +2908,7 @@ async def test_boss_victory_empty_claim_uses_fresh_profile_currencies_delta(tmp_
     assert "Авторитет +500" in tg_msg
     assert "получены" not in tg_msg
 
-    await engine.dispose()
+    await dispose_test_pg_engine(engine)
 
 
 def test_night_mode_windows_msk_and_worker_isolation():
@@ -2935,9 +2943,9 @@ async def test_boss_worker_night_mode_allows_claim_blocks_summon_and_attack(tmp_
     from core.models import BotConfig
     import workers.boss_worker as bw_mod
 
-    db_url = f"sqlite+aiosqlite:///{tmp_path / 'night_boss.db'}"
-    engine = get_engine(db_url)
+    engine = await create_test_pg_engine()
     await init_db(engine)
+    await ensure_test_account(engine, 1)
 
     cfg = await get_or_create_config(1, engine)
     async with get_session(engine) as s:
@@ -2996,7 +3004,7 @@ async def test_boss_worker_night_mode_allows_claim_blocks_summon_and_attack(tmp_
     assert summon_mock.await_count == 0
     assert attack_mock.await_count == 0
     assert notifier.notify.await_count == 1
-    await engine.dispose()
+    await dispose_test_pg_engine(engine)
 
 
 
@@ -3660,8 +3668,9 @@ async def test_boss_melee_storm_protection_400_429_and_battle_ended(tmp_path):
     from workers.boss_worker import BossWorker
 
     db_path = tmp_path / "boss_melee_guard.db"
-    engine = get_engine(f"sqlite+aiosqlite:///{db_path.as_posix()}")
+    engine = await create_test_pg_engine()
     await init_db(engine)
+    await ensure_test_account(engine, 1)
 
     bootstrap_active = {
         "state": "active",
@@ -3757,7 +3766,7 @@ async def test_boss_melee_storm_protection_400_429_and_battle_ended(tmp_path):
     )
     await bw3.trigger_auto_melee()
     assert hit_calls_end == ["punchChest"]
-    await engine.dispose()
+    await dispose_test_pg_engine(engine)
 
 
 @pytest.mark.asyncio
@@ -3776,8 +3785,9 @@ async def test_boss_melee_event_driven_reset_and_zero_polling(tmp_path):
     from workers.boss_worker import BossWorker
 
     db_path = tmp_path / "boss_melee_event.db"
-    engine = get_engine(f"sqlite+aiosqlite:///{db_path.as_posix()}")
+    engine = await create_test_pg_engine()
     await init_db(engine)
+    await ensure_test_account(engine, 1)
     async with engine.begin():
         cfg = await get_or_create_config(1, engine)
         from core.database import get_session
@@ -3898,7 +3908,7 @@ async def test_boss_melee_event_driven_reset_and_zero_polling(tmp_path):
     res_new_fight = await bw.run_cycle()
     assert weapons_calls == 1
     assert [h["weapon"] for h in res_new_fight["hits_performed"]] == ["punchChest", "kickBalls", "pokeEyes", "kneeEar"]
-    await engine.dispose()
+    await dispose_test_pg_engine(engine)
 
 
 @pytest.mark.asyncio

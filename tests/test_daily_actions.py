@@ -6,6 +6,7 @@ from core.models import BotConfig, TrackedCandidate
 from client.api.raids import RaidsAPI
 from sqlalchemy.ext.asyncio import create_async_engine
 from core.database import Base
+from tests._db_helpers import create_test_pg_engine, dispose_test_pg_engine, ensure_test_account
 
 
 @pytest.mark.asyncio
@@ -42,9 +43,10 @@ async def test_send_all_podogrev_safe_endpoint():
 
 @pytest.mark.asyncio
 async def test_smart_podogrev_in_prison_worker():
-    engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
+    engine = await create_test_pg_engine()
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+    await ensure_test_account(engine, 1)
 
     mock_prison_api = AsyncMock()
     mock_prison_api.get_all_prisons.return_value = [{"id": 1, "name": "Кресты", "isUnlocked": True}]
@@ -83,9 +85,10 @@ async def test_smart_podogrev_in_prison_worker():
 
 @pytest.mark.asyncio
 async def test_radar_unique_constraint_prevention():
-    engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
+    engine = await create_test_pg_engine()
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+    await ensure_test_account(engine, 1)
 
     mock_social_api = AsyncMock()
     mock_social_api.get_weekly_top.return_value = {
@@ -128,8 +131,9 @@ async def test_daily_deltas_matches_tickets_and_weapons_migration_and_reset(tmp_
     from core.database import compute_daily_resource_deltas, get_session, init_db
 
     db_path = tmp_path / "deltas_ext.db"
-    engine = create_async_engine(f"sqlite+aiosqlite:///{db_path}")
+    engine = await create_test_pg_engine()
     await init_db(engine)
+    await ensure_test_account(engine, 1)
 
     day1 = datetime(2026, 11, 27, 15, 0, tzinfo=MSK_TZ)
     # Имитируем старую строку без новых колонок (NULL) — не должно быть ложной дельты
@@ -186,7 +190,7 @@ async def test_daily_deltas_matches_tickets_and_weapons_migration_and_reset(tmp_
     )
     assert reset_res["deltas"]["match_red"] == 0
     assert reset_res["deltas"]["weapon_poison"] == 0
-    await engine.dispose()
+    await dispose_test_pg_engine(engine)
 
 
 def test_parse_monthly_state_full_month_and_hidden_future_and_rewards():
@@ -264,8 +268,9 @@ async def test_monthly_tasks_schedule_atomic_overwrite_and_guards(tmp_path):
     from sqlalchemy.ext.asyncio import create_async_engine
     from core.database import get_monthly_tasks, get_session, init_db, upsert_monthly_tasks
 
-    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'monthly_sched.db'}")
+    engine = await create_test_pg_engine()
     await init_db(engine)
+    await ensure_test_account(engine, 1)
 
     # 1. Сохраняем два старых месяца (2026-10 и 2026-11)
     await upsert_monthly_tasks(
@@ -316,4 +321,4 @@ async def test_monthly_tasks_schedule_atomic_overwrite_and_guards(tmp_path):
     dec_after_guards = await get_monthly_tasks("2026-12", engine=engine)
     assert len(dec_after_guards) == 1 and dec_after_guards[0]["task_title"] == "Декабрь день 1"
 
-    await engine.dispose()
+    await dispose_test_pg_engine(engine)

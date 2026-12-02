@@ -212,11 +212,6 @@ async def get_daily_resource_baseline(
 ) -> Optional[dict]:
     """Возвращает сохранённый базовый снимок ресурсов за указанную московскую дату (YYYY-MM-DD)."""
     async with get_session(engine) as session:
-        cols_res = await session.execute(text("PRAGMA table_info(daily_resource_snapshots)"))
-        existing_cols = {row[1] for row in cols_res.fetchall()}
-        for extra_col in _OPTIONAL_DAILY_EXTRA_KEYS:
-            if extra_col not in existing_cols:
-                await session.execute(text(f"ALTER TABLE daily_resource_snapshots ADD COLUMN {extra_col} INTEGER DEFAULT NULL"))
         res = await session.execute(
             text(
                 "SELECT day_msk, cigarettes, sugar, rubles, paper, soap, stew, "
@@ -269,20 +264,16 @@ async def ensure_daily_resource_baseline(
     cutoff_day = (datetime.now(MSK_TZ) - timedelta(days=90)).strftime("%Y-%m-%d")
 
     async with get_session(engine) as session:
-        cols_res = await session.execute(text("PRAGMA table_info(daily_resource_snapshots)"))
-        existing_cols = {row[1] for row in cols_res.fetchall()}
-        for extra_col in _OPTIONAL_DAILY_EXTRA_KEYS:
-            if extra_col not in existing_cols:
-                await session.execute(text(f"ALTER TABLE daily_resource_snapshots ADD COLUMN {extra_col} INTEGER DEFAULT NULL"))
         await session.execute(
             text(
-                "INSERT OR IGNORE INTO daily_resource_snapshots "
+                "INSERT INTO daily_resource_snapshots "
                 "(day_msk, cigarettes, sugar, rubles, paper, soap, stew, "
                 "match_red, match_green, match_blue, wheel_tickets, poker_chips, "
                 "weapon_poison, weapon_gunshot, weapon_knife, captured_at) "
                 "VALUES (:day_msk, :cigarettes, :sugar, :rubles, :paper, :soap, :stew, "
                 ":match_red, :match_green, :match_blue, :wheel_tickets, :poker_chips, "
-                ":weapon_poison, :weapon_gunshot, :weapon_knife, :captured_at)"
+                ":weapon_poison, :weapon_gunshot, :weapon_knife, :captured_at) "
+                "ON CONFLICT (day_msk) DO NOTHING"
             ),
             {
                 "day_msk": day_msk,

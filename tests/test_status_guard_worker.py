@@ -20,6 +20,7 @@ from core.models import Account, ActionLog, BotConfig
 from core.server_health import server_health_monitor
 from web.app import app
 from workers.status_guard_worker import StatusGuardWorker
+from tests._db_helpers import create_test_pg_engine, dispose_test_pg_engine, ensure_test_account
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -58,7 +59,7 @@ async def test_player_api_status_message_contract():
 @pytest.mark.asyncio
 async def test_status_guard_worker_lifecycle(tmp_path, monkeypatch):
     db_path = tmp_path / "sg_worker.db"
-    engine = create_async_engine(f"sqlite+aiosqlite:///{db_path}")
+    engine = await create_test_pg_engine()
     await init_db(engine)
 
     async with get_session(engine) as session:
@@ -131,13 +132,13 @@ async def test_status_guard_worker_lifecycle(tmp_path, monkeypatch):
     res_cd = await worker.run_cycle()
     assert res_cd["reason"] == "cooldown"
 
-    await engine.dispose()
+    await dispose_test_pg_engine(engine)
 
 
 @pytest.mark.asyncio
 async def test_admin_status_guard_endpoints_and_acl(tmp_path, monkeypatch):
     db_path = tmp_path / "sg_api.db"
-    engine = create_async_engine(f"sqlite+aiosqlite:///{db_path}")
+    engine = await create_test_pg_engine()
     await init_db(engine)
 
     async with get_session(engine) as session:
@@ -222,7 +223,7 @@ async def test_admin_status_guard_endpoints_and_acl(tmp_path, monkeypatch):
         bot_context.db_engine = orig_engine
         bot_context.player_api = orig_player_api
         bot_context.status_guard_worker = orig_sg_worker
-        await engine.dispose()
+        await dispose_test_pg_engine(engine)
 
 
 def test_ui_fixes_and_favicons():

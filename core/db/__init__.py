@@ -8,10 +8,14 @@ from core.db.engine import (
     get_session,
     get_session_factory,
     init_db,
+    is_postgres_url,
+    is_sqlite_url,
     normalize_db_url,
     reset_engine_cache,
 )
 from core.db.migrations import (
+    _get_columns,
+    _is_pg,
     _migrate_accounts,
     _migrate_boss_presets,
     _migrate_bot_configs,
@@ -65,6 +69,7 @@ from core.db.snapshots_repo import (
 from core.db.maintenance import (
     _measure_sqlite_files_mb,
     compact_database,
+    measure_db_size_mb,
     prune_old_records,
 )
 from core.db.games_repo import (
@@ -103,6 +108,8 @@ __all__ = [
     "_session_factory",
     "_set_sqlite_pragmas",
     "normalize_db_url",
+    "is_postgres_url",
+    "is_sqlite_url",
     "get_engine",
     "get_session_factory",
     "reset_engine_cache",
@@ -139,6 +146,7 @@ __all__ = [
     "_DROP_NOTIFICATION_CATEGORIES",
     "validate_notification_payload",
     "_measure_sqlite_files_mb",
+    "measure_db_size_mb",
     "compact_database",
     "prune_old_records",
     "upsert_monthly_tasks",

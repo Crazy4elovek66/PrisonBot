@@ -28,6 +28,7 @@ from web.auth import (
     validate_telegram_init_data,
 )
 from web.routes import _ASSET_NEGATIVE_CACHE, _AssetProxyRateLimiter, asset_proxy_rate_limiter
+from tests._db_helpers import create_test_pg_engine, dispose_test_pg_engine, ensure_test_account
 
 
 @pytest.fixture(autouse=True)
@@ -199,7 +200,7 @@ def test_crypto_roundtrip_idempotency_and_legacy_plaintext(monkeypatch):
 async def test_auth_provider_encrypts_tokens_in_sqlite(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "SECRETS_ENCRYPTION_KEY", "unit_test_db_secret")
     db_path = tmp_path / "sec_auth.db"
-    engine = create_async_engine(f"sqlite+aiosqlite:///{db_path}")
+    engine = await create_test_pg_engine()
     await init_db(engine)
 
     async with get_session(engine) as session:
@@ -236,7 +237,7 @@ async def test_auth_provider_encrypts_tokens_in_sqlite(tmp_path, monkeypatch):
             assert "secret_refresh_jwt_456" not in row.refresh_token
     finally:
         await mock_http.aclose()
-        await engine.dispose()
+        await dispose_test_pg_engine(engine)
 
 
 @pytest.mark.asyncio

@@ -1,11 +1,41 @@
-from typing import Optional
-from sqlalchemy import text
+from typing import Optional, Set
+from sqlalchemy import inspect as sa_inspect, text
+from sqlalchemy.exc import NoSuchTableError
+
+
+def _is_pg(sync_conn) -> bool:
+    dialect = getattr(sync_conn, "dialect", None)
+    return getattr(dialect, "name", "") == "postgresql"
+
+
+def _get_columns(sync_conn, table_name: str) -> Set[str]:
+    """Диалекто-независимое получение множества колонок таблицы (PostgreSQL 18 + legacy SQLite)."""
+    try:
+        cols = sa_inspect(sync_conn).get_columns(table_name)
+        return {str(c["name"]) for c in cols}
+    except NoSuchTableError:
+        return set()
+    except Exception:
+        return set()
+
+
+def _sql_type(sync_conn, col_type: str) -> str:
+    """Адаптирует DDL-тип колонки под целевой диалект (PostgreSQL / SQLite)."""
+    if not _is_pg(sync_conn):
+        return col_type
+    res = col_type
+    res = res.replace("DATETIME", "TIMESTAMP")
+    res = res.replace("REAL", "DOUBLE PRECISION")
+    res = res.replace("BOOLEAN DEFAULT 1 NOT NULL", "BOOLEAN DEFAULT TRUE NOT NULL")
+    res = res.replace("BOOLEAN DEFAULT 0 NOT NULL", "BOOLEAN DEFAULT FALSE NOT NULL")
+    res = res.replace("BOOLEAN NOT NULL DEFAULT 1", "BOOLEAN NOT NULL DEFAULT TRUE")
+    res = res.replace("BOOLEAN NOT NULL DEFAULT 0", "BOOLEAN NOT NULL DEFAULT FALSE")
+    return res
 
 
 def _migrate_bot_configs(connection) -> None:
     """Автоматическая миграция новых колонок BotConfig при необходимости."""
-    cursor = connection.execute(text("PRAGMA table_info(bot_configs);"))
-    existing_cols = {row[1] for row in cursor.fetchall()}
+    existing_cols = _get_columns(connection, "bot_configs")
     if not existing_cols:
         return
 
@@ -66,7 +96,8 @@ def _migrate_bot_configs(connection) -> None:
 
     for col_name, col_type in col_defs:
         if col_name not in existing_cols:
-            connection.execute(text(f"ALTER TABLE bot_configs ADD COLUMN {col_name} {col_type};"))
+            ddl_type = _sql_type(connection, col_type)
+            connection.execute(text(f"ALTER TABLE bot_configs ADD COLUMN {col_name} {ddl_type};"))
 
     # Миграция старого дефолтного лимита 25 -> 50 (если не настраивался пользователем вручную)
     if "friend_outreach_daily_limit" in existing_cols:
@@ -77,7 +108,7 @@ def _migrate_bot_configs(connection) -> None:
     # XOR-нормализация взаимоисключающих целей энергии при миграции
     if "auto_prison" in existing_cols and "auto_masters" in existing_cols:
         connection.execute(
-            text("UPDATE bot_configs SET auto_masters = 0 WHERE auto_prison = 1 AND auto_masters = 1;")
+            text("UPDATE bot_configs SET auto_masters = FALSE WHERE auto_prison = TRUE AND auto_masters = TRUE;")
         )
 
 
@@ -105,8 +136,7 @@ def normalize_energy_target_flags(
 
 def _migrate_notifications(connection) -> None:
     """Автоматическая миграция новых колонок Notification при необходимости."""
-    cursor = connection.execute(text("PRAGMA table_info(notifications);"))
-    existing_cols = {row[1] for row in cursor.fetchall()}
+    existing_cols = _get_columns(connection, "notifications")
     if not existing_cols:
         return
 
@@ -123,8 +153,7 @@ def _migrate_notifications(connection) -> None:
 
 def _migrate_tracked_candidates(connection) -> None:
     """Автоматическая миграция новых колонок TrackedCandidate при необходимости."""
-    cursor = connection.execute(text("PRAGMA table_info(tracked_candidates);"))
-    existing_cols = {row[1] for row in cursor.fetchall()}
+    existing_cols = _get_columns(connection, "tracked_candidates")
     if not existing_cols:
         return
 
@@ -143,7 +172,8 @@ def _migrate_tracked_candidates(connection) -> None:
 
     for col_name, col_type in col_defs:
         if col_name not in existing_cols:
-            connection.execute(text(f"ALTER TABLE tracked_candidates ADD COLUMN {col_name} {col_type};"))
+            ddl_type = _sql_type(connection, col_type)
+            connection.execute(text(f"ALTER TABLE tracked_candidates ADD COLUMN {col_name} {ddl_type};"))
 
     connection.execute(text("CREATE INDEX IF NOT EXISTS ix_tracked_candidates_score ON tracked_candidates (score);"))
 
@@ -166,21 +196,20 @@ def _migrate_tracked_candidates(connection) -> None:
 
 def _migrate_sent_friend_requests(connection) -> None:
     """Автоматическая миграция новых колонок SentFriendRequest и friend_outreach_history при необходимости."""
-    cursor = connection.execute(text("PRAGMA table_info(sent_friend_requests);"))
-    existing_cols = {row[1] for row in cursor.fetchall()}
+    existing_cols = _get_columns(connection, "sent_friend_requests")
     if existing_cols and "resolved_at" not in existing_cols:
-        connection.execute(text("ALTER TABLE sent_friend_requests ADD COLUMN resolved_at DATETIME;"))
+        ddl_type = _sql_type(connection, "DATETIME")
+        connection.execute(text(f"ALTER TABLE sent_friend_requests ADD COLUMN resolved_at {ddl_type};"))
 
-    cursor_h = connection.execute(text("PRAGMA table_info(friend_outreach_history);"))
-    hist_cols = {row[1] for row in cursor_h.fetchall()}
+    hist_cols = _get_columns(connection, "friend_outreach_history")
     if hist_cols and "accepted_at" not in hist_cols:
-        connection.execute(text("ALTER TABLE friend_outreach_history ADD COLUMN accepted_at REAL;"))
+        ddl_type = _sql_type(connection, "REAL")
+        connection.execute(text(f"ALTER TABLE friend_outreach_history ADD COLUMN accepted_at {ddl_type};"))
 
 
 def _migrate_boss_presets(connection) -> None:
     """Автоматическая миграция колонок таблицы boss_presets при необходимости."""
-    cursor = connection.execute(text("PRAGMA table_info(boss_presets);"))
-    existing_cols = {row[1] for row in cursor.fetchall()}
+    existing_cols = _get_columns(connection, "boss_presets")
     if not existing_cols:
         return
 
@@ -194,13 +223,13 @@ def _migrate_boss_presets(connection) -> None:
 
     for col_name, col_type in col_defs:
         if col_name not in existing_cols:
-            connection.execute(text(f"ALTER TABLE boss_presets ADD COLUMN {col_name} {col_type};"))
+            ddl_type = _sql_type(connection, col_type)
+            connection.execute(text(f"ALTER TABLE boss_presets ADD COLUMN {col_name} {ddl_type};"))
 
 
 def _migrate_accounts(connection) -> None:
     """Автоматическая идемпотентная миграция многопользовательских колонок таблицы accounts."""
-    cursor = connection.execute(text("PRAGMA table_info(accounts);"))
-    existing_cols = {row[1] for row in cursor.fetchall()}
+    existing_cols = _get_columns(connection, "accounts")
     if not existing_cols:
         return
 
@@ -220,7 +249,8 @@ def _migrate_accounts(connection) -> None:
 
     for col_name, col_type in col_defs:
         if col_name not in existing_cols:
-            connection.execute(text(f"ALTER TABLE accounts ADD COLUMN {col_name} {col_type};"))
+            ddl_type = _sql_type(connection, col_type)
+            connection.execute(text(f"ALTER TABLE accounts ADD COLUMN {col_name} {ddl_type};"))
 
     connection.execute(text("CREATE INDEX IF NOT EXISTS ix_accounts_owner_tg_id ON accounts (owner_tg_id);"))
     connection.execute(

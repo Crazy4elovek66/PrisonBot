@@ -1,5 +1,6 @@
 import pytest
 from client.api.katala import KatalaAPI, KatalaSolver, play_free_daily_game
+from tests._db_helpers import create_test_pg_engine, dispose_test_pg_engine, ensure_test_account
 
 
 def test_katala_hand_evaluation():
@@ -225,9 +226,9 @@ async def test_katala_persistent_msk_limit_and_rubles_circuit_breaker(tmp_path):
     from core.database import get_engine, init_db, get_katala_guard_state, reset_katala_rubles_guard
     from core.models import Account
 
-    db_url = f"sqlite+aiosqlite:///{tmp_path / 'katala_test.db'}"
-    engine = get_engine(db_url)
+    engine = await create_test_pg_engine()
     await init_db(engine)
+    await ensure_test_account(engine, 1)
 
     class _MockKatala:
         def __init__(self):
@@ -261,9 +262,9 @@ async def test_katala_persistent_msk_limit_and_rubles_circuit_breaker(tmp_path):
     assert k1.starts == 1
 
     # 3. Проверка Circuit Breaker при уменьшении рублей
-    db_url2 = f"sqlite+aiosqlite:///{tmp_path / 'katala_cb.db'}"
-    engine2 = get_engine(db_url2)
+    engine2 = await create_test_pg_engine()
     await init_db(engine2)
+    await ensure_test_account(engine2, 1)
     k2 = _MockKatala()
     p2 = _MockPlayer([200, 200, 199])  # списался 1 рубль!
     await play_free_daily_game(k2, player_api=p2, account_id=1, allow_paid=False, db_engine=engine2)
@@ -275,5 +276,5 @@ async def test_katala_persistent_msk_limit_and_rubles_circuit_breaker(tmp_path):
     assert r_blocked["status"] == "guard_tripped"
     await reset_katala_rubles_guard(account_id=1, engine=engine2)
     assert (await get_katala_guard_state(account_id=1, engine=engine2))["rubles_guard_tripped"] is False
-    await engine.dispose()
-    await engine2.dispose()
+    await dispose_test_pg_engine(engine)
+    await dispose_test_pg_engine(engine2)

@@ -2,6 +2,7 @@ import pytest
 from types import SimpleNamespace
 from client.api.zaruby import ZARUBA_TIERS, classify_zarub_task, parse_zaruby_state
 from tests._frontend_helpers import read_all_frontend_js
+from tests._db_helpers import create_test_pg_engine, dispose_test_pg_engine, ensure_test_account
 
 
 def test_classify_zarub_task_respects_safety_and_energy_conflicts():
@@ -55,7 +56,7 @@ async def test_zaruby_worker_run_cycle_publishes_state_and_records_health(monkey
     from core.database import get_engine, init_db, get_session
     from core.models import Account, BotConfig
 
-    engine = get_engine("sqlite+aiosqlite:///:memory:")
+    engine = await create_test_pg_engine()
     await init_db(engine)
     async with get_session(engine) as session:
         acc = Account(phone="+79990001122", nickname="ZarubTester")
@@ -96,7 +97,7 @@ async def test_zaruby_worker_run_cycle_publishes_state_and_records_health(monkey
     assert len(hub_calls) == 1 and hub_calls[0][1] == "zaruby"
     assert wakeup_calls == []  # past endUnix must not be scheduled
 
-    await engine.dispose()
+    await dispose_test_pg_engine(engine)
 
 
 

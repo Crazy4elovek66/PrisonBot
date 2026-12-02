@@ -6,7 +6,7 @@ import asyncio
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from core.config import settings
@@ -137,6 +137,13 @@ async def ensure_primary_admin_account(
             )
             session.add(acc)
             await session.flush()
+            if getattr(getattr(eng, "dialect", None), "name", "") == "postgresql":
+                await session.execute(
+                    text(
+                        "SELECT setval(pg_get_serial_sequence('accounts', 'id'), "
+                        "COALESCE((SELECT MAX(id) FROM accounts), 1), true)"
+                    )
+                )
         else:
             acc.role = "superadmin"
             acc.status = "active"
@@ -386,6 +393,13 @@ async def register_or_get_telegram_user(
             )
             session.add(acc)
             await session.flush()
+            if getattr(getattr(eng, "dialect", None), "name", "") == "postgresql":
+                await session.execute(
+                    text(
+                        "SELECT setval(pg_get_serial_sequence('accounts', 'id'), "
+                        "COALESCE((SELECT MAX(id) FROM accounts), 1), true)"
+                    )
+                )
             await _ensure_bot_config_in_session(session, acc.id)
             await session.flush()
             waitlist_pos = await _get_waitlist_position_in_session(session, acc.id)

@@ -1,7 +1,9 @@
 from contextlib import asynccontextmanager
+import logging
+import os
 from pathlib import Path
 import re
-from typing import AsyncGenerator, Optional
+from typing import Any, AsyncGenerator, Dict, Optional
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -9,9 +11,12 @@ from sqlalchemy.ext.asyncio import (
     create_async_engine,
 )
 from sqlalchemy import text, event
+from sqlalchemy.pool import NullPool
 from core.config import settings
 from core.models import Base
 from core.db.migrations import (
+    _get_columns,
+    _is_pg,
     _migrate_accounts,
     _migrate_bot_configs,
     _migrate_notifications,
@@ -19,6 +24,9 @@ from core.db.migrations import (
     _migrate_sent_friend_requests,
     _migrate_boss_presets,
 )
+
+logger = logging.getLogger(__name__)
+_sqlite_legacy_warned = False
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 
@@ -37,17 +45,37 @@ _DAILY_EXTRA_MIGRATION_KEYS = (
 )
 
 
+def is_postgres_url(db_url: str) -> bool:
+    low = str(db_url or "").strip().lower()
+    return low.startswith(("postgresql+asyncpg://", "postgresql://", "postgres://"))
+
+
+def is_sqlite_url(db_url: str) -> bool:
+    low = str(db_url or "").strip().lower()
+    return low.startswith("sqlite")
+
+
 def normalize_db_url(db_url: str) -> str:
     """
-    Приводит относительный путь SQLite БД к единому абсолютному пути внутри <PROJECT_ROOT>/storage/prison_bot.db.
-    In-memory и уже абсолютные пути оставляет без изменений.
+    Нормализует URL БД:
+    - postgres:// и postgresql:// -> postgresql+asyncpg://
+    - относительные пути SQLite -> <PROJECT_ROOT>/storage/prison_bot.db
     """
-    if not db_url or ":memory:" in db_url:
-        return db_url
+    raw = str(db_url or "").strip()
+    if not raw:
+        return raw
+    if raw.startswith("postgres://"):
+        return "postgresql+asyncpg://" + raw[len("postgres://"):]
+    if raw.startswith("postgresql://"):
+        return "postgresql+asyncpg://" + raw[len("postgresql://"):]
+    if raw.startswith("postgresql+"):
+        return raw
+    if ":memory:" in raw:
+        return raw
 
-    match = re.match(r"^(sqlite(?:\+[a-z0-9_]+)?):///(.+)$", db_url)
+    match = re.match(r"^(sqlite(?:\+[a-z0-9_]+)?):///(.+)$", raw)
     if not match:
-        return db_url
+        return raw
 
     scheme, raw_path = match.group(1), match.group(2)
     # Уже абсолютный путь (Unix /... или Windows C:/... или C:\...)
@@ -85,18 +113,39 @@ def reset_engine_cache() -> None:
     _session_factory = None
 
 
-def get_engine(db_url: Optional[str] = None) -> AsyncEngine:
-    global _engine
-    if _engine is None or db_url is not None:
+def get_engine(
+    db_url: Optional[str] = None,
+    *,
+    use_null_pool: Optional[bool] = None,
+    connect_args: Optional[Dict[str, Any]] = None,
+) -> AsyncEngine:
+    global _engine, _sqlite_legacy_warned
+    if _engine is None or db_url is not None or use_null_pool is not None or connect_args is not None:
         url = normalize_db_url(db_url or settings.DB_URL)
-        engine = create_async_engine(
-            url,
-            echo=False,
-            future=True,
-        )
-        if "sqlite" in url:
+        kwargs: Dict[str, Any] = {"echo": False, "future": True}
+        if connect_args is not None:
+            kwargs["connect_args"] = connect_args
+
+        if is_postgres_url(url):
+            should_null = use_null_pool if use_null_pool is not None else bool(os.environ.get("PYTEST_CURRENT_TEST"))
+            if should_null:
+                kwargs["poolclass"] = NullPool
+            else:
+                kwargs["pool_size"] = int(getattr(settings, "DB_POOL_SIZE", 10))
+                kwargs["max_overflow"] = int(getattr(settings, "DB_MAX_OVERFLOW", 20))
+                kwargs["pool_pre_ping"] = True
+                kwargs["pool_recycle"] = int(getattr(settings, "DB_POOL_RECYCLE_SEC", 1800))
+        elif is_sqlite_url(url) and not _sqlite_legacy_warned and not os.environ.get("PYTEST_CURRENT_TEST"):
+            _sqlite_legacy_warned = True
+            logger.warning(
+                "Используется legacy SQLite (%s). Для перехода на PostgreSQL 18 запустите scripts/migrate_sqlite_to_postgres.py",
+                url,
+            )
+
+        engine = create_async_engine(url, **kwargs)
+        if is_sqlite_url(url):
             event.listen(engine.sync_engine, "connect", _set_sqlite_pragmas)
-        if db_url is None:
+        if db_url is None and use_null_pool is None and connect_args is None:
             _engine = engine
         return engine
     return _engine
@@ -122,7 +171,8 @@ async def init_db(engine: Optional[AsyncEngine] = None) -> None:
     eng = engine or get_engine()
 
     # Configure WAL mode and performance PRAGMAs for file-based SQLite
-    if "sqlite" in str(eng.url) and ":memory:" not in str(eng.url):
+    url_str = str(eng.url)
+    if is_sqlite_url(url_str) and ":memory:" not in url_str:
         async with eng.connect() as conn:
             await conn.execute(text("PRAGMA journal_mode=WAL;"))
             await conn.execute(text("PRAGMA synchronous=NORMAL;"))
@@ -143,38 +193,38 @@ async def init_db(engine: Optional[AsyncEngine] = None) -> None:
                 """
                 CREATE TABLE IF NOT EXISTS daily_resource_snapshots (
                     day_msk TEXT PRIMARY KEY,
-                    cigarettes INTEGER NOT NULL,
-                    sugar INTEGER NOT NULL,
-                    rubles INTEGER NOT NULL,
-                    paper INTEGER NOT NULL,
-                    soap INTEGER NOT NULL,
-                    stew INTEGER NOT NULL DEFAULT 0,
-                    match_red INTEGER DEFAULT NULL,
-                    match_green INTEGER DEFAULT NULL,
-                    match_blue INTEGER DEFAULT NULL,
-                    wheel_tickets INTEGER DEFAULT NULL,
-                    poker_chips INTEGER DEFAULT NULL,
-                    weapon_poison INTEGER DEFAULT NULL,
-                    weapon_gunshot INTEGER DEFAULT NULL,
-                    weapon_knife INTEGER DEFAULT NULL,
+                    cigarettes BIGINT NOT NULL,
+                    sugar BIGINT NOT NULL,
+                    rubles BIGINT NOT NULL,
+                    paper BIGINT NOT NULL,
+                    soap BIGINT NOT NULL,
+                    stew BIGINT NOT NULL DEFAULT 0,
+                    match_red BIGINT DEFAULT NULL,
+                    match_green BIGINT DEFAULT NULL,
+                    match_blue BIGINT DEFAULT NULL,
+                    wheel_tickets BIGINT DEFAULT NULL,
+                    poker_chips BIGINT DEFAULT NULL,
+                    weapon_poison BIGINT DEFAULT NULL,
+                    weapon_gunshot BIGINT DEFAULT NULL,
+                    weapon_knife BIGINT DEFAULT NULL,
                     captured_at TEXT NOT NULL
                 );
                 """
             )
         )
-        res_cols = await conn.execute(text("PRAGMA table_info(daily_resource_snapshots)"))
-        existing_snapshot_cols = {row[1] for row in res_cols.fetchall()}
+        existing_snapshot_cols = await conn.run_sync(_get_columns, "daily_resource_snapshots")
         if "stew" not in existing_snapshot_cols:
-            await conn.execute(text("ALTER TABLE daily_resource_snapshots ADD COLUMN stew INTEGER NOT NULL DEFAULT 0"))
+            await conn.execute(text("ALTER TABLE daily_resource_snapshots ADD COLUMN stew BIGINT NOT NULL DEFAULT 0"))
         for extra_col in _DAILY_EXTRA_MIGRATION_KEYS:
             if extra_col not in existing_snapshot_cols:
-                await conn.execute(text(f"ALTER TABLE daily_resource_snapshots ADD COLUMN {extra_col} INTEGER DEFAULT NULL"))
-        res_bot_cols = await conn.execute(text("PRAGMA table_info(bot_configs)"))
-        existing_bot_cols = {row[1] for row in res_bot_cols.fetchall()}
+                await conn.execute(text(f"ALTER TABLE daily_resource_snapshots ADD COLUMN {extra_col} BIGINT DEFAULT NULL"))
+
+        existing_bot_cols = await conn.run_sync(_get_columns, "bot_configs")
         if "tg_fartovy_goat_bonus" not in existing_bot_cols:
-            await conn.execute(text("ALTER TABLE bot_configs ADD COLUMN tg_fartovy_goat_bonus BOOLEAN NOT NULL DEFAULT 1"))
+            await conn.execute(text("ALTER TABLE bot_configs ADD COLUMN tg_fartovy_goat_bonus BOOLEAN NOT NULL DEFAULT TRUE"))
         if "fartovy_goat_bonus_notified" not in existing_bot_cols:
-            await conn.execute(text("ALTER TABLE bot_configs ADD COLUMN fartovy_goat_bonus_notified BOOLEAN NOT NULL DEFAULT 0"))
+            await conn.execute(text("ALTER TABLE bot_configs ADD COLUMN fartovy_goat_bonus_notified BOOLEAN NOT NULL DEFAULT FALSE"))
+
         await conn.execute(text("CREATE INDEX IF NOT EXISTS idx_player_snapshots_acc_created ON player_snapshots (account_id, created_at);"))
         await conn.execute(text("CREATE INDEX IF NOT EXISTS idx_action_logs_acc_created ON action_logs (account_id, created_at);"))
         await conn.execute(text("CREATE INDEX IF NOT EXISTS idx_tracked_candidates_acc_obshak_seen ON tracked_candidates (account_id, obshak_type, last_seen_at);"))
@@ -192,7 +242,7 @@ async def init_db(engine: Optional[AsyncEngine] = None) -> None:
                     progress_value INTEGER DEFAULT 0,
                     status TEXT DEFAULT 'upcoming',
                     source TEXT DEFAULT 'api',
-                    updated_at REAL NOT NULL,
+                    updated_at DOUBLE PRECISION NOT NULL,
                     PRIMARY KEY (year_month, day_num)
                 );
                 """

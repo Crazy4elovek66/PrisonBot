@@ -17,6 +17,7 @@ from web.routers import profile as profile_router_mod
 from web.routers import social as social_router_mod
 from web.routers import system as system_router_mod
 from web.routers import wardrobe as wardrobe_router_mod
+from tests._db_helpers import create_test_pg_engine, dispose_test_pg_engine, ensure_test_account
 
 
 def _collect_api_v1_routes(router_obj, prefix: str = ""):
@@ -114,7 +115,7 @@ async def test_multi_account_isolation_via_get_runtime(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "DEBUG", False)
 
     db2 = tmp_path / "acc2.db"
-    eng2 = get_engine(f"sqlite+aiosqlite:///{db2.as_posix()}")
+    eng2 = await create_test_pg_engine()
     await init_db(eng2)
 
     p_api2 = AsyncMock()

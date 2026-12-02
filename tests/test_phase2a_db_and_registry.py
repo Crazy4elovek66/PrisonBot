@@ -21,6 +21,7 @@ from core.runtime_registry import (
     runtime_registry,
 )
 from bot.handlers import BotContext, bot_context
+from tests._db_helpers import create_test_pg_engine, dispose_test_pg_engine, ensure_test_account
 
 
 def test_project_root_and_normalize_db_url():
@@ -132,9 +133,11 @@ def test_facade_reexports_all_52_functions_and_constants():
 @pytest.mark.asyncio
 async def test_db_lifecycle_and_multi_account_isolation(tmp_path):
     db_file = tmp_path / "phase2a_test.db"
-    eng = legacy_db.get_engine(f"sqlite+aiosqlite:///{db_file.as_posix()}")
+    eng = await create_test_pg_engine()
     try:
         await legacy_db.init_db(eng)
+        await ensure_test_account(eng, 1)
+        await ensure_test_account(eng, 2)
 
         cfg1 = await legacy_db.get_or_create_config(1, engine=eng)
         cfg2 = await legacy_db.get_or_create_config(2, engine=eng)
@@ -217,7 +220,7 @@ async def test_db_lifecycle_and_multi_account_isolation(tmp_path):
     finally:
         legacy_db._last_known_resources.pop(1, None)
         legacy_db._last_known_resources.pop(2, None)
-        await eng.dispose()
+        await dispose_test_pg_engine(eng)
 
 
 @pytest.mark.asyncio

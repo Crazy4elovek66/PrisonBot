@@ -2,6 +2,7 @@ import sys
 import json
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
+from tests._db_helpers import create_test_pg_engine, dispose_test_pg_engine, ensure_test_account
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import pytest
@@ -18,7 +19,7 @@ from workers.routine_worker import RoutineWorker
 
 @pytest_asyncio.fixture
 async def worker_setup():
-    engine = get_engine("sqlite+aiosqlite:///:memory:")
+    engine = await create_test_pg_engine()
     await init_db(engine)
     async with get_session(engine) as session:
         acc = Account(phone="+79998887766", nickname="WorkerHero")
@@ -40,7 +41,7 @@ async def worker_setup():
         session.add(cfg)
         acc_id = acc.id
     yield engine, acc_id
-    await engine.dispose()
+    await dispose_test_pg_engine(engine)
 
 
 @pytest.mark.asyncio

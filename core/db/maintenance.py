@@ -6,7 +6,7 @@ from sqlalchemy import delete, select, text, update
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from core.db.engine import get_engine, get_session
+from core.db.engine import get_engine, get_session, is_postgres_url
 from core.models import ActionLog, PlayerSnapshot
 
 
@@ -23,12 +23,59 @@ def _measure_sqlite_files_mb(db_path: str) -> float:
     return round(total_bytes / (1024.0 * 1024.0), 2)
 
 
+async def measure_db_size_mb(engine: Optional[AsyncEngine] = None) -> float:
+    """Возвращает размер БД в МБ (pg_database_size для PostgreSQL или размер файлов для SQLite)."""
+    target_engine = engine or get_engine()
+    url_str = str(getattr(target_engine, "url", "") or "")
+    if is_postgres_url(url_str):
+        try:
+            async with target_engine.connect() as conn:
+                res = await conn.execute(text("SELECT pg_database_size(current_database())"))
+                size_bytes = int(res.scalar() or 0)
+                return round(size_bytes / (1024.0 * 1024.0), 2)
+        except Exception:
+            return 0.0
+    db_path = getattr(getattr(target_engine, "url", None), "database", None) if target_engine is not None else None
+    if not db_path or str(db_path).strip() == ":memory:":
+        return 0.0
+    return _measure_sqlite_files_mb(str(db_path))
+
+
 async def compact_database(engine: Optional[AsyncEngine] = None) -> Dict[str, Any]:
     """
-    Безопасно сжимает файл SQLite на диске: PRAGMA wal_checkpoint(TRUNCATE) + VACUUM.
-    Не роняет вызывающий код при временной блокировке БД.
+    Безопасно сжимает и обслуживает БД:
+    - PostgreSQL: VACUUM (ANALYZE) под AUTOCOMMIT.
+    - SQLite (legacy bridge): PRAGMA wal_checkpoint(TRUNCATE) + VACUUM.
     """
     target_engine = engine or get_engine()
+    url_str = str(getattr(target_engine, "url", "") or "")
+    if is_postgres_url(url_str):
+        size_before = await measure_db_size_mb(target_engine)
+        vacuum_performed = False
+        warning: Optional[str] = None
+        try:
+            async with target_engine.connect() as raw_conn:
+                conn = await raw_conn.execution_options(isolation_level="AUTOCOMMIT")
+                await conn.execute(text("VACUUM (ANALYZE)"))
+                vacuum_performed = True
+        except Exception as e:
+            warning = str(e)
+        size_after = await measure_db_size_mb(target_engine)
+        saved = round(max(0.0, size_before - size_after), 2)
+        result: Dict[str, Any] = {
+            "vacuum_performed": vacuum_performed,
+            "size_before_mb": size_before,
+            "size_after_mb": size_after,
+            "freed_mb": saved,
+            "before_mb": size_before,
+            "after_mb": size_after,
+            "saved_mb": saved,
+            "engine": "postgresql",
+        }
+        if warning:
+            result["warning"] = warning
+        return result
+
     db_path = getattr(getattr(target_engine, "url", None), "database", None) if target_engine is not None else None
     if not db_path or str(db_path).strip() == ":memory:":
         return {
@@ -37,6 +84,7 @@ async def compact_database(engine: Optional[AsyncEngine] = None) -> Dict[str, An
             "size_before_mb": 0.0,
             "size_after_mb": 0.0,
             "freed_mb": 0.0,
+            "engine": "sqlite",
         }
 
     size_before = _measure_sqlite_files_mb(str(db_path))

@@ -15,6 +15,7 @@ from core.database import (
 )
 from core.models import TrackedCandidate
 from workers.friend_outreach_worker import FriendOutreachWorker, filter_outreach_candidates
+from tests._db_helpers import create_test_pg_engine, dispose_test_pg_engine, ensure_test_account
 
 
 def test_filter_outreach_candidates_all_rules_and_sorting():
@@ -65,8 +66,9 @@ def test_filter_outreach_candidates_all_rules_and_sorting():
 
 @pytest.mark.asyncio
 async def test_outreach_sliding_24h_limit_and_worker_cycle(tmp_path):
-    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'outreach.db'}")
+    engine = await create_test_pg_engine()
     await init_db(engine)
+    await ensure_test_account(engine, 1)
 
     now_ts = time.time()
     # Старая запись (> 24ч) не должна блокировать лимит, но исключает повторную отправку тому же игроку
@@ -122,13 +124,14 @@ async def test_outreach_sliding_24h_limit_and_worker_cycle(tmp_path):
     # 3. Следующий цикл видит лимит 2/2
     res_lim = await worker.run_cycle(manual=False)
     assert res_lim["status"] == "limit_reached"
-    await engine.dispose()
+    await dispose_test_pg_engine(engine)
 
 
 @pytest.mark.asyncio
 async def test_outreach_worker_429_backoff(tmp_path):
-    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'outreach_429.db'}")
+    engine = await create_test_pg_engine()
     await init_db(engine)
+    await ensure_test_account(engine, 1)
     cfg = await get_or_create_config(1, engine)
     async with get_session(engine) as session:
         cfg_db = await session.merge(cfg)
@@ -149,7 +152,7 @@ async def test_outreach_worker_429_backoff(tmp_path):
     assert "429" in worker.last_error
     res_cd = await worker.run_cycle(manual=False)
     assert res_cd["status"] == "cooldown"
-    await engine.dispose()
+    await dispose_test_pg_engine(engine)
 
 
 def test_outreach_obshak_filter_evaluation():
@@ -176,8 +179,9 @@ async def test_run_profile_enrichment_pass_and_429_backoff_and_coverage(tmp_path
     from sqlalchemy import select
     from core.database import get_obshak_coverage_stats
 
-    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'enrich_pass.db'}")
+    engine = await create_test_pg_engine()
     await init_db(engine)
+    await ensure_test_account(engine, 1)
     await get_or_create_config(1, engine)
 
     now_dt = datetime.utcnow()
@@ -212,4 +216,4 @@ async def test_run_profile_enrichment_pass_and_429_backoff_and_coverage(tmp_path
         assert c1.authority == 90000
         assert c1.obshak_type == "vor"
         assert c1.brigade_name == "TopClan"
-    await engine.dispose()
+    await dispose_test_pg_engine(engine)

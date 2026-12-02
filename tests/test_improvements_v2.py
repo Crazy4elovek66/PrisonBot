@@ -10,7 +10,9 @@ from core.drop_parser import DropParser
 from core.models import Account, Notification
 from workers.boss_worker import BossWorker
 from workers.routine_worker import RoutineWorker
+from tests._db_helpers import create_test_pg_engine, dispose_test_pg_engine
 from tests._frontend_helpers import read_all_frontend_js
+from tests._db_helpers import create_test_pg_engine, dispose_test_pg_engine, ensure_test_account
 
 
 @pytest.mark.asyncio
@@ -103,11 +105,10 @@ def test_drop_parser_resolves_collection_drop_from_catalog():
 
 @pytest.mark.asyncio
 async def test_prune_old_notifications_keeps_last_7_days(tmp_path):
-    db_url = f"sqlite+aiosqlite:///{tmp_path / 'test_prune.db'}"
-    engine = get_engine(db_url)
+    engine = await create_test_pg_engine()
     await init_db(engine)
 
-    now = datetime.now(timezone.utc)
+    now = datetime.utcnow()
     async with get_session(engine) as session:
         session.add(Account(id=1, phone="+70000000001", is_active=True))
         session.add(Notification(
@@ -131,7 +132,7 @@ async def test_prune_old_notifications_keeps_last_7_days(tmp_path):
         from sqlalchemy import select
         rows = (await session.execute(select(Notification))).scalars().all()
         assert [r.title for r in rows] == ["Recent"]
-    await engine.dispose()
+    await dispose_test_pg_engine(engine)
 
 
 @pytest.mark.asyncio
@@ -334,7 +335,7 @@ async def test_boss_victory_notification_web_and_telegram_formatting(tmp_path):
     assert curs["keys"] == 2
 
     db_path = tmp_path / "boss_victory_notif.db"
-    engine = get_engine(f"sqlite+aiosqlite:///{db_path.as_posix()}")
+    engine = await create_test_pg_engine()
     await init_db(engine)
     try:
         async with get_session(engine) as session:
@@ -373,7 +374,7 @@ async def test_boss_victory_notification_web_and_telegram_formatting(tmp_path):
         assert len(results["victories"]) == 1
         assert "Воркута" in results["victories"][0]["boss_name"]
     finally:
-        await engine.dispose()
+        await dispose_test_pg_engine(engine)
 
 
 @pytest.mark.asyncio
@@ -382,7 +383,7 @@ async def test_auto_interactions_targets_pool_and_limit_stop(tmp_path):
     from core.models import BotConfig, SentFriendRequest, TrackedCandidate
 
     db_path = tmp_path / "test_interactions.db"
-    engine = get_engine(f"sqlite+aiosqlite:///{db_path.as_posix()}")
+    engine = await create_test_pg_engine()
     await init_db(engine)
 
     async with get_session(engine) as session:
@@ -430,7 +431,7 @@ async def test_auto_interactions_targets_pool_and_limit_stop(tmp_path):
     )
     assert res_off["status"] == "limit_reached"
 
-    await engine.dispose()
+    await dispose_test_pg_engine(engine)
 
 
 def test_auto_interactions_and_boss_talents_ui_and_config_flags():
@@ -463,7 +464,7 @@ async def test_auto_interactions_negative_disjoint_and_extended_pool(tmp_path):
     from core.models import BotConfig, DailyInteractionTarget
 
     db_path = tmp_path / "test_neg_disjoint.db"
-    engine = get_engine(f"sqlite+aiosqlite:///{db_path.as_posix()}")
+    engine = await create_test_pg_engine()
     await init_db(engine)
 
     async with get_session(engine) as session:
@@ -509,4 +510,4 @@ async def test_auto_interactions_negative_disjoint_and_extended_pool(tmp_path):
     assert res2["actions"]["Harknut"]["done"] == 0
     assert res2["actions"]["TossDroj"]["done"] == 0
 
-    await engine.dispose()
+    await dispose_test_pg_engine(engine)

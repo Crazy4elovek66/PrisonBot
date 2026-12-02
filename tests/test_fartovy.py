@@ -1,6 +1,7 @@
 import pytest
 from datetime import datetime, timezone
 from client.api.fartovy import FARTOVY_REGEN_INTERVAL_SEC, parse_fartovy_state, analyze_spin_bonuses
+from tests._db_helpers import create_test_pg_engine, dispose_test_pg_engine, ensure_test_account
 
 
 def test_parse_fartovy_state_calculates_exact_regen_interval():
@@ -83,8 +84,9 @@ async def test_fartovy_goat_bonus_notification_dedup_and_reset(tmp_path):
     from workers.fartovy_worker import notify_fartovy_goat_bonus_if_needed
 
     db_path = tmp_path / "fartovy_goat.db"
-    engine = get_engine(f"sqlite+aiosqlite:///{db_path.as_posix()}")
+    engine = await create_test_pg_engine()
     await init_db(engine)
+    await ensure_test_account(engine, 1)
 
     notifier = SimpleNamespace(notify=AsyncMock(return_value=True))
     hub = MagicMock()
@@ -126,4 +128,4 @@ async def test_fartovy_goat_bonus_notification_dedup_and_reset(tmp_path):
         cnt = (await session.execute(select(func.count(Notification.id)))).scalar_one()
         assert cnt == 2
 
-    await engine.dispose()
+    await dispose_test_pg_engine(engine)

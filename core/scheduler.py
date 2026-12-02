@@ -880,7 +880,13 @@ def create_scheduler(
     )
 
     if getattr(routine_worker, "db_engine", None) is not None:
-        from core.database import compact_database, prune_old_notifications, prune_old_records, _measure_sqlite_files_mb
+        from core.database import (
+            compact_database,
+            is_postgres_url,
+            measure_db_size_mb,
+            prune_old_notifications,
+            prune_old_records,
+        )
         from sqlalchemy import text
         async def _prune_notifs_job() -> None:
             try:
@@ -891,9 +897,13 @@ def create_scheduler(
         async def _prune_db_records_job() -> None:
             try:
                 await prune_old_records(routine_worker.db_engine, snapshot_days=30, action_log_days=14)
+                url_str = str(getattr(routine_worker.db_engine, "url", "") or "")
+                if is_postgres_url(url_str):
+                    await compact_database(routine_worker.db_engine)
+                    return
                 db_path = getattr(getattr(routine_worker.db_engine, "url", None), "database", None)
                 if db_path and str(db_path).strip() != ":memory:":
-                    if _measure_sqlite_files_mb(str(db_path)) > 50.0:
+                    if await measure_db_size_mb(routine_worker.db_engine) > 50.0:
                         await compact_database(routine_worker.db_engine)
                     else:
                         async with routine_worker.db_engine.connect() as raw_conn:

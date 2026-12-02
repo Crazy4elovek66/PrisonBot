@@ -14,6 +14,7 @@ from core.drop_parser import DropParser
 from core.models import Account, BotConfig
 from workers.boss_worker import BossWorker
 from tests._frontend_helpers import read_all_frontend_js
+from tests._db_helpers import create_test_pg_engine, dispose_test_pg_engine, ensure_test_account
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -138,7 +139,7 @@ def _make_worker(engine, boss_api, player_api):
 @pytest.mark.asyncio
 async def test_boss_worker_zero_waste_key_guard_all_cases(tmp_path):
     db_path = tmp_path / "boss_guard.db"
-    engine = create_async_engine(f"sqlite+aiosqlite:///{db_path}")
+    engine = await create_test_pg_engine()
     await init_db(engine)
 
     async with get_session(engine) as session:
@@ -243,7 +244,7 @@ async def test_boss_worker_zero_waste_key_guard_all_cases(tmp_path):
     assert boss_api.buy_key.await_count == 2
     boss_api.start_battle.assert_awaited_once_with(boss_id=2, mode="pacansky")
 
-    await engine.dispose()
+    await dispose_test_pg_engine(engine)
 
 
 def test_set_catalog_index_progress_and_stashed_gear_dedup():
@@ -400,7 +401,7 @@ async def test_api_notifications_cleans_legacy_stashed_gear_duplicate(tmp_path, 
     from web.app import app
 
     db_path = tmp_path / "notif_legacy_sg.db"
-    engine = create_async_engine(f"sqlite+aiosqlite:///{db_path}")
+    engine = await create_test_pg_engine()
     await init_db(engine)
     async with get_session(engine) as session:
         session.add(Account(id=1, phone="+79990000011", nickname="sg_tester"))
@@ -428,4 +429,4 @@ async def test_api_notifications_cleans_legacy_stashed_gear_duplicate(tmp_path, 
             assert dr["previewable"] is False
     finally:
         bot_context.db_engine = orig_engine
-        await engine.dispose()
+        await dispose_test_pg_engine(engine)

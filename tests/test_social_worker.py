@@ -1,6 +1,7 @@
 import sys
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
+from tests._db_helpers import create_test_pg_engine, dispose_test_pg_engine, ensure_test_account
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import pytest
@@ -15,7 +16,7 @@ from workers.social_worker import SocialWorker
 
 @pytest_asyncio.fixture
 async def social_setup():
-    engine = get_engine("sqlite+aiosqlite:///:memory:")
+    engine = await create_test_pg_engine()
     await init_db(engine)
 
     async with get_session(engine) as session:
@@ -33,7 +34,7 @@ async def social_setup():
         session.add(cfg)
 
     yield engine, acc.id
-    await engine.dispose()
+    await dispose_test_pg_engine(engine)
 
 
 @pytest.mark.asyncio
@@ -1060,8 +1061,9 @@ async def test_friends_conversion_analytics_and_incoming_row(tmp_path):
     )
     from core.models import FriendOutreachHistory, SentFriendRequest
 
-    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'conv_sync.db'}")
+    engine = await create_test_pg_engine()
     await init_db(engine)
+    await ensure_test_account(engine, 1)
 
     async with get_session(engine) as session:
         session.add(SentFriendRequest(account_id=1, target_user_id=1001, source="radar_batch", status="sent"))
@@ -1092,4 +1094,4 @@ async def test_friends_conversion_analytics_and_incoming_row(tmp_path):
     await mark_friends_removed_in_outreach(1, [2001], engine=engine)
     excluded = await get_outreach_excluded_ids(1, engine=engine)
     assert 2001 in excluded
-    await engine.dispose()
+    await dispose_test_pg_engine(engine)

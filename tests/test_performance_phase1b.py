@@ -28,6 +28,7 @@ from workers.routine_worker import RoutineWorker
 from workers.social_worker import SocialWorker
 from workers.status_guard_worker import StatusGuardWorker
 from workers.zaruby_worker import ZarubyWorker
+from tests._db_helpers import create_test_pg_engine, dispose_test_pg_engine, ensure_test_account
 
 
 @pytest.fixture(autouse=True)
@@ -229,7 +230,7 @@ async def test_state_hub_sse_gating_and_first_subscriber_wakeup():
 @pytest.mark.asyncio
 async def test_dispatch_notification_force_tg_and_status_guard_lock(tmp_path):
     db_path = tmp_path / "perf_1b.db"
-    engine = create_async_engine(f"sqlite+aiosqlite:///{db_path}")
+    engine = await create_test_pg_engine()
     await init_db(engine)
 
     async with get_session(engine) as session:
@@ -280,7 +281,7 @@ async def test_dispatch_notification_force_tg_and_status_guard_lock(tmp_path):
     # StatusGuardWorker has asyncio.Lock
     sg = StatusGuardWorker(account_id=1, player_api=MagicMock(), db_engine=engine, state_hub=hub)
     assert isinstance(sg._lock, asyncio.Lock)
-    await engine.dispose()
+    await dispose_test_pg_engine(engine)
 
 
 def test_forwarded_prefix_fast_path_untrusted_peer_and_legacy_cookie_cleanup(monkeypatch):

@@ -1111,7 +1111,7 @@ async def maintenance_prune_db(request: Request, account_id: int = 1) -> Dict[st
         account_id,
         actor,
         "maintenance_prune_db",
-        target="sqlite_db",
+        target="postgresql_db" if str(getattr(engine, "url", "")).startswith("postgresql") else "sqlite_db",
         after={
             "notifications_removed": notif_removed,
             "pruned": pruned,

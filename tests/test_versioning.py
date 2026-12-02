@@ -10,6 +10,7 @@ from core.database import get_engine, init_db, get_session
 from core.models import Account, BotConfig
 from core.config import settings
 from web.routes import api_router, bot_context
+from tests._db_helpers import create_test_pg_engine, dispose_test_pg_engine, ensure_test_account
 
 
 def test_classify_bump_level():
@@ -63,7 +64,7 @@ def test_bump_version_idempotent_on_same_sha(tmp_path: Path):
 @pytest.mark.asyncio
 async def test_api_version_and_state_app_version(tmp_path: Path, monkeypatch):
     db_file = tmp_path / "test_ver.db"
-    engine = get_engine(f"sqlite+aiosqlite:///{db_file}")
+    engine = await create_test_pg_engine()
     await init_db(engine)
     async with get_session(engine) as session:
         acc = Account(id=1, phone="+79990000001", nickname="VerHero")
@@ -91,7 +92,7 @@ async def test_api_version_and_state_app_version(tmp_path: Path, monkeypatch):
         assert "app_version" in j_st
         assert j_st["app_version"]["version"] == j_ver["version"]
 
-    await engine.dispose()
+    await dispose_test_pg_engine(engine)
 
 
 def test_classify_added_vs_modified_files():

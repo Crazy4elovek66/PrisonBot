@@ -15,6 +15,7 @@ from core.config import settings
 from core.database import get_session, init_db
 from core.models import Account, ActionLog, AdminAuditLog, PlayerSnapshot, SessionData
 from web.app import app
+from tests._db_helpers import create_test_pg_engine, dispose_test_pg_engine, ensure_test_account
 
 
 def test_admin_log_buffer_ring_filter_and_sanitizer(monkeypatch):
@@ -60,7 +61,7 @@ def test_admin_log_buffer_ring_filter_and_sanitizer(monkeypatch):
 @pytest.mark.asyncio
 async def test_observability_acl_telemetry_stats_logs_and_maintenance(tmp_path, monkeypatch):
     db_path = tmp_path / "obs_test.db"
-    engine = create_async_engine(f"sqlite+aiosqlite:///{db_path}")
+    engine = await create_test_pg_engine()
     await init_db(engine)
 
     now = datetime.utcnow()
@@ -183,7 +184,7 @@ async def test_observability_acl_telemetry_stats_logs_and_maintenance(tmp_path, 
     finally:
         bot_context.db_engine = orig_engine
         bot_context.auth_provider = orig_auth
-        await engine.dispose()
+        await dispose_test_pg_engine(engine)
 
 
 def test_release_notes_neutral_and_admin_zero_emoji():
@@ -210,7 +211,7 @@ async def test_asset_cache_telemetry_real_nonzero_mb_and_admin_js_keys(tmp_path,
 
     acm = AssetCacheManager(cache_dir=cache_dir, max_mb=512)
     db_path = tmp_path / "tel_cache.db"
-    engine = create_async_engine(f"sqlite+aiosqlite:///{db_path}")
+    engine = await create_test_pg_engine()
     await init_db(engine)
     async with get_session(engine) as session:
         session.add(Account(id=1, phone="+79990000033", nickname="cache_tester"))
@@ -230,7 +231,7 @@ async def test_asset_cache_telemetry_real_nonzero_mb_and_admin_js_keys(tmp_path,
                 assert ac["max_mb"] == 512
     finally:
         bot_context.db_engine = orig_engine
-        await engine.dispose()
+        await dispose_test_pg_engine(engine)
 
     admin_js = Path("web/static/admin/admin.js").read_text(encoding="utf-8")
     assert "ac.total_mb" in admin_js

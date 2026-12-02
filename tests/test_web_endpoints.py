@@ -6,6 +6,7 @@ from core.database import get_engine, init_db
 from web.app import app
 from web.routes import bot_context
 from tests._frontend_helpers import iter_frontend_js_files, read_all_frontend_js
+from tests._db_helpers import create_test_pg_engine, dispose_test_pg_engine, ensure_test_account
 
 AUTH_HEADERS = {"X-Admin-Token": "test_admin_token"}
 
@@ -2372,8 +2373,9 @@ async def test_friends_audit_sort_conversion_and_raids_obshak_brigades_api(tmp_p
     from web.app import app
     from web.routes import _flight_cache, bot_context, _get_hub
 
-    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'audit_brigades.db'}")
+    engine = await create_test_pg_engine()
     await init_db(engine)
+    await ensure_test_account(engine, 1)
     _flight_cache.invalidate()
 
     async with get_session(engine) as session:
@@ -2447,7 +2449,7 @@ async def test_friends_audit_sort_conversion_and_raids_obshak_brigades_api(tmp_p
         bot_context.db_engine = old_engine
         bot_context.social_api = old_social
         bot_context.player_api = old_player
-        await engine.dispose()
+        await dispose_test_pg_engine(engine)
 
 
 def test_audit_nickname_onerror_and_conversion_sort_in_js():

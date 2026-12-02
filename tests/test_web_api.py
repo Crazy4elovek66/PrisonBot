@@ -5,12 +5,13 @@ import json
 import time
 import urllib.parse
 from pathlib import Path
+from tests._db_helpers import create_test_pg_engine, dispose_test_pg_engine, ensure_test_account
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import pytest
 import pytest_asyncio
 import httpx
-from sqlalchemy import select
+from sqlalchemy import select, text
 
 from core.config import settings
 from core.database import get_engine, init_db, get_session
@@ -47,7 +48,7 @@ def generate_valid_init_data(bot_token: str, user_id: int) -> str:
 
 @pytest_asyncio.fixture
 async def web_setup(monkeypatch):
-    engine = get_engine("sqlite+aiosqlite:///:memory:")
+    engine = await create_test_pg_engine()
     await init_db(engine)
 
     # Задаем тестовые параметры авторизации
@@ -59,6 +60,12 @@ async def web_setup(monkeypatch):
         acc = Account(id=1, phone="+79991234567", nickname="WebHero")
         session.add(acc)
         await session.flush()
+        await session.execute(
+            text(
+                "SELECT setval(pg_get_serial_sequence('accounts', 'id'), "
+                "COALESCE((SELECT MAX(id) FROM accounts), 1), true)"
+            )
+        )
 
         cfg = BotConfig(account_id=acc.id, is_paused=False)
         session.add(cfg)
@@ -102,7 +109,7 @@ async def web_setup(monkeypatch):
     bot_context.routine_worker = None
     bot_context.prison_worker = None
     bot_context.social_worker = None
-    await engine.dispose()
+    await dispose_test_pg_engine(engine)
 
 
 @pytest.mark.asyncio
@@ -1213,7 +1220,7 @@ async def test_notifications_event_key_deduplication(web_setup):
     """Проверка дедупликации уведомлений по полю event_key."""
     from core.drop_parser import DropParser
     from core.models import Notification
-    from sqlalchemy import select
+    from sqlalchemy import select, text
 
     _, engine = web_setup
 
@@ -2471,7 +2478,7 @@ async def test_friends_summary_initial_snapshot_auto_created(web_setup):
     from unittest.mock import AsyncMock, MagicMock
     from client.api.social import SocialAPI
     from core.models import FriendsCountSnapshot
-    from sqlalchemy import select, delete
+    from sqlalchemy import select, text, delete
 
     client, engine = web_setup
     headers = {"X-Admin-Token": "test_admin_token"}

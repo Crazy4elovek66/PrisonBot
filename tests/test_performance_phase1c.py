@@ -21,13 +21,14 @@ from core.models import Account, BotConfig
 from core.scheduler import SchedulerController
 from core.state_hub import LiveStateHub
 from workers.boss_worker import BossWorker
+from tests._db_helpers import create_test_pg_engine, dispose_test_pg_engine, ensure_test_account
 
 
 @pytest.mark.asyncio
 async def test_boss_bootstrap_reuse_between_battle_watcher_and_run_cycle(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "BOSS_BOOTSTRAP_REUSE_TTL_SEC", 4.0)
     db_path = tmp_path / "phase1c_bs.db"
-    engine = create_async_engine(f"sqlite+aiosqlite:///{db_path}")
+    engine = await create_test_pg_engine()
     await init_db(engine)
 
     async with get_session(engine) as session:
@@ -90,7 +91,7 @@ async def test_boss_bootstrap_reuse_between_battle_watcher_and_run_cycle(tmp_pat
         worker._last_bootstrap_mono -= 10.0
         assert worker._get_reusable_active_bootstrap() is None
     finally:
-        await engine.dispose()
+        await dispose_test_pg_engine(engine)
 
 
 @pytest.mark.asyncio
@@ -129,7 +130,7 @@ async def test_scheduler_controller_watched_safety_interval(monkeypatch):
 @pytest.mark.asyncio
 async def test_boss_worker_lazy_prisons_fetch(tmp_path):
     db_path = tmp_path / "phase1c_prisons.db"
-    engine = create_async_engine(f"sqlite+aiosqlite:///{db_path}")
+    engine = await create_test_pg_engine()
     await init_db(engine)
 
     async with get_session(engine) as session:
@@ -180,7 +181,7 @@ async def test_boss_worker_lazy_prisons_fetch(tmp_path):
         await worker.run_cycle(force_manual=True)
         assert mock_prison_api.get_all_prisons.await_count >= 1
     finally:
-        await engine.dispose()
+        await dispose_test_pg_engine(engine)
 
 
 @pytest.mark.asyncio
@@ -188,7 +189,7 @@ async def test_record_friends_damage_dual_mode_throttling(tmp_path, monkeypatch)
     monkeypatch.setattr(settings, "BOSS_FRIEND_DAMAGE_UI_INTERVAL_SEC", 0.05)
     monkeypatch.setattr(settings, "BOSS_FRIEND_DAMAGE_BG_INTERVAL_SEC", 60.0)
     db_path = tmp_path / "phase1c_fd.db"
-    engine = create_async_engine(f"sqlite+aiosqlite:///{db_path}")
+    engine = await create_test_pg_engine()
     await init_db(engine)
 
     hub = LiveStateHub()
@@ -226,7 +227,7 @@ async def test_record_friends_damage_dual_mode_throttling(tmp_path, monkeypatch)
         await worker.record_friends_damage(bs_reward, force=False)
         assert mock_boss_api.get_friend_damage.await_count == 4
     finally:
-        await engine.dispose()
+        await dispose_test_pg_engine(engine)
 
 
 @pytest.mark.asyncio
@@ -332,7 +333,7 @@ async def test_shared_player_view_lru_cache_and_no_biceps_refetch(monkeypatch):
 @pytest.mark.asyncio
 async def test_battle_watcher_night_mode_skips_melee_but_keeps_reward(tmp_path, monkeypatch):
     db_path = tmp_path / "phase1c_night_bw.db"
-    engine = create_async_engine(f"sqlite+aiosqlite:///{db_path}")
+    engine = await create_test_pg_engine()
     await init_db(engine)
 
     async with get_session(engine) as session:
@@ -390,7 +391,7 @@ async def test_battle_watcher_night_mode_skips_melee_but_keeps_reward(tmp_path, 
         assert tick_day["active"] is True
         assert tick_day["needs_action"] is True
     finally:
-        await engine.dispose()
+        await dispose_test_pg_engine(engine)
 
 
 @pytest.mark.asyncio

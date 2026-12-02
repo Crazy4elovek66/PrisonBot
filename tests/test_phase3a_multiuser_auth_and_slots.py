@@ -34,6 +34,7 @@ from core.database import (
 from core.models import Account, BotConfig
 from core.runtime_registry import runtime_registry
 from web.app import create_app
+from tests._db_helpers import create_test_pg_engine, dispose_test_pg_engine, ensure_test_account
 
 
 def _make_tg_init_data(user_id: int, bot_token: str, *, username: str = "", first_name: str = "Player") -> str:
@@ -56,33 +57,36 @@ def _make_tg_init_data(user_id: int, bot_token: str, *, username: str = "", firs
 @pytest.mark.asyncio
 async def test_phase3a_idempotent_accounts_migration_and_primary_admin(tmp_path, monkeypatch):
     db_path = tmp_path / "legacy_accounts.db"
-    engine = create_async_engine(f"sqlite+aiosqlite:///{db_path}")
+    engine = await create_test_pg_engine()
 
     async with engine.begin() as conn:
         await conn.execute(
             text(
                 """
                 CREATE TABLE accounts (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    id SERIAL PRIMARY KEY,
                     game_user_id BIGINT,
                     nickname VARCHAR(100),
                     phone VARCHAR(50) NOT NULL UNIQUE,
-                    is_active BOOLEAN NOT NULL DEFAULT 1,
-                    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+                    is_active BOOLEAN NOT NULL DEFAULT TRUE,
+                    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
                 );
                 """
             )
         )
         await conn.execute(
-            text("INSERT INTO accounts (id, nickname, phone, is_active) VALUES (1, 'Owner', '+79990000001', 1);")
+            text("INSERT INTO accounts (id, nickname, phone, is_active) VALUES (1, 'Owner', '+79990000001', TRUE);")
+        )
+        await conn.execute(
+            text("SELECT setval(pg_get_serial_sequence('accounts', 'id'), 1, true);")
         )
 
     await init_db(engine)
     await init_db(engine)
 
+    from core.db.migrations import _get_columns
     async with engine.connect() as conn:
-        cols_res = await conn.execute(text("PRAGMA table_info(accounts);"))
-        col_names = {row[1] for row in cols_res.fetchall()}
+        col_names = await conn.run_sync(_get_columns, "accounts")
 
     expected_cols = {
         "owner_tg_id",
@@ -109,13 +113,13 @@ async def test_phase3a_idempotent_accounts_migration_and_primary_admin(tmp_path,
     assert admin_acc.priority_score == 1000
     assert admin_acc.phone == "+79990000001"
 
-    await engine.dispose()
+    await dispose_test_pg_engine(engine)
 
 
 @pytest.mark.asyncio
 async def test_phase3a_open_registration_slots_waitlist_and_priority_promotion(tmp_path, monkeypatch):
     db_path = tmp_path / "slots_waitlist.db"
-    engine = create_async_engine(f"sqlite+aiosqlite:///{db_path}")
+    engine = await create_test_pg_engine()
     await init_db(engine)
 
     monkeypatch.setattr(settings, "ADMIN_TG_ID", 999999)
@@ -175,13 +179,13 @@ async def test_phase3a_open_registration_slots_waitlist_and_priority_promotion(t
     assert res_e["account_id"] is None
     assert res_e["status"] == "closed"
 
-    await engine.dispose()
+    await dispose_test_pg_engine(engine)
 
 
 @pytest.mark.asyncio
 async def test_phase3a_account_api_and_strict_tenant_isolation_and_sse(tmp_path, monkeypatch):
     db_path = tmp_path / "tenant_isolation.db"
-    engine = create_async_engine(f"sqlite+aiosqlite:///{db_path}")
+    engine = await create_test_pg_engine()
     await init_db(engine)
 
     bot_token = "123456:TEST_PHASE3A_BOT_TOKEN"
@@ -296,13 +300,13 @@ async def test_phase3a_account_api_and_strict_tenant_isolation_and_sse(tmp_path,
             assert r_sup2.status_code == 200 and r_sup2.json()["config"]["prison_min_energy"] == 22
     finally:
         reset_engine_cache()
-        await engine.dispose()
+        await dispose_test_pg_engine(engine)
 
 
 @pytest.mark.asyncio
 async def test_phase3a_public_start_handler_and_admin_filter_preserved(tmp_path, monkeypatch):
     db_path = tmp_path / "public_start.db"
-    engine = create_async_engine(f"sqlite+aiosqlite:///{db_path}")
+    engine = await create_test_pg_engine()
     await init_db(engine)
 
     monkeypatch.setattr(settings, "ADMIN_TG_ID", 555000)
@@ -351,4 +355,4 @@ async def test_phase3a_public_start_handler_and_admin_filter_preserved(tmp_path,
     assert "ограничен" in susp_text
     assert susp_kb is None
 
-    await engine.dispose()
+    await dispose_test_pg_engine(engine)
