@@ -7,6 +7,39 @@ from core.models import Notification
 logger = logging.getLogger("core.drop_parser")
 
 
+async def compute_notification_counts(session: Any, account_id: int) -> Dict[str, int]:
+    """Единый источник правды для счетчиков уведомлений (all, unread, по категориям)."""
+    from datetime import datetime, timedelta
+    from sqlalchemy import func, select as sa_select
+    from core.config import settings
+
+    cutoff = datetime.utcnow() - timedelta(days=settings.NOTIFICATIONS_RETENTION_DAYS)
+    counts: Dict[str, int] = {
+        "all": 0,
+        "unread": 0,
+        "bosses": 0,
+        "prisons": 0,
+        "business": 0,
+        "other": 0,
+    }
+    stmt = (
+        sa_select(Notification.category, Notification.is_read, func.count(Notification.id))
+        .where(
+            Notification.account_id == account_id,
+            Notification.created_at >= cutoff,
+        )
+        .group_by(Notification.category, Notification.is_read)
+    )
+    for cat, is_read, cnt in (await session.execute(stmt)).all():
+        n_cnt = int(cnt or 0)
+        counts["all"] += n_cnt
+        if not is_read:
+            counts["unread"] += n_cnt
+        if cat in counts:
+            counts[cat] += n_cnt
+    return counts
+
+
 class DropStorageMixin:
     """Сохранение уведомлений в БД и публикация в StateHub."""
 
@@ -103,16 +136,13 @@ class DropStorageMixin:
             await session.refresh(notif)
 
             unread_cnt = None
+            counts_map = None
             try:
-                from sqlalchemy import func, select as sa_select
-                unread_cnt = await session.scalar(
-                    sa_select(func.count(Notification.id)).where(
-                        Notification.account_id == account_id,
-                        Notification.is_read == False,  # noqa: E712
-                    )
-                )
+                counts_map = await compute_notification_counts(session, account_id)
+                unread_cnt = counts_map.get("unread", 0)
             except Exception:
                 unread_cnt = None
+                counts_map = None
 
         try:
             from core.state_hub import state_hub
@@ -128,7 +158,13 @@ class DropStorageMixin:
                 "is_read": bool(notif.is_read),
                 "created_at": notif.created_at.isoformat() if notif.created_at else None,
             }
-            state_hub.push_notification(account_id, notif_payload, unread_count=unread_cnt)
+            state_hub.push_notification(
+                account_id,
+                notif_payload,
+                unread_count=unread_cnt,
+                counts=counts_map,
+            )
+            state_hub.invalidate_slice(account_id, "state")
         except Exception as hub_err:
             logger.debug("StateHub push_notification skipped: %s", hub_err)
 

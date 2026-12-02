@@ -518,10 +518,11 @@ class PrisonWorker:
                     prison_id=pid,
                 )
                 from bot.notifier import dispatch_notification
-                allow_tg_work = (source != "manual" and self.notifier is not None and (works_done >= 2 or len(drops) > 0 or circles_completed > 0))
+                allow_tg_work = (source != "manual" and self.notifier is not None and circles_completed > 0)
                 text = (
-                    f"⛓️ <b>Тюремные ходки</b>\n"
+                    f"⛓️ <b>Тюремный круг завершён</b>\n"
                     f"🏛 Тюрьма: <b>{pname}</b>\n"
+                    f"🔄 Завершено кругов: <b>{circles_completed}</b>\n"
                     f"⚒ Выполнено ходок: <b>{works_done}</b>\n"
                     f"⚡️ Оставшаяся энергия: <b>{current_energy}</b>"
                 )
@@ -603,12 +604,23 @@ class PrisonWorker:
                 logger.debug("Ошибка enter_master(%s): %s", mid, e)
 
             works_done = 0
+            master_circle_completed = False
             while current_energy >= step_cost and works_done < run_limit:
                 try:
                     res = await self.prison_api.do_master_work(master_id=mid)
                     works_done += 1
-                    if isinstance(res, dict) and res.get("energy") is not None:
-                        current_energy = int(res["energy"])
+                    if isinstance(res, dict):
+                        if res.get("energy") is not None:
+                            current_energy = int(res["energy"])
+                        else:
+                            current_energy = max(0, current_energy - step_cost)
+                        if bool(
+                            res.get("runCompleted")
+                            or res.get("levelCompleted")
+                            or res.get("masterLevelUp")
+                            or res.get("completed")
+                        ):
+                            master_circle_completed = True
                     else:
                         current_energy = max(0, current_energy - step_cost)
                     await self._log_action(
@@ -635,6 +647,32 @@ class PrisonWorker:
                     state_hub.notify_mutation(self.account_id, "prison_completed", reason="master_work")
                 except Exception:
                     pass
+                if master_circle_completed and source != "manual" and self.notifier is not None:
+                    try:
+                        from bot.notifier import dispatch_notification
+                        await dispatch_notification(
+                            self.account_id,
+                            {
+                                "category": "prisons",
+                                "event_type": "master_completed",
+                                "title": f"Мастер #{mid}: круг завершён",
+                                "subtitle": f"Выполнено тренировок: {works_done} · Остаток энергии: {current_energy}",
+                                "meta_json": {"masterId": mid, "works_done": works_done},
+                            },
+                            db_engine=self.db_engine,
+                            notifier=self.notifier,
+                            state_hub=getattr(self, "state_hub", None),
+                            tg_text=(
+                                f"🥋 <b>Тренировка у мастера завершена</b>\n"
+                                f"👤 Мастер: <b>#{mid}</b>\n"
+                                f"⚒ Выполнено тренировок: <b>{works_done}</b>\n"
+                                f"⚡️ Оставшаяся энергия: <b>{current_energy}</b>"
+                            ),
+                            config=config,
+                            tg_flag="tg_notify_prisons",
+                        )
+                    except Exception as ne:
+                        logger.debug("Ошибка уведомления мастера %s: %s", mid, ne)
 
             wait_buf = random.uniform(3.0, 6.0) if self.enable_jitter else 4.0
             next_wait_sec = compute_next_stage_wait_seconds(

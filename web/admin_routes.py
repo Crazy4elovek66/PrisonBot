@@ -9,7 +9,7 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Response, status
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 
 from bot.handlers import bot_context
 from core.admin_logs import admin_log_buffer
@@ -30,7 +30,7 @@ from core.database import (
     reset_game_guard,
     reset_katala_rubles_guard,
 )
-from core.models import ActionLog, AdminAuditLog, BotConfig, SessionData
+from core.models import Account, ActionLog, AdminAuditLog, BotConfig, SessionData
 from core.module_registry import module_registry
 from core.version import get_version_info
 from web.auth import (
@@ -370,6 +370,19 @@ async def get_admin_overview(account_id: int = 1) -> Dict[str, Any]:
         workers_map=workers_map,
     )
     guards = await _collect_guards_snapshot(account_id, engine)
+    accounts_total = 0
+    active_accounts = 0
+    try:
+        async with get_session(engine) as session:
+            accounts_total = int(await session.scalar(select(func.count(Account.id))) or 0)
+            active_accounts = int(
+                await session.scalar(
+                    select(func.count(Account.id)).where(Account.is_active.is_(True))
+                )
+                or 0
+            )
+    except Exception:
+        pass
     counts = {
         "total": len(modules),
         "running": sum(1 for m in modules if m["state"] == "running"),
@@ -383,6 +396,8 @@ async def get_admin_overview(account_id: int = 1) -> Dict[str, Any]:
         "night_mode_active": is_night_mode_active(cfg),
         "maintenance": bool(shm and getattr(shm, "is_maintenance", False)),
         "app_version": get_version_info(),
+        "accounts_total": accounts_total,
+        "active_accounts": active_accounts,
         "module_counts": counts,
         "modules": modules,
         "guards": guards,

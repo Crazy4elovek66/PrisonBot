@@ -3836,8 +3836,6 @@ body {
   border-radius: 8px;
   padding: 8px 10px;
   margin-bottom: 10px;
-  max-height: 116px;
-  overflow-y: auto;
   flex-shrink: 0;
 }
 
@@ -3957,7 +3955,6 @@ body {
 
 @media (max-width: 640px) {
   .boss-strategy-panel {
-    max-height: 96px;
     padding: 6px 8px;
   }
   .boss-strategy-hint {

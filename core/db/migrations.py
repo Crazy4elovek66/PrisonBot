@@ -49,6 +49,8 @@ def _migrate_bot_configs(connection) -> None:
         ("friend_min_total_damage", "INTEGER DEFAULT 0 NOT NULL"),
         ("last_notified_menyala_cycle", "VARCHAR(64) DEFAULT '' NOT NULL"),
         ("friend_auto_decline_below", "BOOLEAN DEFAULT 0 NOT NULL"),
+        ("friend_require_obshak", "BOOLEAN DEFAULT 0 NOT NULL"),
+        ("friend_min_obshak_type", "VARCHAR(20) DEFAULT 'pacan' NOT NULL"),
         ("auto_kolsik", "BOOLEAN DEFAULT 0 NOT NULL"),
         ("kolsik_currency", "VARCHAR(20) DEFAULT 'paper' NOT NULL"),
         ("auto_boss_enabled", "BOOLEAN DEFAULT 0 NOT NULL"),

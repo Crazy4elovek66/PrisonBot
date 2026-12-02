@@ -274,6 +274,10 @@ class SocialWorker:
                     req_list = reqs if isinstance(reqs, list) else reqs.get("requests", []) if isinstance(reqs, dict) else []
 
                 accept_all = getattr(config, "friend_accept_all", False)
+                require_obshak = bool(getattr(config, "friend_require_obshak", False))
+                min_obshak_type = str(getattr(config, "friend_min_obshak_type", "pacan") or "pacan").strip().lower()
+                obshak_rank_map = {"none": 0, "unknown": 0, "pacan": 1, "blat": 2, "avtoritet": 3, "vor": 4}
+                min_obshak_rank = obshak_rank_map.get(min_obshak_type, 1)
                 filter_mode = getattr(config, "friend_filter_mode", "and")
                 min_lvl = getattr(config, "friend_min_level", 0)
                 min_auth = getattr(config, "friend_min_authority", 0)
@@ -333,6 +337,53 @@ class SocialWorker:
                             poi_dmg >= min_poi and
                             tot_dmg >= min_tot
                         )
+
+                    if passes and require_obshak:
+                        from client.api.social import parse_obshak_info
+                        ob_info = parse_obshak_info(r)
+                        app_rank = int(ob_info.get("obshak_rank") or r.get("obshak_rank") or 0)
+                        app_tier = str(ob_info.get("obshak_tier") or r.get("obshak_tier") or "none").lower()
+                        if app_rank == 0 and app_tier in ("none", "unknown", "") and not r.get("_obshak_checked"):
+                            # Fallback 1: глобальный TrackedCandidate кэш
+                            if self.db_engine is not None:
+                                try:
+                                    from sqlalchemy import select as sa_select
+                                    from core.database import get_session
+                                    from core.models import TrackedCandidate
+                                    async with get_session(self.db_engine) as session:
+                                        tc = await session.scalar(
+                                            sa_select(TrackedCandidate).where(TrackedCandidate.user_id == f_uid)
+                                        )
+                                        if tc is not None and getattr(tc, "obshak_type", None) not in (None, "", "unknown"):
+                                            app_tier = str(tc.obshak_type).lower()
+                                            app_rank = obshak_rank_map.get(app_tier, 0)
+                                except Exception:
+                                    pass
+                            # Fallback 2: GET /api/player/view/{userId}
+                            if app_rank == 0 and hasattr(self.api, "get_player_view"):
+                                try:
+                                    pv = await self.api.get_player_view(f_uid)
+                                    pv_ob = parse_obshak_info(pv)
+                                    app_rank = int(pv_ob.get("obshak_rank") or 0)
+                                    app_tier = str(pv_ob.get("obshak_tier") or "none").lower()
+                                    if self.db_engine is not None and app_tier:
+                                        from sqlalchemy import update as sa_update
+                                        from core.database import get_session
+                                        from core.models import TrackedCandidate
+                                        async with get_session(self.db_engine) as session:
+                                            await session.execute(
+                                                sa_update(TrackedCandidate)
+                                                .where(TrackedCandidate.user_id == f_uid)
+                                                .values(
+                                                    has_obshak=(app_rank > 0),
+                                                    obshak_type=(app_tier if app_rank > 0 else "none"),
+                                                )
+                                            )
+                                            await session.commit()
+                                except Exception:
+                                    pass
+                        if app_rank < min_obshak_rank:
+                            passes = False
 
                     if passes:
                         try:

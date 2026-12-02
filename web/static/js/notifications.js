@@ -8,7 +8,9 @@ async function loadNotifications(category = "all") {
     const data = await apiFetch(`/notifications?category=${category}&limit=50`);
     if (!data.success) return;
 
-    updateNotificationCounts(data.counts || {});
+    updateNotificationCounts(data.counts || {}, {
+      revision: data.revision,
+    });
     container.innerHTML = "";
 
     const notifs = data.notifications || [];
@@ -265,9 +267,10 @@ function prependRealtimeNotification(payload) {
 
   // 1. Обновление счетчиков и колокольчика
   if (payload.counts && typeof updateNotificationCounts === "function") {
-    updateNotificationCounts(payload.counts);
+    updateNotificationCounts(payload.counts, { revision: payload.revision, isNewNotif: true });
   } else {
-    const bellBadge = document.getElementById("bell-badge");
+    const bellBadge = document.getElementById("hud-bell-count") || document.getElementById("bell-badge");
+    const drawerBadge = document.getElementById("drawer-unread-badge");
     const cntUnread = document.getElementById("cnt-unread");
     const cntAll = document.getElementById("cnt-all");
     const nextUnread = payload.unread_count !== undefined && payload.unread_count !== null
@@ -276,6 +279,10 @@ function prependRealtimeNotification(payload) {
     if (bellBadge) {
       bellBadge.textContent = String(nextUnread);
       bellBadge.style.display = nextUnread > 0 ? "flex" : "none";
+    }
+    if (drawerBadge) {
+      drawerBadge.textContent = String(nextUnread);
+      drawerBadge.style.display = nextUnread > 0 ? "inline-block" : "none";
     }
     if (cntUnread) cntUnread.textContent = String(nextUnread);
     if (cntAll) cntAll.textContent = String(Number(cntAll.textContent || 0) + 1);
@@ -317,8 +324,19 @@ document.querySelectorAll(".filter-pill").forEach(pill => {
 });
 
 document.getElementById("btn-read-all-notifs")?.addEventListener("click", async () => {
-  await apiFetch("/notifications/read-all", { method: "POST" });
+  const res = await apiFetch("/notifications/read-all", { method: "POST" });
   document.querySelectorAll("#notifications-list .notif-card").forEach(el => el.classList.add("is-read"));
+  if (window._notifSyncState) {
+    window._notifSyncState.lastReadAllAt = Date.now();
+  } else {
+    window._notifSyncState = { revision: 0, lastReadAllAt: Date.now() };
+  }
+  if (typeof updateNotificationCounts === "function") {
+    updateNotificationCounts((res && res.counts) || { unread: 0 }, {
+      revision: res && res.revision,
+      force: true,
+    });
+  }
   showToast("Все уведомления прочитаны", "info");
   loadNotifications(currentCatFilter);
 });

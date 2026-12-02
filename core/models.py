@@ -189,6 +189,8 @@ class BotConfig(Base):
     friend_min_poison_damage = Column(Integer, default=0, nullable=False)
     friend_min_total_damage = Column(Integer, default=0, nullable=False)
     friend_auto_decline_below = Column(Boolean, default=False, nullable=False)
+    friend_require_obshak = Column(Boolean, default=False, nullable=False)
+    friend_min_obshak_type = Column(String(20), default="pacan", nullable=False)
 
     # Friend Outreach & Limits (Safe Auto-Friend Radar)
     auto_friend_outreach = Column(Boolean, default=False, nullable=False)

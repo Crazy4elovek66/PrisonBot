@@ -87,19 +87,9 @@ async def get_notifications(
         stmt = stmt.order_by(Notification.id.desc()).limit(limit)
         items = (await session.execute(stmt)).scalars().all()
 
-        # Подсчет счетчиков
-        counts = {"all": 0, "unread": 0, "bosses": 0, "prisons": 0, "business": 0, "other": 0}
-        cnt_stmt = (
-            select(Notification.category, Notification.is_read, func.count(Notification.id))
-            .where(*base_filter)
-            .group_by(Notification.category, Notification.is_read)
-        )
-        for cat, is_read, cnt in (await session.execute(cnt_stmt)).all():
-            counts["all"] += cnt
-            if not is_read:
-                counts["unread"] += cnt
-            if cat in counts:
-                counts[cat] += cnt
+        # Единый подсчет счетчиков
+        from core.drops.storage import compute_notification_counts
+        counts = await compute_notification_counts(session, account_id)
 
     from core.config import MSK_TZ
     from datetime import timezone as _tz
@@ -202,18 +192,24 @@ async def get_notifications(
             "created_at": _to_msk_iso(n.created_at),
         })
 
+    from core.state_hub import state_hub
+    notif_rev = int(state_hub.get_domain_revisions(account_id).get("notifications", 0))
     return {
         "success": True,
         "category": category,
         "counts": counts,
+        "unread_count": int(counts.get("unread", 0)),
+        "revision": notif_rev,
         "notifications": result,
     }
 
 
 @router.post("/notifications/read-all")
 async def mark_all_notifications_read(account_id: int = 1) -> Dict[str, Any]:
-    """Пометка всех уведомлений как прочитанных."""
+    """Пометка всех уведомлений как прочитанных с мгновенной синхронизацией StateHub."""
     engine = get_runtime(account_id).db_engine
+    from core.drops.storage import compute_notification_counts
+    from core.state_hub import state_hub
 
     async with get_session(engine) as session:
         stmt = (
@@ -223,8 +219,45 @@ async def mark_all_notifications_read(account_id: int = 1) -> Dict[str, Any]:
         )
         await session.execute(stmt)
         await session.commit()
+        counts = await compute_notification_counts(session, account_id)
 
-    return {"success": True}
+    rev = state_hub.push_notification_sync(account_id, counts, reason="notifications_read_all")
+    return {
+        "success": True,
+        "counts": counts,
+        "unread_count": int(counts.get("unread", 0)),
+        "revision": rev,
+    }
+
+
+@router.post("/notifications/{notif_id}/read")
+async def mark_notification_read(notif_id: int, account_id: int = 1) -> Dict[str, Any]:
+    """Пометка одного уведомления прочитанным с синхронизацией счетчиков."""
+    engine = get_runtime(account_id).db_engine
+    from core.drops.storage import compute_notification_counts
+    from core.state_hub import state_hub
+
+    async with get_session(engine) as session:
+        stmt = (
+            update(Notification)
+            .where(
+                Notification.account_id == account_id,
+                Notification.id == int(notif_id),
+                Notification.is_read.is_(False),
+            )
+            .values(is_read=True)
+        )
+        await session.execute(stmt)
+        await session.commit()
+        counts = await compute_notification_counts(session, account_id)
+
+    rev = state_hub.push_notification_sync(account_id, counts, reason="notification_read")
+    return {
+        "success": True,
+        "counts": counts,
+        "unread_count": int(counts.get("unread", 0)),
+        "revision": rev,
+    }
 
 
 @router.delete("/notifications")

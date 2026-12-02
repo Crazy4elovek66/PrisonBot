@@ -36,6 +36,7 @@ from web.auth import (
     is_admin_request,
     issue_live_ticket,
     require_admin,
+    resolve_auth_principal,
     verify_admin,
     verify_live_stream_auth,
 )
@@ -131,26 +132,9 @@ async def get_state(
         # 2. Актуальный конфиг
         cfg = await get_or_create_config(account_id, engine)
 
-        # 3. Счетчики уведомлений
-        counts = {
-            "all": 0,
-            "unread": 0,
-            "bosses": 0,
-            "prisons": 0,
-            "business": 0,
-            "other": 0,
-        }
-        cnt_stmt = (
-            select(Notification.category, Notification.is_read, func.count(Notification.id))
-            .where(Notification.account_id == account_id)
-            .group_by(Notification.category, Notification.is_read)
-        )
-        for cat, is_read, cnt in (await session.execute(cnt_stmt)).all():
-            counts["all"] += cnt
-            if not is_read:
-                counts["unread"] += cnt
-            if cat in counts:
-                counts[cat] += cnt
+        # 3. Счетчики уведомлений (единый источник правды)
+        from core.drops.storage import compute_notification_counts
+        counts = await compute_notification_counts(session, account_id)
 
     # Формирование ответа
     snap_data = None
@@ -298,10 +282,20 @@ async def get_state(
 
 
 @router.get("/version")
-async def get_app_version() -> JSONResponse:
+async def get_app_version(request: Request) -> JSONResponse:
     """Текущая версия SemVer, метаданные сборки и история релизов из version.json."""
     from core.version import get_version_info, get_client_asset_version
-    info = get_version_info()
+    info = dict(get_version_info() or {})
+    principal = await resolve_auth_principal(request)
+    is_sup = bool(principal and principal.is_superadmin)
+    full_hist = list(info.get("history") or [])
+    history_total = len(full_hist)
+    history_truncated = False
+    if not is_sup and history_total > 4:
+        info["history"] = full_hist[:4]
+        history_truncated = True
+    info["history_truncated"] = history_truncated
+    info["history_total"] = history_total
     return JSONResponse(
         content={"success": True, "asset_version": get_client_asset_version(), **info},
         headers={"Cache-Control": "no-store"},
@@ -344,6 +338,7 @@ async def update_config(payload: Dict[str, Any] = Body(...), account_id: int = 1
         "auto_masters", "master_target_id", "auto_gifts", "auto_friends", "auto_events",
         "friend_accept_all", "friend_min_level", "friend_min_authority", "friend_min_biceps",
         "friend_min_talents", "friend_min_poison_damage", "friend_min_total_damage", "friend_auto_decline_below",
+        "friend_require_obshak", "friend_min_obshak_type",
         "auto_kolsik", "kolsik_currency",
         "auto_friend_outreach", "friend_outreach_daily_limit", "friend_outreach_min_damage",
         "friend_outreach_max_damage", "friend_outreach_only_active", "raid_tg_channels",
@@ -358,6 +353,9 @@ async def update_config(payload: Dict[str, Any] = Body(...), account_id: int = 1
     if not updates:
         raise HTTPException(status_code=400, detail="No valid fields to update")
 
+    if "friend_min_obshak_type" in updates:
+        raw_ob = str(updates["friend_min_obshak_type"] or "pacan").strip().lower()
+        updates["friend_min_obshak_type"] = raw_ob if raw_ob in ("pacan", "blat", "avtoritet", "vor") else "pacan"
     if "boss_targets" in updates:
         if not isinstance(updates["boss_targets"], list):
             raise HTTPException(status_code=400, detail="boss_targets must be a list")

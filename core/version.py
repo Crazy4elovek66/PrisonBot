@@ -17,20 +17,46 @@ KNOWN_RELEASE_SUMMARIES: Dict[str, str] = {
 }
 
 
+_LEGACY_MSK_RE = re.compile(
+    r"^(\d{2})[,.](\d{2})[,.](\d{4})\s+(\d{2})[.:](\d{2})(?:[.:]\d{2})?(?:\s*МСК)?$"
+)
+
+
 def format_version_date_msk(iso_str: Optional[str]) -> str:
-    """Конвертирует ISO-дату в часовой пояс МСК (UTC+3) в формате ДД,ММ,ГГГГ ЧЧ.ММ.СС МСК."""
+    """Конвертирует ISO-дату или legacy MSK-строку в часовой пояс МСК (UTC+3) формата ДД.ММ.ГГГГ ЧЧ:ММ МСК."""
     raw = str(iso_str or "").strip()
     if not raw:
         return "—"
+    m_legacy = _LEGACY_MSK_RE.match(raw)
+    if m_legacy:
+        dd, mm, yyyy, hh, mi = m_legacy.groups()
+        return f"{dd}.{mm}.{yyyy} {hh}:{mi} МСК"
     try:
         norm = raw[:-1] + "+00:00" if raw.endswith("Z") else raw
         dt = datetime.fromisoformat(norm)
         if dt.tzinfo is None:
             dt = dt.replace(tzinfo=timezone.utc)
         msk = dt.astimezone(MSK_TZ)
-        return msk.strftime("%d,%m,%Y %H.%M.%S МСК")
+        return msk.strftime("%d.%m.%Y %H:%M МСК")
     except Exception:
         return raw
+
+
+def normalize_version_payload(info: Dict[str, Any]) -> Dict[str, Any]:
+    """Нормализует поля дат (deployed_at_msk, history[].date_msk) к формату ДД.ММ.ГГГГ ЧЧ:ММ МСК."""
+    out = dict(info or {})
+    deployed_src = out.get("deployed_at") or out.get("deployed_at_msk")
+    out["deployed_at_msk"] = format_version_date_msk(deployed_src)
+    norm_hist: List[Dict[str, Any]] = []
+    for item in list(out.get("history") or []):
+        if not isinstance(item, dict):
+            continue
+        h = dict(item)
+        h_src = h.get("date") or h.get("date_msk")
+        h["date_msk"] = format_version_date_msk(h_src)
+        norm_hist.append(h)
+    out["history"] = norm_hist
+    return out
 
 
 def humanize_release_summary(
@@ -419,7 +445,7 @@ def _read_version_json(target: Path) -> Optional[Dict[str, Any]]:
         info["minor"] = int(info.get("minor", 0) or 0)
         info["patch"] = int(info.get("patch", 0) or 0)
         info["version"] = str(info.get("version") or f"{info['major']}.{info['minor']}.{info['patch']}")
-        return info
+        return normalize_version_payload(info)
     except Exception:
         return None
 
@@ -469,7 +495,7 @@ def invalidate_version_cache() -> None:
     _CLIENT_ASSET_VERSION_CACHE = None
 
 
-CLIENT_ASSET_VERSION = "20261202_03"
+CLIENT_ASSET_VERSION = "20261202_04"
 _CLIENT_ASSET_VERSION_CACHE: Optional[str] = None
 
 

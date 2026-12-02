@@ -17,6 +17,10 @@ function renderAppVersionBadge(verInfo) {
 function formatVersionDateMsk(isoString) {
   const raw = String(isoString || "").trim();
   if (!raw) return "—";
+  const legacy = raw.match(/^(\d{2})[,.](\d{2})[,.](\d{4})\s+(\d{2})[.:](\d{2})(?:[.:]\d{2})?(?:\s*МСК)?$/);
+  if (legacy) {
+    return `${legacy[1]}.${legacy[2]}.${legacy[3]} ${legacy[4]}:${legacy[5]} МСК`;
+  }
   const parsed = new Date(raw);
   if (Number.isNaN(parsed.getTime())) return raw;
   const msk = new Date(parsed.getTime() + 3 * 3600 * 1000);
@@ -26,8 +30,7 @@ function formatVersionDateMsk(isoString) {
   const yyyy = msk.getUTCFullYear();
   const hh = pad(msk.getUTCHours());
   const mi = pad(msk.getUTCMinutes());
-  const ss = pad(msk.getUTCSeconds());
-  return `${dd},${mm},${yyyy} ${hh}.${mi}.${ss} МСК`;
+  return `${dd}.${mm}.${yyyy} ${hh}:${mi} МСК`;
 }
 
 function renderVersionChangelogModalHtml(info) {
@@ -36,22 +39,26 @@ function renderVersionChangelogModalHtml(info) {
   }
   const ver = escapeHtml(info.version || "3.0.0");
   const bump = escapeHtml(String(info.last_bump_type || "patch").toUpperCase());
-  const deployedMsk = escapeHtml(
-    typeof formatVersionDateMsk === "function"
-      ? formatVersionDateMsk(info.deployed_at)
-      : String(info.deployed_at || "—")
-  );
-  const _fmtMsk = (iso) => {
-    if (typeof formatVersionDateMsk === "function") return formatVersionDateMsk(iso);
-    const raw = String(iso || "").trim();
-    if (!raw) return "—";
-    const d = new Date(raw);
-    if (Number.isNaN(d.getTime())) return raw;
-    const m = new Date(d.getTime() + 3 * 3600 * 1000);
-    const p = (n) => String(n).padStart(2, "0");
-    return `${p(m.getUTCDate())},${p(m.getUTCMonth() + 1)},${m.getUTCFullYear()} ${p(m.getUTCHours())}.${p(m.getUTCMinutes())}.${p(m.getUTCSeconds())} МСК`;
+  const _fmtMsk = (iso, preformatted) => {
+    const _norm = (val) => {
+      if (typeof formatVersionDateMsk === "function") return formatVersionDateMsk(val);
+      const raw = String(val || "").trim();
+      if (!raw) return "—";
+      const legacy = raw.match(/^(\d{2})[,.](\d{2})[,.](\d{4})\s+(\d{2})[.:](\d{2})(?:[.:]\d{2})?(?:\s*МСК)?$/);
+      if (legacy) return `${legacy[1]}.${legacy[2]}.${legacy[3]} ${legacy[4]}:${legacy[5]} МСК`;
+      const d = new Date(raw);
+      if (Number.isNaN(d.getTime())) return raw;
+      const m = new Date(d.getTime() + 3 * 3600 * 1000);
+      const p = (n) => String(n).padStart(2, "0");
+      return `${p(m.getUTCDate())}.${p(m.getUTCMonth() + 1)}.${m.getUTCFullYear()} ${p(m.getUTCHours())}:${p(m.getUTCMinutes())} МСК`;
+    };
+    if (preformatted) {
+      const norm = _norm(preformatted);
+      if (norm && norm !== "—") return norm;
+    }
+    return _norm(iso);
   };
-  const deployedMskFinal = escapeHtml(_fmtMsk(info.deployed_at));
+  const deployedMskFinal = escapeHtml(_fmtMsk(info.deployed_at, info.deployed_at_msk));
   const history = Array.isArray(info.history) ? info.history : [];
   const histHtml = history.length
     ? history.map(h => `
@@ -59,12 +66,15 @@ function renderVersionChangelogModalHtml(info) {
           <div class="version-history-top">
             <span class="version-history-ver">v${escapeHtml(h.version || "")}</span>
             <span class="version-bump-tag version-bump-${escapeHtml(String(h.type || "patch").toLowerCase())}">${escapeHtml(String(h.type || "patch").toUpperCase())}</span>
-            <span class="version-history-meta">${escapeHtml(_fmtMsk(h.date))}</span>
+            <span class="version-history-meta">${escapeHtml(_fmtMsk(h.date, h.date_msk))}</span>
           </div>
           <div class="version-history-summary">${escapeHtml(h.summary || "")}</div>
         </div>
       `).join("")
     : '<div style="font-size: 11px; color: var(--muted-foreground);">История релизов пока пуста</div>';
+  const truncNote = info.history_truncated
+    ? '<div style="font-size: 11px; color: var(--muted-foreground); margin-top: 6px;">Показаны последние 4 обновления</div>'
+    : "";
   return `
     <div class="version-current-box">
       <div><strong>Текущая версия:</strong> v${ver} <span class="version-bump-tag version-bump-${escapeHtml(String(info.last_bump_type || "patch").toLowerCase())}">${bump}</span></div>
@@ -72,7 +82,7 @@ function renderVersionChangelogModalHtml(info) {
       <div class="version-semver-hint">SemVer: <b>MAJOR</b> (крупные изменения) · <b>MINOR</b> (новые фичи/режимы) · <b>PATCH</b> (фиксы)</div>
     </div>
     <div class="version-history-title">История релизов</div>
-    <div class="version-history-list">${histHtml}</div>
+    <div class="version-history-list">${histHtml}</div>${truncNote}
   `;
 }
 
@@ -180,7 +190,8 @@ function applyStateData(data) {
     setTextIfChanged(drawerState, isPaused ? "Планировщик: На паузе" : "Планировщик: Активен");
   }
 
-  updateNotificationCounts(data.counts || {});
+  const notifRev = data && data.domain_revisions ? data.domain_revisions.notifications : undefined;
+  updateNotificationCounts(data.counts || {}, { revision: notifRev });
   if (data.asset_version) {
     checkUiAssetVersion(data.asset_version);
   }
@@ -265,8 +276,22 @@ async function refreshState() {
   }
 }
 
-function updateNotificationCounts(counts) {
-  const unread = counts.unread || 0;
+function updateNotificationCounts(counts, opts) {
+  if (!counts || typeof counts !== "object") return;
+  const o = opts || {};
+  const syncState = (window._notifSyncState = window._notifSyncState || { revision: 0, lastReadAllAt: 0 });
+  const rev = o.revision !== undefined && o.revision !== null ? Number(o.revision) : 0;
+  if (!o.force && rev > 0 && syncState.revision > 0 && rev < syncState.revision) {
+    return;
+  }
+  if (!o.force && !o.isNewNotif && syncState.lastReadAllAt > 0 && (Date.now() - syncState.lastReadAllAt) < 4000 && Number(counts.unread || 0) > 0 && rev <= syncState.revision) {
+    return;
+  }
+  if (rev > syncState.revision) {
+    syncState.revision = rev;
+  }
+
+  const unread = Number(counts.unread || 0);
   const bellBadge = document.getElementById("hud-bell-count");
   const drawerBadge = document.getElementById("drawer-unread-badge");
 
@@ -282,7 +307,7 @@ function updateNotificationCounts(counts) {
   // Update pills badges
   ["all", "unread", "bosses", "prisons", "business", "other"].forEach(cat => {
     const el = document.getElementById(`cnt-${cat}`);
-    if (el) el.textContent = counts[cat] || 0;
+    if (el && counts[cat] !== undefined) el.textContent = counts[cat] || 0;
   });
 }
 
@@ -551,6 +576,16 @@ function updateConfigUI(cfg) {
   const filterMode = cfg.friend_filter_mode || "and";
   document.getElementById("btn-filter-mode-and")?.classList.toggle("active", filterMode === "and");
   document.getElementById("btn-filter-mode-or")?.classList.toggle("active", filterMode === "or");
+
+  // Obshak friend filter controls
+  const reqObshakEl = document.getElementById("cfg-friend_require_obshak");
+  if (reqObshakEl && cfg.friend_require_obshak !== undefined) {
+    reqObshakEl.checked = Boolean(cfg.friend_require_obshak);
+  }
+  const minObshakEl = document.getElementById("cfg-friend_min_obshak_type");
+  if (minObshakEl && cfg.friend_min_obshak_type) {
+    minObshakEl.value = cfg.friend_min_obshak_type;
+  }
 
   // Auto-parse news toggle
   const autoParseNewsEl = document.getElementById("cfg-auto_parse_news_raids");

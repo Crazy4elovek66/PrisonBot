@@ -52,16 +52,30 @@ async def notify_fartovy_goat_bonus_if_needed(
     active, details = is_fartovy_goat_bonus_active(payload)
 
     was_notified = bool(_MEM_GOAT_NOTIFIED.get(account_id, False))
-    if db_engine is not None:
+    if not was_notified and db_engine is not None:
         try:
-            cfg = config or await get_or_create_config(account_id, db_engine)
-            was_notified = bool(getattr(cfg, "fartovy_goat_bonus_notified", False))
+            from sqlalchemy import select
+            from core.models import BotConfig
+            async with get_session(db_engine) as session:
+                db_val = await session.scalar(
+                    select(BotConfig.fartovy_goat_bonus_notified).where(BotConfig.account_id == account_id)
+                )
+                if db_val is not None:
+                    was_notified = bool(db_val)
         except Exception:
-            pass
+            if config is not None:
+                was_notified = bool(getattr(config, "fartovy_goat_bonus_notified", False))
+    elif not was_notified and config is not None:
+        was_notified = bool(getattr(config, "fartovy_goat_bonus_notified", False))
 
     if not active:
-        if was_notified:
+        if was_notified or _MEM_GOAT_NOTIFIED.get(account_id, False):
             _MEM_GOAT_NOTIFIED[account_id] = False
+            if config is not None:
+                try:
+                    config.fartovy_goat_bonus_notified = False
+                except Exception:
+                    pass
             if db_engine is not None:
                 try:
                     async with get_session(db_engine) as session:
@@ -75,9 +89,15 @@ async def notify_fartovy_goat_bonus_if_needed(
         return False
 
     if was_notified:
+        _MEM_GOAT_NOTIFIED[account_id] = True
         return False
 
     _MEM_GOAT_NOTIFIED[account_id] = True
+    if config is not None:
+        try:
+            config.fartovy_goat_bonus_notified = True
+        except Exception:
+            pass
     if db_engine is not None:
         try:
             async with get_session(db_engine) as session:
@@ -143,7 +163,14 @@ class FartovyWorker:
         self.state_hub = state_hub
         self._lock = asyncio.Lock()
 
-    async def _notify_bonus(self, title: str, body: str, event_type: str, meta: Dict[str, Any]) -> None:
+    async def _notify_bonus(
+        self,
+        title: str,
+        body: str,
+        event_type: str,
+        meta: Dict[str, Any],
+        send_tg: bool = True,
+    ) -> None:
         from bot.notifier import dispatch_notification
         await dispatch_notification(
             self.account_id,
@@ -156,7 +183,7 @@ class FartovyWorker:
                 "meta_json": {"event_type": event_type, **(meta or {})},
             },
             db_engine=self.db_engine,
-            notifier=self.notifier,
+            notifier=(self.notifier if send_tg else None),
             state_hub=self.state_hub,
             tg_text=f"<b>{title}</b>\n{body}",
         )
@@ -207,6 +234,7 @@ class FartovyWorker:
                             f"Бонус пройден автоматически. Получено красных спичек: +{win_amt}",
                             "fartovy_goat",
                             box_res if isinstance(box_res, dict) else {},
+                            send_tg=False,
                         )
                         if self.enable_jitter:
                             await asyncio.sleep(0.8)

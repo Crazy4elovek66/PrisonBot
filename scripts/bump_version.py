@@ -18,6 +18,7 @@ from core.version import (
     classify_bump_level,
     classify_bump_with_reason,
     compute_next_version,
+    format_version_date_msk,
     get_version_info,
     humanize_release_summary,
     invalidate_version_cache,
@@ -260,6 +261,7 @@ def ci_release(
     history = [
         {
             **h,
+            "date_msk": format_version_date_msk(h.get("date") or h.get("date_msk")),
             "summary": humanize_release_summary(str(h.get("summary") or ""), version=str(h.get("version") or "")),
         }
         for h in history
@@ -271,6 +273,7 @@ def ci_release(
             "type": bump_type,
             "git_sha": head_short,
             "date": now_iso,
+            "date_msk": format_version_date_msk(now_iso),
             "summary": summary,
         })
     history = history[:20]
@@ -284,6 +287,7 @@ def ci_release(
         "git_sha": head_short,
         "git_branch": branch,
         "deployed_at": now_iso,
+        "deployed_at_msk": format_version_date_msk(now_iso),
         "last_bump_type": bump_type,
         "summary": summary,
         "history": history,
@@ -386,6 +390,7 @@ def bump_version(
         "type": bump_level,
         "git_sha": head_sha,
         "date": now_iso,
+        "date_msk": format_version_date_msk(now_iso),
         "summary": commit_subject,
     })
     history = history[:20]
@@ -399,6 +404,7 @@ def bump_version(
         "git_sha": head_sha,
         "git_branch": branch,
         "deployed_at": now_iso,
+        "deployed_at_msk": format_version_date_msk(now_iso),
         "last_bump_type": bump_level,
         "summary": commit_subject,
         "history": history,

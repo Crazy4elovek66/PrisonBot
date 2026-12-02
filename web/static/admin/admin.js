@@ -324,6 +324,10 @@ async function loadOverview() {
   if (verEl && data.app_version) {
     verEl.textContent = `v${data.app_version.version || "3.0.0"}`;
   }
+  const usersCntEl = document.getElementById("tab-cnt-users");
+  if (usersCntEl && data.accounts_total !== undefined && data.accounts_total !== null) {
+    usersCntEl.textContent = String(data.accounts_total);
+  }
   const msBtn = document.getElementById("btn-master-switch");
   const msLbl = document.getElementById("master-switch-label");
   if (msBtn && msLbl) {

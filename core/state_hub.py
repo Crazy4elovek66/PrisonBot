@@ -826,6 +826,36 @@ class LiveStateHub:
         self._broadcast(account_id, evt)
         return evt
 
+    def push_notification_sync(
+        self,
+        account_id: int,
+        counts: Dict[str, int],
+        reason: str = "notifications_read",
+    ) -> int:
+        """Публикует актуальные счетчики уведомлений в SSE и инвалидирует срез state."""
+        revs = self._domain_revisions.setdefault(account_id, {})
+        rev = int(revs.get("notifications", 0)) + 1
+        revs["notifications"] = rev
+        self.invalidate_slice(account_id, "state")
+        evt: Dict[str, Any] = {
+            "type": "domain_sync",
+            "account_id": account_id,
+            "reason": reason,
+            "domains": ["notifications"],
+            "revisions": {"notifications": rev},
+            "patch": {
+                "notifications": {
+                    "counts": dict(counts or {}),
+                    "unread_count": int((counts or {}).get("unread", 0)),
+                    "revision": rev,
+                }
+            },
+            "server_now_ts": self._server_now_ts(),
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+        }
+        self._broadcast(account_id, evt)
+        return rev
+
     def get_domains_telemetry(self, account_id: int) -> Dict[str, Any]:
         now_mono = time.monotonic()
         domains_out: Dict[str, Any] = {}

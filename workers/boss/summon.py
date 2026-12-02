@@ -830,18 +830,54 @@ class BossSummonMixin:
                 b_name = target.get("name") or b_meta.get("title") or b_meta.get("name") or f"Босс #{b_id_int}"
                 daily_wins = int(b_meta.get("dailyWins") or 0)
 
-                # Шаг А: строгая fail-closed проверка доступности и суточного лимита ДО любой покупки ключей
+                # Шаг А: строгая fail-closed проверка доступности и суточного лимита.
+                # Если ключи уже есть (missingKeysCount == 0), суточный блок-лист докупки ключей
+                # не должен блокировать атаку по очереди #1 -> #N.
                 now_msk = datetime.now(MSK_TZ)
                 blocked_reg = self._get_daily_buy_blocklist(config, now_msk)
+
+                # Актуализируем нехватку ключей по свежему bootstrap/modesAccess до проверки
+                modes_acc_map = b_meta.get("modesAccess") or {}
+                m_obj = modes_acc_map.get(b_mode) if isinstance(modes_acc_map, dict) else None
+                req_keys_cnt = (
+                    int(m_obj.get("requiredKeysCount"))
+                    if isinstance(m_obj, dict) and m_obj.get("requiredKeysCount") is not None
+                    else int(b_meta.get("requiredKeysCount") or 0)
+                )
+                req_key_bid = b_meta.get("requiredKeyBossId")
+                p_stats_map = (bootstrap.get("playerStats") or {}) if isinstance(bootstrap, dict) else {}
+                keys_map_cur = p_stats_map.get("keys") if isinstance(p_stats_map, dict) else None
+                owned_keys_cur = int(b_meta.get("ownedKeysCount") or b_meta.get("availableKeys") or 0)
+                if req_key_bid and isinstance(keys_map_cur, dict) and (str(req_key_bid) in keys_map_cur or int(req_key_bid) in keys_map_cur):
+                    owned_keys_cur = int(
+                        keys_map_cur.get(str(req_key_bid))
+                        if str(req_key_bid) in keys_map_cur
+                        else keys_map_cur.get(int(req_key_bid)) or 0
+                    )
+                    missing_keys_cur = max(0, req_keys_cnt - owned_keys_cur)
+                    b_meta["ownedKeysCount"] = owned_keys_cur
+                    b_meta["missingKeysCount"] = missing_keys_cur
+                    if missing_keys_cur == 0:
+                        b_meta["canAttack"] = True
+                        b_meta["attackBlockReason"] = None
+                        if isinstance(m_obj, dict) and m_obj.get("available", True):
+                            m_obj["canAttack"] = True
+                            m_obj["reason"] = None
+                else:
+                    missing_keys_cur = int(b_meta.get("missingKeysCount") or 0)
+
                 eligible, elig_reason = check_boss_attack_eligibility(
                     b_meta,
                     mode=b_mode,
                     now_msk=now_msk,
-                    blocked_registry=blocked_reg,
+                    blocked_registry=None,
                     user_limit=b_limit,
                 )
                 if not eligible:
-                    logger.info(f"Пропуск босса ID={b_id_int} ({b_name}, режим {b_mode}): {elig_reason}.")
+                    logger.info(
+                        f"Пропуск босса #{q_idx + 1} ID={b_id_int} ({b_name}, режим={b_mode}, "
+                        f"побед={daily_wins}/{b_limit}, ключи={owned_keys_cur}/{req_keys_cnt}): {elig_reason}."
+                    )
                     continue
 
                 # Контрольная сверка перед покупкой ключей и отправкой запроса старта боя
@@ -875,14 +911,21 @@ class BossSummonMixin:
                         cycle_bought_keys=cycle_bought_keys,
                     )
                     if not bought_ok:
-                        logger.info(f"Пропуск босса ID={b_id_int} ({b_name}): недостаточно ключей или средств.")
+                        logger.info(
+                            f"Пропуск босса #{q_idx + 1} ID={b_id_int} ({b_name}, режим={b_mode}, "
+                            f"побед={daily_wins}/{b_limit}, не хватает ключей={b_meta.get('missingKeysCount')}): "
+                            f"недостаточно ключей, средств или отключен автодокуп."
+                        )
                         continue
                     bought_in_step = True
 
                 mode_access = (b_meta.get("modesAccess") or {}).get(b_mode, {})
                 if not b_meta.get("canAttack", True) or (mode_access and not mode_access.get("canAttack", True)):
                     reason = mode_access.get("reason") or b_meta.get("attackBlockReason") or "Недоступен для атаки"
-                    logger.info(f"Пропуск босса ID={b_id_int} ({b_name}): {reason}.")
+                    logger.info(
+                        f"Пропуск босса #{q_idx + 1} ID={b_id_int} ({b_name}, режим={b_mode}, "
+                        f"побед={daily_wins}/{b_limit}): {reason}."
+                    )
                     continue
 
                 if is_conveyor_transition:

@@ -129,6 +129,11 @@ const liveSyncClient = (() => {
     if (patch.social) {
       applySocialUpdatedEvent({ ...patch.social, revision: revs.social });
     }
+    if (patch.notifications && patch.notifications.counts && typeof updateNotificationCounts === "function") {
+      updateNotificationCounts(patch.notifications.counts, {
+        revision: patch.notifications.revision || revs.notifications,
+      });
+    }
     if (activeDomains.includes("notifications") && typeof loadNotifications === "function") {
       const secNotif = document.getElementById("sec-notifications");
       if (secNotif && secNotif.classList.contains("active")) {

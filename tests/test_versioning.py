@@ -201,7 +201,7 @@ def test_msk_version_date_and_humanize_summaries():
     import subprocess
     from core.version import format_version_date_msk, humanize_release_summary, KNOWN_RELEASE_SUMMARIES
 
-    assert format_version_date_msk("2026-11-29T11:55:32Z") == "29,11,2026 14.55.32 МСК"
+    assert format_version_date_msk("2026-11-29T11:55:32Z") == "29.11.2026 14:55 МСК"
     assert "В одного" in KNOWN_RELEASE_SUMMARIES["3.1.0"]
     assert humanize_release_summary("auto: update task.md", version="3.1.2") == KNOWN_RELEASE_SUMMARIES["3.1.2"]
     rus = humanize_release_summary("fix: update boss_worker and app.js", changed_files=["workers/boss_worker.py", "web/static/app.js"])
@@ -226,7 +226,7 @@ const html = renderVersionChangelogModalHtml({{
 if (html.includes('Коммит:') || html.includes('Деплой:') || html.includes('#9cb7b54')) {{
   throw new Error('Legacy commit/deploy labels leaked: ' + html);
 }}
-if (!html.includes('Обновлено: 29,11,2026 14.55.32 МСК')) {{
+if (!html.includes('Обновлено: 29.11.2026 14:55 МСК')) {{
   throw new Error('MSK date missing: ' + html);
 }}
 console.log('VERSION_MSK_MODAL_OK');

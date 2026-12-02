@@ -771,15 +771,40 @@ class RoutineWorker:
                     podogrev_res = await self.api.collect_all_podogrev()
                     results["podogrev_collected"] = True
                     await self._log_action("collect_podogrev", "/api/podogrev/collect/all", 200, True, podogrev_res)
-                    applied_energy = podogrev_res.get("appliedEnergy", 0)
-                    logger.info(f"Подогревы собраны: добавлено энергии {applied_energy}")
+                    applied_energy = int(
+                        (podogrev_res.get("appliedEnergy") if isinstance(podogrev_res, dict) else 0)
+                        or (podogrev_res.get("energyAdded") if isinstance(podogrev_res, dict) else 0)
+                        or (podogrev_res.get("energy") if isinstance(podogrev_res, dict) else 0)
+                        or 0
+                    )
+                    pod_daily_used = None
+                    pod_daily_limit = None
+                    if isinstance(podogrev_res, dict):
+                        pod_daily_used = podogrev_res.get("dailyCount") or podogrev_res.get("claimedToday") or podogrev_res.get("todayCount")
+                        pod_daily_limit = podogrev_res.get("dailyLimit") or podogrev_res.get("limit") or podogrev_res.get("maxDaily")
+                    if applied_energy > 0 and (pod_daily_used is None or pod_daily_limit is None) and hasattr(self.api, "get_podogrev_status"):
+                        try:
+                            st_pod = await self.api.get_podogrev_status(page=1, page_size=1)
+                            if isinstance(st_pod, dict):
+                                pod_daily_used = st_pod.get("dailyCount") or st_pod.get("claimedToday") or st_pod.get("todayCount") or pod_daily_used
+                                pod_daily_limit = st_pod.get("dailyLimit") or st_pod.get("limit") or st_pod.get("maxDaily") or pod_daily_limit
+                        except Exception:
+                            pass
+                    pod_progress = (
+                        f" ({int(pod_daily_used)}/{int(pod_daily_limit)})"
+                        if pod_daily_used is not None and pod_daily_limit is not None and int(pod_daily_limit) > 0
+                        else ""
+                    )
+                    results["podogrev_energy"] = applied_energy
+                    results["podogrev_progress"] = pod_progress
+                    logger.info(f"Подогревы собраны: добавлено энергии {applied_energy}{pod_progress}")
                     if applied_energy > 0:
                         from bot.notifier import dispatch_notification
                         await dispatch_notification(
                             self.account_id,
                             DropParser.parse_other(
                                 "Подогревы от друзей",
-                                f"+{applied_energy} энергии",
+                                f"+{applied_energy} энергии{pod_progress}",
                                 rewards=[{"currency": "energy", "label": "Энергия", "amount": applied_energy}],
                             ),
                             db_engine=self.db_engine,
@@ -884,7 +909,8 @@ class RoutineWorker:
 
         # 7. Уведомление владельца при наличии сборов
         if self.notifier is not None:
-            applied_energy = podogrev_res.get("appliedEnergy", 0) if results["podogrev_collected"] and "podogrev_res" in locals() and isinstance(podogrev_res, dict) else 0
+            applied_energy = int(results.get("podogrev_energy") or 0)
+            pod_progress = str(results.get("podogrev_progress") or "")
             kolsik_info = results.get("kolsik_rolled", False)
             if results["toilet_paper_claimed"] or results["business_collected"] or applied_energy > 0 or kolsik_info:
                 lines = ["📦 <b>Рутинные сборы:</b>"]
@@ -893,7 +919,7 @@ class RoutineWorker:
                 if results["business_collected"]:
                     lines.append("💼 Собрана прибыль с бизнесов")
                 if applied_energy > 0:
-                    lines.append(f"⚡️ Подогревы от друзей: +{applied_energy} энергии")
+                    lines.append(f"⚡️ Подогревы от друзей: +{applied_energy} энергии{pod_progress}")
                 if kolsik_info:
                     lines.append("🎨 Набита новая татуировка у Кольщика")
                 await self.notifier.notify("\n".join(lines))

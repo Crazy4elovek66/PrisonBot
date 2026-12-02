@@ -1471,6 +1471,40 @@ friendFilterIds.forEach(id => {
   }
 });
 
+const reqObshakChk = document.getElementById("cfg-friend_require_obshak");
+if (reqObshakChk) {
+  reqObshakChk.addEventListener("change", async () => {
+    const val = Boolean(reqObshakChk.checked);
+    try {
+      await apiFetch("/config", {
+        method: "PATCH",
+        body: JSON.stringify({ friend_require_obshak: val }),
+      });
+      showToast("Фильтр общака обновлен", "info");
+      refreshState();
+    } catch (e) {
+      reqObshakChk.checked = !val;
+      showToast(`Ошибка сохранения: ${e.message}`, "error");
+    }
+  });
+}
+
+const minObshakSel = document.getElementById("cfg-friend_min_obshak_type");
+if (minObshakSel) {
+  minObshakSel.addEventListener("change", async () => {
+    try {
+      await apiFetch("/config", {
+        method: "PATCH",
+        body: JSON.stringify({ friend_min_obshak_type: String(minObshakSel.value || "pacan") }),
+      });
+      showToast("Минимальный уровень общака обновлен", "info");
+      refreshState();
+    } catch (e) {
+      showToast(`Ошибка сохранения: ${e.message}`, "error");
+    }
+  });
+}
+
 // Sleep hours change
 ["cfg-sleep_start_hour", "cfg-sleep_end_hour"].forEach(id => {
   const el = document.getElementById(id);
