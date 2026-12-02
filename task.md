@@ -1,177 +1,181 @@
-# ТЕХНИЧЕСКОЕ ЗАДАНИЕ: ПОПОЛНЕНИЕ ОБЩЕЙ БАЗЫ ИГРОКОВ ИЗ ДРУЗЕЙ ВСЕХ АККАУНТОВ, ИНТЕГРАЦИЯ АВТО-ВЗАИМОДЕЙСТВИЙ С ОБЩЕЙ БАЗОЙ (`authority ASC` ДЛЯ НЕГАТИВА) И ИСПРАВЛЕНИЕ ОТОБРАЖЕНИЯ ШМОТА ДЛЯ РТА В ПРИМЕРОЧНОЙ
+# ТЕХНИЧЕСКОЕ ЗАДАНИЕ: РАСШИРЕНИЕ АДМИН-ПАНЕЛИ `/admin` ДЛЯ МНОГОПОЛЬЗОВАТЕЛЬСКОЙ ПЛАТФОРМЫ «ОБЩАК БОТ» (`ObwakBot`)
 
-Ты выступаешь в роли Senior Principal Full-Stack & Backend инженера (Python / AsyncIO / FastAPI / SQLAlchemy 2.0 / PostgreSQL 18 / Vanilla JavaScript / Canvas / Spine / Pytest).
+Ты выступаешь в роли Senior Principal Full-Stack & Observability инженера (Python / AsyncIO / FastAPI / SQLAlchemy 2.0 / PostgreSQL 18 / psutil / Vanilla JavaScript / HTML / CSS / SVG / Pytest).
 
-Платформа **Общак Бот** (`ObwakBot`) работает в многопользовательском режиме на PostgreSQL 18 с единым глобальным справочником `tracked_candidates`. Необходимо реализовать три важных улучшения с полным соблюдением многопользовательской изоляции:
-1. **Автоматический сбор друзей всех подключенных аккаунтов в общую базу `tracked_candidates`:** каждый подключенный пользователь автоматически пополняет глобальный справочник своими друзьями (с пагинацией, пакетным upsert и без затирания обогащенных полей), кратно ускоряя рост базы для всей платформы.
-2. **Интеграция «Авто-взаимодействий (до лимита)» с общей базой `tracked_candidates` и умная сортировка для негативных действий:** модуль авто-взаимодействий (`Качать бицуху`, `Плевать в баланду`, `Кидать дрожжи`, `Наезд на терпилу` и др.) обязан использовать глобальную базу пропаршенных игроков, а для всех **негативных эффектов** (харчки в баланду, наезды, дрожжи) всегда идти строго **с конца по авторитету** (`authority ASC` - от самого слабого игрока к более сильному).
-3. **Исправление отображения шмота и анимаций для рта в «Примерочной»:** сейчас вещи, надеваемые в рот (на примере предмета из комплекта **«Знай наших»** - босс Дюбель, пацанский режим), не отображаются на персонаже в примерочной.
-
-**Источники истины (НИЧЕГО НЕ ВЫДУМЫВАТЬ):**
-- На машине запущено оригинальное веб-приложение игры с `--remote-debugging-port=9222` - подключайся к нему через MCP Chrome DevTools для проверки реального рендера шмота/анимаций для рта (Z-index, координаты, формат спрайтов/анимаций, замена или наложение поверх `face.mouth`) и реальных полей ответа списка друзей/взаимодействий.
-- Дополнительно проверяй `parsed_js/bundle.js`, `storage/tattoo_clothing_cache.json` и локальный слепок референсного бота `reference_archive/pro_prison_bot/` (включая `scratch/bot_renderer.js` и `reference_archive/pro_prison_bot/parsed_js/`).
+Платформа **Общак Бот** (`ObwakBot`) работает в многопользовательском режиме на PostgreSQL 18 с единым глобальным справочником `tracked_candidates`, динамическим `AccountLifecycleManager` и изолированной админ-панелью `/admin`. Необходимо комплексно доработать наблюдаемость, аналитику и визуальную айдентику `/admin` с полным учетом многопользовательской архитектуры.
 
 **Жесткие ограничения и правила безопасности:**
-- **Многопользовательская изоляция:** справочник `tracked_candidates` глобальный, но личные списки друзей (`friend_stats`), суточная история взаимодействий (`daily_interaction_targets`), настройки (`BotConfig`) и кэши (`StateHub`) остаются строго изолированными по `account_id`.
-- **Защита от N+1 и лишней нагрузки на игровой сервер:** выгрузка друзей аккаунта в `tracked_candidates` должна выполняться пакетно (batch upsert в одной транзакции) с per-account cooldown на полный многостраничный обход и без блокировки event loop.
-- **Запрет Emoji в клиентском UI:** во всех файлах `web/static/index.html` и `web/static/js/*.js` строго запрещены символы Emoji и пустые `<button></button>` (`tests/test_ui_theme.py` обязан проходить).
+- **Изоляция основного клиентского приложения:** НЕ трогать клиентский фронтенд Mini App (`web/static/index.html`, `web/static/app.js`, `web/static/js/*`, `web/static/sw.js`), `ASSET_VERSION`, `version.json` и бизнес-логику игровых воркеров (кроме аккуратного дологирования в `ActionLog`, если какой-то модуль не пишет события).
+- **Безопасность `/admin` и защита секретов:** все новые маршруты строго защищены `require_admin`. При сборе информации о сторонних процессах/сервисах на VPS **категорически запрещено** отдавать аргументы командной строки (`cmdline`), переменные окружения, токены, пароли и пути к секретам - отдавать только безопасные агрегаты (имя сервиса/процесса, статус, число процессов, CPU %, RAM МБ/%).
+- **Кроссплатформенность телеметрии:** сбор метрик других проектов/сервисов обязан корректно работать и на Linux VPS (`systemd`/процессы), и на локальной Windows-машине разработчика / в CI без падений и без `sudo`.
 - **НЕ выполнять** `git commit`, `git push` и ручной SSH/SFTP-деплой на VPS.
-- **НЕ менять** `version.json` вручную.
-- В `RELEASE_NOTES.md` и рекомендованном сообщении коммита использовать строго нейтральные пользовательские формулировки (`<!-- bump: minor -->`) без упоминания админ-панели, названий БД и внутренней архитектуры.
+- В `RELEASE_NOTES.md` и рекомендованном сообщении коммита использовать строго нейтральные формулировки без упоминания админ-панели, названий БД и внутренней архитектуры.
 - Во всех файлах, комментариях, текстах UI, тестах и `RELEASE_NOTES.md` использовать обычный дефис `-` вместо длинного тире.
 
 ---
 
 ## 1. ЦЕЛЬ И БИЗНЕС-ТРЕБОВАНИЯ
 
-1. **Пополнение глобальной базы `tracked_candidates` друзьями каждого подключенного аккаунта (`core/db/social_repo.py`, `workers/social_worker.py`, `workers/routine_worker.py`, `core/state_hub.py`, `web/routers/social.py`):**
-   - Добавить пакетную функцию `bulk_upsert_tracked_candidates(players: List[Dict[str, Any]], source: str = "friends_harvest", engine: Optional[AsyncEngine] = None) -> int` в `core/db/social_repo.py`:
-     - использует PostgreSQL `INSERT ... ON CONFLICT (user_id) DO UPDATE SET ...` одной пачкой (чанками по 200-500 записей) без N+1 запросов;
-     - сохраняет и обновляет `nickname`, `authority` (обновлять актуальным положительным значением, не затирая существующий `authority > 0` нулем), `level` (вычислять по формуле из `authority`, если сервер не передал напрямую), `photo_url`, `damage` / `total_damage` (если есть), `obshak_type` (не затирая известный тип значением `"unknown"`), `source` (если новая запись) и `last_seen_at`;
-     - отбрасывает некорректные `user_id <= 0`.
-   - Подключить **пассивный и активный сбор друзей** с каждого активного аккаунта:
-     - **Пассивный сбор:** каждый раз, когда любой аккаунт уже загружает своих друзей (`GET /api/friendship/profiles`, `GET /api/friendship/list` в `RoutineWorker`, `LiveStateHub` или `web/routers/social.py`), полученные профили друзей автоматически и безопасно сохраняются в общий `tracked_candidates`.
-     - **Активный полный обход всех страниц друзей:** в `SocialWorker` (или отдельном шаге фонового цикла) для каждого активного аккаунта с per-account cooldown (например, раз в 6 часов в памяти/БД) выполнять полный постраничный обход `GET /api/friendship/profiles?page=0..N&pageSize=100` (с ограничением безопасности по числу страниц/паузой между страницами 0.3-0.5с) и пакетно выгружать всех друзей аккаунта в `tracked_candidates`.
-     - Проверить, чтобы сам владелец аккаунта при необходимости корректно обрабатывался (при отборе целей в рассылку и взаимодействия `self_game_user_id` всегда исключается).
+1. **Блок общего количества пропаршенных игроков в базе системы (`core/admin_telemetry.py`, `web/admin_routes.py`, `web/static/admin/*`):**
+   - В `GET /api/v1/admin/overview` (и на главной вкладке «Обзор» в `/admin`) добавить отдельный KPI-блок **«База игроков (общая)»**:
+     - `total_candidates` - общее число уникальных игроков в `tracked_candidates`;
+     - `enriched_candidates` - сколько профилей обогащено (с заполненным `enriched_at` / известным `obshak_type != 'unknown'`);
+     - `added_24h` - сколько новых/обновленных записей добавлено за последние 24 часа;
+     - `with_authority` - сколько игроков имеют положительный `authority > 0`.
+   - Отобразить блок в едином стиле KPI-карточек админки (крупная цифра общего пула + компактная подпись со статистикой обогащения и прироста за 24ч).
 
-2. **Авто-взаимодействия (до лимита): работа по общей базе `tracked_candidates` + сортировка `authority ASC` для негативных эффектов (`core/models.py`, `core/db/migrations.py`, `core/db/social_repo.py`, `workers/routine_worker.py`, `client/api/social.py`):**
-   - Добавить индекс `ix_tracked_candidates_authority` на `tracked_candidates(authority)` в `core/models.py` и идемпотентную миграцию `CREATE INDEX IF NOT EXISTS ix_tracked_candidates_authority ON tracked_candidates (authority)` в `core/db/migrations.py`.
-   - Проанализировать текущую реализацию модуля «Авто-взаимодействия (до лимита)» в `workers/routine_worker.py` и `client/api/social.py` (все поддерживаемые действия: `Качать бицуху` / `biceps`, `Плевать в баланду` / `spit_balanda` / `spit`, `Кидать дрожжи` / `throw_yeast` / `yeast`, `Наезд на терпилу` / `stress_victim` / `harass` и др.):
-     - классифицировать все действия на **негативные** (харчки в баланду, наезды/терпила, дрожжи) и **позитивные/нейтральные** (качать бицуху и др.);
-     - реализовать в `core/db/social_repo.py` единую выборку целей из общей базы `select_interaction_targets_for_account(account_id, action_type, limit, negative=..., exclude_ids=..., engine=...)`:
-       - всегда исключает самого игрока (`Account.game_user_id`) и игроков, с которыми данный `account_id` уже выполнил это действие сегодня (таблица `daily_interaction_targets` по `account_id` и `day_msk`);
-       - для **негативных действий (`negative=True`)** дополнительно проверяет защиту друзей (не бить/не харкать в собственных друзей из `friend_stats` данного `account_id`, если по логике игры/бота негатив не должен лететь в друзей - сверить с текущей логикой в `routine_worker.py` и `bundle.js`, чтобы не сломать рабочие контракты!) и сортирует базу **строго от слабого к сильному по авторитету**:
-         - приоритет 1: игроки с известным положительным авторитетом (`COALESCE(authority, 0) > 0`) строго по **`authority ASC, user_id ASC`** (сначала самые слабые по авторитету, затем постепенно сильнее);
-         - приоритет 2 (только если пул с `authority > 0` исчерпан): игроки с `authority = 0 / NULL` (чтобы случайно не начинать негативные действия с неразобранного топ-игрока, у которого `authority` еще не был заполнен!).
-       - если в `tracked_candidates` временно не хватает целей для закрытия суточного лимита - дополнять выборку живым пулом (`weekly-top` / `friend/top100` / `friendship/profiles`), сразу сохраняя найденных игроков в `tracked_candidates` и применяя ту же сортировку `authority ASC` для негатива.
-   - Убедиться, что при наличии 100+ игроков в общей базе даже свежеподключенный второй аккаунт (без друзей) сразу закрывает все включенные авто-взаимодействия до суточного лимита за счет общей базы `tracked_candidates`.
+2. **«Топ действий по типам» - полный охват всех модулей (`core/admin_telemetry.py`, `web/admin_routes.py`, `web/static/admin/admin.js`):**
+   - Проанализировать `core/admin_telemetry.py` и все воркеры (`workers/*.py`), чтобы понять, какие `action_type` сейчас попадают в `action_logs` и почему часть модулей не видна в таблице «Топ действий по типам».
+   - Убрать искусственную обрезку (например, `LIMIT 8` / `LIMIT 10`) в запросе агрегации `action_logs`: возвращать **все** зафиксированные типы действий за выбранный период (сортировка по убыванию количества), а также сгруппированную сводку по всем модулям системы (Боссы, Ходки/Мастера, Рутина/Делюги, Подогревы, Катала, Покер, Фартовый, Колесо, Зарубы, Меняла, Друзья/Рассылка, Мысль персонажа) с точными счетчиками: **Всего**, **Успешно**, **Ошибки**, **% успеха**.
+   - Если какие-то воркеры выполняют запросы/действия, но не записывают итог (успех/ошибка) в `ActionLog` - аккуратно добавить запись в `ActionLog` (с указанием `account_id`, `action_type`, `status`, `details`) для полноты картины.
 
-3. **Исправление отображения шмота и анимаций для рта в «Примерочной» (`web/static/js/fitting_room.js`, `web/static/js/wardrobe.js`, `web/routers/wardrobe.py`, `core/asset_cache.py` при необходимости):**
-   - Провести точную диагностику через MCP Chrome DevTools (`--remote-debugging-port=9222`), `storage/tattoo_clothing_cache.json`, `parsed_js/bundle.js` и `reference_archive/pro_prison_bot`:
-     - найти предмет для рта из комплекта **«Знай наших»** (Дюбель, пацанский режим) и все остальные предметы для рта в `storage/tattoo_clothing_cache.json` и в живом API (`/api/clothing/by-zone` / `/api/player/init` / `/api/player/view`);
-     - выяснить точную причину, почему шмот для рта не отображается в `web/static/js/fitting_room.js`:
-       - в какой `zone` он хранится (`clothingZones` / `clothingFrontIds` / специальная зона рта);
-       - какой формат ассета использует игра (статичный PNG/WebP, спрайтшит покадровой анимации, Spine-анимация, либо отдельный ключ `animUrl` / `mouthUrl`);
-       - порядок слоев (Z-index) относительно `Base Body`, `face.mouth`, `beard`, других зон одежды и татуировок, а также скрывается ли стандартный `face.mouth` при надетой вещи во рот;
-       - точные координаты/смещения и масштабирование (если отличаются от полноразмерного слоя).
-   - Исправить бэкенд (`web/routers/wardrobe.py`) и рендерер примерочной (`web/static/js/fitting_room.js`, `web/static/js/wardrobe.js`) так, чтобы:
-     - все вещи для рта (как статичные, так и анимированные, включая предмет из комплекта «Знай наших») гарантированно загружались, корректно накладывались в нужном слое на лице персонажа (вид спереди) и не терялись при надевании отдельного предмета или всего комплекта;
-     - на виде со спины (`back`) предметы для рта корректно скрывались;
-     - не возникало ошибок консоли, утечек `requestAnimationFrame` и поломок рендера остальных зон одежды, татуировок, лица, бороды и Spine-хат.
-   - Синхронно обновить версии ассетов: `ASSET_VERSION = "20261202_05"` (`web/static/app.js`, `web/static/index.html`, `core/version.py`) и `ASSET_CACHE_NAME = "prisonbot-assets-v63"` (`web/static/sw.js`).
+3. **Вкладка «Система и Сервис» - развернутый мониторинг VPS, сторонних проектов и «Общак Бот» (`core/admin_telemetry.py`, `web/admin_routes.py`, `web/static/admin/*`):**
+   - Расширить `GET /api/v1/admin/system` и переработать вкладку «Система и Сервис» на 3 четких структурированных блока:
+     - **Блок 1. Сервер (VPS):** hostname, ОС/ядро, архитектура, uptime хоста, CPU (число ядер, текущая загрузка %, Load Average 1m/5m/15m), RAM (всего, занято, доступно, %, Swap), Диск (всего, занято, свободно, %), сетевые интерфейсы / открытые соединения (если доступно без root).
+     - **Блок 2. Проект «Общак Бот» (`ObwakBot`):** версия приложения (`core/version.py`), PID и uptime процесса, CPU %, RAM процесса (RSS в МБ, VMS в МБ и % от общей RAM сервера), число потоков и открытых файловых дескрипторов (FD), размер БД PostgreSQL (`pg_database_size(current_database())`), размер кэша ассетов `storage/asset_cache` и каталога `storage/sessions`, число активных аккаунтов и задач APScheduler, активные SSE-клиенты `LiveStateHub`, статус `ServerHealthMonitor`.
+     - **Блок 3. Другие проекты и сервисы на сервере:** безопасная таблица потребляемых ресурсов другими проектами/сервисами хоста (например: `postgresql`, `nginx`, другие python/node/docker-проекты пользователя). Группировать процессы из `psutil.process_iter(["pid", "name", "username", "status", "memory_info", "cpu_percent", "cwd"])` по логическому сервису/проекту (на Linux можно определять systemd unit из `/proc/<pid>/cgroup` - это read-only, мгновенно и без `subprocess`/`sudo`!), исключая текущий процесс `ObwakBot`, и показывать: **Сервис / Проект**, **Процессов**, **Статус**, **CPU %**, **RAM (МБ и % от сервера)**. В конце блока выводить строку «Остальные системные процессы».
+
+4. **Вкладка «Логи» - расширение кэша начальных и максимальных строк (`core/admin_logs.py`, `web/admin_routes.py`, `web/static/admin/index.html`, `web/static/admin/admin.js`):**
+   - В `core/admin_logs.py`: увеличить максимальную емкость кольцевого буфера в памяти до `1000` (или `1500`, чтобы стабильно отдавать до `1000` последних строк с учетом фильтрации по уровню/поиску; расход RAM ~0.3-0.5 МБ).
+   - В `web/admin_routes.py` (`GET /api/v1/admin/logs` и `GET /api/v1/admin/logs/stream`):
+     - изменить значение `limit` по умолчанию со `100` на **`200`**;
+     - поднять максимально допустимый `limit` до **`1000`** (`le=1000`).
+   - В `web/static/admin/index.html` и `web/static/admin/admin.js`:
+     - по умолчанию запрашивать **`200`** начальных строк при открытии вкладки «Логи»;
+     - предоставить выбор лимита строк в UI (`200`, `500`, `1000`) и держать в DOM-буфере Live-логов до `1000` последних строк.
+
+5. **Вкладка «Мысль персонажа» (`Status Guard`) - счетчик пользователей с измененными мыслями (`web/admin_routes.py`, `web/static/admin/index.html`, `web/static/admin/admin.js`):**
+   - В `GET /api/v1/admin/status-guard` (и/или в сводке вкладки «Мысль персонажа») вычислить и вернуть по всем аккаунтам БД (`accounts` + `bot_configs`):
+     - `total_accounts` - всего аккаунтов в системе;
+     - `enabled_accounts` - у скольких пользователей включена «Мысль персонажа» (`status_guard_enabled == True`);
+     - `customized_accounts` - у скольких пользователей настроена/изменена мысль (включен `status_guard_enabled` или задан непустой/отличный от пустого шаблон мысли, а также отдельное число аккаунтов, у которых бот уже успешно применил/изменил мысль в игре по данным конфига/аудита).
+   - В UI вкладки «Мысль персонажа» вывести наглядную сводную плашку с количеством пользователей, у которых изменены мысли (например: `Пользователей с измененными мыслями: X из Y`).
+
+6. **Вкладка «Журнал аудита» - подвкладка «Действия пользователей» (`web/admin_routes.py`, `web/static/admin/index.html`, `web/static/admin/admin.js`, `web/static/admin/admin.css`):**
+   - Преобразовать вкладку «Журнал аудита» в двухвкладочный интерфейс (подвкладки):
+     1. **«Аудит администратора»** - существующая таблица `AdminAuditLog` без потери функционала.
+     2. **«Действия пользователей»** (новая подвкладка):
+        - Новый эндпоинт `GET /api/v1/admin/audit/user-actions`:
+          - query-параметры: `account_id: Optional[int] = None` (по умолчанию `None` = **все пользователи**), `category: Optional[str] = None`, `limit: int = 100` (max `500`), `offset: int = 0`;
+          - читает хронологическую ленту пользовательских событий из `notifications` (в связке с `accounts` для получения имени/ника `nickname` / `tg_username` / `#id`) с фильтрацией по `account_id` и `category`, отсортированную от новых к старым (`created_at DESC, id DESC`);
+          - возвращает список записей (`id`, `account_id`, `user_label`, `category`, `title`, `subtitle`, `created_at_iso`, `formatted_time_msk`, `formatted_line`) + список всех аккаунтов для выпадающего фильтра + `total`.
+        - **Формат времени и строки строго по требованию:** `HH:MM DD.MM.YYYY` (МСК, `Europe/Moscow`), например:
+          - `Кодер: Собрал прибыль 19:01 11.02.2026`
+          - `wick_mode: Победа над боссом: Хирург (Блатной) 19:00 11.02.2026`
+          - `wick_mode: Отправил подогревы 18:51 11.02.2026`
+        - В UI подвкладки: селектор пользователя («Все пользователи» по умолчанию + каждый пользователь отдельно), фильтр категорий (`Все`, `Боссы`, `Ходки`, `Бизнес`, `Другое`), кнопка «Обновить» и чистая компактная лента действий.
+
+7. **Новая иконка админ-панели - корона в прямоугольнике (`web/static/admin/favicon.svg`, `web/static/admin/index.html`, `web/static/admin/admin.css`):**
+   - Создать стильную векторную иконку `web/static/admin/favicon.svg` (размер `64x64`, четкая геометрия, читаема даже в `16x16` вкладке браузера) в фирменной палитре «Бетон и Медь»:
+     - темный скругленный прямоугольник (`rx="12"`, заливка `#181614`, двойная или акцентная медная рамка `#d97736` / `#b45b22`);
+     - внутри по центру стилизованная геометричная **корона** в медных/золотисто-янтарных тонах (`#e89c52` / `#d97736`) с чистыми линиями и без визуального шума.
+   - Подключить `favicon.svg` в `<head>` файла `web/static/admin/index.html` (`<link rel="icon" type="image/svg+xml" href="/prison/admin/favicon.svg">` или относительный `./favicon.svg` с корректной отдачей через маршрут статики `/admin`), а также разместить эту же SVG-иконку короны в прямоугольнике в шапке админ-панели рядом с названием **Общак Бот - Админ-панель**.
 
 ---
 
 ## 2. КОНФИГУРАЦИЯ
 
 ### Создаваемые файлы
-- `tests/test_global_friends_and_interactions.py` - целевые тесты на массовый сбор друзей с нескольких аккаунтов в общий `tracked_candidates`, сохранность обогащенных данных при upsert, работу авто-взаимодействий по общей базе, строгую сортировку `authority ASC` для негативных действий (с приоритетом `authority > 0` над неизвестными `0`), изоляцию `daily_interaction_targets` по `account_id` и контракт данных/рендера шмота для рта.
+- `web/static/admin/favicon.svg` - векторная иконка админ-панели (корона в скругленном прямоугольнике в палитре «Бетон и Медь»).
+- `tests/test_admin_improvements_v3.py` - полный набор тестов на все 7 улучшений админ-панели.
 
 ### Изменяемые файлы
-- `core/models.py`, `core/db/migrations.py` - индекс `ix_tracked_candidates_authority` на `tracked_candidates(authority)`.
-- `core/db/social_repo.py`, `core/db/__init__.py`, `core/database.py` - `bulk_upsert_tracked_candidates(...)` и `select_interaction_targets_for_account(...)` с `authority ASC` для негативных действий.
-- `workers/social_worker.py`, `workers/routine_worker.py`, `core/state_hub.py`, `web/routers/social.py` - пассивный и периодический многостраничный сбор друзей каждого аккаунта в `tracked_candidates` + перевод авто-взаимодействий на общую базу с `authority ASC` для негативных действий.
-- `web/routers/wardrobe.py`, `web/static/js/fitting_room.js`, `web/static/js/wardrobe.js` (и `web/static/app.js`, `web/static/index.html`, `web/static/sw.js`, `core/version.py`) - исправление рендера/анимаций шмота для рта в примерочной и синхронный бамп ассетов (`20261202_05`, `prisonbot-assets-v63`).
-- Актуализация ожиданий версий ассетов в `tests/test_ui_theme.py`, `tests/test_asset_cache.py`, `tests/test_improvements_v2.py`, `tests/test_pre_phase2_fixes.py`, `tests/test_web_endpoints.py`, `tests/test_phase2d_frontend_modules.py` и `tests/test_wardrobe_api.py`.
-- `RELEASE_NOTES.md` - нейтральная заметка (`<!-- bump: minor -->`).
+- `core/admin_logs.py` - расширение кольцевого буфера и дефолтного/максимального лимита (`200` начальных, до `1000` максимум).
+- `core/admin_telemetry.py` - подсчет общей базы `tracked_candidates`, полный список всех модулей/типов действий без обрезки, развернутый сбор метрик хоста, процесса `ObwakBot` и сторонних сервисов/проектов на сервере.
+- `web/admin_routes.py` - обновление `/overview`, `/system`, `/logs`, `/logs/stream`, `/status-guard`, добавление `GET /api/v1/admin/audit/user-actions` и раздачи `favicon.svg` (если статика `/admin` монтируется выборочно).
+- `web/static/admin/index.html`, `web/static/admin/admin.js`, `web/static/admin/admin.css` - KPI общей базы игроков, полная таблица всех модулей в «Топ действий», 3-блочный экран «Система и Сервис», логи `200 / 500 / 1000`, счетчик измененных мыслей, подвкладки «Журнал аудита» («Аудит администратора» / «Действия пользователей» с фильтром по пользователям), новая иконка короны в прямоугольнике.
+- `RELEASE_NOTES.md` - нейтральная заметка (`<!-- bump: patch -->`).
 
 ---
 
 ## 3. ЛОГИКА / АРХИТЕКТУРА
 
-### 3.1. Диагностика через `--remote-debugging-port=9222` (обязательный первый шаг)
-1. Через MCP DevTools (`9222`), `storage/tattoo_clothing_cache.json`, `parsed_js/bundle.js` и `reference_archive/pro_prison_bot`:
-   - Найти точные записи комплекта **«Знай наших»** (и других предметов для рта) в кэше/игре, зафиксировать их `id`, `zone`, `imageUrl`, `animUrl`/анимационные метаданные и логику отрисовки в клиенте игры.
-   - Проверить реальные поля `GET /api/friendship/profiles?page=0&pageSize=100` (точные ключи `userId`, `nickname`, `authority`, `level`, `photoUrl`, `obshak` / `vpiTier`).
-   - Проверить ограничения игры для `POST /api/interaction/perform` (можно ли применять негативные действия к не-друзьям из глобальной базы, какие `actionType` существуют в игре).
+### 3.1. Группировка сторонних сервисов и проектов на VPS (`core/admin_telemetry.py`)
+1. Проверить ОС: на Linux для каждого PID из `psutil.process_iter(["pid", "name", "username", "status", "memory_info", "cpu_percent"])` безопасно (в `try/except`) прочитать `/proc/<pid>/cgroup` и извлечь имя systemd-юнита (`*.service`, например `postgresql@18-main.service`, `nginx.service`, `otherbot.service`).
+2. Если systemd-юнит не найден (или запуск на Windows/в контейнере), группировать по нормализованному имени процесса (`name`).
+3. Выделить текущий процесс `os.getpid()` (и его дочерние) в отдельный блок **`obwakbot`**, а остальные процессы агрегировать по группе: `service_name`, `process_count`, `status`, `cpu_percent`, `ram_mb`, `ram_percent` (отсортировать по `ram_mb DESC`, ограничить топ-15 сервисов + сводная строка `other_services`).
+4. **Никаких `cmdline` и `environ` в ответе API!**
 
-### 3.2. Пакетное пополнение `tracked_candidates` из друзей
-- В `core/db/social_repo.py:bulk_upsert_tracked_candidates(players, source="friends_harvest", engine=None)`:
-  - дедуплицировать входной список по `user_id` в Python перед вставкой (чтобы `ON CONFLICT DO UPDATE` в PostgreSQL не упал с `CardinalityViolationError: ON CONFLICT DO UPDATE command cannot affect row a second time`!);
-  - выполнять `pg_insert(TrackedCandidate).values(chunk).on_conflict_do_update(...)`:
-    - `nickname`: обновлять, если новая строка непустая;
-    - `authority`: обновлять через `CASE WHEN excluded.authority > 0 THEN excluded.authority ELSE tracked_candidates.authority END`;
-    - `obshak_type`: не перезаписывать валидный тип на `"unknown"`;
-    - `last_seen_at`: обновлять текущим временем;
-  - при выгрузке друзей в `SocialWorker` соблюдать per-account cooldown (например, `6` часов) и лимит страниц (например, до `20` страниц по `100` друзей = до `2000` друзей за цикл с паузой `0.3с`), чтобы не словить `429`.
-
-### 3.3. Выбор целей для авто-взаимодействий (`select_interaction_targets_for_account`)
+### 3.2. Формат ленты «Действия пользователей» (`GET /api/v1/admin/audit/user-actions`)
 ```python
-NEGATIVE_INTERACTION_TYPES = {
-    "spit_balanda", "spit", "spit_soup",
-    "throw_yeast", "yeast", "add_yeast",
-    "stress_victim", "harass", "raid_victim", "terpila",
-}
-# (сверить точные строковые ключи action_type в client/api/social.py и workers/routine_worker.py!)
+# Для каждой записи Notification (с JOIN/маппингом на Account):
+# user_label = acc.nickname or (f"@{acc.tg_username}" if acc.tg_username else f"Аккаунт #{acc.id}")
+# dt_msk = created_at_utc.astimezone(MSK_TZ)
+# formatted_time_msk = dt_msk.strftime("%H:%M %d.%m.%Y")
+# clean_title = strip_leading_emoji_if_needed_or_keep_clean_title(notif.title)
+# formatted_line = f"{user_label}: {clean_title} {formatted_time_msk}"
 ```
-- SQL-сортировка для негативных действий:
-  ```sql
-  ORDER BY
-      CASE WHEN COALESCE(authority, 0) > 0 THEN 0 ELSE 1 END ASC,
-      COALESCE(authority, 0) ASC,
-      user_id ASC
-  ```
-- Исключения для конкретного `account_id`:
-  - `user_id != self_game_user_id`;
-  - `user_id NOT IN (SELECT target_user_id FROM daily_interaction_targets WHERE account_id = :aid AND day_msk = :day_msk AND action_type = :act)`.
+- Запрос обязан поддерживать `account_id=None` (все пользователи по умолчанию) и `account_id=<int>` (фильтр по конкретному пользователю), а также `category` (`boss`, `prison`, `business`, `other`) и `limit`/`offset`.
+
+### 3.3. Счетчик пользователей в «Мысль персонажа»
+- Считать по таблице `bot_configs` (связанной с `accounts`):
+  - `total_accounts`: `COUNT(accounts.id)`;
+  - `enabled_accounts`: число аккаунтов с `status_guard_enabled = True`;
+  - `customized_accounts`: число аккаунтов, у которых `status_guard_enabled = True` или задан непустой текст мысли (`status_guard_text` / `status_text` - сверить точное имя колонки в `core/models.py`!).
 
 ### 3.4. Обновление `RELEASE_NOTES.md`
 ```markdown
-<!-- bump: minor -->
-Ускорено пополнение общего справочника игроков за счет списков друзей, авто-взаимодействия переведены на общую базу с приоритетом от слабых к сильным по авторитету для негативных действий, а также исправлено отображение вещей и анимаций для рта в примерочной.
+<!-- bump: patch -->
+Расширена внутренняя диагностика, мониторинг ресурсов и отслеживание активности профилей.
 ```
 
 ---
 
 ## 4. ТЕСТИРОВАНИЕ
 
-Создать `tests/test_global_friends_and_interactions.py` и прогнать полную регрессию на PostgreSQL 18.7:
+Создать `tests/test_admin_improvements_v3.py` и прогнать полную регрессию на PostgreSQL 18.7:
 
-1. **Массовый сбор друзей в общий `tracked_candidates`:**
-   - Вызвать `bulk_upsert_tracked_candidates` от аккаунта `#1` (с дублями внутри одного батча!) и затем от аккаунта `#2` (с пересекающимися и новыми друзьями) -> без `CardinalityViolationError`, все уникальные друзья сохранены, ранее обогащенный `obshak_type="vor"` и `authority=50000` не затираются нулями/`"unknown"`.
-   - Проверить многостраничный сбор друзей в `SocialWorker` (2 страницы друзей у аккаунта `#1` + 1 страница у аккаунта `#2`) -> все игроки попадают в глобальный `tracked_candidates`, повторный тик в пределах cooldown не делает лишний полный обход.
-2. **Авто-взаимодействия по общей базе и сортировка `authority ASC` для негативных действий:**
-   - Положить в общий `tracked_candidates` игроков с `authority`: `50000`, `1200`, `350`, `0` (неизвестный), `8000`.
-   - Запросить цели для негативного действия (`spit_balanda` / `throw_yeast` / `harass`) от нового аккаунта `#2` -> порядок строго `[350, 1200, 8000, 50000, 0]` (сначала самые слабые с известным `authority > 0`, неизвестный `0` в самом конце).
-   - Исключение самого себя (`Account(id=2).game_user_id`) и уже обработанных сегодня целей из `daily_interaction_targets` работает строго изолированно для `account_id=2` (не мешая `account_id=1`).
-   - В тесте `RoutineWorker` подтвердить, что при пустом списке друзей у аккаунта `#2` авто-взаимодействие успешно выполняется по целям из общего `tracked_candidates` в порядке возрастания авторитета.
-3. **Отображение шмота/анимаций для рта в «Примерочной»:**
-   - Проверить через unit/API тест (`tests/test_wardrobe_api.py` / `tests/test_global_friends_and_interactions.py`), что предмет для рта из комплекта «Знай наших» корректно отдается API со всеми нужными полями зоны/URL/анимации.
-   - Проверить в Node VM (`tests/test_phase2d_frontend_modules.py` или `tests/test_global_friends_and_interactions.py`), что `fitting_room.js` корректно включает слой вещи для рта в список рендера для вида спереди (`front`) и скрывает его на виде со спины (`back`), без JS-исключений.
-4. **Полный регрессионный прогон на PostgreSQL 18.7:**
-   - `node --check` для `app.js`, всех 11 модулей `web/static/js/*.js` (включая `fitting_room.js` и `wardrobe.js`), `sw.js` и `admin/admin.js` -> код `0`.
-   - `tests/test_ui_theme.py` (запрет Emoji и пустых кнопок) и `tests/test_phase2d_frontend_modules.py` -> `0 failed`.
-   - Полный `python -m pytest -q tests/` -> `0 failed`, `0 errors`, висячих схем `t_*` и таблиц в `public` не осталось.
+1. **Общая база игроков в `/overview`:**
+   - Заполнить `tracked_candidates` (5 записей: 3 обогащенных с `authority > 0`, 2 необработанных) -> `GET /api/v1/admin/overview` возвращает `total_candidates == 5`, `enriched_candidates >= 3`, `with_authority == 3`.
+2. **Полный охват «Топ действий по типам»:**
+   - Добавить в `action_logs` 14 разных `action_type` (с успешными и ошибочными записями) -> ответ API возвращает все `14` типов (не обрезает до 8/10) с точными счетчиками `ok` / `error`.
+3. **Развернутый `/api/v1/admin/system`:**
+   - Ответ содержит все 3 секции: `host` (CPU/RAM/Disk/uptime), `obwakbot` (PID, версия, RAM, размер БД, активные аккаунты/задачи) и `other_services` (список без секретов/`cmdline`).
+4. **Логи `200` начальных / `1000` максимум:**
+   - Записать в буфер 350 тестовых строк -> `GET /api/v1/admin/logs` без параметра `limit` возвращает `200` строк; с `limit=1000` возвращает все `350` строк (и принимает `limit=1000` без ошибки валидации `422`).
+5. **Счетчик «Мысль персонажа»:**
+   - Создать 3 аккаунта, у 2 включить/изменить мысль -> `GET /api/v1/admin/status-guard` возвращает `total_accounts == 3` и `customized_accounts == 2`.
+6. **Подвкладка «Действия пользователей» (`/api/v1/admin/audit/user-actions`):**
+   - Создать уведомления для `account_id=1` (`Кодер`) и `account_id=2` (`wick_mode`):
+     - запрос без `account_id` возвращает действия обоих пользователей в формате `<user_label>: <title> HH:MM DD.MM.YYYY`;
+     - запрос с `account_id=2` возвращает строго действия `wick_mode`;
+     - запрос без админ-токена -> `403 Forbidden`.
+7. **Иконка `/admin` и проверка JS/регрессии:**
+   - `web/static/admin/favicon.svg` существует, содержит валидный SVG с `<rect` и короной, подключен в `web/static/admin/index.html` и отдается с `200 OK`.
+   - `node --check web/static/admin/admin.js` и все JS-файлы клиента -> код `0`.
+   - Полный `python -m pytest -q tests/` на PostgreSQL 18.7 -> `0 failed`, `0 errors`, висячих схем `t_*` и таблиц в `public` не осталось.
 
 ---
 
 ## 5. ПОРЯДОК РЕАЛИЗАЦИИ ДЛЯ АГЕНТА
 
-- [ ] **Шаг 1. Инспекция живого приложения (`--remote-debugging-port=9222`), `bundle.js`, кэша и референса**:
-  - Найти предмет для рта комплекта «Знай наших» и все mouth-предметы, выяснить точный механизм их рендера/анимации в игре.
-  - Сверить поля `GET /api/friendship/profiles` и точные типы действий `POST /api/interaction/perform`.
-- [ ] **Шаг 2. Сбор друзей всех аккаунтов в `tracked_candidates` и индекс `authority`**:
-  - Добавить индекс `ix_tracked_candidates_authority` в `core/models.py` и `core/db/migrations.py`.
-  - Реализовать `bulk_upsert_tracked_candidates()` в `core/db/social_repo.py` и подключить пассивный + периодический многостраничный сбор друзей в `workers/social_worker.py`, `workers/routine_worker.py`, `core/state_hub.py` / `web/routers/social.py`.
-- [ ] **Шаг 3. Авто-взаимодействия по общей базе с сортировкой `authority ASC` для негатива**:
-  - Реализовать `select_interaction_targets_for_account()` в `core/db/social_repo.py` и перевести авто-взаимодействия в `workers/routine_worker.py` на общую базу `tracked_candidates` (строго от слабого к сильному по `authority ASC` для всех негативных действий).
-- [ ] **Шаг 4. Исправление рендера шмота/анимаций для рта в «Примерочной» и бамп ассетов**:
-  - Исправить обработку и отрисовку вещей/анимаций для рта в `web/routers/wardrobe.py`, `web/static/js/fitting_room.js` и `web/static/js/wardrobe.js` (строго без Emoji!).
-  - Синхронно обновить `ASSET_VERSION = "20261202_05"` (`app.js`, `index.html`, `core/version.py`) и `prisonbot-assets-v63` (`sw.js`).
-- [ ] **Шаг 5. Тесты, `RELEASE_NOTES.md` и финальная верификация**:
-  - Написать `tests/test_global_friends_and_interactions.py`, актуализировать затронутые тесты и обновить `RELEASE_NOTES.md` (`<!-- bump: minor -->`), не трогая `version.json`.
-  - Прогнать `node --check`, целевые тесты и полный `python -m pytest -q tests/` на PostgreSQL 18.7 (`0 failed`, `0 errors`).
+- [ ] **Шаг 1. Аудит текущих модулей админки (`core/admin_logs.py`, `core/admin_telemetry.py`, `web/admin_routes.py`, `web/static/admin/*`)**:
+  - Проверить текущие поля `overview`, `system`, `logs`, `status-guard`, `audit` и структуру таблицы `ActionLog` / `Notification`.
+- [ ] **Шаг 2. Бэкенд-улучшения (`core/admin_logs.py`, `core/admin_telemetry.py`, `web/admin_routes.py`)**:
+  - Добавить статистику общей базы `tracked_candidates` в `/overview`.
+  - Убрать обрезку в «Топ действий по типам» и обеспечить охват всех модулей с разбивкой успех/ошибка.
+  - Расширить `/system` тремя блоками: сервер (VPS), проект «Общак Бот» и другие сервисы/проекты на сервере (без `cmdline` и секретов).
+  - Расширить буфер и лимиты логов до `200` начальных и `1000` максимальных.
+  - Добавить счетчик пользователей с измененной мыслью в `/status-guard`.
+  - Реализовать `GET /api/v1/admin/audit/user-actions` (все пользователи по умолчанию + фильтр по `account_id` + формат `Имя: Событие HH:MM DD.MM.YYYY`).
+- [ ] **Шаг 3. Фронтенд `/admin` и новая иконка короны в прямоугольнике (`web/static/admin/*`)**:
+  - Создать `web/static/admin/favicon.svg` (корона в прямоугольнике в теме «Бетон и Медь») и подключить ее в `web/static/admin/index.html` (favicon + шапка).
+  - Обновить интерфейс вкладок «Обзор», «Система и Сервис», «Логи», «Мысль персонажа» и «Журнал аудита» (с подвкладками «Аудит администратора» / «Действия пользователей»).
+  - Убедиться, что клиентский Mini App (`web/static/index.html`, `app.js`, `js/*`, `sw.js`, `version.json`) НЕ затронут.
+- [ ] **Шаг 4. Тесты, `RELEASE_NOTES.md` и финальная верификация**:
+  - Написать `tests/test_admin_improvements_v3.py`, обновить `RELEASE_NOTES.md` (`<!-- bump: patch -->`).
+  - Прогнать `node --check`, целевые админ-тесты и полный `python -m pytest -q tests/` на PostgreSQL 18.7 (`0 failed`, `0 errors`).
   - Очистить `__pycache__` и `.pytest_cache`, убедиться в отсутствии висячих схем `t_*` и временных файлов в `git status --short` (`git commit` и `git push` НЕ делать!).
-  - В итоговом отчете привести: детали парса друзей в общую базу, подтверждение работы авто-взаимодействий с `authority ASC` для негатива, найденную первопричину и фикс рендера шмота для рта (с фактами из `9222`/`bundle.js`), результаты тестов и рекомендованное **нейтральное русскоязычное commit-сообщение**.
+  - В итоговом отчете расписать реализацию по каждому из 7 пунктов, результаты тестов и рекомендованное **нейтральное русскоязычное commit-сообщение** (без упоминания админ-панели, БД и внутренней архитектуры).
 
 ### Команды верификации
 
 ```bash
+node --check web/static/admin/admin.js
 node --check web/static/app.js
 for f in web/static/js/*.js; do node --check "$f"; done
 node --check web/static/sw.js
-node --check web/static/admin/admin.js
-python -m pytest -v tests/test_global_friends_and_interactions.py tests/test_global_tracked_candidates.py tests/test_routine_worker.py tests/test_social_worker.py tests/test_wardrobe_api.py tests/test_ui_theme.py tests/test_phase2d_frontend_modules.py
+python -m pytest -v tests/test_admin_improvements_v3.py tests/test_admin_panel.py tests/test_admin_observability.py tests/test_admin_delete_account.py tests/test_status_guard_worker.py
 python -m pytest -q tests/
 git status --short
 ```
