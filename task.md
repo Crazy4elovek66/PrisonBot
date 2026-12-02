@@ -1,154 +1,158 @@
-# ТЕХНИЧЕСКОЕ ЗАДАНИЕ: ЧИСТОЕ ФОРМАТИРОВАНИЕ ОШИБОК ПРЕДОХРАНИТЕЛЕЙ В `/admin` И ЭКСПОРТ ПОЛНОГО ДИАГНОСТИЧЕСКОГО СЛЕПКА ПАНЕЛИ В ОДИН КЛИК (`.md`)
+# ТЕХНИЧЕСКОЕ ЗАДАНИЕ: УСТРАНЕНИЕ СДВИГА ID В АВТОДОКУПЕ КЛЮЧЕЙ БОССОВ (МАХНО / ЛЮТЫЙ), ЗАЩИТА ОТ 429 ПРИ ПОКУПКЕ КЛЮЧЕЙ, ФИКС КД РУКОПАШКИ И ПОЛИРОВКА ТЕЛЕМЕТРИИ ПО ЖИВОМУ СЛЕПКУ
 
-Ты выступаешь в роли Senior Principal Full-Stack & Observability инженера (Python / AsyncIO / FastAPI / SQLAlchemy 2.0 / PostgreSQL 18 / Vanilla JavaScript / Pytest).
+Ты выступаешь в роли Senior Principal Python Backend инженера (Python / AsyncIO / FastAPI / SQLAlchemy 2.0 / PostgreSQL 18 / psutil / Pytest).
 
-В админ-панели `/admin` платформы **Общак Бот** (`ObwakBot`) необходимо решить две задачи для максимальной наглядности и ускорения диагностики:
-1. **Чистое и понятное форматирование ошибок предохранителей (включая `boss_buy_blocklist`):** сейчас в карточке «Блок-лист докупки ключей» отображается сырой текст исключения `httpx` вместе со ссылкой на `developer.mozilla.org` (например, `Client error '400 Bad Request' for url '...' For more information check: https://developer.mozilla.org/en-US/docs/Web/HTTP/Status/400`), а режим босса пишется транслитом (`avtoritetny`). Нужно извлекать реальный текст ошибки из JSON-ответа игры, переводить режимы на русский и очищать даже уже сохраненные старые записи.
-2. **Кнопка быстрого экспорта полного диагностического слепка панели (`.md`) в один клик:** прямо в верхней шапке `/admin` (доступна с любой вкладки без переходов) должна появиться кнопка **«Скачать слепок (.md)»**, которая одной командой формирует и скачивает единый структурированный Markdown-файл со всей актуальной диагностикой (ресурсы VPS, процесс, аккаунты, база игроков, модули, предохранители, статистика действий, последние ошибки, действия пользователей, мысль персонажа и полные логи до `1000` строк) со строгой очисткой всех секретов.
+Анализ живого диагностического слепка продакшн-сервера (`obwakbot-snapshot-2026-12-02_18-11.md`, версия `v3.11.3`) выявил точные первопричины 4 реальных проблем:
+1. **КРИТИЧНО - Сдвиг ID на 1 босса в автодокупе ключей (`workers/boss/summon.py`):**
+   - У аккаунта `#1` в интерфейсе включена галочка автодокупа **только для Махно (`6 / 18 руб.`)**, при этом Махно стоит на позиции `#3` очереди (`5/7`, `0/3` ключей от Сизого), а на балансе достаточно рублей (`597 руб.`, несгораемый остаток `0`).
+   - Вместо Махно бот пропускает его и пытается докупать ключи / призывать **Лютого (`ID=4`, Авторитетный)** (у которого галочка автодокупа выключена!), что подтверждается слепком: в `boss_buy_blocklist` попал именно **Лютый (`ID=4`)**, а в логе `ActionLog` в `16:14` зафиксирован `buy_boss_key -> HTTP 429`, в `16:16` `boss_buy_circuit_breaker -> HTTP 400` на Лютого, после чего бот ушел бить Палыча, Циклопа, Раису, Беса и Паленого, так и не добив Махно до `7/7`.
+   - Причина: чекбоксы в UI подписаны по **целевому призываемому боссу** (`Сизый 3/9`, `Махно 6/18`, `Лютый 18/54`, `Циклоп 3/9`, `Раиса 6/6`, `Бес 18/54`), тогда как `workers/boss/summon.py` проверяет `key_boss_id not in selected_ids` (ID босса-донора ключа: у Махно `boss_id=3`, но `key_boss_id=2` от Сизого; у Лютого `boss_id=4`, а `key_boss_id=3` от Махно!). В результате проверка `2 in [3]` дает `False` для Махно, а `3 in [3]` дает `True` для Лютого.
+2. **Частые `HTTP 429` на `/api/boss/buy-keys` (10 ошибок в `ActionLog`):**
+   - При покупке нескольких ключей подряд (или повторных попытках) сервер игры отвечает `429 Too Many Requests`. Необходимо сверить контракт `/api/boss/buy-keys` в `parsed_js/bundle.js` (поддержка `count`/`quantity` в одном запросе либо корректная пауза и retry с backoff).
+3. **25 ошибок `boss_melee_hit` на перезарядке (`workers/boss/melee.py`):**
+   - В `ActionLog` зафиксировано 20 ошибок подряд каждые 2 минуты (`08:04 - 08:42`): `{"success":false,"message":"Перезарядка kneeear (осталось: 07:20:00)"}`, а также ошибки по `kickballs` (`12:09 - 15:44`) и `pokeeyes` (`17:32`). Причина - рассинхрон регистра имен ударов (`kneeear` vs `kneeEar`) или отсутствие сохранения оставшегося КД из ответа сервера при отказе.
+4. **Два мелких дефекта из слепка:**
+   - В `client/api/raids.py`: `[WARNING] Ошибка получения списка набора бригад: 'list' object has no attribute 'get'` после `GET /api/guild/recruitment/list?limit=100 -> 200 OK` (API возвращает JSON-массив `list`, а код вызывает `.get()`).
+   - В `core/admin_telemetry.py` и `core/admin_snapshot.py`: `CPU процесса` показывает `0.0%` и `VMS` показывает `- МБ` (нужно кэшировать `psutil.Process` на уровне модуля и читать `vms`), в таблице `## 4. Состояние модулей планировщика` колонка `Интервал (с)` пустая (`-`), а время в сыром UTC ISO; в `## 5. Предохранители` вложенная строка `- Акк #1: Лютый...` разрывает Markdown-таблицу.
 
 **Жесткие ограничения и правила безопасности:**
-- **Строгий запрет утечки секретов в `.md` слепке:** в экспортируемом файле **категорически запрещено** выводить JWT/Bearer-токены, Telegram `session_string`, номера телефонов, `ADMIN_TOKEN`, `BOT_TOKEN`, пароли/строки подключения БД и `cmdline` процессов. Весь итоговый Markdown обязан дополнительно проходить через регулярный санитайзер секретов перед отдачей.
-- **Авторизация:** маршрут экспорта строго защищен `require_admin`.
-- **Изоляция основного клиентского Mini App:** НЕ менять `web/static/index.html`, `web/static/app.js`, `web/static/js/*`, `web/static/sw.js`, `ASSET_VERSION` и `version.json`.
+- **Fail-Closed защита рублей и бумаги:** НЕ ослаблять проверку несгораемого остатка (`reserve`), белого списка боссов и защиту от переплаты.
+- **Клиентский Mini App:** менять `web/static/index.html` / `web/static/js/*` ТОЛЬКО если в чекбоксах автодокупа реально сохраняются неверные ID (если там уже хранятся `boss_id` целевых боссов `2, 3, 4, 10, 11, 12` - клиентский фронтенд, `ASSET_VERSION` и `sw.js` НЕ трогать!).
+- **НЕ менять** `version.json` вручную.
 - **НЕ выполнять** `git commit`, `git push` и ручной SSH/SFTP-деплой на VPS.
-- В `RELEASE_NOTES.md` и рекомендованном сообщении коммита использовать строго нейтральные формулировки (`<!-- bump: patch -->`) без упоминания админ-панели, названий БД и внутренней архитектуры.
+- В `RELEASE_NOTES.md` и рекомендованном сообщении коммита использовать строго нейтральные пользовательские формулировки (`<!-- bump: patch -->`) без упоминания админ-панели, названий БД и внутренней архитектуры.
 - Во всех файлах, комментариях, текстах UI, тестах и `RELEASE_NOTES.md` использовать обычный дефис `-` вместо длинного тире.
 
 ---
 
 ## 1. ЦЕЛЬ И БИЗНЕС-ТРЕБОВАНИЯ
 
-1. **Чистое форматирование причин срабатывания предохранителей (`workers/boss/summon.py`, `web/admin_routes.py`, `web/static/admin/admin.js`):**
-   - Добавить утилиту `format_http_error_short(exc: BaseException) -> str` и `sanitize_guard_reason(raw_reason: str) -> str`:
-     - если `exc` является `httpx.HTTPStatusError`, извлечь `status_code` и попробовать прочитать `response.json()` (`message` / `error` / `detail` / `title`), либо короткий фрагмент `response.text` (до `140` символов без HTML-тегов), вернув компактную строку вида `HTTP 400: Недостаточно ключей` (или `HTTP 400: Запрос отклонен сервером игры`, если тело пустое);
-     - для любых уже сохраненных в БД/кэше строк `sanitize_guard_reason(raw_reason)` обязана удалять технический хвост `For more information check: https://developer.mozilla.org/...`, сокращать громоздкое `Client error '400 Bad Request' for url 'https://.../api/boss/start-attack'` до `HTTP 400 (/api/boss/start-attack): Запрос отклонен сервером` и обрезать чрезмерно длинные строки до аккуратных `180` символов.
-   - Переводить коды режимов боссов в человекочитаемый русский формат:
-     - `pacansky` -> `Пацанский`
-     - `blotnoy` -> `Блатной`
-     - `avtoritetny` -> `Авторитетный`
-   - Применить `format_http_error_short(...)` при записи причины в `boss_buy_blocklist` в `workers/boss/summon.py` и `sanitize_guard_reason(...)` при отдаче всех карточек предохранителей в `web/admin_routes.py` (`/api/v1/admin/guards`).
-   - В `web/static/admin/admin.js` отображать каждую запись в карточке `boss_buy_blocklist` в одну чистую строку: `Акк #1: Лютый (Авторитетный) - HTTP 400: ...` (без ссылок на Mozilla и без лишнего визуального шума).
+1. **Устранение сдвига `boss_id` vs `key_boss_id` в автодокупе ключей (`workers/boss/summon.py`, `client/api/boss.py`, проверка `web/static/index.html` и `web/static/js/profile_routine.js` / `bosses_prisons.js`):**
+   - Проверить точные `value` всех 6 чекбоксов автодокупа ключей в `web/static/index.html` и их обработку на фронтенде и бэкенде (`boss_auto_buy_keys_ids`):
+     - `Сизый` (`boss_id = 2`) -> требует ключи от `Кирпич` (`key_boss_id = 1`, `3 / 9 руб.`)
+     - `Махно` (`boss_id = 3`) -> требует ключи от `Сизый` (`key_boss_id = 2`, `6 / 18 руб.`)
+     - `Лютый` (`boss_id = 4`) -> требует ключи от `Махно` (`key_boss_id = 3`, `18 / 54 руб.`)
+     - `Циклоп` (`boss_id = 10`) -> требует ключи от `Палыч` (`key_boss_id = 9`, `3 / 9 бум.`)
+     - `Раиса` (`boss_id = 11`) -> требует ключи от `Циклоп` (`key_boss_id = 10`, `6 / 6 бум.`)
+     - `Бес` (`boss_id = 12`) -> требует ключи от `Раиса` (`key_boss_id = 11`, `18 / 54 бум.`)
+   - Привести проверку белого списка в `workers/boss/summon.py` (`_maybe_auto_buy_keys_for_boss`) строго к **ID целевого призываемого босса (`boss_id`)**, а сам запрос покупки ключей (`POST /api/boss/buy-keys`) выполнять строго с **`key_boss_id`** (ID босса-донора, чей ключ нужен для призыва `boss_id`, сверив с `parsed_js/bundle.js`!).
+   - Убедиться, что при выборе в UI галочки **«Махно»** (`selected_ids = [3]`):
+     - бот докупает ключи `key_boss_id = 2` (от Сизого) за `6` руб./шт. (`18` руб. за 3 шт.) и призывает **Махно (`boss_id = 3`)** до достижения его суточного лимита `7/7`;
+     - для **Лютого (`boss_id = 4`)** при невыбранной галочке `4` в логе четко возвращается `boss_not_in_buy_whitelist` без единого запроса покупки ключей и без призыва Лютого.
+   - Проверить все существующие тесты (`tests/test_boss_worker.py`, `tests/test_boss_keys_and_stashed_gear.py`, `tests/test_boss_auto_buy_keys_fix.py`), чтобы ни один тест не закреплял ошибочное сопоставление `key_boss_id in selected_ids`.
 
-2. **Генератор полного диагностического слепка панели в формате Markdown (`core/admin_snapshot.py`, `web/admin_routes.py`):**
-   - Создать модуль `core/admin_snapshot.py` с функцией `build_admin_diagnostic_snapshot_md(engine, log_limit: int = 1000, user_actions_limit: int = 50, errors_limit: int = 40) -> str`, которая собирает единый, структурированный и удобный для быстрого анализа `.md`-отчет со следующими разделами:
-     1. **Шапка слепка:** версия приложения (`core/version.py`), дата/время формирования (МСК и UTC), аптайм процесса, статус игрового сервера (`ServerHealthMonitor`).
-     2. **Система и Сервис (VPS, Общак Бот и другие проекты):** сводка `host` (ОС, CPU, Load Avg, RAM, Swap, Диск, аптайм), `obwakbot` (PID, RSS/VMS/%, потоки, FD, размер БД PostgreSQL, кэш ассетов, сессии, активные задачи планировщика, SSE-клиенты) и таблица `other_services` (без `cmdline` и секретов).
-     3. **Общая база игроков и аккаунты платформы:** KPI общей базы `tracked_candidates` (`total`, `enriched`, `with_authority`, `added_24h`) и таблица всех аккаунтов (`id`, `label`, `game_user_id`, статус `active/paused`, наличие валидной авторизации/токена как булев флаг `OK/NO`, статус ключевых модулей).
-     4. **Состояние модулей планировщика:** таблица всех модулей из `ModuleRegistry` (статус, интервал, последний и следующий запуск, `успехи / ошибки` за 24ч).
-     5. **Предохранители (Guards / Circuit Breakers):** таблица всех 8 предохранителей со статусом `OK` / `TRIPPED` и очищенными человекочитаемыми причинами (включая детальный список `boss_buy_blocklist`).
-     6. **Статистика действий (24ч) и последние ошибки:** таблица «Сводка по модулям», таблица «Топ действий по типам (все)», плюс отдельный блок **«Последние ошибки (ActionLog)»** (до `40` последних записей со статусом `error`/`failed`: время МСК, `account_id`, `action_type`, очищенная причина `details`).
-     7. **Мысль персонажа (`StatusGuard`):** сводка (`customized_accounts`, `enabled_accounts`, `total_accounts`, статус).
-     8. **Последние действия пользователей:** до `50` последних событий из `notifications` в формате `Имя: Событие ЧЧ:ММ ДД.ММ.ГГГГ`.
-     9. **Системные логи:** последние `log_limit` строк (по умолчанию `1000`, диапазон `100..1000`) из `AdminLogBufferHandler` в блоке ```` ```text ... ``` ````.
-   - Прогонять весь сформированный Markdown через централизованную функцию санитизации `redact_snapshot_secrets(text: str) -> str` (маскирование `Bearer <...>`, `token=...`, `refresh_token`, `session_string`, паролей в DSN `postgresql+asyncpg://user:pass@`, `ADMIN_TOKEN`, `BOT_TOKEN`).
-   - Добавить в `web/admin_routes.py` эндпоинт:
-     - `GET /api/v1/admin/export/snapshot?log_limit=1000` (защищен `require_admin`, `log_limit` по умолчанию `1000`, `ge=100, le=1000`);
-     - возвращает `Response(content=md_text, media_type="text/markdown; charset=utf-8")` с заголовком `Content-Disposition: attachment; filename="obwakbot-snapshot-YYYY-MM-DD_HH-MM.md"` (время МСК);
-     - фиксирует факт скачивания в `AdminAuditLog` (`action="export_snapshot"`).
+2. **Устранение `HTTP 429` на `/api/boss/buy-keys` (`client/api/boss.py`, `workers/boss/summon.py`):**
+   - Проверить в `parsed_js/bundle.js` точный формат тела запроса `POST /api/boss/buy-keys` (поля `bossId` / `keyBossId`, `count` / `amount` / `quantity`).
+   - Если игровой API поддерживает покупку `missing_keys` за **один запрос** - передавать нужное количество сразу в одном запросе (уменьшая число запросов в 3 раза).
+   - Если игровой API покупает строго по 1 ключу за запрос - добавить человекоподобную паузу `0.9-1.3с` между запросами покупки ключей + мягкий retry при `429` (до 2 повторов с паузой `2.0-3.5с`, соблюдая `Retry-After` если есть). При неисчерпаемом `429` ставить только короткий `_TEMP_BUY_COOLDOWN` (НЕ записывать в суточный `boss_buy_blocklist`!).
 
-3. **Кнопка «Скачать слепок (.md)» в верхней шапке `/admin` (`web/static/admin/index.html`, `web/static/admin/admin.js`, `web/static/admin/admin.css`):**
-   - Разместить компактную акцентную кнопку **«Слепок (.md)»** (с понятной подсказкой `title="Скачать полный диагностический слепок панели и логи (1000 строк) в формате .md"`) прямо в верхней шапке админ-панели рядом с кнопкой обновления/выхода, чтобы слепок можно было скачать в один клик с любого экрана.
-   - При нажатии: кнопка временно переходит в состояние `Сбор слепка...` (`disabled`), запрашивает `GET /api/v1/admin/export/snapshot?log_limit=1000` с авторизацией, инициирует скачивание `.md`-файла (имя берется из `Content-Disposition` или генерируется по текущему времени) и показывает краткое уведомление об успехе/ошибке.
+3. **Устранение спама ошибок `boss_melee_hit` на перезарядке (`workers/boss/melee.py`):**
+   - Проверить логику определения готовности и обработки отказов рукопашных ударов (`punchChest`, `kickBalls`, `pokeEyes`, `kneeEar`) в `workers/boss/melee.py`.
+   - Привести сопоставление ключей ударов к строго регистронезависимому виду (`weapon_key.lower()`), чтобы `kneeear` / `kickballs` / `pokeeyes` / `punchchest` из ответов игры всегда сопоставлялись с `kneeEar` / `kickBalls` / `pokeEyes` / `punchChest`.
+   - Добавить парсинг текста ответа игры вида `Перезарядка <weapon> (осталось: HH:MM:SS)` (как при `200 OK` с `success: false`, так и при `400 Bad Request`) и немедленно сохранять вычисленный `ready_at` в локальный КД-кэш аккаунта, чтобы воркер НЕ долбил этот удар каждые 2 минуты до истечения таймера.
+
+4. **Исправление `client/api/raids.py` (`GET /api/guild/recruitment/list`):**
+   - В `client/api/raids.py` при разборе ответа `/api/guild/recruitment/list` корректно обрабатывать `isinstance(data, list)` напрямую, а для `dict` искать ключи `items` / `guilds` / `list` / `data`, полностью убрав warning `'list' object has no attribute 'get'`.
+
+5. **Полировка телеметрии и Markdown-слепка (`core/admin_telemetry.py`, `core/admin_snapshot.py`):**
+   - В `core/admin_telemetry.py`:
+     - кэшировать `psutil.Process(os.getpid())` в модульной переменной и прогревать первый замер `cpu_percent(None)` (для процесса и хоста), чтобы `CPU процесса` и `Загрузка CPU` показывали реальные проценты вместо `0.0%`;
+     - корректно вычислять и отдавать `vms_mb` из `mem.vms / (1024 * 1024)` (убрать `-` в `RAM RSS/VMS`).
+   - В `core/admin_snapshot.py`:
+     - в `## 4. Состояние модулей планировщика` подставлять реальный `interval_sec` (из `ModuleRegistry` / `APScheduler`) и форматировать `Последний запуск` в `HH:MM:SS DD.MM.YYYY МСК`;
+     - в `## 5. Предохранители` выводить список заблокированных боссов `boss_buy_blocklist` в отдельном подсписке строго ПОСЛЕ таблицы (например, `### Детали блок-листа докупки ключей`), чтобы Markdown-таблица всегда оставалась валидной.
 
 ---
 
 ## 2. КОНФИГУРАЦИЯ
 
-### Создаваемые файлы
-- `core/admin_snapshot.py` - генератор полного диагностического `.md`-слепка панели, санитайзер секретов и функции чистого форматирования HTTP/guard ошибок (`format_http_error_short`, `sanitize_guard_reason`).
-- `tests/test_admin_snapshot_and_guard_formatting.py` - целевые тесты на очистку ошибок `httpx`/`400 Bad Request` и перевод режимов боссов, на генерацию `.md`-слепка со всеми 9 секциями и полными логами, на защиту `require_admin` и на гарантированное отсутствие утечек секретов в слепке.
+### Создаваемые / обновляемые тестовые файлы
+- `tests/test_boss_auto_buy_keys_fix.py` - добавить жесткие регрессионные тесты:
+  - выбран только Махно (`boss_auto_buy_keys_ids=[3]`) -> при `0/3` ключей от Сизого (`key_boss_id=2`) бот докупает ключи именно `key_boss_id=2` для **Махно (`boss_id=3`)** и призывает Махно, а **Лютого (`boss_id=4`)** пропускает с причиной `boss_not_in_buy_whitelist`;
+  - аналогичная проверка таблицы соответствия для всех 6 боссов (`2->1`, `3->2`, `4->3`, `10->9`, `11->10`, `12->11`);
+  - проверка отсутствия спама `boss_melee_hit` после ответа `Перезарядка kneeear (осталось: 07:20:00)`;
+  - проверка парсинга `list`-ответа в `client/api/raids.py`;
+  - проверка валидности Markdown-таблиц и наличия `vms_mb` / `interval_sec` в `admin_snapshot.py`.
 
 ### Изменяемые файлы
-- `workers/boss/summon.py` - запись очищенной причины через `format_http_error_short(exc)` при попадании босса в `boss_buy_blocklist`.
-- `web/admin_routes.py` - очистка причин и перевод режимов в `GET /api/v1/admin/guards` + новый маршрут `GET /api/v1/admin/export/snapshot`.
-- `web/static/admin/index.html`, `web/static/admin/admin.js`, `web/static/admin/admin.css` - кнопка «Слепок (.md)» в шапке админки + чистое отображение карточек предохранителей.
+- `workers/boss/summon.py` - исправление проверки `boss_id in selected_ids` вместо `key_boss_id in selected_ids`, покупка `key_boss_id` с защитой от `429`.
+- `client/api/boss.py` - проверка/поддержка пакетной или аккуратной покупки ключей `/api/boss/buy-keys` по контракту `parsed_js/bundle.js` + ретрай при `429`.
+- `workers/boss/melee.py` - регистронезависимая нормализация ключей ударов и парсинг КД `осталось: HH:MM:SS` из отказов сервера.
+- `client/api/raids.py` - безопасная обработка `list` в ответе `/api/guild/recruitment/list`.
+- `core/admin_telemetry.py`, `core/admin_snapshot.py` - кэширование `psutil.Process` для реальных CPU/VMS, формат времени и интервалов модулей, валидная таблица предохранителей.
+- `web/static/index.html` / `web/static/js/*` - **ТОЛЬКО если** аудит покажет, что `value` чекбоксов в HTML не совпадает с целевыми `boss_id` (`2, 3, 4, 10, 11, 12`) (в этом случае синхронно поднять `ASSET_VERSION` и `sw.js`; иначе НЕ трогать!).
 - `RELEASE_NOTES.md` - нейтральная заметка (`<!-- bump: patch -->`).
 
 ---
 
 ## 3. ЛОГИКА / АРХИТЕКТУРА
 
-### 3.1. Очистка ошибок предохранителей (`core/admin_snapshot.py`)
+### 3.1. Точное сопоставление «Целевой босс -> Ключ для покупки»
 ```python
-BOSS_MODE_RU = {
-    "pacansky": "Пацанский",
-    "blotnoy": "Блатной",
-    "avtoritetny": "Авторитетный",
-}
-
-def format_http_error_short(exc: BaseException) -> str:
-    # Если httpx.HTTPStatusError:
-    # 1) code = exc.response.status_code
-    # 2) пробуем распарсить JSON -> message / error / detail
-    # 3) если нет JSON -> короткий текст без HTML и без ссылок developer.mozilla.org
-    # 4) возвращаем "HTTP 400: <msg>" (<= 180 символов)
-    ...
-
-def sanitize_guard_reason(raw_reason: Optional[str]) -> str:
-    # Отрезает "For more information check: [https://developer.mozilla.org/](https://developer.mozilla.org/)..."
-    # Преобразует "Client error '400 Bad Request' for url 'https://.../api/boss/start-attack'"
-    # в "HTTP 400 (/api/boss/start-attack): Запрос отклонен сервером игры"
-    ...
+# Пользователь в UI выбирает ЦЕЛЕВОГО босса, которого хочет фармить с автодокупом:
+# boss_id=2 (Сизый)  -> покупаем ключи key_boss_id=1 (от Кирпича)  | 3 руб/ключ, 9 руб за 3
+# boss_id=3 (Махно)  -> покупаем ключи key_boss_id=2 (от Сизого)   | 6 руб/ключ, 18 руб за 3
+# boss_id=4 (Лютый)  -> покупаем ключи key_boss_id=3 (от Махно)    | 18 руб/ключ, 54 руб за 3
+# boss_id=10 (Циклоп)-> покупаем ключи key_boss_id=9 (от Палыча)   | 3 бум/ключ, 9 бум за 3
+# boss_id=11 (Раиса) -> покупаем ключи key_boss_id=10 (от Циклопа) | 6 бум/ключ, 6 бум за 1
+# boss_id=12 (Бес)   -> покупаем ключи key_boss_id=11 (от Раисы)   | 18 бум/ключ, 54 бум за 3
 ```
+1. В `workers/boss/summon.py`:
+   - Белый список из настроек (`boss_auto_buy_keys_ids`) проверяется строго по **`boss_id`** (целевому боссу из очереди).
+   - Для вызова API покупки ключей и подсчета цены используется `key_boss_id` (из `boss_meta["requiredKeyBossId"]` или таблицы маппинга).
+   - В логе покупки явно указывать обоих: `Автодокуп ключей для босса ID={boss_id} ({boss_name}): покупаем {missing_keys} шт. ключа key_boss_id={key_boss_id} за {total_cost} {currency}`.
 
-### 3.2. Защита от утечек секретов в `.md` слепке (`redact_snapshot_secrets`)
-- Перед возвратом `.md`-отчета обязательно прогонять весь текст через набор регулярных выражений:
-  - `Authorization:\s*Bearer\s+\S+` -> `Authorization: Bearer <REDACTED>`
-  - `Bearer\s+[A-Za-z0-9\-_\.=]{16,}` -> `Bearer <REDACTED>`
-  - `([?&](?:token|access_token|refresh_token|secret|key|auth)=)[^&\s"'`]+` -> `\1<REDACTED>`
-  - `(postgresql(?:\+\w+)?://[^:\s]+:)[^@\s]+(@)` -> `\1<REDACTED>\2`
-  - любые явные значения `settings.ADMIN_TOKEN`, `settings.BOT_TOKEN` (если непустые) -> `<REDACTED>`.
-- Ни одна секция слепка не должна читать поля `encrypted_token`, `encrypted_session`, `phone` или `cmdline`.
+### 3.2. Парсинг КД рукопашки из отказа сервера (`workers/boss/melee.py`)
+- При получении `{"success": false, "message": "Перезарядка kneeear (осталось: 07:20:00)"}` извлекать регуляркой `(\d{1,2}):(\d{2}):(\d{2})` остаток секунд (`h*3600 + m*60 + s`), вычислять `ready_at = now + rem_sec` и сохранять в per-account КД-словарь по нормализованному имени `weapon.lower()`.
+- Перед каждой попыткой удара проверять этот локальный КД-словарь - если `now < ready_at`, пропускать удар без сетевого запроса и без записи ошибки в `ActionLog`.
 
 ### 3.3. Обновление `RELEASE_NOTES.md`
 ```markdown
 <!-- bump: patch -->
-Улучшена читаемость диагностических сообщений и добавлена выгрузка сводного отчета состояния системы.
+Исправлено сопоставление боссов при автодокупе ключей, устранены лишние повторные попытки рукопашных ударов на перезарядке и улучшена стабильность покупок ключей.
 ```
 
 ---
 
 ## 4. ТЕСТИРОВАНИЕ
 
-Создать `tests/test_admin_snapshot_and_guard_formatting.py` и прогнать полную регрессию на PostgreSQL 18.7:
-
-1. **Чистое форматирование ошибок `httpx` и старых записей `boss_buy_blocklist`:**
-   - Передать `httpx.HTTPStatusError` с JSON `{"message": "Недостаточно ключей для призыва"}` -> `format_http_error_short` возвращает `HTTP 400: Недостаточно ключей для призыва` (без URL и без `developer.mozilla.org`).
-   - Передать старую сырую строку `Client error '400 Bad Request' for url 'https://oldprison-prod.luckygem.online/api/boss/start-attack' For more information check: https://developer.mozilla.org/en-US/docs/Web/HTTP/Status/400` -> `sanitize_guard_reason` убирает Mozilla-ссылку и возвращает компактный читаемый текст; `GET /api/v1/admin/guards` отдает `mode_label == "Авторитетный"` и очищенную `reason`.
-2. **Экспорт полного диагностического слепка `GET /api/v1/admin/export/snapshot`:**
-   - Запрос без админ-токена -> `403 Forbidden`.
-   - Запрос с админ-токеном -> `200 OK`, `content-type` содержит `text/markdown`, `content-disposition` содержит `attachment; filename="obwakbot-snapshot-` и `.md`.
-   - Тело `.md` содержит все ключевые разделы: версию, секции сервера/процесса, общую базу игроков, аккаунты, модули, предохранители, статистику/ошибки, действия пользователей, мысль персонажа и блок системных логов.
-3. **Zero Secret Leaks в `.md` слепке:**
-   - Записать в лог-буфер строку с `Bearer eyJhbGciOiJIUzI1NiJ9.SECRET_PAYLOAD.SIG` и `token=my_secret_123` -> в итоговом `.md` файле эти строки заменены на `<REDACTED>`, а `ADMIN_TOKEN` и `DATABASE_URL` пароль нигде не встречаются.
-4. **Проверка UI и полный регрессионный прогон на PostgreSQL 18.7:**
-   - В `web/static/admin/index.html` присутствует кнопка скачивания слепка `.md`, в `web/static/admin/admin.js` подключен обработчик; `node --check web/static/admin/admin.js` -> код `0`.
-   - Полный `python -m pytest -q tests/` -> `0 failed`, `0 errors`, без висячих схем `t_*` и таблиц в `public`.
+1. Проверить в `tests/test_boss_auto_buy_keys_fix.py`:
+   - При `boss_auto_buy_keys_ids = [3]` (выбран только Махно) и очереди `[Кирпич 7/7, Сизый 2/7 (0/3), Махно 5/7 (0/3), Лютый 2/7 (0/3), Палыч 0/7]`:
+     - Сизый пропускается с `boss_not_in_buy_whitelist`;
+     - для **Махно (`ID=3`)** покупаются ключи `key_boss_id=2` (3 шт. за 18 руб.) и вызывается `start_attack(boss_id=3, mode="pacansky")`;
+     - **Лютый (`ID=4`)** и **Палыч** не призываются, а если Махно уже `7/7`, Лютый пропускается с `boss_not_in_buy_whitelist` без попытки покупки ключей!
+   - Проверка retry/backoff при `HTTP 429` на `/api/boss/buy-keys` (без добавления в суточный `boss_buy_blocklist`).
+   - Проверка `melee.py`: после ответа `Перезарядка kneeear (осталось: 07:20:00)` на следующем тике удар `kneeEar` пропускается локально без повторного `POST /api/boss/use-weapon`.
+   - Проверка `client/api/raids.py`: ответ `[{"guildId": 1, "name": "Test"}]` (тип `list`) парсится без warning/ошибки.
+   - Проверка `core/admin_telemetry.py` и `core/admin_snapshot.py`: валидная таблица предохранителей (без разрыва строк), заполненные `vms_mb` и `interval_sec`.
+2. Прогнать `node --check` для всех измененных JS-файлов и полный `python -m pytest -q tests/` на PostgreSQL 18.7 -> `0 failed`, `0 errors`.
 
 ---
 
 ## 5. ПОРЯДОК РЕАЛИЗАЦИИ ДЛЯ АГЕНТА
 
-- [ ] **Шаг 1. Создать `core/admin_snapshot.py`**:
-  - Реализовать `format_http_error_short`, `sanitize_guard_reason`, `redact_snapshot_secrets` и `build_admin_diagnostic_snapshot_md` со всеми 9 диагностическими секциями.
-- [ ] **Шаг 2. Интегрировать чистое форматирование ошибок и эндпоинт экспорта**:
-  - Обновить запись причины в `workers/boss/summon.py` (`format_http_error_short`).
-  - Обновить `GET /api/v1/admin/guards` (очистка `reason` + русские названия режимов `mode_label`) и добавить `GET /api/v1/admin/export/snapshot` в `web/admin_routes.py`.
-- [ ] **Шаг 3. Обновить интерфейс `/admin` (`web/static/admin/*`)**:
-  - Добавить кнопку «Слепок (.md)» в верхнюю шапку `web/static/admin/index.html` и обработчик скачивания в `web/static/admin/admin.js`.
-  - Обновить рендер карточки `boss_buy_blocklist` в `web/static/admin/admin.js` для отображения очищенных строк с русскими режимами.
-  - Проверить, что клиентский Mini App (`web/static/index.html`, `app.js`, `js/*`, `sw.js`) и `version.json` НЕ затронуты.
+- [ ] **Шаг 1. Аудит UI и бэкенда автодокупа ключей + контракта `/api/boss/buy-keys` в `parsed_js/bundle.js`**:
+  - Проверить точные значения чекбоксов `boss_auto_buy_keys_ids` в `web/static/index.html` и JS.
+  - Проверить `workers/boss/summon.py` и `client/api/boss.py`, подтвердить точное место сдвига `boss_id` vs `key_boss_id` и контракт `POST /api/boss/buy-keys` (поддержка `count` в одном запросе или поштучно).
+- [ ] **Шаг 2. Исправление автодокупа ключей и защиты от 429**:
+  - Исправить проверку белого списка строго по целевому `boss_id` (при покупке ключа `key_boss_id`) в `workers/boss/summon.py` и `client/api/boss.py`.
+  - Добавить пакетную покупку (если поддерживает API) или паузу + retry с backoff при `429`.
+- [ ] **Шаг 3. Фикс КД рукопашки, `client/api/raids.py` и полировка телеметрии/слепка**:
+  - Устранить повторные удары по оружию на КД в `workers/boss/melee.py` (case-insensitive + парсинг `осталось: HH:MM:SS`).
+  - Починить разбор `list` в `client/api/raids.py`.
+  - Доработать `core/admin_telemetry.py` (кэш `psutil.Process` для CPU/VMS) и `core/admin_snapshot.py` (интервалы, МСК-время, валидная Markdown-таблица предохранителей).
 - [ ] **Шаг 4. Тесты, `RELEASE_NOTES.md` и финальная верификация**:
-  - Написать `tests/test_admin_snapshot_and_guard_formatting.py` и обновить `RELEASE_NOTES.md` (`<!-- bump: patch -->`).
-  - Прогнать `node --check`, целевые тесты и полный `python -m pytest -q tests/` на PostgreSQL 18.7 (`0 failed`, `0 errors`).
-  - Очистить `__pycache__` и `.pytest_cache`, убедиться в чистоте БД и `git status --short` (`git commit` и `git push` НЕ делать!).
-  - В итоговом отчете привести: пример очищенной строки в `boss_buy_blocklist`, структуру `.md`-слепка, подтверждение отсутствия утечек секретов, результаты тестов и рекомендованное **нейтральное русскоязычное commit-сообщение**.
+  - Дополнить `tests/test_boss_auto_buy_keys_fix.py` и при необходимости актуализировать затронутые тесты боссов.
+  - Обновить `RELEASE_NOTES.md` (`<!-- bump: patch -->`), не трогая `version.json`.
+  - Прогнать целевые тесты и полный `python -m pytest -q tests/` на PostgreSQL 18.7 (`0 failed`, `0 errors`).
+  - Очистить `__pycache__` и `.pytest_cache`, убедиться в чистоте БД `prisonbot_test` и `git status --short` (`git commit` и `git push` НЕ делать!).
+  - В итоговом отчете привести: подтвержденную причину сдвига Махно/Лютый, точную таблицу маппинга всех 6 боссов, контракт `/api/boss/buy-keys`, фиксы `melee.py` / `raids.py` / телеметрии, результаты тестов и рекомендованное **нейтральное русскоязычное commit-сообщение**.
 
 ### Команды верификации
 
 ```bash
 node --check web/static/admin/admin.js
-python -m pytest -v tests/test_admin_snapshot_and_guard_formatting.py tests/test_boss_auto_buy_keys_fix.py tests/test_admin_panel.py tests/test_admin_improvements_v3.py tests/test_admin_observability.py
+python -m pytest -v tests/test_boss_auto_buy_keys_fix.py tests/test_boss_keys_and_stashed_gear.py tests/test_boss_worker.py tests/test_raids_api.py tests/test_admin_snapshot_and_guard_formatting.py tests/test_admin_improvements_v3.py
 python -m pytest -q tests/
 git status --short
 ```
