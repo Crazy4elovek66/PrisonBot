@@ -246,21 +246,31 @@ function renderGuards(guards) {
   if (cnt) cnt.textContent = String(tripped);
   if (!grid) return;
 
-  grid.innerHTML = (guards || []).map((g) => `
-    <div class="admin-card">
-      <div class="admin-card-head">
-        <div>
-          <h3 class="admin-card-title">${esc(g.title)}</h3>
-          <p class="admin-card-sub">${esc(g.reason)}</p>
+  grid.innerHTML = (guards || []).map((g) => {
+    const blItems = Array.isArray(g.details?.blocked_items) ? g.details.blocked_items : [];
+    const blHtml = blItems.length > 0
+      ? `<div class="admin-bl-list" style="margin-top:6px;font-size:12px;color:var(--muted);">${blItems.map((it) => {
+          const modeTxt = it.mode ? `, ${esc(it.mode)}` : "";
+          return `<div>Акк #${it.account_id}: <b>${esc(it.boss_name)}</b> (ID=${it.boss_id}${modeTxt}) - ${esc(it.reason)}</div>`;
+        }).join("")}</div>`
+      : "";
+    return `
+      <div class="admin-card">
+        <div class="admin-card-head">
+          <div>
+            <h3 class="admin-card-title">${esc(g.title)}</h3>
+            <p class="admin-card-sub">${esc(g.reason)}</p>
+          </div>
+          <span class="state-badge state-${esc(g.status)}">${esc(g.status)}</span>
         </div>
-        <span class="state-badge state-${esc(g.status)}">${esc(g.status)}</span>
+        ${blHtml}
+        <div class="module-controls">
+          <span style="font-size:11px;color:var(--muted);">${esc(g.key)}</span>
+          <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm btn-guard-reset" data-guard="${esc(g.key)}" ${g.can_reset ? "" : "disabled"}>Сбросить</button>
+        </div>
       </div>
-      <div class="module-controls">
-        <span style="font-size:11px;color:var(--muted);">${esc(g.key)}</span>
-        <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm btn-guard-reset" data-guard="${esc(g.key)}" ${g.can_reset ? "" : "disabled"}>Сбросить</button>
-      </div>
-    </div>
-  `).join("");
+    `;
+  }).join("");
 
   grid.querySelectorAll(".btn-guard-reset").forEach((btn) => {
     btn.addEventListener("click", async () => {

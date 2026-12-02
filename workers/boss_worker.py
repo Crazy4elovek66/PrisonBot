@@ -199,6 +199,11 @@ class BossWorker(BossWatcherMixin, BossMeleeMixin, BossRewardsMixin, BossSummonM
                 )
                 if claimed_now > 0:
                     self.invalidate_bootstrap_cache()
+                    if self.player_api is not None and hasattr(self.player_api, "invalidate_init_cache"):
+                        try:
+                            self.player_api.invalidate_init_cache()
+                        except Exception:
+                            pass
                 if claimed_now > 0:
                     try:
                         bootstrap = await self._fetch_bootstrap_ready()
@@ -408,6 +413,11 @@ class BossWorker(BossWatcherMixin, BossMeleeMixin, BossRewardsMixin, BossSummonM
                     results["boss_hp_remaining"] = melee_res["boss_hp_remaining"]
                 if melee_res.get("rewards_claimed"):
                     results["rewards_claimed"] += int(melee_res["rewards_claimed"])
+                    if self.player_api is not None and hasattr(self.player_api, "invalidate_init_cache"):
+                        try:
+                            self.player_api.invalidate_init_cache()
+                        except Exception:
+                            pass
                     if melee_res.get("claim_id"):
                         claimed_keys_in_cycle.add(f"cid:{melee_res['claim_id']}")
                     if melee_res.get("claim_response"):

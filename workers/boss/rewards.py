@@ -310,6 +310,11 @@ class BossRewardsMixin:
                 else:
                     claimed_here += 1
                     results["rewards_claimed"] += 1
+                    if self.player_api is not None and hasattr(self.player_api, "invalidate_init_cache"):
+                        try:
+                            self.player_api.invalidate_init_cache()
+                        except Exception:
+                            pass
                     dur_sec = resolved_meta.get("duration_seconds")
                     dur_fmt = resolved_meta.get("duration_formatted")
                     if dur_sec is None:

@@ -187,13 +187,35 @@ async def _collect_guards_snapshot(account_id: int, engine: Any) -> List[Dict[st
     raw_bl = getattr(cfg, "boss_buy_blocklist", None) or {}
     if not isinstance(raw_bl, dict):
         raw_bl = {}
-    bl_count = len(raw_bl)
+    blocked_map = raw_bl.get("blocked") if isinstance(raw_bl.get("blocked"), dict) else (
+        {} if "date_msk" in raw_bl else raw_bl
+    )
+    from client.api.boss import FALLBACK_BOSSES, _load_bosses_catalog
+    boss_names_map = {int(b["id"]): str(b.get("name") or f"Босс #{b['id']}") for b in (_load_bosses_catalog() or FALLBACK_BOSSES) if b.get("id") is not None}
+    blocked_items: List[Dict[str, Any]] = []
+    for bk, bv in blocked_map.items():
+        parts = str(bk).split(":", 1)
+        try:
+            bid_val = int(parts[0])
+        except (TypeError, ValueError):
+            bid_val = 0
+        mode_val = parts[1] if len(parts) > 1 else ""
+        info_v = bv if isinstance(bv, dict) else {"reason": str(bv)}
+        blocked_items.append({
+            "boss_id": bid_val,
+            "boss_name": str(info_v.get("boss_name") or boss_names_map.get(bid_val) or f"Босс #{bid_val}"),
+            "mode": mode_val,
+            "account_id": int(account_id),
+            "reason": str(info_v.get("reason") or "blocked"),
+            "blocked_at": info_v.get("at"),
+        })
+    bl_count = len(blocked_items)
     guards.append({
         "key": "boss_buy_blocklist",
         "title": "Блок-лист докупки ключей",
         "status": "tripped" if bl_count > 0 else "ok",
         "reason": f"Заблокировано боссов: {bl_count}" if bl_count > 0 else "Блок-лист пуст",
-        "details": {"blocked_bosses": raw_bl},
+        "details": {"blocked_bosses": raw_bl, "blocked_items": blocked_items},
         "can_reset": bl_count > 0,
     })
 

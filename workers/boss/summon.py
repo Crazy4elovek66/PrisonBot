@@ -33,6 +33,9 @@ from workers.routine_worker import parse_iso_utc
 
 logger = logging.getLogger("workers.boss_worker")
 
+_TEMP_BUY_COOLDOWN: Dict[Tuple[int, int], float] = {}
+TEMP_BUY_COOLDOWN_SEC = 90.0
+
 
 class BossSummonMixin:
     """Пресеты, очередь boss_targets и Just-in-Time докуп ключей."""
@@ -456,6 +459,31 @@ class BossSummonMixin:
         return any(tok in msg for tok in ("лимит", "limit", "недоступ", "unavail", "cooldown", "кулдаун", "заблок", "locked", "daily"))
 
 
+    @staticmethod
+    def _is_transient_buy_error(err: Exception) -> bool:
+        if isinstance(err, (asyncio.TimeoutError, httpx.TimeoutException, httpx.ConnectError)):
+            return True
+        if isinstance(err, httpx.HTTPStatusError) and err.response is not None:
+            return err.response.status_code == 429 or err.response.status_code >= 500
+        msg = str(err).lower()
+        return any(tok in msg for tok in ("timeout", "429", "too many requests", "bad gateway", "service unavailable"))
+
+    async def _fetch_player_init_safe(self, force: bool = False) -> Optional[Dict[str, Any]]:
+        if not self.player_api or not hasattr(self.player_api, "init_player"):
+            return None
+        try:
+            if force:
+                try:
+                    return await self.player_api.init_player(force=True)
+                except TypeError:
+                    if hasattr(self.player_api, "invalidate_init_cache"):
+                        self.player_api.invalidate_init_cache()
+                    return await self.player_api.init_player()
+            return await self.player_api.init_player()
+        except Exception as e:
+            logger.debug(f"Автодокуп ключей: ошибка чтения баланса через init_player(force={force}): {e}")
+            return None
+
     async def _maybe_auto_buy_keys_for_boss(
         self,
         config: Any,
@@ -464,13 +492,30 @@ class BossSummonMixin:
         mode: str = "pacansky",
         user_limit: Optional[int] = None,
         cycle_bought_keys: Optional[Set[Tuple[int, str]]] = None,
+        fresh_balance_state: Optional[Dict[str, bool]] = None,
     ) -> bool:
         """
         При включённом boss_auto_buy_keys докупает недостающие ключи для призыва босса
         строго ПОСЛЕ подтверждения доступности/лимита босса, по правилу All-or-Nothing и с учётом Circuit Breaker.
         """
-        if not bool(getattr(config, "boss_auto_buy_keys", False)):
+        self._last_buy_skip_reason = ""
+
+        def _fail(reason_str: str) -> bool:
+            self._last_buy_skip_reason = reason_str
             return False
+
+        if not bool(getattr(config, "boss_auto_buy_keys", False)):
+            return _fail("auto_buy_disabled")
+
+        target_boss_id = int(b_meta.get("id") or 0)
+        cd_key = (int(self.account_id), target_boss_id)
+        cd_until = _TEMP_BUY_COOLDOWN.get(cd_key, 0.0)
+        now_mono = time.monotonic()
+        if cd_until > now_mono:
+            rem_s = max(1, int(round(cd_until - now_mono)))
+            reason = f"temp_buy_cooldown (retry_in={rem_s}s)"
+            logger.info(f"Автодокуп ключей отложен (босс ID={target_boss_id}, режим={mode}): {reason}")
+            return _fail(reason)
 
         # Шаг 1: Железная проверка доступности и суточного лимита (fail-closed) ДО любых трат
         now_msk = datetime.now(MSK_TZ)
@@ -483,18 +528,22 @@ class BossSummonMixin:
             user_limit=user_limit,
         )
         if not eligible:
+            if elig_reason == "daily_blocklist_circuit_breaker":
+                b_entry = (blocked_reg.get("blocked") or {}).get(f"{target_boss_id}:{str(mode).lower()}", {})
+                b_r = b_entry.get("reason") if isinstance(b_entry, dict) else ""
+                elig_reason = f"daily_blocklist_circuit_breaker (reason={b_r or 'blocked'})"
             logger.info(f"Автодокуп ключей отклонён (босс ID={b_meta.get('id')}, режим={mode}): {elig_reason}")
-            return False
+            return _fail(elig_reason)
 
         mode_key = str(mode or "pacansky").strip().lower()
         req_key_boss_id = b_meta.get("requiredKeyBossId")
         if not req_key_boss_id:
-            return False
+            return _fail("missing_required_key_boss_id")
 
         try:
             key_boss_id = int(req_key_boss_id)
         except (TypeError, ValueError):
-            return False
+            return _fail("missing_required_key_boss_id")
 
         # Пересчитываем точную нехватку ключей по свежему bootstrap (если передан) и modesAccess
         modes_acc = b_meta.get("modesAccess") or {}
@@ -519,20 +568,20 @@ class BossSummonMixin:
             b_meta["canAttack"] = True
             return False
 
-        target_boss_id = int(b_meta.get("id") or 0)
         if cycle_bought_keys is not None and (target_boss_id, mode_key) in cycle_bought_keys:
-            logger.warning(
-                f"Автодокуп ключей заблокирован: повторная покупка для (boss_id={target_boss_id}, mode={mode_key}) в одном цикле."
-            )
-            return False
+            reason = f"cycle_buy_dedup (boss_id={target_boss_id}, mode={mode_key})"
+            logger.warning(f"Автодокуп ключей заблокирован: {reason}")
+            return _fail(reason)
 
         selected_ids = self._parse_auto_buy_keys_ids(getattr(config, "boss_auto_buy_keys_ids", "[]"))
         if key_boss_id not in selected_ids:
-            return False
+            return _fail(
+                f"boss_not_in_buy_whitelist (key_boss_id={key_boss_id}, target_boss_id={target_boss_id}, selected={sorted(selected_ids)})"
+            )
 
         spec = BossAPI.get_buyable_key_spec(key_boss_id)
         if not spec:
-            return False
+            return _fail(f"key_price_unknown (key_boss_id={key_boss_id})")
 
         currency = spec["currency"]
         price = int(spec["price"])
@@ -550,43 +599,62 @@ class BossSummonMixin:
         )
 
         cur_balance: Optional[int] = None
-        if self.player_api and hasattr(self.player_api, "init_player"):
-            try:
-                init_data = await self.player_api.init_player()
-                if isinstance(init_data, dict):
-                    cur_map = init_data.get("currencies") or {}
-                    if currency in cur_map:
-                        cur_balance = int(cur_map.get(currency) or 0)
-            except Exception as e:
-                logger.debug(f"Автодокуп ключей: ошибка чтения баланса через init_player: {e}")
+        init_data = await self._fetch_player_init_safe(force=False)
+        if isinstance(init_data, dict):
+            cur_map = init_data.get("currencies") or {}
+            if currency in cur_map:
+                cur_balance = int(cur_map.get(currency) or 0)
 
         if cur_balance is None:
             boot_cur = bootstrap.get("currencies") or (bootstrap.get("player") or {}).get("currencies") or {}
             if currency in boot_cur:
                 cur_balance = int(boot_cur.get(currency) or 0)
 
+        # Если баланс по кэшу/bootstrap недостаточен или отсутствует - делаем 1 свежий запрос init_player(force=True)
+        needs_fresh = cur_balance is None or cur_balance < total_cost or (cur_balance - total_cost) < min_reserve
+        already_fresh = bool(fresh_balance_state and fresh_balance_state.get("checked"))
+        if needs_fresh and not already_fresh and self.player_api and hasattr(self.player_api, "init_player"):
+            if fresh_balance_state is not None:
+                fresh_balance_state["checked"] = True
+            fresh_init = await self._fetch_player_init_safe(force=True)
+            if isinstance(fresh_init, dict):
+                f_cur = fresh_init.get("currencies") or (fresh_init.get("player") or {}).get("currencies") or {}
+                if currency in f_cur:
+                    cur_balance = int(f_cur.get(currency) or 0)
+                    if isinstance(bootstrap, dict):
+                        bootstrap.setdefault("currencies", {})[currency] = cur_balance
+
         # All-or-Nothing: если баланса не хватает на ВСЕ недостающие ключи (или нарушается резерв) - покупаем 0
         if cur_balance is None or cur_balance < total_cost or (cur_balance - total_cost) < min_reserve:
+            reason = f"insufficient_funds (currency={currency}, have={cur_balance}, need={total_cost}, reserve={min_reserve})"
             logger.info(
-                f"Автодокуп ключей (босс ID={key_boss_id} {spec['name']}): пропуск - недостаточно {currency} "
-                f"на весь комплект (баланс={cur_balance}, нужно={total_cost}, резерв={min_reserve})."
+                f"Автодокуп ключей (босс ID={key_boss_id} {spec['name']}): пропуск - {reason}"
             )
-            return False
+            return _fail(reason)
 
         if cycle_bought_keys is not None:
             cycle_bought_keys.add((target_boss_id, mode_key))
 
         bought = 0
+        buy_err_reason = ""
         for _ in range(missing_keys):
             try:
                 res = await self.api.buy_key(key_boss_id)
                 if isinstance(res, dict) and res.get("success") is False:
+                    buy_err_reason = str(res.get("message") or "success=false")
                     await self._log_action(
                         "buy_boss_key",
                         "/api/boss/buy-keys",
                         400,
                         False,
-                        {"boss_id": key_boss_id, "boss_name": spec["name"], "error": res.get("message") or "success=false"},
+                        {"boss_id": key_boss_id, "boss_name": spec["name"], "error": buy_err_reason},
+                    )
+                    await self._record_daily_buy_block(
+                        config,
+                        target_boss_id,
+                        mode_key,
+                        buy_err_reason,
+                        now_msk=now_msk,
                     )
                     break
                 bought += 1
@@ -603,24 +671,27 @@ class BossSummonMixin:
                         "target_boss_id": b_meta.get("id"),
                     },
                 )
-            except httpx.HTTPStatusError as http_err:
-                status_code = http_err.response.status_code if http_err.response is not None else 400
+            except Exception as err:
+                status_code = err.response.status_code if isinstance(err, httpx.HTTPStatusError) and err.response is not None else 400
                 await self._log_action(
                     "buy_boss_key",
                     "/api/boss/buy-keys",
                     status_code,
                     False,
-                    {"boss_id": key_boss_id, "boss_name": spec["name"], "error": str(http_err)},
-                )
-                break
-            except Exception as err:
-                await self._log_action(
-                    "buy_boss_key",
-                    "/api/boss/buy-keys",
-                    400,
-                    False,
                     {"boss_id": key_boss_id, "boss_name": spec["name"], "error": str(err)},
                 )
+                if self._is_transient_buy_error(err):
+                    _TEMP_BUY_COOLDOWN[cd_key] = time.monotonic() + TEMP_BUY_COOLDOWN_SEC
+                    buy_err_reason = f"temp_buy_cooldown (retry_in={int(TEMP_BUY_COOLDOWN_SEC)}s, err={type(err).__name__})"
+                else:
+                    buy_err_reason = f"contract_error ({str(err)[:160]})"
+                    await self._record_daily_buy_block(
+                        config,
+                        target_boss_id,
+                        mode_key,
+                        buy_err_reason,
+                        now_msk=now_msk,
+                    )
                 break
 
         if bought > 0:
@@ -632,6 +703,9 @@ class BossSummonMixin:
                     km = ps.setdefault("keys", {})
                     if isinstance(km, dict):
                         km[str(key_boss_id)] = owned_keys + bought
+                b_cur = bootstrap.setdefault("currencies", {})
+                if isinstance(b_cur, dict) and cur_balance is not None:
+                    b_cur[currency] = max(0, int(cur_balance) - bought * price)
             b_meta["missingKeysCount"] = max(0, missing_keys - bought)
             if b_meta["missingKeysCount"] == 0:
                 b_meta["canAttack"] = True
@@ -641,6 +715,8 @@ class BossSummonMixin:
                         m_obj["canAttack"] = True
                         m_obj["reason"] = None
 
+        if bought != missing_keys and buy_err_reason:
+            self._last_buy_skip_reason = buy_err_reason
         return bought == missing_keys
 
 
@@ -662,6 +738,7 @@ class BossSummonMixin:
             prisons_data = await self._fetch_prisons_safe()
         eval_by_id = await self._fetch_evaluated_bosses(bootstrap, prisons_data)
         cycle_bought_keys: Set[Tuple[int, str]] = set()
+        fresh_balance_state: Dict[str, bool] = {"checked": False}
 
         # Приоритет A: Активный пресет боссов
         if active_preset:
@@ -688,6 +765,7 @@ class BossSummonMixin:
                         bootstrap,
                         mode=b_mode,
                         cycle_bought_keys=cycle_bought_keys,
+                        fresh_balance_state=fresh_balance_state,
                     )
 
                 is_locked = b_meta.get("isLocked", False)
@@ -909,12 +987,14 @@ class BossSummonMixin:
                         mode=b_mode,
                         user_limit=b_limit,
                         cycle_bought_keys=cycle_bought_keys,
+                        fresh_balance_state=fresh_balance_state,
                     )
                     if not bought_ok:
+                        skip_detail = getattr(self, "_last_buy_skip_reason", "") or "unknown_skip_reason"
                         logger.info(
                             f"Пропуск босса #{q_idx + 1} ID={b_id_int} ({b_name}, режим={b_mode}, "
                             f"побед={daily_wins}/{b_limit}, не хватает ключей={b_meta.get('missingKeysCount')}): "
-                            f"недостаточно ключей, средств или отключен автодокуп."
+                            f"{skip_detail}."
                         )
                         continue
                     bought_in_step = True
