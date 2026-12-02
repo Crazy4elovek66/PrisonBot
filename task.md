@@ -1,224 +1,138 @@
-# ТЕХНИЧЕСКОЕ ЗАДАНИЕ: КОМПЛЕКСНЫЕ ИСПРАВЛЕНИЯ ПО ИТОГАМ МУЛЬТИАККАУНТНЫХ ТЕСТОВ (ДАТЫ РЕЛИЗОВ, УВЕДОМЛЕНИЯ ТГ И СИНХРОНИЗАЦИЯ ПРОЧТЕНИЙ, ФИЛЬТР ДРУЗЕЙ ПО ОБЩАКУ, АДМИН-СЧЕТЧИК, АВТОАТАКА БОССОВ, ПОКУПКА КЛЮЧЕЙ И МЕНЮ БОССОВ)
+# ТЕХНИЧЕСКОЕ ЗАДАНИЕ: ХОТФИКС CI - УСТРАНЕНИЕ `deadlock detected` ПРИ `DROP SCHEMA CASCADE` В TEARDOWN ТЕСТОВ POSTGRESQL 18
 
-Ты выступаешь в роли Senior Principal Full-Stack & Backend инженера (Python / AsyncIO / FastAPI / SQLAlchemy 2.0 / PostgreSQL 18 / Vanilla JavaScript / HTML / CSS / Pytest).
+Ты выступаешь в роли Senior Principal Backend & QA Infrastructure инженера (Python / AsyncIO / SQLAlchemy 2.0 / asyncpg / PostgreSQL 18 / Pytest / GitHub Actions).
 
-Платформа **Общак Бот** (`ObwakBot`) уже работает на многопользовательском этапе (PostgreSQL 18, `AccountLifecycleManager`, глобальный справочник `tracked_candidates`, изоляция `BotConfig`, `StateHub`, `notifications` и дельт по `account_id`). По итогам боевых тестов на нескольких аккаунтах выявлен ряд конкретных багов и UX-недочетов, которые необходимо системно устранить **с учетом многопользовательской архитектуры** (строгая привязка настроек, счетчиков, дедупликации и кэшей к `account_id`).
+После коммита `#54` прогон `Test & Syntax Check` в GitHub Actions показал `499 passed`, но упал с `1 error` на этапе teardown теста `tests/test_web_api.py::test_live_delta_and_sse_stream_with_query_token` (повторный запуск `Re-run` воспроизводит ошибку):
 
-**Источники истины (НИЧЕГО НЕ ВЫДУМЫВАТЬ):**
-- На машине запущено оригинальное веб-приложение игры с `--remote-debugging-port=9222` - используй MCP DevTools для проверки реальных JSON-ответов игрового API (подогревы и их дневной лимит, ответы завершения круга ходок и мастеров, поля общака во входящих заявках, ответы `/api/boss/list` и покупки ключей).
-- Дополнительно сверяйся с `parsed_js/bundle.js` и локальным слепком референсного бота `reference_archive/pro_prison_bot/`.
+```text
+ERROR tests/test_web_api.py::test_live_delta_and_sse_stream_with_query_token - sqlalchemy.exc.DBAPIError: (sqlalchemy.dialects.postgresql.asyncpg.Error) deadlock detected
+[SQL: DROP SCHEMA IF EXISTS "t_557d165ca8" CASCADE]
+```
+
+**Причина проблемы:**
+- Во время teardown изолированной тестовой схемы `t_*` фоновое соединение (от SSE-стрима, `TestClient` lifespan или пула SQLAlchemy) все еще держит открытую транзакцию/блокировку на таблицах схемы `t_*`, пока `tests/_db_helpers.py` выполняет `DROP SCHEMA IF EXISTS "t_..." CASCADE`. В PostgreSQL 18 на медленном CI-раннере это приводит к `deadlock detected` (SQLSTATE `40P01`).
+
+Необходимо надежно устранить гонку закрытия соединений и сделать удаление временных схем `t_*` в тестах на 100% устойчивым к `deadlock detected` и висячим соединениям в CI.
 
 **Жесткие ограничения и правила безопасности:**
-- **Многопользовательская изоляция:** все новые настройки, флаги дедупликации уведомлений, счетчики непрочитанных, лимиты и кэши обязаны быть строго привязаны к `account_id`.
-- **Запрет Emoji в клиентском UI:** во всех файлах `web/static/index.html` и `web/static/js/*.js` строго запрещены символы Emoji и пустые `<button></button>` (строгий аудит `tests/test_ui_theme.py` обязан проходить).
-- **НЕ выполнять** `git commit`, `git push` и ручной SSH/SFTP-деплой на VPS.
-- **НЕ менять** `version.json` вручную.
-- В `RELEASE_NOTES.md` и рекомендованном сообщении коммита использовать строго нейтральные пользовательские формулировки (`<!-- bump: minor -->`) без упоминания админ-панели, названий БД и внутренней архитектуры.
-- Во всех файлах, комментариях, текстах UI, тестах и `RELEASE_NOTES.md` использовать обычный дефис `-` вместо длинного тире.
+- **Точечный инфраструктурный хотфикс:** НЕ трогать клиентский фронтенд (`web/static/*`), `ASSET_VERSION`, `sw.js`, `version.json`, `/admin` и бизнес-логику воркеров.
+- **НЕ перезаписывать `RELEASE_NOTES.md`:** коммит `#54` еще не задеплоен на VPS из-за падения CI, поэтому текущие заметки в `RELEASE_NOTES.md` должны сохраниться для предстоящего деплоя.
+- **НЕ выполнять** `git commit`, `git push` и ручной SSH-деплой.
+- Во всех файлах, комментариях и отчете использовать обычный дефис `-` вместо длинного тире.
 
 ---
 
 ## 1. ЦЕЛЬ И БИЗНЕС-ТРЕБОВАНИЯ
 
-1. **Окно обновлений: формат дат/времени и лимит истории для обычных пользователей (`core/version.py`, `scripts/bump_version.py`, `web/routers/system.py`, `web/static/app.js`):**
-   - Исправить форматирование всех дат в окне «О версии и обновлениях» (и для `Текущая версия / Обновлено`, и для каждой карточки в «История релизов»): сейчас выводится `02,12,2026 10.19.19 МСК` (разделители `,` и `.`, лишние секунды).
-   - Привести к строгому формату **`DD.MM.YYYY HH:MM МСК`** (пример: `13.02.2026 13:55 МСК` - дата через точки, время часы:минуты через двоеточие, без секунд). Реализовать нормализацию как при отдаче в `core/version.py` / `/api/v1/version` (уметь аккуратно переформатировать уже сохраненные старые строки из `version.json` / `runtime_version.json`), так и в `scripts/bump_version.py` для всех будущих релизов.
-   - **Ограничение истории релизов для обычных пользователей:**
-     - для `superadmin` (`role == "superadmin"` или `account_id == 1` или админ-токен) отдавать полную историю релизов;
-     - для обычных пользователей отдавать строго **последние 4 обновления** (чтобы модальное окно не требовало длинного скролла).
+1. **Устойчивый teardown схем в `tests/_db_helpers.py`:**
+   - Проанализировать `tests/_db_helpers.py` (создание/удаление временного движка и схемы `t_*`, функцию `cleanup_stale_test_schemas`).
+   - Гарантировать строгий порядок освобождения ресурсов при teardown:
+     1. сначала закрыть и очистить тестовый движок (`await eng.dispose()`) и кэш глобального движка (`reset_engine_cache()`);
+     2. выдержать короткую передачу управления event loop (`await asyncio.sleep(0)`), чтобы завершились отменяемые задачи;
+     3. выполнять `DROP SCHEMA IF EXISTS "{schema}" CASCADE` через отдельное админ-соединение с механизмом **retry (до 5 попыток с паузой `0.15 * attempt` сек)** при `deadlock detected` (`40P01`), `lock_not_available` (`55P03`) или `ObjectInUseError`;
+     4. если на первой попытке пойман deadlock/lock-конфликт - перед повторной попыткой аккуратно завершить зависшие фоновые соединения в тестовой БД `prisonbot_test` (строго с проверкой `datname = current_database() AND pid <> pg_backend_pid() AND current_database() LIKE '%test%'` через `pg_terminate_backend(pid)`), чтобы ни один «осиротевший» коннект не мог заблокировать `DROP SCHEMA`.
+   - Применить ту же retry-обертку в `cleanup_stale_test_schemas()`.
 
-2. **Исправление и аудит уведомлений в Telegram (`workers/fartovy_worker.py`, `workers/prison_worker.py`, `workers/routine_worker.py`, `client/api/prison.py`, `bot/notifier.py`):**
-   - **2.1. Устранение дублирования оповещения бонуса «Козёл» (Фартовый):**
-     - Сейчас при активации бонуса «Козёл» приходит 2 одинаковых сообщения подряд (`Фартовый: активен бонус «Козёл»! Осталось сундуков: 4`).
-     - Найти все точки отправки уведомления о бонусе «Козёл» (воркер + API/клиент + повторные тики цикла) и внедрить надежную per-account дедупликацию (в БД `game_guard_state` / `BotConfig` или через уникальный `event_key` в `notifications` + lock в памяти): на один активный бонусный раунд «Козла» должно уходить **ровно 1** уведомление в Telegram (и ровно 1 в Web-центр), пока бонусный раунд не будет полностью закрыт и не выпадет новый.
-   - **2.2. Уведомления в Telegram при прохождении ходок и мастеров:**
-     - Проанализировать через `bundle.js` / DevTools (`9222`) и `workers/prison_worker.py` реальный ответ `POST /api/player/prison/{id}/work` и `POST /api/player/masters/{id}/work`.
-     - Перестроить логику TG-уведомлений: присылать сообщение в Telegram **ТОЛЬКО при полном прохождении круга** ходки (завершение финального чекпоинта / рост `dayRuns` или `nightRuns` / флаг завершения круга от сервера) или **полном прохождении круга обучения у мастера** (завершение всех чекпоинтов / рост уровня или счетчика кругов мастера).
-     - Промежуточные клики, обычные чекпоинты и рутинные сливы энергии НЕ должны отправлять уведомления в Telegram.
-   - **2.3. Аудит и исправление уведомлений о подогревах:**
-     - Подключиться к открытой игре через `--remote-debugging-port=9222` (и проверить `parsed_js/bundle.js` + `reference_archive/pro_prison_bot`) для верификации точной механики `GET /api/podogrev/status` и `POST /api/podogrev/collect/all`: сколько энергии дает один подогрев, каков реальный суточный лимит (например, 50 энергии в сутки), что именно возвращает сервер в полях ответа (`addedEnergy`, `collectedCount`, `dailyCollected`, `dailyLimit`, `energyBefore/After`), и почему ранее в ТГ приходили разрозненные цифры вроде `+6 энергии`.
-     - Исправить расчет и формат уведомления: отображать точную полученную энергию и (если API отдает дневной прогресс/лимит) текущий прогресс лимита (`например, +6 энергии (собрано за день: X/50)`), а также не дублировать и не присылать пустые/некорректные уведомления о подогревах между `RoutineWorker` и `PrisonWorker`.
+2. **Корректное закрытие SSE-стрима и `TestClient` в `tests/test_web_api.py` (и `web/routers/system.py` при необходимости):**
+   - Проанализировать `tests/test_web_api.py::test_live_delta_and_sse_stream_with_query_token` и смежные SSE-тесты:
+     - убедиться, что `TestClient(app)` используется строго через `with TestClient(app) as client:`, поток SSE закрывается до выхода из контекста, а `bot_context.db_engine` возвращается в исходное состояние в `finally`;
+     - проверить, не остаются ли в `state_hub` активные подписчики или фоновые `asyncio.Task` после закрытия SSE-клиента в тесте (при необходимости очищать подписчиков/задачи `state_hub` для тестового аккаунта в teardown).
 
-3. **Нормализация и синхронизация оповещений с прочтениями (`core/drops/storage.py`, `web/routers/notifications.py`, `core/state_hub.py`, `web/static/js/notifications.js`, `web/static/js/live_sse.js`):**
-   - Устранить рассинхрон счетчика непрочитанных:
-     - когда при нажатии «Прочитать все» и переходе на другую вкладку снова загораются те же 2 непрочитанных;
-     - когда счетчик показывает `2`, а реальных новых оповещений `3` (или наоборот).
-   - Сделать БД (`notifications` с фильтром по `account_id`) **единственным источником истины**:
-     - унифицировать SQL-условие подсчета непрочитанных между `GET /api/v1/notifications`, `GET /api/v1/state`, `LiveStateHub` и бейджем в шапке (никаких расходящихся фильтров категорий или `limit`);
-     - `POST /api/v1/notifications/read-all` и `POST /api/v1/notifications/{id}/read` обязаны в одной транзакции обновить `is_read = True` для текущего `account_id`, пересчитать точный `unread_count`, **немедленно обновить `state_hub` для этого `account_id`** (чтобы SSE и переключение вкладок не возвращали старый кэшированный счетчик!) и вернуть актуальный `unread_count` + `unread_by_category` + `revision`;
-     - на фронтенде (`notifications.js` и `live_sse.js`) при переключении вкладок и получении SSE-патчей строго соблюдать `revision` / timestamp последнего `read-all`, исключая откат бейджа старыми кэшированными данными.
-
-4. **Автоприем в друзья по общаку с иерархическим выбором (`core/models.py`, `core/db/migrations.py`, `core/db/config_repo.py`, `workers/social_worker.py`, `web/routers/profile.py`, `web/routers/social.py`, `web/static/index.html`, `web/static/js/friends.js`):**
-   - Добавить в `BotConfig` (с идемпотентной миграцией в `core/db/migrations.py` и поддержкой в `PATCH /api/v1/config` по `account_id`):
-     - `friend_require_obshak: bool = False` (ползунок «Принимать только с общаком»);
-     - `friend_min_obshak_type: str = "pacan"` (минимальный порог общака: `"pacan"` / `"blat"` / `"avtoritet"` / `"vor"`).
-   - Проверить через DevTools (`9222`) и `client/api/social.py`, как точно определяется общак входящей заявки (поле в `/api/friendship/requests`, проверка в глобальном `tracked_candidates`, или обогащение через `GET /api/player/view/{userId}` с сохранением узнанного `obshak_type` в общий `tracked_candidates`).
-   - Реализовать **умную иерархию приема** (`none/unknown = 0 < pacan = 1 < blat = 2 < avtoritet = 3 < vor = 4`):
-     - если `friend_require_obshak == True`:
-       - выбран `pacan` -> принимаются `pacan`, `blat`, `avtoritet`, `vor` (все с общаком; без общака не принимаются);
-       - выбран `blat` -> принимаются `blat`, `avtoritet`, `vor` (`pacan` и без общака не принимаются);
-       - выбран `avtoritet` -> принимаются `avtoritet`, `vor`;
-       - выбран `vor` -> принимаются только `vor`.
-     - Если включен `friend_accept_all`, но при этом включен `friend_require_obshak`, фильтр общака все равно должен применяться (или четко взаимодействовать в UI и `SocialWorker`, чтобы ползунок «Только с общаком» всегда работал предсказуемо).
-   - Добавить в раздел «Кореша» (`web/static/index.html`, `web/static/js/friends.js`) понятный ползунок «Автоприем только с общаком» и выбор минимального общака (`Пацанский и выше`, `Блатной и выше`, `Авторитетный и выше`, `Только Воровской`) строго без Emoji.
-
-5. **Админка `/admin`: мгновенный счетчик пользователей при входе (`web/admin_routes.py`, `web/static/admin/admin.js`):**
-   - Исправить баг, когда при открытии `/admin` на вкладке отображается `Пользователи и слоты (0)` до тех пор, пока администратор вручную не откроет эту вкладку.
-   - В `GET /api/v1/admin/overview` (или в начальной загрузке `admin.js`) сразу возвращать и проставлять реальное количество пользователей `accounts_total` (и `active_accounts`), чтобы бейдж вкладки показывал актуальное число с первой секунды загрузки админки.
-
-6. **Аудит и исправление строгой очередности автоатаки боссов (`#N`) и автопокупки ключей (`workers/boss/summon.py`, `workers/boss_worker.py`, `client/api/boss.py`):**
-   - Провести глубокую диагностику реального кейса пользователя: в очереди `#3 Махно` (`За день: 3/7`, `Лимит: 7`, ключи `3/3`), при этом после `#9 Хирург` автоатака перескочила на `#10 Пресс`, хотя `#3 Махно` еще не закрыт в лимит и включена автопокупка ключей.
-   - Проверить через `workers/boss/summon.py`, `client/api/boss.py` и живой API (`9222` / `bundle.js`):
-     - почему `#3 Махно` был пропущен (проверить сортировку очереди, проверку `daily_wins` vs `limit`, чтение ключей босса, проверку доступности режима и порядок обхода списка);
-     - **Строгая очередность `#1 -> #2 -> #3 -> ...`:** в каждом цикле призыва бот обязан перебирать очередь строго по возрастанию номера `#N` с самого начала (`#1`). Первый босс в очереди, который не достиг лимита (игрового суточного `7` и пользовательского `limit`), открыт/доступен прямо сейчас и для которого есть ключи (или ключи можно докупить при включенном `auto_buy_keys`), **обязан быть призван**. Перескакивать к `#10`, пока `#3` доступен и не закрыт в лимит, строго запрещено!
-     - **Строгая логика автопокупки ключей (`auto_buy_keys`):**
-       1. Покупать ключи **ТОЛЬКО** если включен флаг `auto_buy_keys` для данного `account_id`.
-       2. **СТРОГО ЗАПРЕЩЕНО** покупать ключи для босса, который уже достиг лимита (7 побед/атак в сутки или пользовательского лимита в очереди), либо временно недоступен (например, ивентовый босс вне налета).
-       3. Покупать **строго недостающее количество ключей ровно на 1 текущую атаку** (`need_to_buy = max(0, required_keys - current_keys)`), проверив заранее, что на балансе хватает валюты на `need_to_buy` ключей и что после покупки призыв босса сразу выполнится. **Запрещено** покупать ключи впрок / пачками на несколько боев вперед.
-       4. Подробно логировать причину пропуска каждого босса перед переходом к следующему `#N` (с указанием `account_id`, `#N`, `boss_id`, `daily_wins/limit`, `keys_have/keys_need`, `auto_buy_keys`).
-
-7. **Улучшение UX модального окна «Меню боссов» (`web/static/index.html`, `web/static/js/boss_menu_presets.js`, `web/static/theme_concrete_copper.css`):**
-   - Сейчас верхний блок очереди боссов при 19 выбранных боссах превращается в тесное окошко со скроллом, обрезая верх (`#1-#3`) и низ (`#16-#19`) и съедая полезную высоту списка карточек боссов.
-   - Сделать отображение очереди вверху окна удобным и **без внутреннего скролла**:
-     - компактная сворачиваемая/разворачиваемая лента чипов или аккуратная плотная сетка компактных бейджей (`#1 Кирпич · П`, `#3 Махно · П` с цветовой меткой режима `П`/`Б`/`А`) с `flex-wrap: wrap` и **без** жесткого `max-height` + `overflow-y: auto`;
-     - дать возможность кликом по чипу `#N` плавно прокрутить к карточке этого босса ниже, а сама область карточек боссов в модалке должна оставаться просторной и комфортной на мобильном экране и десктопе.
-   - Синхронно обновить версии ассетов: `ASSET_VERSION = "20261202_04"` (`web/static/app.js`, `web/static/index.html`, `core/version.py`) и `ASSET_CACHE_NAME = "prisonbot-assets-v62"` (`web/static/sw.js`).
+3. **Стресс-проверка против флаков (`tests/test_web_api.py` и `tests/test_db_helpers`):**
+   - Добавить unit-тест на retry-логику `drop_schema` при имитации `deadlock detected` на первых попытках.
+   - Прогнать `test_live_delta_and_sse_stream_with_query_token` **10 раз подряд** без единого сбоя, затем прогнать полный `python -m pytest -q tests/` на PostgreSQL 18.7 -> `0 failed`, `0 errors`.
 
 ---
 
 ## 2. КОНФИГУРАЦИЯ
 
-### Создаваемые файлы
-- `tests/test_post_launch_fixes.py` - целевые тесты на все 7 пунктов (формат дат релизов и лимит 4 для обычного юзера, дедупликация Козла, TG-уведомления только на полный круг ходок/мастеров, подогревы, синхронизация прочтений уведомлений, иерархический фильтр общака друзей, счетчик пользователей в `/admin/overview`, строгая очередность автоатаки боссов и точная покупка ключей ровно на 1 атаку).
-
 ### Изменяемые файлы
-- `core/version.py`, `scripts/bump_version.py`, `web/routers/system.py` - формат дат `DD.MM.YYYY HH:MM МСК` и ограничение истории релизов (4 записи) для не-`superadmin`.
-- `workers/fartovy_worker.py`, `client/api/fartovy.py` - per-account дедупликация уведомлений бонуса «Козёл».
-- `workers/prison_worker.py`, `workers/routine_worker.py`, `client/api/prison.py` - TG-уведомления только на полный круг ходки/мастера + корректный расчет и формат уведомлений по подогревам.
-- `core/drops/storage.py`, `web/routers/notifications.py`, `core/state_hub.py`, `web/static/js/notifications.js`, `web/static/js/live_sse.js` - единый источник истины `unread_count` и мгновенная синхронизация после `read` / `read-all`.
-- `core/models.py`, `core/db/migrations.py`, `core/db/config_repo.py`, `workers/social_worker.py`, `web/routers/profile.py`, `web/routers/social.py`, `web/static/js/friends.js` - иерархический автоприем друзей по общаку (`friend_require_obshak`, `friend_min_obshak_type`).
-- `web/admin_routes.py`, `web/static/admin/admin.js` - мгновенное отображение реального числа пользователей на вкладке «Пользователи и слоты».
-- `workers/boss/summon.py`, `workers/boss_worker.py`, `client/api/boss.py` - строгая очередность автоатаки `#1..#N` и точная покупка недостающих ключей ровно на 1 атаку без покупки на лимите.
-- `web/static/index.html`, `web/static/app.js`, `web/static/sw.js`, `web/static/js/boss_menu_presets.js`, `web/static/theme_concrete_copper.css` - удобный верхний блок очереди в «Меню боссов» без внутреннего скролла, UI фильтра общака друзей, обновление `ASSET_VERSION = "20261202_04"` и `prisonbot-assets-v62`.
-- Актуализация ожиданий версий ассетов в `tests/test_ui_theme.py`, `tests/test_asset_cache.py`, `tests/test_improvements_v2.py`, `tests/test_pre_phase2_fixes.py`, `tests/test_web_endpoints.py`, `tests/test_phase2d_frontend_modules.py` и `tests/test_versioning.py`.
-- `RELEASE_NOTES.md` - нейтральная заметка (`<!-- bump: minor -->`).
+- `tests/_db_helpers.py` - строгий порядок `dispose()` + `reset_engine_cache()`, retry с backoff при `deadlock detected` / lock-ошибках и безопасный `pg_terminate_backend` для `*_test` БД при повторной попытке.
+- `tests/test_web_api.py` - проверка и усиление детерминированного закрытия `TestClient`, SSE-стрима и `state_hub` в `test_live_delta_and_sse_stream_with_query_token` (и других тестах файла, если есть незакрытые стримы/контексты).
+- `tests/conftest.py` - при необходимости убедиться, что глобальный `state_hub` и `reset_engine_cache()` корректно сбрасываются между тестами.
+- `tests/test_phase3b_postgres.py` (или новый компактный тест в `tests/test_db_optimization.py`) - тест на устойчивость retry-удаления схемы при `deadlock detected`.
 
 ---
 
 ## 3. ЛОГИКА / АРХИТЕКТУРА
 
-### 3.1. Исследование живого API через `--remote-debugging-port=9222` (шаг перед правками)
-Перед изменением кода выполнить быструю инспекцию через MCP DevTools (`9222`) и `parsed_js/bundle.js` / `reference_archive/pro_prison_bot`:
-1. Проверить структуру ответов `GET /api/podogrev/status` и `POST /api/podogrev/collect/all` (дневной лимит 50 энергии, размер 1 подогрева, поля ответа).
-2. Проверить признаки полного завершения круга в `POST /api/player/prison/{id}/work` и `POST /api/player/masters/{id}/work`.
-3. Проверить поля общака в `GET /api/friendship/requests` и `GET /api/player/view/{userId}` (ключи `obshak`, `vpiTier`, `guildEmblem` и т.д.).
-4. Проверить контракт `/api/boss/list` (поля `dailyWins`, `dailyLimit`, `keys`, `requiredKeys`, `keyPrice`, `keyCurrency`) и эндпоинт покупки ключей босса.
-
-### 3.2. Формат дат релизов и срез истории
-- Единый хелпер `format_release_date_msk(raw: str) -> str` в `core/version.py`:
-  - парсит ISO-8601 (`2026-12-02T07:19:19+00:00`), старый кривой формат (`02,12,2026 10.19.19 МСК`), формат с точками и возвращает строго `DD.MM.YYYY HH:MM МСК` (в `Europe/Moscow`).
-- В `GET /api/v1/version`:
-  - определить роль из `request` / текущего аккаунта: если не `superadmin` (и нет валидного `X-Admin-Token`), обрезать `history = history[:4]` и вернуть `history_truncated: True`.
-
-### 3.3. Иерархия автоприема друзей по общаку
+### 3.1. Безопасный хелпер `_drop_schema_with_retry(conn_or_url, schema_name)` в `tests/_db_helpers.py`
 ```python
-OBSHAK_RANK = {
-    "none": 0,
-    "unknown": 0,
-    "": 0,
-    "pacan": 1,
-    "blat": 2,
-    "avtoritet": 3,
-    "vor": 4,
-}
-# Если cfg.friend_require_obshak:
-#   min_rank = OBSHAK_RANK.get(cfg.friend_min_obshak_type or "pacan", 1)
-#   candidate_rank = OBSHAK_RANK.get(candidate_obshak_type, 0)
-#   if candidate_rank < min_rank: -> не принимать (пропуск или автоотклонение при friend_auto_decline_below)
+async def _drop_schema_with_retry(admin_engine, schema_name: str, retries: int = 5) -> None:
+    last_exc: Optional[Exception] = None
+    for attempt in range(1, retries + 1):
+        try:
+            async with admin_engine.begin() as conn:
+                await conn.execute(text(f'DROP SCHEMA IF EXISTS "{schema_name}" CASCADE'))
+            return
+        except Exception as exc:
+            msg = str(exc).lower()
+            is_lock_err = (
+                "deadlock detected" in msg
+                or "40p01" in msg
+                or "lock timeout" in msg
+                or "55p03" in msg
+                or "being accessed by other users" in msg
+            )
+            if not is_lock_err or attempt == retries:
+                raise
+            last_exc = exc
+            # Завершаем чужие зависшие бэкенды строго внутри тестовой БД
+            try:
+                async with admin_engine.begin() as term_conn:
+                    await term_conn.execute(
+                        text(
+                            "SELECT pg_terminate_backend(pid) "
+                            "FROM pg_stat_activity "
+                            "WHERE datname = current_database() "
+                            "  AND current_database() LIKE '%test%' "
+                            "  AND pid <> pg_backend_pid()"
+                        )
+                    )
+            except Exception:
+                pass
+            await asyncio.sleep(0.15 * attempt)
+    if last_exc:
+        raise last_exc
 ```
-- Если у входящей заявки общак неизвестен - проверить в глобальном `tracked_candidates`, а при отсутствии/устаревании обогатить через `GET /api/player/view/{userId}` и сохранить результат в общий `tracked_candidates`.
 
-### 3.4. Строгая очередность автоатаки боссов и точная покупка ключей
-1. Перебор очереди строго в порядке индексов `0, 1, 2, ...` (`#1, #2, #3, ...`).
-2. Для каждого босса в очереди:
-   - Проверить пользовательский лимит (`daily_wins >= item_limit`) и игровой суточный лимит (`daily_wins >= game_daily_limit`, обычно `7`) -> если лимит достигнут: **НЕ покупать ключи**, пропустить босса с логом `daily_limit_reached`.
-   - Проверить, открыт ли босс (не ивентовый закрытый, выполнен ли prerequisite) -> если закрыт: **НЕ покупать ключи**, пропустить.
-   - Посчитать `missing_keys = max(0, required_keys - owned_keys)`:
-     - если `missing_keys == 0`: призвать босса немедленно;
-     - если `missing_keys > 0`:
-       - если `not cfg.auto_buy_keys`: пропустить босса с логом `not_enough_keys (auto_buy_keys=False)`;
-       - если `cfg.auto_buy_keys`: проверить, что ключ доступен к покупке и хватает валюты на **ровно `missing_keys`** штук (только на 1 текущую атаку!). Если хватает - купить ровно `missing_keys`, перепроверить наличие и призвать этого же босса `#N`. Если не хватает валюты - пропустить с логом `insufficient_currency_for_keys` и перейти к следующему `#N+1`.
-
-### 3.5. Обновление `RELEASE_NOTES.md`
-```markdown
-<!-- bump: minor -->
-Исправлен формат дат и компактный вывод последних обновлений, устранено дублирование и рассинхрон уведомлений, добавлен фильтр автоприема друзей по уровню общака, исправлена строгая очередность автоатаки боссов с точной покупкой ключей и улучшено окно меню боссов.
-```
+### 3.2. Порядок teardown в `temp_pg_engine` / `tests/_db_helpers.py`
+1. В `finally` контекстного менеджера тестового движка:
+   - `await engine.dispose()`
+   - `reset_engine_cache()`
+   - `await asyncio.sleep(0)`
+   - вызвать `_drop_schema_with_retry(admin_engine, schema_name)`
+   - закрыть `admin_engine` (`await admin_engine.dispose()`).
 
 ---
 
 ## 4. ТЕСТИРОВАНИЕ
 
-Создать `tests/test_post_launch_fixes.py` и прогнать полную регрессию на PostgreSQL 18.7:
-
-1. **Даты релизов и лимит 4 записей:**
-   - `format_release_date_msk("02,12,2026 10.19.19 МСК")` -> `"02.12.2026 10:19 МСК"`; ISO-UTC строка -> точный `DD.MM.YYYY HH:MM МСК`.
-   - `GET /api/v1/version` для обычного пользователя (`role="user"`) при 10 записях в истории возвращает ровно `4`; для `superadmin` - все `10`.
-2. **Уведомления ТГ (Козёл, Ходки/Мастера, Подогревы):**
-   - Фартовый: два последовательных тика с активным бонусом «Козёл» (4 сундука) на `account_id=1` отправляют ровно **1** уведомление; на `account_id=2` при своем бонусе отправляется свое **1** уведомление; после завершения и нового бонуса снова приходит 1 уведомление.
-   - Ходки/Мастера: промежуточный клик/чекпоинт НЕ вызывает `notifier.notify(...)`; завершение полного круга ходки или круга мастера вызывает `notifier.notify(...)` ровно 1 раз.
-   - Подогревы: корректный расчет полученной энергии и отсутствие дублей/ложных нулевых уведомлений.
-3. **Синхронизация прочтений уведомлений:**
-   - Создать 3 непрочитанных уведомления для `account_id=1` -> `GET /api/v1/notifications` и `state_hub` отдают `unread_count == 3`.
-   - Вызвать `POST /api/v1/notifications/read-all` -> ответ `unread_count == 0`, `state_hub` немедленно отдает `0`, повторный `GET /api/v1/notifications` и `GET /api/v1/state` отдают `0` (при этом непрочитанные `account_id=2` не затронуты!).
-4. **Иерархический автоприем друзей по общаку:**
-   - При `friend_require_obshak=True, friend_min_obshak_type="pacan"`: `pacan`, `blat`, `avtoritet`, `vor` принимаются; `none/unknown` отклоняются/пропускаются.
-   - При `friend_min_obshak_type="blat"`: `blat`, `avtoritet`, `vor` принимаются; `pacan` и `none` НЕ принимаются.
-   - При `friend_min_obshak_type="vor"`: принимается только `vor`.
-5. **Счетчик пользователей в `/admin`:**
-   - `GET /api/v1/admin/overview` при наличии 2 аккаунтов в БД сразу возвращает `accounts_total == 2`.
-6. **Строгая очередность автоатаки боссов и точная покупка ключей:**
-   - Очередь `[#1 Кирпич (7/7), #3 Махно (3/7, 3/3 ключей), #9 Хирург (2/7), #10 Пресс (0/7)]` -> бот обязан призвать `#3 Махно`, а не `#10 Пресс`.
-   - Очередь `[#3 Махно (3/7, 1/3 ключей), #10 Пресс (0/7, 5/5 ключей)]` с `auto_buy_keys=True` и достаточным балансом -> бот покупает **ровно 2 ключа** (а не 3 и не пачку) и призывает `#3 Махно`.
-   - При `#3 Махно (7/7, 0/3 ключей)` и `auto_buy_keys=True` -> ключи для Махно **НЕ покупаются**, бот переходит к следующему боссу.
-   - При `auto_buy_keys=False` и нехватке ключей у `#3 Махно` -> ключи **НЕ покупаются**, бот переходит к `#10 Пресс`.
-7. **Фронтенд и полная регрессия:**
-   - `node --check` по всем JS-файлам (включая `app.js`, все модули `web/static/js/*.js`, `sw.js`, `admin/admin.js`) -> код `0`.
-   - `tests/test_ui_theme.py` (запрет Emoji и пустых кнопок) и `tests/test_phase2d_frontend_modules.py` -> `0 failed`.
-   - Полный `python -m pytest -q tests/` на PostgreSQL 18.7 -> `0 failed`, висячих схем `t_*` и таблиц в `public` не осталось.
+1. Прогнать `tests/test_web_api.py::test_live_delta_and_sse_stream_with_query_token` 10 раз подряд в цикле (в режиме симуляции CI с `TEST_DB_URL` и `DB_URL` на `prisonbot_test`) -> `10/10 passed`, `0 errors`.
+2. Прогнать новый unit-тест на `_drop_schema_with_retry` (имитация `deadlock detected` на попытках 1-2 и успех на попытке 3).
+3. Прогнать полный `python -m pytest -q tests/` на PostgreSQL 18.7 -> `0 failed`, `0 errors`.
+4. Проверить, что в `prisonbot_test` не осталось висячих схем `t_*` и таблиц в `public`.
 
 ---
 
 ## 5. ПОРЯДОК РЕАЛИЗАЦИИ ДЛЯ АГЕНТА
 
-- [ ] **Шаг 1. Инспекция живого API (`--remote-debugging-port=9222`), `bundle.js` и `reference_archive/pro_prison_bot`**:
-  - Проверить реальные контракты подогревов (лимит 50, поля ответа), завершения круга ходок/мастеров, полей общака в заявках в друзья и покупки ключей боссов.
-- [ ] **Шаг 2. Даты релизов + лимит 4, админ-счетчик и синхронизация прочтений уведомлений**:
-  - Исправить формат `DD.MM.YYYY HH:MM МСК` и лимит 4 записей для обычных пользователей в `core/version.py`, `scripts/bump_version.py`, `web/routers/system.py`.
-  - Вернуть реальный `accounts_total` при старте `/admin` (`web/admin_routes.py`, `web/static/admin/admin.js`).
-  - Унифицировать `unread_count` и немедленно обновлять `state_hub` при `read` / `read-all` (`core/drops/storage.py`, `web/routers/notifications.py`, `web/static/js/notifications.js`, `web/static/js/live_sse.js`).
-- [ ] **Шаг 3. Уведомления ТГ (Козёл, Ходки/Мастера, Подогревы) и иерархический фильтр общака друзей**:
-  - Устранить дубль бонуса «Козёл» (`workers/fartovy_worker.py`).
-  - Оставить TG-уведомления ходок/мастеров только на полный круг (`workers/prison_worker.py`) и привести в порядок уведомления о подогревах (`workers/routine_worker.py`, `workers/prison_worker.py`).
-  - Внедрить `friend_require_obshak` и `friend_min_obshak_type` в `BotConfig`, миграцию, `SocialWorker`, API и UI вкладки «Кореша» (без Emoji).
-- [ ] **Шаг 4. Автоатака боссов (строгая очередность `#N`), точная покупка ключей и удобное «Меню боссов»**:
-  - Найти и устранить причину перескока очереди в `workers/boss/summon.py` / `workers/boss_worker.py`; обеспечить строгий порядок `#1..#N` и покупку строго недостающих ключей на 1 атаку (с запретом покупки при лимите).
-  - Переработать верхний блок очереди в «Меню боссов» (`web/static/js/boss_menu_presets.js`, `web/static/index.html`, `web/static/theme_concrete_copper.css`) так, чтобы очередь читалась без внутреннего скролла и не мешала списку боссов (строго без Emoji).
-  - Синхронно обновить `ASSET_VERSION = "20261202_04"` и `prisonbot-assets-v62`.
-- [ ] **Шаг 5. Тесты, `RELEASE_NOTES.md` и финальная верификация**:
-  - Написать `tests/test_post_launch_fixes.py`, актуализировать затронутые тесты и обновить `RELEASE_NOTES.md` (`<!-- bump: minor -->`), не трогая `version.json`.
-  - Прогнать `node --check`, целевые тесты и полный `python -m pytest -q tests/` на PostgreSQL 18.7 (`0 failed`).
-  - Очистить `__pycache__` и `.pytest_cache`, убедиться в отсутствии висячих схем `t_*` и временных файлов в `git status --short` (`git commit` и `git push` НЕ делать!).
-  - В итоговом отчете расписать по каждому из 7 пунктов найденную первопричину (включая факты из `9222` / `bundle.js`), внесенные правки, результаты тестов и рекомендованное **нейтральное русскоязычное commit-сообщение** (без упоминания админки, БД и внутренней архитектуры).
+- [ ] **Шаг 1. Диагностика `tests/_db_helpers.py` и `tests/test_web_api.py`**:
+  - Изучить `tests/_db_helpers.py` и `tests/test_web_api.py::test_live_delta_and_sse_stream_with_query_token`, выявить источник незакрытого соединения/блокировки.
+- [ ] **Шаг 2. Реализация retry-teardown и чистого закрытия SSE в тестах**:
+  - Внедрить `dispose()` + `reset_engine_cache()` + `_drop_schema_with_retry()` (с безопасным `pg_terminate_backend` строго для `current_database() LIKE '%test%'`) в `tests/_db_helpers.py`.
+  - Устранить утечку открытого соединения/подписчика в `tests/test_web_api.py::test_live_delta_and_sse_stream_with_query_token` (если обнаружена).
+  - Добавить unit-тест на retry при `deadlock detected`.
+  - Убедиться, что `RELEASE_NOTES.md`, `version.json`, `web/static/*` и бизнес-логика НЕ затронуты.
+- [ ] **Шаг 3. Верификация и очистка**:
+  - Прогнать `test_live_delta_and_sse_stream_with_query_token` 10 раз подряд, затем полный `python -m pytest -q tests/` (`0 failed`, `0 errors`).
+  - Удалить `__pycache__` и `.pytest_cache`, проверить чистоту `prisonbot_test` и `git status --short` (`git commit` / `git push` НЕ делать!).
+  - Выдать короткий отчет с первопричиной, списком правок, результатами 10x-прогона и полного `pytest`, а также нейтральным русскоязычным commit-сообщением.
 
 ### Команды верификации
 
 ```bash
-node --check web/static/app.js
-for f in web/static/js/*.js; do node --check "$f"; done
-node --check web/static/sw.js
-node --check web/static/admin/admin.js
-python -m pytest -v tests/test_post_launch_fixes.py tests/test_versioning.py tests/test_boss_worker.py tests/test_boss_keys_and_stashed_gear.py tests/test_prison_worker.py tests/test_social_worker.py tests/test_fartovy.py tests/test_ui_theme.py tests/test_phase2d_frontend_modules.py tests/test_admin_panel.py
+python -m pytest -v tests/test_web_api.py -k "test_live_delta_and_sse_stream_with_query_token"
 python -m pytest -q tests/
 git status --short
 ```
