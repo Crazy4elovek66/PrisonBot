@@ -362,9 +362,18 @@ class RaidsAPI:
 
         try:
             rec_res = await social_api.get_recruitment_list(limit=100)
-            raw_guilds = rec_res.get("items") or rec_res.get("list") or rec_res.get("guilds") or []
             if isinstance(rec_res, list):
                 raw_guilds = rec_res
+            elif isinstance(rec_res, dict):
+                raw_guilds = (
+                    rec_res.get("items")
+                    or rec_res.get("list")
+                    or rec_res.get("guilds")
+                    or rec_res.get("data")
+                    or []
+                )
+            else:
+                raw_guilds = []
         except Exception as e:
             logger.warning(f"Ошибка получения списка набора бригад: {e}")
             raw_guilds = []
@@ -453,9 +462,12 @@ class RaidsAPI:
 
             try:
                 m_res = await social_api.get_guild_members(g_info["guildId"])
-                members = m_res.get("members") or m_res.get("items") or []
                 if isinstance(m_res, list):
                     members = m_res
+                elif isinstance(m_res, dict):
+                    members = m_res.get("members") or m_res.get("items") or m_res.get("data") or []
+                else:
+                    members = []
             except Exception as e:
                 logger.warning(f"Не удалось получить участников бригады {g_info['guildId']}: {e}")
                 continue

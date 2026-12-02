@@ -1,6 +1,7 @@
 import logging
 import asyncio
 import json
+import random
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, Any, Optional, List, Tuple
@@ -585,14 +586,16 @@ class BossAPI:
         return resp.json()
 
     # Строгий белый список боссов, для которых разрешена покупка ключей:
+    # Ключи словаря - ID ЦЕЛЕВОГО босса (bossId в POST /api/boss/buy-keys),
+    # keyBossId - ID босса-донора, чей ключ зачисляется в playerStats.keys.
     # Кат. 1 (Беспредельщики) до Лютого включительно (рубли) и Кат. 2 (Надзиратели) до Беса включительно (бумага).
     BUYABLE_BOSS_KEYS_SPEC: Dict[int, Dict[str, Any]] = {
-        2: {"bossId": 2, "name": "Сизый", "categoryId": 1, "currency": "rubles", "price": 3},
-        3: {"bossId": 3, "name": "Махно", "categoryId": 1, "currency": "rubles", "price": 6},
-        4: {"bossId": 4, "name": "Лютый", "categoryId": 1, "currency": "rubles", "price": 18},
-        10: {"bossId": 10, "name": "Циклоп", "categoryId": 2, "currency": "paper", "price": 3},
-        11: {"bossId": 11, "name": "Раиса", "categoryId": 2, "currency": "paper", "price": 6},
-        12: {"bossId": 12, "name": "Бес", "categoryId": 2, "currency": "paper", "price": 18},
+        2: {"bossId": 2, "keyBossId": 1, "name": "Сизый", "categoryId": 1, "currency": "rubles", "price": 3},
+        3: {"bossId": 3, "keyBossId": 2, "name": "Махно", "categoryId": 1, "currency": "rubles", "price": 6},
+        4: {"bossId": 4, "keyBossId": 3, "name": "Лютый", "categoryId": 1, "currency": "rubles", "price": 18},
+        10: {"bossId": 10, "keyBossId": 9, "name": "Циклоп", "categoryId": 2, "currency": "paper", "price": 3},
+        11: {"bossId": 11, "keyBossId": 10, "name": "Раиса", "categoryId": 2, "currency": "paper", "price": 6},
+        12: {"bossId": 12, "keyBossId": 11, "name": "Бес", "categoryId": 2, "currency": "paper", "price": 18},
     }
 
     @classmethod
@@ -603,13 +606,33 @@ class BossAPI:
             return None
 
     async def buy_key(self, boss_id: int) -> Dict[str, Any]:
-        """Покупка 1 ключа босса (POST /api/boss/buy-keys) строго в рамках разрешённого белого списка."""
+        """Покупка 1 ключа целевого босса (POST /api/boss/buy-keys) с мягким retry при HTTP 429."""
         bid = int(boss_id)
         if bid not in self.BUYABLE_BOSS_KEYS_SPEC:
             raise ValueError(f"Покупка ключей для босса ID={bid} запрещена (вне белого списка до Лютого/Беса)")
-        resp = await self.http.post("/api/boss/buy-keys", json={"bossId": bid})
-        resp.raise_for_status()
-        return resp.json()
+
+        max_retries = 2
+        for attempt in range(max_retries + 1):
+            resp = await self.http.post("/api/boss/buy-keys", json={"bossId": bid})
+            if resp.status_code == 429 and attempt < max_retries:
+                delay = random.uniform(2.0, 3.5)
+                retry_after_raw = resp.headers.get("Retry-After") if hasattr(resp, "headers") and resp.headers else None
+                if retry_after_raw is not None:
+                    try:
+                        retry_after = float(str(retry_after_raw).strip())
+                        if retry_after > 0:
+                            delay = min(15.0, max(delay, retry_after))
+                    except (TypeError, ValueError):
+                        pass
+                logger.warning(
+                    f"HTTP 429 при покупке ключа для босса ID={bid} "
+                    f"(попытка {attempt + 1}/{max_retries + 1}), пауза {delay:.2f}с"
+                )
+                await asyncio.sleep(delay)
+                continue
+            resp.raise_for_status()
+            return resp.json()
+        raise RuntimeError("unreachable")
 
 
 def check_boss_attack_eligibility(

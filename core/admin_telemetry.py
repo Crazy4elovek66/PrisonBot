@@ -24,6 +24,34 @@ from core.models import (
 
 _PROCESS_START_MONOTONIC = time.monotonic()
 _SYSTEMD_UNIT_RE = re.compile(r"/([^/]+\.service)(?:\s|$)")
+_CACHED_PSUTIL_PROC: Optional[Any] = None
+_CACHED_PSUTIL_PID: Optional[int] = None
+_PSUTIL_CPU_WARMED: bool = False
+
+
+def _get_cached_psutil_process() -> Optional[Any]:
+    """Кэширует psutil.Process(os.getpid()) и прогревает cpu_percent(None)."""
+    global _CACHED_PSUTIL_PROC, _CACHED_PSUTIL_PID, _PSUTIL_CPU_WARMED
+    try:
+        import psutil  # type: ignore
+
+        pid = os.getpid()
+        if _CACHED_PSUTIL_PROC is None or _CACHED_PSUTIL_PID != pid:
+            _CACHED_PSUTIL_PROC = psutil.Process(pid)
+            _CACHED_PSUTIL_PID = pid
+            try:
+                _CACHED_PSUTIL_PROC.cpu_percent(interval=None)
+            except Exception:
+                pass
+        if not _PSUTIL_CPU_WARMED:
+            try:
+                psutil.cpu_percent(interval=None)
+            except Exception:
+                pass
+            _PSUTIL_CPU_WARMED = True
+        return _CACHED_PSUTIL_PROC
+    except Exception:
+        return None
 
 
 def _dir_size_stats(path: Path) -> Dict[str, Any]:
@@ -203,6 +231,7 @@ async def collect_global_candidates_summary(db_engine: Optional[Any] = None) -> 
 
 def _read_linux_mem_mb() -> Dict[str, Optional[float]]:
     proc_rss_mb: Optional[float] = None
+    proc_vms_mb: Optional[float] = None
     sys_total_mb: Optional[float] = None
     sys_used_mb: Optional[float] = None
     try:
@@ -213,7 +242,10 @@ def _read_linux_mem_mb() -> Dict[str, Optional[float]]:
                     parts = line.split()
                     if len(parts) >= 2:
                         proc_rss_mb = round(int(parts[1]) / 1024.0, 2)
-                        break
+                elif line.startswith("VmSize:"):
+                    parts = line.split()
+                    if len(parts) >= 2:
+                        proc_vms_mb = round(int(parts[1]) / 1024.0, 2)
         meminfo_path = Path("/proc/meminfo")
         if meminfo_path.exists():
             kv: Dict[str, int] = {}
@@ -229,7 +261,7 @@ def _read_linux_mem_mb() -> Dict[str, Optional[float]]:
                     sys_used_mb = round((total_kb - avail_kb) / 1024.0, 1)
     except Exception:
         pass
-    return {"proc_rss_mb": proc_rss_mb, "sys_total_mb": sys_total_mb, "sys_used_mb": sys_used_mb}
+    return {"proc_rss_mb": proc_rss_mb, "proc_vms_mb": proc_vms_mb, "sys_total_mb": sys_total_mb, "sys_used_mb": sys_used_mb}
 
 
 def _collect_os_process_metrics() -> Dict[str, Any]:
@@ -255,7 +287,7 @@ def _collect_os_process_metrics() -> Dict[str, Any]:
     try:
         import psutil  # type: ignore
 
-        proc = psutil.Process(os.getpid())
+        proc = _get_cached_psutil_process() or psutil.Process(os.getpid())
         mi = proc.memory_info()
         proc_rss_mb = round(mi.rss / (1024 * 1024), 2)
         proc_vms_mb = round(mi.vms / (1024 * 1024), 2)
@@ -301,6 +333,7 @@ def _collect_os_process_metrics() -> Dict[str, Any]:
     except Exception:
         linux_mem = _read_linux_mem_mb()
         proc_rss_mb = linux_mem["proc_rss_mb"]
+        proc_vms_mb = linux_mem.get("proc_vms_mb")
         sys_total_mb = linux_mem["sys_total_mb"]
         sys_used_mb = linux_mem["sys_used_mb"]
         if sys_total_mb and sys_used_mb is not None:
@@ -339,6 +372,7 @@ def _collect_os_process_metrics() -> Dict[str, Any]:
             "pid": os.getpid(),
             "rss_mb": proc_rss_mb,
             "vms_mb": proc_vms_mb,
+            "ram_vms_mb": proc_vms_mb,
             "ram_percent": proc_ram_pct,
             "cpu_percent": proc_cpu_pct,
             "threads": threads_cnt,

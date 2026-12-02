@@ -3385,7 +3385,7 @@ async def test_boss_auto_buy_keys_whitelist_and_reserve(boss_setup):
 
     buy_calls = []
     summon_calls = []
-    rubles_balance = {"val": 20}
+    rubles_balance = {"val": 26}
 
     def handler(request: httpx.Request):
         import json as _json
@@ -3394,7 +3394,7 @@ async def test_boss_auto_buy_keys_whitelist_and_reserve(boss_setup):
         if request.url.path == "/api/boss/buy-keys":
             body = _json.loads(request.content)
             buy_calls.append(body["bossId"])
-            rubles_balance["val"] -= 3
+            rubles_balance["val"] -= 6
             return httpx.Response(200, json={"success": True})
         if request.url.path == "/api/boss/start-attack":
             summon_calls.append(_json.loads(request.content))
@@ -3423,8 +3423,8 @@ async def test_boss_auto_buy_keys_whitelist_and_reserve(boss_setup):
             cfg.auto_boss_enabled = True
             cfg.auto_boss_summon = True
             cfg.boss_auto_buy_keys = True
-            cfg.boss_auto_buy_keys_ids = "[2]"
-            cfg.boss_auto_buy_min_rubles = 15  # 20 - 2*3 = 14 < 15 -> не должен покупать!
+            cfg.boss_auto_buy_keys_ids = "[3]"
+            cfg.boss_auto_buy_min_rubles = 15  # 26 - 2*6 = 14 < 15 -> не должен покупать!
             cfg.boss_targets = [{"bossId": 3, "mode": "pacansky", "limit": 7, "enabled": True}]
             await session.commit()
 
@@ -3433,7 +3433,7 @@ async def test_boss_auto_buy_keys_whitelist_and_reserve(boss_setup):
         assert ok1 is False
         assert buy_calls == []
 
-        # Понижаем резерв до 14 -> 20 - 6 = 14 >= 14 -> покупает 2 ключа Сизого (id=2) и призывает Махно (id=3)
+        # Понижаем резерв до 14 -> 26 - 12 = 14 >= 14 -> покупает 2 ключа для Махно (id=3) и призывает Махно (id=3)
         async with get_session(engine) as session:
             cfg = (await session.execute(select(BotConfig).where(BotConfig.account_id == acc_id))).scalar_one()
             cfg.boss_auto_buy_min_rubles = 14
@@ -3441,7 +3441,7 @@ async def test_boss_auto_buy_keys_whitelist_and_reserve(boss_setup):
 
         ok2, _, _ = await bw._try_summon_next_boss(boot, cfg, None, None, [], {"summoned_bosses": []})
         assert ok2 is True
-        assert buy_calls == [2, 2]
+        assert buy_calls == [3, 3]
         assert len(summon_calls) == 1
         assert summon_calls[0]["bossId"] == 3
 
@@ -3457,7 +3457,7 @@ async def test_boss_auto_buy_keys_cat2_paper_and_daily_limit(boss_setup):
     def handler(request: httpx.Request):
         import json as _json
         if request.url.path == "/api/player/init":
-            return httpx.Response(200, json={"currencies": {"rubles": 0, "paper": 10}})
+            return httpx.Response(200, json={"currencies": {"rubles": 0, "paper": 11}})
         if request.url.path == "/api/boss/buy-keys":
             buy_calls.append(_json.loads(request.content)["bossId"])
             return httpx.Response(200, json={"success": True})
@@ -3489,7 +3489,7 @@ async def test_boss_auto_buy_keys_cat2_paper_and_daily_limit(boss_setup):
             cfg.auto_boss_enabled = True
             cfg.auto_boss_summon = True
             cfg.boss_auto_buy_keys = True
-            cfg.boss_auto_buy_keys_ids = "[10]"
+            cfg.boss_auto_buy_keys_ids = "[11]"
             cfg.boss_auto_buy_min_paper = 5
             cfg.boss_targets = [{"bossId": 11, "mode": "pacansky", "limit": 7, "enabled": True}]
             await session.commit()
@@ -3500,11 +3500,11 @@ async def test_boss_auto_buy_keys_cat2_paper_and_daily_limit(boss_setup):
         assert ok_lim is False
         assert buy_calls == []
 
-        # При 0/7 победах покупает 1 ключ Циклопа (id=10, 3 бумаги, остаток 7 >= 5) и призывает Раису (id=11)
+        # При 0/7 победах покупает 1 ключ для Раисы (id=11, 6 бумаги, остаток 5 >= 5) и призывает Раису (id=11)
         boot_ok = {"state": "idle", "playerStats": {"keys": {"10": 0}, "wins": {}, "dailyWins": {}}}
         ok_go, _, _ = await bw._try_summon_next_boss(boot_ok, cfg, None, None, [], {"summoned_bosses": []})
         assert ok_go is True
-        assert buy_calls == [10]
+        assert buy_calls == [11]
         assert summon_calls[0]["bossId"] == 11
 
 

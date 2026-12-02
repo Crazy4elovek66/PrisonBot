@@ -158,6 +158,26 @@ def _fmt_dt_msk(dt: Optional[datetime]) -> str:
     return dt.astimezone(MSK_TZ).strftime("%H:%M %d.%m.%Y")
 
 
+def _fmt_dt_msk_iso(val: Any) -> str:
+    if not val:
+        return "-"
+    if isinstance(val, datetime):
+        dt = val
+    else:
+        raw = str(val).strip()
+        if not raw:
+            return "-"
+        if raw.endswith("Z"):
+            raw = raw[:-1] + "+00:00"
+        try:
+            dt = datetime.fromisoformat(raw)
+        except ValueError:
+            return str(val)
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(MSK_TZ).strftime("%H:%M:%S %d.%m.%Y МСК")
+
+
 async def build_admin_diagnostic_snapshot_md(
     engine: Optional[Any] = None,
     *,
@@ -291,7 +311,7 @@ async def build_admin_diagnostic_snapshot_md(
     )
     lines.append(
         f"- **Общак Бот:** PID `{obw.get('pid', '-')}`, CPU `{obw.get('cpu_percent', '-')}%`, "
-        f"RAM RSS/VMS `{obw.get('ram_rss_mb', obw.get('rss_mb', '-'))}/{obw.get('ram_vms_mb', '-')} МБ` ({obw.get('ram_percent', '-')}%), "
+        f"RAM RSS/VMS `{obw.get('ram_rss_mb', obw.get('rss_mb', '-'))}/{obw.get('ram_vms_mb', obw.get('vms_mb', '-'))} МБ` ({obw.get('ram_percent', '-')}%), "
         f"потоки `{obw.get('threads', '-')}`, FD `{obw.get('open_fds', '-')}`, "
         f"БД `{obw.get('db_size_mb', '-')}` МБ, кэш ассетов `{obw.get('asset_cache_mb', '-')}` МБ ({obw.get('asset_cache_files', 0)} ф.), "
         f"сессии `{obw.get('sessions_dir_mb', '-')}` МБ, задачи `{obw.get('scheduler_jobs', 0)}`, "
@@ -346,15 +366,26 @@ async def build_admin_diagnostic_snapshot_md(
         lines.append("| Модуль | Статус | Интервал (с) | Последний запуск | Ошибки 24ч | Успехи 24ч |")
         lines.append("|---|---|---:|---|---:|---:|")
         for m in modules_snapshot:
+            iv_sec = m.get("interval_seconds")
+            if iv_sec is None:
+                iv_sec = m.get("interval_sec")
+            if iv_sec is None and m.get("interval_minutes") is not None:
+                try:
+                    iv_sec = int(round(float(m["interval_minutes"]) * 60))
+                except (TypeError, ValueError):
+                    iv_sec = None
+            iv_txt = str(iv_sec) if iv_sec is not None else "-"
+            last_run_txt = _fmt_dt_msk_iso(m.get("last_run_at"))
             lines.append(
-                f"| {m.get('title') or m.get('key')} | {m.get('state', '-')} | {m.get('interval_seconds', '-')} | "
-                f"{m.get('last_run_at') or '-'} | {m.get('errors_24h', 0)} | {m.get('runs_24h', 0)} |"
+                f"| {m.get('title') or m.get('key')} | {m.get('state', '-')} | {iv_txt} | "
+                f"{last_run_txt} | {m.get('errors_24h', 0)} | {m.get('runs_24h', 0)} |"
             )
     else:
         lines.append("- Снимок модулей планировщика недоступен (или планировщик не запущен).")
     lines.append("")
 
     lines.append("## 5. Предохранители (Guards / Circuit Breakers)")
+    blocked_details_lines: List[str] = []
     if guards_snapshot:
         lines.append("| Ключ | Название | Статус | Причина |")
         lines.append("|---|---|---|---|")
@@ -367,9 +398,13 @@ async def build_admin_diagnostic_snapshot_md(
             for it in bl_items:
                 m_lbl = it.get("mode_label") or translate_boss_mode_ru(it.get("mode"))
                 m_txt = f" ({m_lbl})" if m_lbl else ""
-                lines.append(
-                    f"  - Акк #{it.get('account_id')}: {it.get('boss_name')}{m_txt} - {sanitize_guard_reason(it.get('reason'))}"
+                blocked_details_lines.append(
+                    f"- Акк #{it.get('account_id')}: {it.get('boss_name')}{m_txt} - {sanitize_guard_reason(it.get('reason'))}"
                 )
+        if blocked_details_lines:
+            lines.append("")
+            lines.append("### Детали блок-листа докупки ключей")
+            lines.extend(blocked_details_lines)
     else:
         lines.append("- Данных по предохранителям нет.")
     lines.append("")

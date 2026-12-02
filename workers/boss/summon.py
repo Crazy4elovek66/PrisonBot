@@ -538,7 +538,8 @@ class BossSummonMixin:
             return _fail(elig_reason)
 
         mode_key = str(mode or "pacansky").strip().lower()
-        req_key_boss_id = b_meta.get("requiredKeyBossId")
+        spec = BossAPI.get_buyable_key_spec(target_boss_id)
+        req_key_boss_id = b_meta.get("requiredKeyBossId") or (spec.get("keyBossId") if spec else None)
         if not req_key_boss_id:
             return _fail("missing_required_key_boss_id")
 
@@ -576,14 +577,13 @@ class BossSummonMixin:
             return _fail(reason)
 
         selected_ids = self._parse_auto_buy_keys_ids(getattr(config, "boss_auto_buy_keys_ids", "[]"))
-        if key_boss_id not in selected_ids:
+        if target_boss_id not in selected_ids:
             return _fail(
-                f"boss_not_in_buy_whitelist (key_boss_id={key_boss_id}, target_boss_id={target_boss_id}, selected={sorted(selected_ids)})"
+                f"boss_not_in_buy_whitelist (boss_id={target_boss_id}, key_boss_id={key_boss_id}, selected={sorted(selected_ids)})"
             )
 
-        spec = BossAPI.get_buyable_key_spec(key_boss_id)
         if not spec:
-            return _fail(f"key_price_unknown (key_boss_id={key_boss_id})")
+            return _fail(f"key_price_unknown (boss_id={target_boss_id})")
 
         currency = spec["currency"]
         price = int(spec["price"])
@@ -630,18 +630,25 @@ class BossSummonMixin:
         if cur_balance is None or cur_balance < total_cost or (cur_balance - total_cost) < min_reserve:
             reason = f"insufficient_funds (currency={currency}, have={cur_balance}, need={total_cost}, reserve={min_reserve})"
             logger.info(
-                f"Автодокуп ключей (босс ID={key_boss_id} {spec['name']}): пропуск - {reason}"
+                f"Автодокуп ключей (босс ID={target_boss_id} {spec['name']}): пропуск - {reason}"
             )
             return _fail(reason)
 
         if cycle_bought_keys is not None:
             cycle_bought_keys.add((target_boss_id, mode_key))
 
+        logger.info(
+            f"Автодокуп ключей для босса ID={target_boss_id} ({spec['name']}): "
+            f"покупаем {missing_keys} шт. ключа key_boss_id={key_boss_id} за {total_cost} {currency}"
+        )
+
         bought = 0
         buy_err_reason = ""
-        for _ in range(missing_keys):
+        for idx in range(missing_keys):
+            if idx > 0 and getattr(self, "enable_jitter", True):
+                await asyncio.sleep(random.uniform(0.9, 1.3))
             try:
-                res = await self.api.buy_key(key_boss_id)
+                res = await self.api.buy_key(target_boss_id)
                 if isinstance(res, dict) and res.get("success") is False:
                     buy_err_reason = str(res.get("message") or "success=false")
                     await self._log_action(
@@ -649,7 +656,7 @@ class BossSummonMixin:
                         "/api/boss/buy-keys",
                         400,
                         False,
-                        {"boss_id": key_boss_id, "boss_name": spec["name"], "error": buy_err_reason},
+                        {"boss_id": target_boss_id, "key_boss_id": key_boss_id, "boss_name": spec["name"], "error": buy_err_reason},
                     )
                     await self._record_daily_buy_block(
                         config,
@@ -666,11 +673,12 @@ class BossSummonMixin:
                     200,
                     True,
                     {
-                        "boss_id": key_boss_id,
+                        "boss_id": target_boss_id,
+                        "key_boss_id": key_boss_id,
                         "boss_name": spec["name"],
                         "currency": currency,
                         "price": price,
-                        "target_boss_id": b_meta.get("id"),
+                        "target_boss_id": target_boss_id,
                     },
                 )
             except Exception as err:
@@ -680,7 +688,7 @@ class BossSummonMixin:
                     "/api/boss/buy-keys",
                     status_code,
                     False,
-                    {"boss_id": key_boss_id, "boss_name": spec["name"], "error": str(err)},
+                    {"boss_id": target_boss_id, "key_boss_id": key_boss_id, "boss_name": spec["name"], "error": str(err)},
                 )
                 if self._is_transient_buy_error(err):
                     _TEMP_BUY_COOLDOWN[cd_key] = time.monotonic() + TEMP_BUY_COOLDOWN_SEC
