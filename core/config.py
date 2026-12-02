@@ -95,6 +95,11 @@ class Settings(BaseSettings):
     NEWS_MEDIA_CACHE_MAX_MB: int = 64
     NEWS_PAGE_LIMIT_DEFAULT: int = 12
 
+    # Multi-User Registration & Slots (Phase 3A)
+    REGISTRATION_MODE: str = "open"  # "open" | "closed" | "invite_only"
+    MAX_ACTIVE_USER_SLOTS: int = 10
+    WAITLIST_ENABLED: bool = True
+
     model_config = SettingsConfigDict(
         env_file=".env",
         env_file_encoding="utf-8",

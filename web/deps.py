@@ -1,13 +1,20 @@
 import asyncio
+import hmac
 import logging
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
+
+from fastapi import Request
+from fastapi.responses import JSONResponse, Response
+from fastapi.routing import APIRoute
 
 from bot.handlers import bot_context
+from core.config import settings
 from core.database import get_session
 from core.models import ActionLog
 from core.runtime_registry import AccountRuntime, get_account_runtime
 from core.state_hub import state_hub as global_state_hub
+from web.auth import is_admin_token_allowed, resolve_auth_principal
 
 logger = logging.getLogger(__name__)
 
@@ -31,7 +38,12 @@ _last_live_biz_data: Dict[int, Dict[str, Any]] = {}
 
 def get_runtime(account_id: int = 1) -> AccountRuntime:
     """Возвращает изолированный рантайм указанного account_id (при 1 - bot_context)."""
-    return get_account_runtime(account_id, fallback_default=True)
+    rt = get_account_runtime(account_id, fallback_default=True)
+    if getattr(rt, "db_engine", None) is None:
+        fallback_eng = getattr(bot_context, "db_engine", None)
+        if fallback_eng is not None:
+            rt.db_engine = fallback_eng
+    return rt
 
 
 def _get_hub(account_id: int = 1):
@@ -225,3 +237,45 @@ def _update_game_resources_hub(account_id: int, patch: Dict[str, Any]) -> None:
     cur_data = dict(cur_entry.data) if (cur_entry and isinstance(cur_entry.data, dict)) else {}
     cur_data.update(patch)
     hub.update_slice(account_id, "game_resources", cur_data, source_tag=tag)
+
+
+class TenantScopedAPIRoute(APIRoute):
+    """Обеспечивает сквозную tenant-изоляцию по account_id для всех маршрутов api_router."""
+
+    def get_route_handler(self) -> Callable[[Request], Any]:
+        original_route_handler = super().get_route_handler()
+
+        async def custom_route_handler(request: Request) -> Response:
+            init_hdr = request.headers.get("X-Telegram-Init-Data")
+            tok_hdr = request.headers.get("X-Admin-Token")
+            has_valid_token = bool(
+                tok_hdr
+                and is_admin_token_allowed()
+                and settings.WEB_ADMIN_TOKEN
+                and hmac.compare_digest(tok_hdr, settings.WEB_ADMIN_TOKEN)
+            )
+            if init_hdr and not has_valid_token:
+                principal = await resolve_auth_principal(request=request, x_telegram_init_data=init_hdr)
+                if principal is not None:
+                    request.state.principal = principal
+                    if not principal.is_superadmin and principal.account_id is not None:
+                        raw_acc_id = request.query_params.get("account_id")
+                        if raw_acc_id is not None and str(raw_acc_id).strip() != "":
+                            try:
+                                req_acc_id = int(raw_acc_id)
+                            except (TypeError, ValueError):
+                                return JSONResponse(status_code=400, content={"detail": "Invalid account_id"})
+                            if req_acc_id != int(principal.account_id):
+                                return JSONResponse(
+                                    status_code=403,
+                                    content={"detail": "Forbidden: Cross-tenant account access denied"},
+                                )
+                        else:
+                            qs = request.scope.get("query_string", b"")
+                            extra = f"account_id={int(principal.account_id)}".encode("ascii")
+                            request.scope["query_string"] = (qs + b"&" + extra) if qs else extra
+                            if hasattr(request, "_query_params"):
+                                delattr(request, "_query_params")
+            return await original_route_handler(request)
+
+        return custom_route_handler

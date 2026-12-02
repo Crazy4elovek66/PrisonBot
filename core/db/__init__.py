@@ -12,12 +12,27 @@ from core.db.engine import (
     reset_engine_cache,
 )
 from core.db.migrations import (
+    _migrate_accounts,
     _migrate_boss_presets,
     _migrate_bot_configs,
     _migrate_notifications,
     _migrate_sent_friend_requests,
     _migrate_tracked_candidates,
     normalize_energy_target_flags,
+)
+from core.db.accounts_repo import (
+    ACTIVE_SLOT_STATUSES,
+    TIER_PRIORITY_MAP,
+    ensure_primary_admin_account,
+    get_account_by_id,
+    get_account_by_tg_id,
+    get_slot_capacity_stats,
+    get_waitlist_position,
+    list_accounts,
+    promote_next_from_waitlist,
+    register_or_get_telegram_user,
+    update_account_status,
+    upgrade_account_tier_and_priority,
 )
 from core.db.config_repo import (
     _BOSS_MODE_ALIASES,

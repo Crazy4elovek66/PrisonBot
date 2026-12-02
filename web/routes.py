@@ -1,11 +1,14 @@
 """Фасад обратной совместимости поверх модульных роутеров `web/routers/*` и `web/deps.py`."""
 
 from fastapi import APIRouter, Depends
+from fastapi.routing import APIRoute
+from starlette.routing import request_response
 
 from web.auth import verify_admin
 from web.deps import (
     ALLOWED_ROUTINE_TARGETS,
     ALLOWED_WEAPONS,
+    TenantScopedAPIRoute,
     _SingleFlightCache,
     _finalize_resource_deltas,
     _flight_cache,
@@ -183,6 +186,7 @@ from web.routers.system import (
     stream_live_state,
     update_config,
 )
+from web.routers.accounts import get_account_me, post_account_register
 from web.routers.wardrobe import (
     _BUNDLE_ROOM_IDS,
     _EFFECT_ROOM_IDS,
@@ -203,6 +207,21 @@ from web.routers.wardrobe import (
     parse_set_description,
 )
 
+def _apply_tenant_route_class(routes) -> None:
+    for item in routes:
+        if isinstance(item, APIRoute):
+            if not isinstance(item, TenantScopedAPIRoute):
+                item.__class__ = TenantScopedAPIRoute
+                item.app = request_response(item.get_route_handler())
+        elif hasattr(item, "original_router") and hasattr(item.original_router, "routes"):
+            _apply_tenant_route_class(item.original_router.routes)
+        elif hasattr(item, "router") and hasattr(item.router, "routes"):
+            _apply_tenant_route_class(item.router.routes)
+        elif hasattr(item, "routes"):
+            _apply_tenant_route_class(item.routes)
+
+
 public_router = APIRouter(prefix="/api/v1")
-api_router = APIRouter(prefix="/api/v1", dependencies=[Depends(verify_admin)])
+api_router = APIRouter(prefix="/api/v1", dependencies=[Depends(verify_admin)], route_class=TenantScopedAPIRoute)
 include_all_routers(api_router, public_router)
+_apply_tenant_route_class(api_router.routes)

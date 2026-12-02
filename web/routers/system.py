@@ -817,15 +817,23 @@ async def get_live_delta(
 
 
 @router.post("/live/ticket")
-async def create_live_stream_ticket() -> Dict[str, Any]:
+async def create_live_stream_ticket(request: Request = None) -> Dict[str, Any]:
     """Выпускает одноразовый короткоживущий тикет для безопасного подключения SSE без ?token= в URL."""
-    return {"ok": True, "ticket": issue_live_ticket(ttl_sec=60.0), "ttl_sec": 60}
+    principal = getattr(request.state, "principal", None) if request is not None else None
+    effective_acc_id = int(principal.account_id) if (principal and principal.account_id is not None) else 1
+    is_sup = bool(principal.is_superadmin) if principal is not None else True
+    return {
+        "ok": True,
+        "ticket": issue_live_ticket(ttl_sec=60.0, account_id=effective_acc_id, is_superadmin=is_sup),
+        "ttl_sec": 60,
+        "account_id": effective_acc_id,
+    }
 
 
 @public_subrouter.get("/live/stream", dependencies=[Depends(verify_live_stream_auth)])
 async def stream_live_state(
     request: Request,
-    account_id: int = 1,
+    account_id: Optional[int] = Query(None),
     once: bool = Query(False),
 ) -> StreamingResponse:
     """
@@ -834,11 +842,30 @@ async def stream_live_state(
     - Пушит event: slice_update при реальном изменении содержимого любого среза.
     - Шлет `: ping` каждые 25 секунд для удержания соединения за reverse-proxy.
     """
-    hub = _get_hub(account_id)
+    principal = getattr(request.state, "principal", None)
+    sse_info = getattr(request.state, "sse_ticket_info", None)
+    if sse_info is not None:
+        allowed_acc_id = int(sse_info["account_id"])
+        is_sup = bool(sse_info["is_superadmin"])
+    elif principal is not None:
+        allowed_acc_id = int(principal.account_id or 1)
+        is_sup = bool(principal.is_superadmin)
+    else:
+        allowed_acc_id = 1
+        is_sup = True
+
+    if account_id is None:
+        effective_account_id = allowed_acc_id
+    else:
+        if not is_sup and int(account_id) != allowed_acc_id:
+            raise HTTPException(status_code=403, detail="Forbidden: Cross-tenant SSE stream access denied")
+        effective_account_id = int(account_id)
+
+    hub = _get_hub(effective_account_id)
 
     # Если хаб ещё пустой, запускаем неблокирующий фоновый прогрев
-    if not hub.get_versions(account_id):
-        ctrl = getattr(get_runtime(account_id), "scheduler_controller", None)
+    if not hub.get_versions(effective_account_id):
+        ctrl = getattr(get_runtime(effective_account_id), "scheduler_controller", None)
         if ctrl is not None:
             try:
                 asyncio.create_task(ctrl.warmup_all())
@@ -846,10 +873,10 @@ async def stream_live_state(
                 pass
 
     async def event_generator():
-        q = hub.subscribe(account_id)
+        q = hub.subscribe(effective_account_id)
         idle_ticks = 0
         try:
-            snap = hub.get_snapshot(account_id)
+            snap = hub.get_snapshot(effective_account_id)
             yield f"event: snapshot\ndata: {json.dumps(snap, ensure_ascii=False, default=str)}\n\n"
             if once or hub.is_shutting_down:
                 return
@@ -872,7 +899,7 @@ async def stream_live_state(
         except (asyncio.CancelledError, GeneratorExit):
             return
         finally:
-            hub.unsubscribe(account_id, q)
+            hub.unsubscribe(effective_account_id, q)
 
     return StreamingResponse(
         event_generator(),

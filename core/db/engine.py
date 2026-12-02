@@ -12,6 +12,7 @@ from sqlalchemy import text, event
 from core.config import settings
 from core.models import Base
 from core.db.migrations import (
+    _migrate_accounts,
     _migrate_bot_configs,
     _migrate_notifications,
     _migrate_tracked_candidates,
@@ -131,6 +132,7 @@ async def init_db(engine: Optional[AsyncEngine] = None) -> None:
 
     async with eng.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+        await conn.run_sync(_migrate_accounts)
         await conn.run_sync(_migrate_bot_configs)
         await conn.run_sync(_migrate_notifications)
         await conn.run_sync(_migrate_tracked_candidates)

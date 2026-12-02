@@ -27,7 +27,22 @@ class Account(Base):
     nickname = Column(String(100), nullable=True)
     phone = Column(String(50), unique=True, nullable=False)
     is_active = Column(Boolean, default=True, nullable=False)
+    owner_tg_id = Column(BigInteger, nullable=True, index=True)
+    owner_username = Column(String(100), nullable=True)
+    role = Column(String(20), default="user", nullable=False)
+    status = Column(String(20), default="active", nullable=False)
+    tier = Column(String(20), default="free", nullable=False)
+    priority_score = Column(Integer, default=0, nullable=False)
+    proxy_url = Column(Text, nullable=True)
+    session_name = Column(String(120), nullable=True)
+    expires_at = Column(DateTime, nullable=True)
+    waitlist_joined_at = Column(DateTime, nullable=True)
+    waitlist_notified_at = Column(DateTime, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+    __table_args__ = (
+        Index("ix_accounts_status_priority", "status", "priority_score", "waitlist_joined_at"),
+    )
 
     session_data = relationship("SessionData", back_populates="account", uselist=False, cascade="all, delete-orphan")
     snapshots = relationship("PlayerSnapshot", back_populates="account", cascade="all, delete-orphan")

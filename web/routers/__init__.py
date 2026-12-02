@@ -1,5 +1,6 @@
 from fastapi import APIRouter
 
+from web.routers.accounts import public_subrouter as accounts_public_router
 from web.routers.assets import public_subrouter as assets_public_router
 from web.routers.assets import router as assets_router
 from web.routers.bosses import router as bosses_router
@@ -16,6 +17,7 @@ from web.routers.wardrobe import router as wardrobe_router
 
 def include_all_routers(api_router: APIRouter, public_router: APIRouter) -> None:
     """Подключает все доменные роутеры к корневым api_router и public_router без дублирования префиксов."""
+    public_router.include_router(accounts_public_router)
     public_router.include_router(assets_public_router)
     public_router.include_router(social_public_router)
     public_router.include_router(system_public_router)

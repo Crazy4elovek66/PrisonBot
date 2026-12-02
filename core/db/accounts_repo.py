@@ -1,0 +1,497 @@
+"""Репозиторий управления многопользовательскими аккаунтами, слотами и листом ожидания."""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import datetime
+from typing import Any, Dict, List, Optional
+
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
+
+from core.config import settings
+from core.db.engine import get_engine, get_session
+from core.models import Account, BotConfig
+
+TIER_PRIORITY_MAP: Dict[str, int] = {
+    "free": 0,
+    "paid": 100,
+    "vip": 500,
+    "admin": 1000,
+}
+
+ACTIVE_SLOT_STATUSES = ("active", "pending_auth")
+_registration_lock = asyncio.Lock()
+
+
+def _resolve_engine(engine: Optional[AsyncEngine] = None) -> AsyncEngine:
+    return engine or get_engine()
+
+
+def _clean_username(username: Optional[str]) -> Optional[str]:
+    if not username:
+        return None
+    cleaned = str(username).strip().lstrip("@")
+    return cleaned[:100] if cleaned else None
+
+
+def _clean_nickname(nickname: Optional[str]) -> Optional[str]:
+    if not nickname:
+        return None
+    cleaned = str(nickname).strip()
+    return cleaned[:100] if cleaned else None
+
+
+async def _ensure_bot_config_in_session(session: AsyncSession, account_id: int) -> None:
+    res = await session.execute(select(BotConfig).where(BotConfig.account_id == account_id))
+    if res.scalar_one_or_none() is None:
+        session.add(BotConfig(account_id=account_id))
+
+
+async def _compute_slots_in_session(
+    session: AsyncSession,
+    *,
+    max_active_slots: Optional[int] = None,
+    registration_mode: Optional[str] = None,
+) -> Dict[str, Any]:
+    effective_max = max(
+        0,
+        int(max_active_slots if max_active_slots is not None else getattr(settings, "MAX_ACTIVE_USER_SLOTS", 10)),
+    )
+    mode = str(
+        registration_mode if registration_mode is not None else getattr(settings, "REGISTRATION_MODE", "open") or "open"
+    ).strip().lower()
+
+    res = await session.execute(select(Account.role, Account.status, Account.tier))
+    rows = res.all()
+
+    active_user_slots = 0
+    occupied_free_slots = 0
+    occupied_paid_slots = 0
+    waitlist_count = 0
+    total_registered_users = len(rows)
+
+    for role, status, tier in rows:
+        if status == "waitlisted":
+            waitlist_count += 1
+        if role != "superadmin" and status in ACTIVE_SLOT_STATUSES:
+            active_user_slots += 1
+            if tier in ("paid", "vip"):
+                occupied_paid_slots += 1
+            else:
+                occupied_free_slots += 1
+
+    free_slots_left = max(0, effective_max - active_user_slots)
+    return {
+        "max_active_slots": effective_max,
+        "active_user_slots": active_user_slots,
+        "occupied_free_slots": occupied_free_slots,
+        "occupied_paid_slots": occupied_paid_slots,
+        "free_slots_left": free_slots_left,
+        "waitlist_count": waitlist_count,
+        "total_registered_users": total_registered_users,
+        "registration_mode": mode,
+    }
+
+
+async def _get_waitlist_position_in_session(session: AsyncSession, account_id: int) -> Optional[int]:
+    res = await session.execute(
+        select(Account.id)
+        .where(Account.status == "waitlisted")
+        .order_by(Account.priority_score.desc(), Account.waitlist_joined_at.asc(), Account.id.asc())
+    )
+    ids = [row[0] for row in res.all()]
+    try:
+        return ids.index(account_id) + 1
+    except ValueError:
+        return None
+
+
+async def ensure_primary_admin_account(
+    engine: Optional[AsyncEngine] = None,
+    *,
+    admin_tg_id: Optional[int] = None,
+) -> Account:
+    """Привязывает account_id=1 к ADMIN_TG_ID и гарантирует права superadmin."""
+    eng = _resolve_engine(engine)
+    effective_admin_id = int(
+        admin_tg_id if admin_tg_id is not None else (getattr(settings, "ADMIN_TG_ID", 0) or 0)
+    )
+    async with get_session(eng) as session:
+        res = await session.execute(select(Account).where(Account.id == 1))
+        acc = res.scalar_one_or_none()
+        if acc is None and effective_admin_id > 0:
+            res_tg = await session.execute(select(Account).where(Account.owner_tg_id == effective_admin_id))
+            acc = res_tg.scalar_one_or_none()
+        if acc is None:
+            phone_val = f"tg:{effective_admin_id}" if effective_admin_id > 0 else "owner_admin"
+            acc = Account(
+                id=1,
+                phone=phone_val,
+                owner_tg_id=effective_admin_id if effective_admin_id > 0 else None,
+                role="superadmin",
+                status="active",
+                tier="admin",
+                priority_score=TIER_PRIORITY_MAP["admin"],
+                is_active=True,
+            )
+            session.add(acc)
+            await session.flush()
+        else:
+            acc.role = "superadmin"
+            acc.status = "active"
+            acc.tier = "admin"
+            acc.priority_score = TIER_PRIORITY_MAP["admin"]
+            acc.is_active = True
+            if effective_admin_id > 0 and acc.owner_tg_id != effective_admin_id:
+                acc.owner_tg_id = effective_admin_id
+        await _ensure_bot_config_in_session(session, acc.id)
+        await session.flush()
+        await session.refresh(acc)
+        session.expunge(acc)
+        return acc
+
+
+async def get_account_by_id(account_id: int, engine: Optional[AsyncEngine] = None) -> Optional[Account]:
+    eng = _resolve_engine(engine)
+    async with get_session(eng) as session:
+        res = await session.execute(select(Account).where(Account.id == int(account_id)))
+        acc = res.scalar_one_or_none()
+        if acc is not None:
+            session.expunge(acc)
+        return acc
+
+
+async def get_account_by_tg_id(tg_id: int, engine: Optional[AsyncEngine] = None) -> Optional[Account]:
+    eng = _resolve_engine(engine)
+    async with get_session(eng) as session:
+        res = await session.execute(select(Account).where(Account.owner_tg_id == int(tg_id)))
+        acc = res.scalar_one_or_none()
+        if acc is not None:
+            session.expunge(acc)
+        return acc
+
+
+async def list_accounts(
+    engine: Optional[AsyncEngine] = None,
+    *,
+    status: Optional[str] = None,
+    role: Optional[str] = None,
+) -> List[Account]:
+    eng = _resolve_engine(engine)
+    async with get_session(eng) as session:
+        stmt = select(Account).order_by(Account.id.asc())
+        if status is not None:
+            stmt = stmt.where(Account.status == status)
+        if role is not None:
+            stmt = stmt.where(Account.role == role)
+        res = await session.execute(stmt)
+        items = list(res.scalars().all())
+        for item in items:
+            session.expunge(item)
+        return items
+
+
+async def get_slot_capacity_stats(
+    engine: Optional[AsyncEngine] = None,
+    *,
+    max_active_slots: Optional[int] = None,
+    registration_mode: Optional[str] = None,
+) -> Dict[str, Any]:
+    eng = _resolve_engine(engine)
+    async with get_session(eng) as session:
+        return await _compute_slots_in_session(
+            session,
+            max_active_slots=max_active_slots,
+            registration_mode=registration_mode,
+        )
+
+
+async def get_waitlist_position(account_id: int, engine: Optional[AsyncEngine] = None) -> Optional[int]:
+    eng = _resolve_engine(engine)
+    async with get_session(eng) as session:
+        return await _get_waitlist_position_in_session(session, int(account_id))
+
+
+async def register_or_get_telegram_user(
+    tg_id: int,
+    username: Optional[str] = None,
+    nickname: Optional[str] = None,
+    *,
+    engine: Optional[AsyncEngine] = None,
+    max_active_slots: Optional[int] = None,
+    registration_mode: Optional[str] = None,
+    waitlist_enabled: Optional[bool] = None,
+) -> Dict[str, Any]:
+    """Идемпотентная саморегистрация Telegram-пользователя с учетом лимита слотов и листа ожидания."""
+    eng = _resolve_engine(engine)
+    uid = int(tg_id)
+    clean_uname = _clean_username(username)
+    clean_nick = _clean_nickname(nickname)
+    admin_tg_id = int(getattr(settings, "ADMIN_TG_ID", 0) or 0)
+    eff_waitlist = (
+        bool(waitlist_enabled)
+        if waitlist_enabled is not None
+        else bool(getattr(settings, "WAITLIST_ENABLED", True))
+    )
+
+    async with _registration_lock:
+        if admin_tg_id > 0 and uid == admin_tg_id:
+            acc = await ensure_primary_admin_account(eng, admin_tg_id=admin_tg_id)
+            if clean_uname or clean_nick:
+                async with get_session(eng) as session:
+                    res = await session.execute(select(Account).where(Account.id == acc.id))
+                    db_acc = res.scalar_one()
+                    if clean_uname:
+                        db_acc.owner_username = clean_uname
+                    if clean_nick and not db_acc.nickname:
+                        db_acc.nickname = clean_nick
+                    await session.flush()
+                    await session.refresh(db_acc)
+                    session.expunge(db_acc)
+                    acc = db_acc
+            slots = await get_slot_capacity_stats(
+                eng,
+                max_active_slots=max_active_slots,
+                registration_mode=registration_mode,
+            )
+            return {
+                "account": acc,
+                "account_id": acc.id,
+                "created": False,
+                "status": acc.status,
+                "role": acc.role,
+                "tier": acc.tier,
+                "priority_score": acc.priority_score,
+                "waitlist_position": None,
+                "registration_closed": False,
+                "slots": slots,
+            }
+
+        async with get_session(eng) as session:
+            res = await session.execute(select(Account).where(Account.owner_tg_id == uid))
+            existing = res.scalar_one_or_none()
+            if existing is not None:
+                if clean_uname:
+                    existing.owner_username = clean_uname
+                if clean_nick and not existing.nickname:
+                    existing.nickname = clean_nick
+                await session.flush()
+                waitlist_pos = (
+                    await _get_waitlist_position_in_session(session, existing.id)
+                    if existing.status == "waitlisted"
+                    else None
+                )
+                slots = await _compute_slots_in_session(
+                    session,
+                    max_active_slots=max_active_slots,
+                    registration_mode=registration_mode,
+                )
+                await session.refresh(existing)
+                session.expunge(existing)
+                return {
+                    "account": existing,
+                    "account_id": existing.id,
+                    "created": False,
+                    "status": existing.status,
+                    "role": existing.role,
+                    "tier": existing.tier,
+                    "priority_score": existing.priority_score,
+                    "waitlist_position": waitlist_pos,
+                    "registration_closed": False,
+                    "slots": slots,
+                }
+
+            slots = await _compute_slots_in_session(
+                session,
+                max_active_slots=max_active_slots,
+                registration_mode=registration_mode,
+            )
+            if slots["registration_mode"] in ("closed", "invite_only"):
+                return {
+                    "account": None,
+                    "account_id": None,
+                    "created": False,
+                    "status": "closed",
+                    "role": "guest",
+                    "tier": "free",
+                    "priority_score": 0,
+                    "waitlist_position": None,
+                    "registration_closed": True,
+                    "slots": slots,
+                }
+
+            now_dt = datetime.utcnow()
+            if slots["free_slots_left"] > 0:
+                acc = Account(
+                    owner_tg_id=uid,
+                    owner_username=clean_uname,
+                    nickname=clean_nick,
+                    phone=f"tg:{uid}",
+                    is_active=True,
+                    role="user",
+                    status="pending_auth",
+                    tier="free",
+                    priority_score=TIER_PRIORITY_MAP["free"],
+                )
+                session.add(acc)
+                await session.flush()
+                await _ensure_bot_config_in_session(session, acc.id)
+                await session.flush()
+                slots_after = await _compute_slots_in_session(
+                    session,
+                    max_active_slots=max_active_slots,
+                    registration_mode=registration_mode,
+                )
+                await session.refresh(acc)
+                session.expunge(acc)
+                return {
+                    "account": acc,
+                    "account_id": acc.id,
+                    "created": True,
+                    "status": acc.status,
+                    "role": acc.role,
+                    "tier": acc.tier,
+                    "priority_score": acc.priority_score,
+                    "waitlist_position": None,
+                    "registration_closed": False,
+                    "slots": slots_after,
+                }
+
+            if not eff_waitlist:
+                return {
+                    "account": None,
+                    "account_id": None,
+                    "created": False,
+                    "status": "closed",
+                    "role": "guest",
+                    "tier": "free",
+                    "priority_score": 0,
+                    "waitlist_position": None,
+                    "registration_closed": True,
+                    "slots": slots,
+                }
+
+            acc = Account(
+                owner_tg_id=uid,
+                owner_username=clean_uname,
+                nickname=clean_nick,
+                phone=f"tg:{uid}",
+                is_active=False,
+                role="user",
+                status="waitlisted",
+                tier="free",
+                priority_score=TIER_PRIORITY_MAP["free"],
+                waitlist_joined_at=now_dt,
+            )
+            session.add(acc)
+            await session.flush()
+            await _ensure_bot_config_in_session(session, acc.id)
+            await session.flush()
+            waitlist_pos = await _get_waitlist_position_in_session(session, acc.id)
+            slots_after = await _compute_slots_in_session(
+                session,
+                max_active_slots=max_active_slots,
+                registration_mode=registration_mode,
+            )
+            await session.refresh(acc)
+            session.expunge(acc)
+            return {
+                "account": acc,
+                "account_id": acc.id,
+                "created": True,
+                "status": acc.status,
+                "role": acc.role,
+                "tier": acc.tier,
+                "priority_score": acc.priority_score,
+                "waitlist_position": waitlist_pos,
+                "registration_closed": False,
+                "slots": slots_after,
+            }
+
+
+async def promote_next_from_waitlist(
+    engine: Optional[AsyncEngine] = None,
+    *,
+    max_active_slots: Optional[int] = None,
+) -> Optional[Account]:
+    """Продвигает самого приоритетного игрока из листа ожидания в pending_auth при наличии свободного слота."""
+    eng = _resolve_engine(engine)
+    async with _registration_lock:
+        async with get_session(eng) as session:
+            slots = await _compute_slots_in_session(session, max_active_slots=max_active_slots)
+            if slots["free_slots_left"] <= 0:
+                return None
+
+            res = await session.execute(
+                select(Account)
+                .where(Account.status == "waitlisted")
+                .order_by(Account.priority_score.desc(), Account.waitlist_joined_at.asc(), Account.id.asc())
+                .limit(1)
+            )
+            candidate = res.scalar_one_or_none()
+            if candidate is None:
+                return None
+
+            candidate.status = "pending_auth"
+            candidate.is_active = True
+            candidate.waitlist_notified_at = datetime.utcnow()
+            await session.flush()
+            await session.refresh(candidate)
+            session.expunge(candidate)
+            return candidate
+
+
+async def upgrade_account_tier_and_priority(
+    account_id: int,
+    *,
+    tier: str,
+    priority_score: Optional[int] = None,
+    expires_at: Optional[datetime] = None,
+    engine: Optional[AsyncEngine] = None,
+) -> Optional[Account]:
+    """Обновляет тариф, числовой приоритет и срок действия аккаунта."""
+    eng = _resolve_engine(engine)
+    clean_tier = str(tier).strip().lower()
+    eff_priority = (
+        int(priority_score)
+        if priority_score is not None
+        else TIER_PRIORITY_MAP.get(clean_tier, 0)
+    )
+    async with get_session(eng) as session:
+        res = await session.execute(select(Account).where(Account.id == int(account_id)))
+        acc = res.scalar_one_or_none()
+        if acc is None:
+            return None
+        acc.tier = clean_tier
+        acc.priority_score = eff_priority
+        if expires_at is not None:
+            acc.expires_at = expires_at
+        await session.flush()
+        await session.refresh(acc)
+        session.expunge(acc)
+        return acc
+
+
+async def update_account_status(
+    account_id: int,
+    status: str,
+    *,
+    engine: Optional[AsyncEngine] = None,
+) -> Optional[Account]:
+    """Безопасная смена статуса аккаунта."""
+    eng = _resolve_engine(engine)
+    clean_status = str(status).strip().lower()
+    async with get_session(eng) as session:
+        res = await session.execute(select(Account).where(Account.id == int(account_id)))
+        acc = res.scalar_one_or_none()
+        if acc is None:
+            return None
+        acc.status = clean_status
+        acc.is_active = clean_status in ("active", "pending_auth")
+        if clean_status == "waitlisted" and acc.waitlist_joined_at is None:
+            acc.waitlist_joined_at = datetime.utcnow()
+        await session.flush()
+        await session.refresh(acc)
+        session.expunge(acc)
+        return acc

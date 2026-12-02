@@ -281,3 +281,83 @@ async def cb_resume(query: CallbackQuery) -> None:
     except Exception:
         pass
     await query.answer("Планировщик возобновлен")
+
+
+public_bot_router = Router()
+
+
+def format_public_start_reply(
+    account,
+    *,
+    slots: dict,
+    waitlist_position: Optional[int] = None,
+    registration_closed: bool = False,
+) -> tuple[str, Optional[InlineKeyboardMarkup]]:
+    """Формирует текст ответа и клавиатуру для публичного входа /start."""
+    if registration_closed or account is None:
+        return (
+            "Регистрация новых пользователей временно закрыта. Попробуйте позже.",
+            None,
+        )
+
+    acc_status = str(getattr(account, "status", "") or "").lower()
+    if acc_status == "suspended":
+        return (
+            "Доступ к вашему аккаунту ограничен. Обратитесь к администратору.",
+            None,
+        )
+
+    if acc_status == "waitlisted":
+        active_slots = int((slots or {}).get("active_user_slots", 0))
+        max_slots = int((slots or {}).get("max_active_slots", 0))
+        pos = int(waitlist_position or 1)
+        return (
+            f"Все стартовые слоты сейчас заняты ({active_slots}/{max_slots}). "
+            f"Вы добавлены в лист ожидания на позицию #{pos} - бот автоматически напишет вам, "
+            "как только освободится место или мы расширим сервер!",
+            None,
+        )
+
+    kb = None
+    pub_url = str(getattr(settings, "WEBAPP_PUBLIC_URL", "") or "").strip()
+    if pub_url.startswith("http"):
+        kb = InlineKeyboardMarkup(
+            inline_keyboard=[
+                [InlineKeyboardButton(text="Открыть панель", web_app=WebAppInfo(url=pub_url))]
+            ]
+        )
+
+    if acc_status == "pending_auth":
+        return (
+            "Добро пожаловать в PrisonBot! Для вас зарезервирован свободный слот - откройте панель для подключения.",
+            kb,
+        )
+
+    return (
+        "Добро пожаловать в PrisonBot! Ваш слот активен и готов к работе.",
+        kb,
+    )
+
+
+@public_bot_router.message(Command("start"))
+async def cmd_public_start(message: Message) -> None:
+    """Публичный вход /start для новых и обычных пользователей."""
+    user = getattr(message, "from_user", None)
+    if user is None or not getattr(user, "id", None):
+        return
+    from core.database import register_or_get_telegram_user
+
+    eng = getattr(bot_context, "db_engine", None)
+    res = await register_or_get_telegram_user(
+        tg_id=int(user.id),
+        username=getattr(user, "username", None),
+        nickname=getattr(user, "full_name", None) or getattr(user, "first_name", None),
+        engine=eng,
+    )
+    text, kb = format_public_start_reply(
+        res.get("account"),
+        slots=res.get("slots") or {},
+        waitlist_position=res.get("waitlist_position"),
+        registration_closed=bool(res.get("registration_closed")),
+    )
+    await message.answer(text, reply_markup=kb)

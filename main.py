@@ -10,7 +10,7 @@ import uvicorn
 
 from core.admin_logs import install_admin_log_handler
 from core.config import settings
-from core.database import init_db, get_session, get_engine
+from core.database import init_db, get_session, get_engine, ensure_primary_admin_account
 from core.models import Account, SessionData
 from core.scheduler import create_scheduler
 from core.runtime_registry import runtime_registry
@@ -38,7 +38,7 @@ from workers.fartovy_worker import FartovyWorker
 from workers.zaruby_worker import ZarubyWorker
 from workers.status_guard_worker import StatusGuardWorker
 from bot.notifier import TelegramNotifier
-from bot.handlers import router as bot_router, bot_context
+from bot.handlers import router as bot_router, public_bot_router, bot_context
 from web.app import app as web_app
 
 logging.basicConfig(
@@ -74,6 +74,7 @@ async def run_bot(once_mode: bool = False) -> None:
     await init_db()
 
     account = await ensure_default_account()
+    await ensure_primary_admin_account()
     auth_provider = AuthProvider(account_id=account.id)
     http_client = GameHttpClient(auth_provider=auth_provider, health_monitor=server_health_monitor)
     player_api = PlayerAPI(http_client=http_client)
@@ -94,6 +95,7 @@ async def run_bot(once_mode: bool = False) -> None:
             bot = Bot(token=settings.TG_BOT_TOKEN)
             dp = Dispatcher()
             dp.include_router(bot_router)
+            dp.include_router(public_bot_router)
             logger.info("Telegram-бот управления успешно настроен.")
         except Exception as e:
             logger.warning(f"Не удалось инициализировать aiogram Bot: {e}")

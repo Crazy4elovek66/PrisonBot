@@ -195,3 +195,34 @@ def _migrate_boss_presets(connection) -> None:
     for col_name, col_type in col_defs:
         if col_name not in existing_cols:
             connection.execute(text(f"ALTER TABLE boss_presets ADD COLUMN {col_name} {col_type};"))
+
+
+def _migrate_accounts(connection) -> None:
+    """Автоматическая идемпотентная миграция многопользовательских колонок таблицы accounts."""
+    cursor = connection.execute(text("PRAGMA table_info(accounts);"))
+    existing_cols = {row[1] for row in cursor.fetchall()}
+    if not existing_cols:
+        return
+
+    col_defs = [
+        ("owner_tg_id", "BIGINT"),
+        ("owner_username", "VARCHAR(100)"),
+        ("role", "VARCHAR(20) DEFAULT 'user' NOT NULL"),
+        ("status", "VARCHAR(20) DEFAULT 'active' NOT NULL"),
+        ("tier", "VARCHAR(20) DEFAULT 'free' NOT NULL"),
+        ("priority_score", "INTEGER DEFAULT 0 NOT NULL"),
+        ("proxy_url", "TEXT"),
+        ("session_name", "VARCHAR(120)"),
+        ("expires_at", "DATETIME"),
+        ("waitlist_joined_at", "DATETIME"),
+        ("waitlist_notified_at", "DATETIME"),
+    ]
+
+    for col_name, col_type in col_defs:
+        if col_name not in existing_cols:
+            connection.execute(text(f"ALTER TABLE accounts ADD COLUMN {col_name} {col_type};"))
+
+    connection.execute(text("CREATE INDEX IF NOT EXISTS ix_accounts_owner_tg_id ON accounts (owner_tg_id);"))
+    connection.execute(
+        text("CREATE INDEX IF NOT EXISTS ix_accounts_status_priority ON accounts (status, priority_score, waitlist_joined_at);")
+    )
