@@ -207,6 +207,7 @@ def _migrate_tracked_candidates(connection) -> None:
     connection.execute(text("CREATE INDEX IF NOT EXISTS ix_tracked_candidates_score ON tracked_candidates (score);"))
     connection.execute(text("CREATE INDEX IF NOT EXISTS ix_tracked_candidates_enriched_at ON tracked_candidates (enriched_at);"))
     connection.execute(text("CREATE INDEX IF NOT EXISTS ix_tracked_candidates_last_seen_at ON tracked_candidates (last_seen_at);"))
+    connection.execute(text("CREATE INDEX IF NOT EXISTS ix_tracked_candidates_authority ON tracked_candidates (authority);"))
 
     # Сброс устаревших фиктивных значений урона 250/60/30, нулевых оружейных статов и нулевого авторитета для переобогащения реальными данными
     connection.execute(

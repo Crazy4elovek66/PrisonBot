@@ -285,6 +285,7 @@ def _build_wardrobe_sets(
             "rarity": itm.get("rarity") or "B2",
             "imageUrl": _proxy_asset_url(raw_item_url),
             "rawImageUrl": raw_item_url,
+            "isAnimated": bool(raw_item_url and ("Clotch/Zone3/" in raw_item_url or "Clotch/BrushAnim/" in raw_item_url)),
             "cardPreviewUrl": _proxy_asset_url(itm.get("cardPreviewUrl") or ""),
             "authorityValue": int(itm.get("authorityValue") or part_bonuses.get("authority") or 0),
             "bonuses": part_bonuses,

@@ -26,6 +26,10 @@ from core.drop_parser import DropParser
 logger = logging.getLogger(__name__)
 
 
+_LAST_FRIENDS_HARVEST_AT: Dict[int, float] = {}
+FRIENDS_HARVEST_COOLDOWN_SEC = 6 * 3600.0
+
+
 class SocialWorker:
     """
     Воркер социальных действий и игровых событий:
@@ -229,6 +233,74 @@ class SocialWorker:
                 )
 
         return removed_count
+
+    async def harvest_friends_to_global_db(
+        self,
+        profiles: Optional[List[Dict[str, Any]]] = None,
+        *,
+        force: bool = False,
+        max_pages: int = 20,
+        page_size: int = 100,
+    ) -> int:
+        """
+        Периодически (раз в 6 часов на аккаунт) выгружает друзей аккаунта в общую базу `tracked_candidates`.
+        """
+        if not self.db_engine:
+            return 0
+        now_mono = time.monotonic()
+        last_at = _LAST_FRIENDS_HARVEST_AT.get(self.account_id, 0.0)
+        if not force and last_at > 0 and (now_mono - last_at) < FRIENDS_HARVEST_COOLDOWN_SEC:
+            return 0
+
+        collected: List[Dict[str, Any]] = []
+        if isinstance(profiles, list) and profiles:
+            collected = profiles
+        elif hasattr(self.api, "get_friend_profiles"):
+            for page in range(max_pages):
+                try:
+                    if page > 0 and self.enable_jitter:
+                        await asyncio.sleep(0.3)
+                    res = await self.api.get_friend_profiles(page=page, page_size=page_size)
+                    page_items = (
+                        res.get("profiles")
+                        or res.get("friends")
+                        or res.get("items")
+                        or res.get("data")
+                        or []
+                        if isinstance(res, dict)
+                        else (res if isinstance(res, list) else [])
+                    )
+                    if not isinstance(page_items, list) or not page_items:
+                        break
+                    collected.extend(page_items)
+                    if len(page_items) < page_size:
+                        break
+                except Exception as he:
+                    logger.debug("harvest_friends page %s error: %s", page, he)
+                    break
+        elif hasattr(self.api, "get_all_friend_profiles"):
+            try:
+                res_all = await self.api.get_all_friend_profiles(page_size=page_size, max_pages=max_pages)
+                if isinstance(res_all, list):
+                    collected = res_all
+            except Exception as he:
+                logger.debug("harvest_friends get_all_friend_profiles error: %s", he)
+
+        if not collected:
+            return 0
+
+        try:
+            from core.db.social_repo import bulk_upsert_tracked_candidates
+            cnt = await bulk_upsert_tracked_candidates(
+                collected,
+                source="friends_harvest",
+                engine=self.db_engine,
+            )
+            _LAST_FRIENDS_HARVEST_AT[self.account_id] = now_mono
+            return cnt
+        except Exception as e:
+            logger.warning("Ошибка сохранения друзей в tracked_candidates: %s", e)
+            return 0
 
     async def check_incoming_friend_requests(self, config: Optional[Any] = None) -> Dict[str, Any]:
         """
@@ -523,6 +595,8 @@ class SocialWorker:
             if hasattr(self.api, "get_all_friend_profiles"):
                 raw_profiles = await self.api.get_all_friend_profiles()
                 if isinstance(raw_profiles, list):
+                    if raw_profiles and self.db_engine:
+                        await self.harvest_friends_to_global_db(profiles=raw_profiles)
                     for p in raw_profiles:
                         if isinstance(p, dict):
                             uid = p.get("userId") or p.get("id")
@@ -533,6 +607,8 @@ class SocialWorker:
                                     profiles_by_id[uid_int] = p
                                 except (ValueError, TypeError):
                                     pass
+            elif self.db_engine:
+                await self.harvest_friends_to_global_db()
         except Exception as e:
             logger.debug("get_all_friend_profiles error: %s", e)
 

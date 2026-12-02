@@ -772,3 +772,250 @@ async def select_outreach_candidates_for_account(
     if len(window) > 1:
         random.shuffle(window)
     return window[:lim]
+
+
+NEGATIVE_INTERACTION_TYPES: Set[str] = {
+    "spit_balanda",
+    "spit",
+    "spit_soup",
+    "harknut",
+    "throw_yeast",
+    "yeast",
+    "add_yeast",
+    "tossdroj",
+    "stress_victim",
+    "harass",
+    "raid_victim",
+    "terpila",
+    "fight",
+}
+
+
+async def bulk_upsert_tracked_candidates(
+    players: List[Dict[str, Any]],
+    source: str = "friends_harvest",
+    engine: Optional[Any] = None,
+) -> int:
+    """
+    Пакетное пополнение глобального справочника `tracked_candidates` без N+1 запросов.
+    Дедуплицирует входной список по user_id, чтобы PostgreSQL ON CONFLICT DO UPDATE
+    никогда не падал с CardinalityViolationError, и не затирает обогащенные данные.
+    """
+    from sqlalchemy import case
+
+    if not isinstance(players, list) or not players:
+        return 0
+
+    from client.api.social import parse_obshak_info
+
+    norm_src = normalize_outreach_source(source) if source else "friends_harvest"
+    dedup: Dict[int, Dict[str, Any]] = {}
+    now_dt = datetime.utcnow()
+
+    for raw in players:
+        if not isinstance(raw, dict):
+            continue
+        raw_uid = raw.get("userId") if raw.get("userId") is not None else (raw.get("playerId") if raw.get("playerId") is not None else raw.get("id"))
+        try:
+            uid = int(raw_uid)
+        except (TypeError, ValueError):
+            continue
+        if uid <= 0:
+            continue
+
+        nick = str(raw.get("nickname") or raw.get("name") or "").strip()
+        auth = max(0, int(raw.get("authority") or 0))
+        lvl = max(0, int(raw.get("level") or raw.get("lvl") or 0))
+        photo = str(raw.get("photoUrl") or raw.get("photo_url") or raw.get("avatarUrl") or "").strip() or None
+        wep = raw.get("weaponDamage") or raw.get("WeaponDamage") or {}
+        poi = max(0, int(raw.get("poisonDamage") or (wep.get("poison") if isinstance(wep, dict) else 0) or 0))
+        gun = max(0, int(raw.get("gunshotDamage") or (wep.get("gunshot") if isinstance(wep, dict) else 0) or 0))
+        kni = max(0, int(raw.get("knifeDamage") or (wep.get("knife") if isinstance(wep, dict) else 0) or 0))
+        tot_dmg = max(0, int(raw.get("totalDamage") or raw.get("damage") or (poi + gun + kni) or 0))
+        ob_info = parse_obshak_info(raw)
+        ob_tier = str(ob_info.get("obshak_tier") or raw.get("obshak_type") or "unknown").strip().lower()
+        if ob_tier in ("", "none") and not ob_info.get("has_obshak"):
+            ob_tier = "none" if raw.get("obshak_type") == "none" else "unknown"
+        has_ob = bool(ob_info.get("has_obshak")) if ob_tier not in ("unknown", "none") else False
+
+        prev = dedup.get(uid)
+        if prev is None:
+            dedup[uid] = {
+                "user_id": uid,
+                "nickname": nick or f"Игрок {uid}",
+                "photo_url": photo,
+                "authority": auth,
+                "level": lvl,
+                "poison_damage": poi,
+                "gunshot_damage": gun,
+                "knife_damage": kni,
+                "total_damage": tot_dmg,
+                "has_obshak": has_ob,
+                "obshak_type": ob_tier,
+                "obshak_checked_at": float(now_dt.timestamp()) if ob_tier != "unknown" else None,
+                "source": norm_src,
+                "first_seen_at": now_dt,
+                "last_seen_at": now_dt,
+                "last_snapshot_at": now_dt,
+            }
+        else:
+            if nick and prev["nickname"].startswith("Игрок "):
+                prev["nickname"] = nick
+            elif nick:
+                prev["nickname"] = nick
+            if photo:
+                prev["photo_url"] = photo
+            if auth > prev["authority"]:
+                prev["authority"] = auth
+            if lvl > prev["level"]:
+                prev["level"] = lvl
+            if tot_dmg > prev["total_damage"]:
+                prev["total_damage"] = tot_dmg
+            if poi > prev["poison_damage"]:
+                prev["poison_damage"] = poi
+            if ob_tier != "unknown":
+                prev["obshak_type"] = ob_tier
+                prev["has_obshak"] = has_ob
+                prev["obshak_checked_at"] = float(now_dt.timestamp())
+
+    if not dedup:
+        return 0
+
+    eng = engine or get_engine()
+    rows = list(dedup.values())
+    chunk_size = 300
+    async with get_session(eng) as session:
+        for i in range(0, len(rows), chunk_size):
+            chunk = rows[i : i + chunk_size]
+            ins = pg_insert(TrackedCandidate).values(chunk)
+            stmt = ins.on_conflict_do_update(
+                index_elements=["user_id"],
+                set_={
+                    "nickname": case(
+                        (
+                            func.length(func.trim(ins.excluded.nickname)) > 0,
+                            case(
+                                (ins.excluded.nickname.like("Игрок %"), TrackedCandidate.nickname),
+                                else_=ins.excluded.nickname,
+                            ),
+                        ),
+                        else_=TrackedCandidate.nickname,
+                    ),
+                    "photo_url": func.coalesce(
+                        func.nullif(ins.excluded.photo_url, ""),
+                        TrackedCandidate.photo_url,
+                    ),
+                    "authority": case(
+                        (ins.excluded.authority > 0, ins.excluded.authority),
+                        else_=TrackedCandidate.authority,
+                    ),
+                    "level": func.greatest(func.coalesce(TrackedCandidate.level, 0), ins.excluded.level),
+                    "poison_damage": func.greatest(func.coalesce(TrackedCandidate.poison_damage, 0), ins.excluded.poison_damage),
+                    "gunshot_damage": func.greatest(func.coalesce(TrackedCandidate.gunshot_damage, 0), ins.excluded.gunshot_damage),
+                    "knife_damage": func.greatest(func.coalesce(TrackedCandidate.knife_damage, 0), ins.excluded.knife_damage),
+                    "total_damage": func.greatest(func.coalesce(TrackedCandidate.total_damage, 0), ins.excluded.total_damage),
+                    "obshak_type": case(
+                        (ins.excluded.obshak_type != "unknown", ins.excluded.obshak_type),
+                        else_=case(
+                            (TrackedCandidate.obshak_type == "", "unknown"),
+                            else_=TrackedCandidate.obshak_type,
+                        ),
+                    ),
+                    "has_obshak": case(
+                        (ins.excluded.obshak_type != "unknown", ins.excluded.has_obshak),
+                        else_=TrackedCandidate.has_obshak,
+                    ),
+                    "obshak_checked_at": case(
+                        (ins.excluded.obshak_type != "unknown", ins.excluded.obshak_checked_at),
+                        else_=TrackedCandidate.obshak_checked_at,
+                    ),
+                    "last_seen_at": now_dt,
+                },
+            )
+            await session.execute(stmt)
+        await session.commit()
+    return len(rows)
+
+
+async def select_interaction_targets_for_account(
+    account_id: int,
+    action_type: str = "UpgradeBiceps",
+    limit: int = 80,
+    *,
+    negative: Optional[bool] = None,
+    exclude_ids: Optional[Set[int]] = None,
+    exclude_friends: bool = False,
+    day_msk: Optional[str] = None,
+    engine: Optional[Any] = None,
+) -> List[int]:
+    """
+    Выбирает цели для авто-взаимодействий из глобального `tracked_candidates`.
+    Для негативных действий (Harknut, TossDroj, Fight и др.) сортирует строго:
+    1) Сначала игроки с известным authority > 0 по authority ASC, user_id ASC;
+    2) Игроки с authority = 0 / NULL - только в конце (после исчерпания пула с authority > 0).
+    """
+    from datetime import datetime, timedelta
+    from sqlalchemy import case
+    from core.models import DailyInteractionTarget
+
+    eng = engine or get_engine()
+    acc_id = int(account_id or 1)
+    lim = max(1, int(limit or 80))
+    act_norm = str(action_type or "").strip().lower()
+    is_neg = bool(negative) if negative is not None else (act_norm in NEGATIVE_INTERACTION_TYPES)
+    action_group = "negative" if is_neg else "biceps"
+    eff_day = day_msk or (datetime.utcnow() + timedelta(hours=3)).strftime("%Y-%m-%d")
+
+    excl: Set[int] = set(int(x) for x in (exclude_ids or set()) if x is not None and int(x) > 0)
+
+    async with get_session(eng) as session:
+        self_uid = (
+            await session.execute(select(Account.game_user_id).where(Account.id == acc_id))
+        ).scalar_one_or_none()
+        if self_uid is not None and int(self_uid) > 0:
+            excl.add(int(self_uid))
+
+        done_rows = (
+            await session.execute(
+                select(DailyInteractionTarget.target_id).where(
+                    DailyInteractionTarget.account_id == acc_id,
+                    DailyInteractionTarget.day_msk == eff_day,
+                    DailyInteractionTarget.action_group == action_group,
+                )
+            )
+        ).scalars().all()
+        for uid in done_rows:
+            if uid is not None and int(uid) > 0:
+                excl.add(int(uid))
+
+        if exclude_friends:
+            fr_rows = (
+                await session.execute(
+                    select(FriendStats.user_id).where(
+                        FriendStats.account_id == acc_id,
+                        FriendStats.is_current_friend == True,
+                    )
+                )
+            ).scalars().all()
+            for uid in fr_rows:
+                if uid is not None and int(uid) > 0:
+                    excl.add(int(uid))
+
+        stmt = select(TrackedCandidate.user_id).where(TrackedCandidate.user_id > 0)
+        if excl:
+            stmt = stmt.where(TrackedCandidate.user_id.notin_(list(excl)))
+
+        if is_neg:
+            stmt = stmt.order_by(
+                case((func.coalesce(TrackedCandidate.authority, 0) > 0, 0), else_=1).asc(),
+                func.coalesce(TrackedCandidate.authority, 0).asc(),
+                TrackedCandidate.user_id.asc(),
+            )
+        else:
+            stmt = stmt.order_by(
+                TrackedCandidate.last_seen_at.desc(),
+                TrackedCandidate.id.desc(),
+            )
+
+        rows = (await session.execute(stmt.limit(lim))).scalars().all()
+    return [int(u) for u in rows if u is not None and int(u) > 0]

@@ -1421,6 +1421,16 @@ async def _sync_friends_stats_to_db(account_id: int, engine: Any, force: bool = 
         if hasattr(social_api, "get_all_friend_profiles"):
             raw_profiles = await social_api.get_all_friend_profiles()
             if isinstance(raw_profiles, list):
+                if raw_profiles and engine is not None:
+                    try:
+                        from core.db.social_repo import bulk_upsert_tracked_candidates
+                        await bulk_upsert_tracked_candidates(
+                            raw_profiles,
+                            source="friends_harvest",
+                            engine=engine,
+                        )
+                    except Exception:
+                        pass
                 for p in raw_profiles:
                     if isinstance(p, dict) and p.get("userId") is not None:
                         try:

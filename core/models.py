@@ -78,7 +78,7 @@ class PlayerSnapshot(Base):
     id = Column(Integer, primary_key=True, autoincrement=True)
     account_id = Column(Integer, ForeignKey("accounts.id", ondelete="CASCADE"), nullable=False)
     level = Column(Integer, default=0, nullable=False)
-    authority = Column(BigInteger, default=0, nullable=False)
+    authority = Column(BigInteger, default=0, nullable=False, index=True)
     biceps = Column(BigInteger, default=0, nullable=False)
     energy = Column(Integer, default=0, nullable=False)
     max_energy = Column(Integer, default=0, nullable=False)
@@ -276,7 +276,7 @@ class TrackedCandidate(Base):
     obshak_checked_at = Column(Float, nullable=True)
 
     level = Column(Integer, default=0, nullable=False)
-    authority = Column(BigInteger, default=0, nullable=False)
+    authority = Column(BigInteger, default=0, nullable=False, index=True)
     prev_authority = Column(BigInteger, default=0, nullable=False)
     authority_delta = Column(BigInteger, default=0, nullable=False)
 
@@ -335,7 +335,7 @@ class FriendStats(Base):
     photo_url = Column(Text, nullable=True)
 
     level = Column(Integer, default=0, nullable=False)
-    authority = Column(BigInteger, default=0, nullable=False)
+    authority = Column(BigInteger, default=0, nullable=False, index=True)
     prev_authority = Column(BigInteger, default=0, nullable=False)
 
     biceps = Column(Integer, default=0, nullable=False)

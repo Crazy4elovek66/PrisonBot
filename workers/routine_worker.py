@@ -234,21 +234,22 @@ class RoutineWorker:
         from_user_id: int,
         min_count: int = 80,
         force_refresh: bool = False,
+        negative: bool = False,
     ) -> List[int]:
         """
-        Собирает широкий дедуплицированный пул целей для фарма достижений (исключая свой userId):
-        1) Друзья
-        2) Кандидаты и отправленные заявки из БД (радар / рейды)
-        3) Топы игроков (weekly-top, achievements, friend/top100)
-        4) Участники бригад (recruitment + guild members)
+        Собирает широкий дедуплицированный пул целей для авто-взаимодействий (исключая свой userId):
+        1) Приоритетно из глобальной базы `tracked_candidates` (для negative=True строго authority > 0 ASC, затем 0/NULL)
+        2) Если не хватает - добирает живым пулом (друзья, топы, бригады), сразу пополняя `tracked_candidates`
         """
         now_ts = datetime.now(timezone.utc).timestamp()
-        cached_ts, cached_list = self._interaction_pool_cache
+        cache_attr = "_interaction_pool_cache_neg" if negative else "_interaction_pool_cache"
+        cached_ts, cached_list = getattr(self, cache_attr, (0.0, []))
         if not force_refresh and cached_list and (now_ts - cached_ts) < 600.0 and len(cached_list) >= min_count:
             return list(cached_list)
 
         targets: List[int] = []
         seen: set = {int(from_user_id)} if from_user_id else set()
+        live_profiles: List[Dict[str, Any]] = []
 
         def _add_uid(raw: Any) -> None:
             try:
@@ -265,28 +266,49 @@ class RoutineWorker:
             for item in items:
                 if isinstance(item, dict):
                     _add_uid(item.get("userId") or item.get("playerId") or item.get("id"))
+                    if (item.get("userId") or item.get("playerId") or item.get("id")):
+                        live_profiles.append(item)
                 elif isinstance(item, (int, str)):
                     _add_uid(item)
 
-        if self.social_api is not None:
-            if hasattr(self.social_api, "get_all_friend_profiles"):
-                try:
-                    _extract_from_items(await self.social_api.get_all_friend_profiles())
-                except Exception as e:
-                    logger.debug(f"collect_interaction_targets friends error: {e}")
+        # 1. При negative=False (biceps) сначала берем друзей, затем общую базу tracked_candidates;
+        # при negative=True приоритетно берем общую базу tracked_candidates строго по authority ASC
+        if not negative and self.social_api is not None and hasattr(self.social_api, "get_all_friend_profiles"):
+            try:
+                fr_profiles = await self.social_api.get_all_friend_profiles()
+                _extract_from_items(fr_profiles)
+            except Exception as e:
+                logger.debug(f"collect_interaction_targets friends error: {e}")
 
         if self.db_engine is not None:
             try:
+                from core.db.social_repo import select_interaction_targets_for_account
+                db_uids = await select_interaction_targets_for_account(
+                    self.account_id,
+                    action_type="Harknut" if negative else "UpgradeBiceps",
+                    limit=max(min_count, 200),
+                    negative=negative,
+                    engine=self.db_engine,
+                )
+                for uid in db_uids:
+                    _add_uid(uid)
+            except Exception as e:
+                logger.debug(f"collect_interaction_targets global db error: {e}")
+
+        # 2. Добор из живого пула при нехватке целей в общей базе (или если нет БД)
+        if negative and self.social_api is not None and len(targets) < min_count:
+            if hasattr(self.social_api, "get_all_friend_profiles"):
+                try:
+                    fr_profiles = await self.social_api.get_all_friend_profiles()
+                    _extract_from_items(fr_profiles)
+                except Exception as e:
+                    logger.debug(f"collect_interaction_targets friends error: {e}")
+
+        if self.db_engine is not None and len(targets) < min_count:
+            try:
                 from sqlalchemy import select
-                from core.models import TrackedCandidate, SentFriendRequest
+                from core.models import SentFriendRequest
                 async with get_session(self.db_engine) as session:
-                    c_rows = (await session.execute(
-                        select(TrackedCandidate.user_id)
-                        .order_by(TrackedCandidate.last_seen_at.desc())
-                        .limit(200)
-                    )).scalars().all()
-                    for uid in c_rows:
-                        _add_uid(uid)
                     s_rows = (await session.execute(
                         select(SentFriendRequest.target_user_id)
                         .where(SentFriendRequest.account_id == self.account_id)
@@ -295,7 +317,7 @@ class RoutineWorker:
                     for uid in s_rows:
                         _add_uid(uid)
             except Exception as e:
-                logger.debug(f"collect_interaction_targets db error: {e}")
+                logger.debug(f"collect_interaction_targets sent_requests error: {e}")
 
         if self.social_api is not None and len(targets) < min_count:
             for fetcher_name in ("get_weekly_top", "get_weekly_achievements", "get_friend_top100"):
@@ -332,8 +354,34 @@ class RoutineWorker:
             except Exception as e:
                 logger.debug(f"collect_interaction_targets guilds error: {e}")
 
+        # 3. Сохраняем живые профили в общий tracked_candidates и при negative=True перечитываем в строгом порядке authority ASC
+        if self.db_engine is not None and live_profiles:
+            try:
+                from core.db.social_repo import bulk_upsert_tracked_candidates, select_interaction_targets_for_account
+                await bulk_upsert_tracked_candidates(live_profiles, source="friends_harvest", engine=self.db_engine)
+                if negative:
+                    refreshed_uids = await select_interaction_targets_for_account(
+                        self.account_id,
+                        action_type="Harknut",
+                        limit=max(min_count, 200),
+                        negative=True,
+                        engine=self.db_engine,
+                    )
+                    if refreshed_uids:
+                        ref_set = set(refreshed_uids)
+                        targets = [u for u in refreshed_uids if u != from_user_id] + [u for u in targets if u not in ref_set]
+            except Exception as e:
+                logger.debug(f"collect_interaction_targets bulk_upsert error: {e}")
+        elif negative and live_profiles and not self.db_engine:
+            auth_by_uid = {}
+            for p in live_profiles:
+                uid_p = p.get("userId") or p.get("playerId") or p.get("id")
+                if uid_p:
+                    auth_by_uid[int(uid_p)] = int(p.get("authority") or 0)
+            targets.sort(key=lambda u: (0 if auth_by_uid.get(u, 0) > 0 else 1, auth_by_uid.get(u, 0), u))
+
         if targets:
-            self._interaction_pool_cache = (now_ts, list(targets))
+            setattr(self, cache_attr, (now_ts, list(targets)))
         return targets
 
     async def _load_daily_interaction_groups(self, msk_today: str) -> Dict[str, set]:
@@ -452,8 +500,15 @@ class RoutineWorker:
                 logger.warning(f"auto_interactions: не удалось получить userId игрока: {e}")
                 return {"status": "error", "error": str(e)}
 
-        targets = await self.collect_interaction_targets(from_user_id, min_count=80)
-        summary: Dict[str, Any] = {"day": msk_today, "targets_pool": len(targets), "actions": {}}
+        has_biceps = any(grp == "biceps" for _, _, _, grp in enabled)
+        has_neg = any(grp == "negative" for _, _, _, grp in enabled)
+        biceps_targets = await self.collect_interaction_targets(from_user_id, min_count=80, negative=False) if has_biceps else []
+        neg_targets = await self.collect_interaction_targets(from_user_id, min_count=80, negative=True) if has_neg else []
+        summary: Dict[str, Any] = {
+            "day": msk_today,
+            "targets_pool": max(len(biceps_targets), len(neg_targets)),
+            "actions": {},
+        }
 
         limit_markers = ("лимит", "limit", "исчерпан", "больше нельзя", "максимум")
         already_markers = ("уже", "already", "использовано", "недоступ", "негатив", "этому игроку")
@@ -507,7 +562,7 @@ class RoutineWorker:
         # 1. Бицуха (независимая группа)
         for _, act, title, grp in enabled:
             if grp == "biceps":
-                done_cnt, hit_limit = await _execute_for_targets(act, title, grp, targets)
+                done_cnt, hit_limit = await _execute_for_targets(act, title, grp, biceps_targets)
                 summary["actions"][act] = {"done": done_cnt, "limit_reached": hit_limit}
                 if done_cnt > 0 or hit_limit:
                     await self._log_action(f"auto_{act.lower()}", "/api/interaction/perform", 200, True, {"title": title, "done": done_cnt, "limit_reached": hit_limit, "day": msk_today})
@@ -521,7 +576,7 @@ class RoutineWorker:
 
         if neg_enabled:
             neg_acted = done_today.setdefault("negative", set())
-            eligible_neg = [uid for uid in targets if uid not in neg_acted]
+            eligible_neg = [uid for uid in neg_targets if uid not in neg_acted]
             if len(neg_enabled) == 2:
                 (act1, title1), (act2, title2) = neg_enabled[0], neg_enabled[1]
                 slice1 = eligible_neg[0::2]
@@ -1033,6 +1088,12 @@ class RoutineWorker:
                         try:
                             if hasattr(s_api, "get_all_friend_profiles"):
                                 friends = await s_api.get_all_friend_profiles()
+                                if isinstance(friends, list) and friends and self.db_engine is not None:
+                                    try:
+                                        from core.db.social_repo import bulk_upsert_tracked_candidates
+                                        await bulk_upsert_tracked_candidates(friends, source="friends_harvest", engine=self.db_engine)
+                                    except Exception:
+                                        pass
                             elif hasattr(s_api, "get_friends_list"):
                                 fl = await s_api.get_friends_list()
                                 friends = fl.get("friends", []) if isinstance(fl, dict) else (fl if isinstance(fl, list) else [])

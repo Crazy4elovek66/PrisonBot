@@ -394,6 +394,10 @@ const FITTING_CONFIG = {
     nose: { x: -205, y: -582, scale: 1 },
     mouth: { x: -207, y: -543, scale: 1 },
   },
+  mouthOffsets: {
+    1: { x: -208, y: -544, scale: 1.2 },
+    2: { x: -326, y: -595, scale: 1.2 },
+  },
 };
 
 function getResolutionDensity(dim, resConfig) {
@@ -896,18 +900,22 @@ async function prepareFittingRoomLayers(currentToken = null) {
       const face = charLayers.face || {};
       parallelUrls.add(face.nose || face.noseUrl || "assets/PrisonV3/Face/Nose/Nose1.png");
       parallelUrls.add(face.mouth || face.mouthUrl || "assets/PrisonV3/Face/Mouth/Mouth1.png");
+      const _addPreloadImageUrl = (rawU) => {
+        if (!rawU) return;
+        const s = String(rawU);
+        if (/(^|\/)Clotch\/(Zone3|BrushAnim)\//i.test(s) || (!/\.(?:png|webp|jpg|jpeg)(?:\?|$)/i.test(s) && s.includes("/"))) return;
+        parallelUrls.add(s);
+      };
       for (const cVal of Object.values(charLayers.clothingZones || {})) {
         const u = typeof cVal === "object" ? (cVal.imageUrl || cVal.url) : String(cVal);
-        if (u) parallelUrls.add(u);
+        _addPreloadImageUrl(u);
       }
       if (fittingRoomPreview?.type === "set" && Array.isArray(fittingRoomPreview.set?.parts)) {
         for (const p of fittingRoomPreview.set.parts) {
-          const u = p.imageUrl || p.previewUrl || p.cardPreviewUrl;
-          if (u) parallelUrls.add(u);
+          _addPreloadImageUrl(p.imageUrl || p.previewUrl || p.cardPreviewUrl);
         }
       } else if (fittingRoomPreview?.type === "item") {
-        const u = fittingRoomPreview.item?.imageUrl || fittingRoomPreview.item?.previewUrl || fittingRoomPreview.item?.cardPreviewUrl;
-        if (u) parallelUrls.add(u);
+        _addPreloadImageUrl(fittingRoomPreview.item?.imageUrl || fittingRoomPreview.item?.previewUrl || fittingRoomPreview.item?.cardPreviewUrl);
       }
     }
     if (parallelUrls.size > 0) {
@@ -1115,10 +1123,7 @@ async function prepareFittingRoomLayers(currentToken = null) {
     }
 
     const mouthUrl = face.mouth || face.mouthUrl || "assets/PrisonV3/Face/Mouth/Mouth1.png";
-    const mouthImg = await getCanvasImage(mouthUrl);
-    if (mouthImg) {
-      layers.push({ ...FITTING_CONFIG.faceOffsets.mouth, img: mouthImg, resolution: FITTING_CONFIG.density.mouth });
-    }
+    const mouthInsertIdx = layers.length;
 
     // 2d. Clothing & Beard
     const clothingZones = { ...(charLayers.clothingZones || {}) };
@@ -1190,6 +1195,41 @@ async function prepareFittingRoomLayers(currentToken = null) {
     // Применяем игровое правило перекрытия зон (капюшон скрывает головной убор и очки/маску)
     applyClothingSuppressionRules(clothingZones);
 
+    // Если в Zone 3 нет активной вещи для рта - рисуем стандартный face.mouth в своем Z-слое
+    let zone3Rendered = false;
+    let zone3Layer = null;
+    if (clothingZones["3"]) {
+      const cVal = clothingZones["3"];
+      const cUrl = typeof cVal === "object" ? cVal.imageUrl || cVal.url : String(cVal);
+      if (cUrl) {
+        const isZone3Atlas = /(^|\/)Clotch\/Zone3\//i.test(cUrl) || (!/\.(?:png|webp|jpg|jpeg)$/i.test(cUrl) && cUrl.includes("/"));
+        if (isZone3Atlas) {
+          const mMatch = cUrl.match(/Zone3\/(\d+)(?:\/|$)/i) || cUrl.match(/(\d+)(?:_config)?\.(?:png|webp|json)$/i);
+          const mouthId = mMatch ? Number(mMatch[1]) : 1;
+          const rawFolder = extractRawAssetPath(cUrl).replace(/\/[^/]+\.(?:png|webp|json)$/i, "").replace(/\/+$/, "") + "/";
+          const atlas = await loadAtlas(rawFolder, String(mouthId), "clothing");
+          const offset = FITTING_CONFIG.mouthOffsets[mouthId] || FITTING_CONFIG.staticClothingOffsets[3] || { x: -208, y: -544, scale: 1.2 };
+          if (atlas) {
+            zone3Layer = { ...offset, atlas, overEyes: true };
+            zone3Rendered = true;
+          }
+        } else {
+          const cImg = await getCanvasImage(cUrl);
+          if (cImg) {
+            const offset = FITTING_CONFIG.staticClothingOffsets[3] || { x: 0, y: 0, scale: 1 };
+            zone3Layer = { ...offset, img: cImg, overEyes: true };
+            zone3Rendered = true;
+          }
+        }
+      }
+    }
+    if (!zone3Rendered) {
+      const mouthImg = await getCanvasImage(mouthUrl);
+      if (mouthImg) {
+        layers.splice(mouthInsertIdx, 0, { ...FITTING_CONFIG.faceOffsets.mouth, img: mouthImg, resolution: FITTING_CONFIG.density.mouth });
+      }
+    }
+
     // Footwear / lower clothing: Zone 7 (shoes/socks) first, then Zone 5 (pants) on top
     for (const z of ["7", "5"]) {
       if (clothingZones[z]) {
@@ -1254,17 +1294,9 @@ async function prepareFittingRoomLayers(currentToken = null) {
       }
     }
 
-    // Zone 3: Face mask / accessory
-    if (clothingZones["3"]) {
-      const cVal = clothingZones["3"];
-      const cUrl = typeof cVal === "object" ? cVal.imageUrl || cVal.url : String(cVal);
-      if (cUrl) {
-        const cImg = await getCanvasImage(cUrl);
-        if (cImg) {
-          const offset = FITTING_CONFIG.staticClothingOffsets[3] || { x: 0, y: 0, scale: 1 };
-          layers.push({ ...offset, img: cImg, overEyes: true });
-        }
-      }
+    // Zone 3: Face mask / mouth accessory (animated atlas Clotch/Zone3/N/ or static)
+    if (zone3Layer) {
+      layers.push(zone3Layer);
     }
 
     // Zone 14 tattoo (drawn over hand)

@@ -84,8 +84,10 @@ from core.db.games_repo import (
 )
 from core.db.social_repo import (
     DEFAULT_OUTREACH_SOURCES,
+    NEGATIVE_INTERACTION_TYPES,
     OUTREACH_SOURCE_LABELS,
     _OUTREACH_SOURCE_ALIAS_MAP,
+    bulk_upsert_tracked_candidates,
     count_outreach_sent_last_24h,
     get_candidates_needing_profile_enrichment,
     get_friends_source_analytics,
@@ -97,6 +99,7 @@ from core.db.social_repo import (
     reconcile_friend_requests_with_friends,
     record_incoming_friend_request,
     record_outreach_history,
+    select_interaction_targets_for_account,
     select_outreach_candidates_for_account,
     upsert_tracked_candidate,
 )
@@ -169,6 +172,9 @@ __all__ = [
     "mark_friends_removed_in_outreach",
     "reconcile_friend_requests_with_friends",
     "select_outreach_candidates_for_account",
+    "select_interaction_targets_for_account",
+    "bulk_upsert_tracked_candidates",
+    "NEGATIVE_INTERACTION_TYPES",
     "get_friends_source_analytics",
     "upsert_tracked_candidate",
     "get_candidates_needing_profile_enrichment",
