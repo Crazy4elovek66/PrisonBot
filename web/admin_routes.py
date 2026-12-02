@@ -191,6 +191,7 @@ async def _collect_guards_snapshot(account_id: int, engine: Any) -> List[Dict[st
         {} if "date_msk" in raw_bl else raw_bl
     )
     from client.api.boss import FALLBACK_BOSSES, _load_bosses_catalog
+    from core.admin_snapshot import sanitize_guard_reason, translate_boss_mode_ru
     boss_names_map = {int(b["id"]): str(b.get("name") or f"Босс #{b['id']}") for b in (_load_bosses_catalog() or FALLBACK_BOSSES) if b.get("id") is not None}
     blocked_items: List[Dict[str, Any]] = []
     for bk, bv in blocked_map.items():
@@ -205,8 +206,9 @@ async def _collect_guards_snapshot(account_id: int, engine: Any) -> List[Dict[st
             "boss_id": bid_val,
             "boss_name": str(info_v.get("boss_name") or boss_names_map.get(bid_val) or f"Босс #{bid_val}"),
             "mode": mode_val,
+            "mode_label": translate_boss_mode_ru(mode_val),
             "account_id": int(account_id),
-            "reason": str(info_v.get("reason") or "blocked"),
+            "reason": sanitize_guard_reason(str(info_v.get("reason") or "blocked")),
             "blocked_at": info_v.get("at"),
         })
     bl_count = len(blocked_items)
@@ -1102,6 +1104,75 @@ async def get_admin_telemetry() -> Dict[str, Any]:
 async def get_admin_system() -> Dict[str, Any]:
     """Развернутый мониторинг сервера VPS, проекта Общак Бот и сторонних сервисов."""
     return await get_admin_telemetry()
+
+
+@admin_router.get("/export/snapshot")
+async def export_admin_snapshot(
+    request: Request,
+    log_limit: int = Query(1000, ge=100, le=1000),
+    account_id: int = 1,
+) -> Response:
+    """Формирует и отдает полный диагностический слепок панели в формате Markdown (.md)."""
+    from datetime import timedelta
+    from core.admin_snapshot import build_admin_diagnostic_snapshot_md
+
+    engine = _get_engine()
+    scheduler = getattr(bot_context, "scheduler", None)
+    controller = getattr(bot_context, "scheduler_controller", None)
+    shm = getattr(bot_context, "server_health", None)
+    workers_map = {
+        "routine": getattr(bot_context, "routine_worker", None),
+        "boss": getattr(bot_context, "boss_worker", None),
+        "prison": getattr(bot_context, "prison_worker", None),
+        "social": getattr(bot_context, "social_worker", None),
+        "friend_outreach": getattr(bot_context, "friend_outreach_worker", None),
+        "poker": getattr(bot_context, "poker_worker", None),
+        "fartovy": getattr(bot_context, "fartovy_worker", None),
+        "zaruby": getattr(bot_context, "zaruby_worker", None),
+        "status_guard": getattr(bot_context, "status_guard_worker", None),
+    }
+    modules = await module_registry.get_modules_snapshot(
+        account_id=account_id,
+        db_engine=engine,
+        scheduler=scheduler,
+        controller=controller,
+        health_monitor=shm,
+        workers_map=workers_map,
+    )
+    guards = await _collect_guards_snapshot(account_id, engine)
+
+    md_text = await build_admin_diagnostic_snapshot_md(
+        engine=engine,
+        log_limit=log_limit,
+        account_id=account_id,
+        guards_snapshot=guards,
+        modules_snapshot=modules,
+    )
+
+    try:
+        await log_admin_action(
+            actor=await get_admin_actor(request),
+            action="export_snapshot",
+            target="diagnostic_snapshot",
+            before_json=None,
+            after_json={"log_limit": int(log_limit), "bytes": len(md_text.encode("utf-8"))},
+            ip_address=get_client_ip(request),
+            account_id=account_id,
+            engine=engine,
+        )
+    except Exception:
+        pass
+
+    msk_now = datetime.now(timezone(timedelta(hours=3)))
+    filename = f"obwakbot-snapshot-{msk_now.strftime('%Y-%m-%d_%H-%M')}.md"
+    return Response(
+        content=md_text,
+        media_type="text/markdown; charset=utf-8",
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Cache-Control": "no-store",
+        },
+    )
 
 
 @admin_router.get("/stats")

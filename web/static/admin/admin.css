@@ -489,3 +489,14 @@ svg.ui-svg-icon {
   padding: 16px 4px;
 }
 
+.admin-btn-accent {
+  background: rgba(217, 119, 54, 0.2);
+  color: #f6c284;
+  border: 1px solid rgba(217, 119, 54, 0.55);
+}
+
+.admin-btn-accent:hover:not(:disabled) {
+  background: rgba(217, 119, 54, 0.35);
+  color: #ffffff;
+}
+

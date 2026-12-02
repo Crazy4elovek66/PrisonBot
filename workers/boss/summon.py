@@ -418,11 +418,13 @@ class BossSummonMixin:
         now_msk: Optional[datetime] = None,
     ) -> None:
         """Персистентно блокирует докупку ключей для (boss_id, mode) до 00:00 МСК (Circuit Breaker)."""
+        from core.admin_snapshot import sanitize_guard_reason
         ref_msk = now_msk or datetime.now(MSK_TZ)
         reg = self._get_daily_buy_blocklist(config, ref_msk)
         mode_key = str(mode or "pacansky").strip().lower()
+        clean_reason = sanitize_guard_reason(str(reason or "start_rejected"))
         reg["blocked"][f"{boss_id}:{mode_key}"] = {
-            "reason": str(reason or "start_rejected")[:240],
+            "reason": clean_reason[:180],
             "at": ref_msk.isoformat(),
         }
         if config is not None:
@@ -684,7 +686,8 @@ class BossSummonMixin:
                     _TEMP_BUY_COOLDOWN[cd_key] = time.monotonic() + TEMP_BUY_COOLDOWN_SEC
                     buy_err_reason = f"temp_buy_cooldown (retry_in={int(TEMP_BUY_COOLDOWN_SEC)}s, err={type(err).__name__})"
                 else:
-                    buy_err_reason = f"contract_error ({str(err)[:160]})"
+                    from core.admin_snapshot import format_http_error_short
+                    buy_err_reason = format_http_error_short(err)
                     await self._record_daily_buy_block(
                         config,
                         target_boss_id,
@@ -856,7 +859,8 @@ class BossSummonMixin:
                 except Exception as err:
                     logger.warning(f"Ошибка призыва босса в пресете (ID={b_id_int}): {err}")
                     if self._is_business_start_rejection(err):
-                        await self._record_daily_buy_block(config, b_id_int, b_mode, str(err))
+                        from core.admin_snapshot import format_http_error_short
+                        await self._record_daily_buy_block(config, b_id_int, b_mode, format_http_error_short(err))
                     await self._log_action(
                         "boss_preset_step_skip",
                         "/api/boss/start-attack",
@@ -1064,7 +1068,8 @@ class BossSummonMixin:
                 except Exception as err:
                     logger.warning(f"Не удалось призвать босса {b_id_int}, пробуем следующего: {err}")
                     if bought_in_step or self._is_business_start_rejection(err):
-                        await self._record_daily_buy_block(config, b_id_int, b_mode, str(err))
+                        from core.admin_snapshot import format_http_error_short
+                        await self._record_daily_buy_block(config, b_id_int, b_mode, format_http_error_short(err))
                     continue
 
             if not restart_selection:

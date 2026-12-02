@@ -250,8 +250,9 @@ function renderGuards(guards) {
     const blItems = Array.isArray(g.details?.blocked_items) ? g.details.blocked_items : [];
     const blHtml = blItems.length > 0
       ? `<div class="admin-bl-list" style="margin-top:6px;font-size:12px;color:var(--muted);">${blItems.map((it) => {
-          const modeTxt = it.mode ? `, ${esc(it.mode)}` : "";
-          return `<div>Акк #${it.account_id}: <b>${esc(it.boss_name)}</b> (ID=${it.boss_id}${modeTxt}) - ${esc(it.reason)}</div>`;
+          const modeLabel = it.mode_label || it.mode || "";
+          const modeTxt = modeLabel ? ` (${esc(modeLabel)})` : "";
+          return `<div>Акк #${it.account_id}: <b>${esc(it.boss_name)}</b>${modeTxt} - ${esc(it.reason)}</div>`;
         }).join("")}</div>`
       : "";
     return `
@@ -495,6 +496,45 @@ function initAdminUi() {
       showAdminToast("Данные обновлены");
     } catch (err) {
       showAdminToast(err.message, "err");
+    }
+  });
+
+  document.getElementById("btn-admin-export-snapshot")?.addEventListener("click", async () => {
+    const btn = document.getElementById("btn-admin-export-snapshot");
+    const lbl = document.getElementById("export-snapshot-label");
+    if (btn) btn.disabled = true;
+    if (lbl) lbl.textContent = "Сбор слепка...";
+    try {
+      const resp = await fetch(`${ADMIN_BASE_PREFIX}/api/v1/admin/export/snapshot?log_limit=1000`, {
+        method: "GET",
+        credentials: "include",
+      });
+      if (!resp.ok) {
+        let errTxt = `HTTP ${resp.status}`;
+        try {
+          const j = await resp.json();
+          if (j && j.detail) errTxt = String(j.detail);
+        } catch (e) {}
+        throw new Error(errTxt);
+      }
+      const mdBlob = await resp.blob();
+      const cd = resp.headers.get("Content-Disposition") || "";
+      const fnMatch = cd.match(/filename="?([^";\n]+)"?/i);
+      const filename = fnMatch ? fnMatch[1] : `obwakbot-snapshot-${new Date().toISOString().slice(0, 16).replace("T", "_").replace(":", "-")}.md`;
+      const url = URL.createObjectURL(mdBlob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1500);
+      showAdminToast(`Слепок сохранен: ${filename}`);
+    } catch (err) {
+      showAdminToast(`Ошибка экспорта слепка: ${err.message}`, "err");
+    } finally {
+      if (btn) btn.disabled = false;
+      if (lbl) lbl.textContent = "Слепок (.md)";
     }
   });
 
