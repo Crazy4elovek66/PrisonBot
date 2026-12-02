@@ -2,7 +2,7 @@ import asyncio
 import logging
 import time
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
@@ -71,6 +71,32 @@ class SchedulerController:
         self.status_guard_worker: Optional[Any] = None
         self._immediate_status_guard_task: Optional[asyncio.Task] = None
         self._last_ui_connect_refresh_mono: float = 0.0
+        self._is_paused: bool = False
+        self._account_job_ids: List[str] = []
+        self._first_sub_cb: Optional[Any] = None
+
+    def _resolve_job_id(self, primary_id: str, legacy_id: Optional[str] = None) -> str:
+        if self.scheduler is not None:
+            if self.scheduler.get_job(primary_id) is not None:
+                return primary_id
+            if legacy_id and self.scheduler.get_job(legacy_id) is not None:
+                return legacy_id
+        return primary_id
+
+    def is_paused(self) -> bool:
+        return bool(self._is_paused)
+
+    def pause(self) -> int:
+        self._is_paused = True
+        if self.scheduler is None:
+            return 0
+        return pause_account_jobs(self.scheduler, self.account_id)
+
+    def resume(self) -> int:
+        self._is_paused = False
+        if self.scheduler is None:
+            return 0
+        return resume_account_jobs(self.scheduler, self.account_id)
 
     def schedule_wakeup(self, worker_name: str, run_at_utc: datetime) -> None:
         """
@@ -144,7 +170,7 @@ class SchedulerController:
             self._stop_battle_watcher()
             interval_sec = self.BOSS_IDLE_INTERVAL_SEC
 
-        job_id = f"boss_worker_{self.account_id}"
+        job_id = self._resolve_job_id(f"acc_{self.account_id}_boss", f"boss_worker_{self.account_id}")
         try:
             job = self.scheduler.get_job(job_id)
             if job is not None:
@@ -225,7 +251,7 @@ class SchedulerController:
             logger.debug("BattleWatcher завершился с ошибкой: %s", e)
         finally:
             if self._boss_fast_mode and self.scheduler is not None:
-                job_id = f"boss_worker_{self.account_id}"
+                job_id = self._resolve_job_id(f"acc_{self.account_id}_boss", f"boss_worker_{self.account_id}")
                 try:
                     job = self.scheduler.get_job(job_id)
                     if job is not None:
@@ -239,7 +265,7 @@ class SchedulerController:
     def reschedule_prison_in(self, wait_seconds: float) -> None:
         """Планирует следующее пробуждение PrisonWorker точно к моменту накопления энергии на 1 этап."""
         clamped = max(15.0, min(float(wait_seconds), 300.0))
-        job_id = f"prison_worker_{self.account_id}"
+        job_id = self._resolve_job_id(f"acc_{self.account_id}_prison", f"prison_worker_{self.account_id}")
         try:
             job = self.scheduler.get_job(job_id)
             if job is not None:
@@ -468,7 +494,7 @@ class SchedulerController:
         if not self.status_guard_worker or not self.scheduler:
             return
         safe_minutes = max(1, min(1440, int(interval_minutes or 10)))
-        job_id = f"status_guard_worker_{self.account_id}"
+        job_id = self._resolve_job_id(f"acc_{self.account_id}_status_guard", f"status_guard_worker_{self.account_id}")
         try:
             if self.scheduler.get_job(job_id):
                 self.scheduler.reschedule_job(job_id, trigger=IntervalTrigger(minutes=safe_minutes))
@@ -524,7 +550,12 @@ class SchedulerController:
             await asyncio.sleep(0.35)
 
     def shutdown(self) -> None:
-        """Отменяет все фоновые задачи контроллера при мягкой остановке процесса."""
+        """Отменяет все фоновые задачи и отписывает колбэки контроллера."""
+        if self.state_hub is not None:
+            if hasattr(self.state_hub, "unregister_wakeup_callback"):
+                self.state_hub.unregister_wakeup_callback(self.schedule_wakeup)
+            if self._first_sub_cb is not None and hasattr(self.state_hub, "unregister_on_first_subscriber"):
+                self.state_hub.unregister_on_first_subscriber(self._first_sub_cb)
         tasks = [
             self._battle_watcher_task,
             self._immediate_boss_task,
@@ -622,6 +653,323 @@ class SchedulerController:
         logger.info("Первичный прогрев LiveStateHub завершен.")
 
 
+def _get_account_job_ids(scheduler: AsyncIOScheduler, account_id: int) -> List[str]:
+    acc_id = int(account_id)
+    prefix = f"acc_{acc_id}_"
+    legacy_suffix = f"_{acc_id}"
+    found: List[str] = []
+    tracked = getattr(scheduler, "_account_jobs", None)
+    if isinstance(tracked, dict):
+        for jid in tracked.get(acc_id, ()):
+            if jid not in found:
+                found.append(jid)
+    for job in scheduler.get_jobs():
+        jid = str(getattr(job, "id", "") or "")
+        if jid == "prune_db_records_global":
+            continue
+        if jid.startswith(prefix) or jid.endswith(legacy_suffix):
+            if jid not in found:
+                found.append(jid)
+    return found
+
+
+def pause_account_jobs(scheduler: AsyncIOScheduler, account_id: int) -> int:
+    """Ставит на паузу все задачи указанного account_id в общем планировщике."""
+    count = 0
+    for jid in _get_account_job_ids(scheduler, account_id):
+        job = scheduler.get_job(jid)
+        if job is not None:
+            try:
+                job.pause()
+                count += 1
+            except Exception as e:
+                logger.debug("pause_account_jobs(%s, %s) failed: %s", account_id, jid, e)
+    return count
+
+
+def resume_account_jobs(scheduler: AsyncIOScheduler, account_id: int) -> int:
+    """Возобновляет все задачи указанного account_id в общем планировщике."""
+    count = 0
+    for jid in _get_account_job_ids(scheduler, account_id):
+        job = scheduler.get_job(jid)
+        if job is not None:
+            try:
+                job.resume()
+                count += 1
+            except Exception as e:
+                logger.debug("resume_account_jobs(%s, %s) failed: %s", account_id, jid, e)
+    return count
+
+
+def unregister_account_jobs(scheduler: AsyncIOScheduler, account_id: int) -> int:
+    """Удаляет все задачи указанного account_id из общего планировщика."""
+    acc_id = int(account_id)
+    removed = 0
+    for jid in _get_account_job_ids(scheduler, acc_id):
+        try:
+            if scheduler.get_job(jid) is not None:
+                scheduler.remove_job(jid)
+                removed += 1
+        except Exception as e:
+            logger.debug("unregister_account_jobs(%s, %s) failed: %s", acc_id, jid, e)
+    tracked = getattr(scheduler, "_account_jobs", None)
+    if isinstance(tracked, dict):
+        tracked.pop(acc_id, None)
+    return removed
+
+
+def register_global_maintenance_job(scheduler: AsyncIOScheduler, db_engine: Any) -> str:
+    """Регистрирует единую глобальную задачу обслуживания PostgreSQL БД (1 раз в 24 часа)."""
+    from core.database import compact_database, prune_old_records
+
+    job_id = "prune_db_records_global"
+
+    async def _prune_db_records_job() -> None:
+        try:
+            await prune_old_records(db_engine, snapshot_days=30, action_log_days=14)
+            await compact_database(db_engine)
+        except Exception as de:
+            logger.debug("Ошибка плановой очистки БД: %s", de)
+
+    scheduler.add_job(
+        _prune_db_records_job,
+        trigger="interval",
+        hours=24,
+        id=job_id,
+        name="Global PostgreSQL Maintenance (Prune & VACUUM ANALYZE)",
+        replace_existing=True,
+        max_instances=1,
+    )
+    return job_id
+
+
+def register_account_jobs(
+    scheduler: AsyncIOScheduler,
+    *,
+    account_id: int,
+    controller: SchedulerController,
+    stagger_sec: float = 0.0,
+    routine_interval_minutes: Optional[int] = None,
+    boss_interval_minutes: Optional[int] = None,
+    prison_interval_minutes: Optional[int] = None,
+    social_interval_minutes: Optional[int] = None,
+    status_guard_interval_minutes: int = 10,
+) -> List[str]:
+    """Регистрирует полный набор фоновых задач одного аккаунта в общем AsyncIOScheduler со staggering."""
+    from core.module_registry import module_registry
+
+    acc_id = int(account_id)
+    controller.module_registry = module_registry
+    state_hub = controller.state_hub
+    if state_hub is not None and hasattr(state_hub, "register_wakeup_callback"):
+        state_hub.register_wakeup_callback(controller.schedule_wakeup)
+
+    job_ids: List[str] = []
+    now_utc = datetime.now(timezone.utc)
+    base_stagger = max(0.0, float(stagger_sec or 0.0))
+    interval_idx = 0
+
+    def _next_run(extra_delay: float = 0.0) -> Optional[datetime]:
+        nonlocal interval_idx
+        idx = interval_idx
+        interval_idx += 1
+        if base_stagger <= 0.0 and extra_delay <= 0.0:
+            return None
+        return now_utc + timedelta(seconds=base_stagger + extra_delay + idx * 0.5)
+
+    def _add_interval_job(jid: str, func, *, extra_delay: float = 0.0, **kwargs) -> None:
+        nrt = _next_run(extra_delay=extra_delay)
+        if nrt is not None:
+            kwargs["next_run_time"] = nrt
+        scheduler.add_job(
+            func,
+            trigger="interval",
+            id=jid,
+            replace_existing=True,
+            max_instances=1,
+            **kwargs,
+        )
+        job_ids.append(jid)
+
+    poker_worker = getattr(controller, "poker_worker", None)
+    fartovy_worker = getattr(controller, "fartovy_worker", None)
+    zaruby_worker = getattr(controller, "zaruby_worker", None)
+    status_guard_worker = getattr(controller, "status_guard_worker", None)
+    friend_outreach_worker = getattr(controller, "friend_outreach_worker", None)
+    routine_worker = controller.routine_worker
+    boss_worker = controller.boss_worker
+    prison_worker = controller.prison_worker
+    social_worker = controller.social_worker
+
+    if poker_worker is not None:
+        poker_worker.on_wakeup_schedule = controller.schedule_wakeup
+        _add_interval_job(
+            f"acc_{acc_id}_poker",
+            module_registry.wrap_job("poker", poker_worker.run_cycle, account_id=acc_id),
+            minutes=4,
+        )
+    if fartovy_worker is not None:
+        fartovy_worker.on_wakeup_schedule = controller.schedule_wakeup
+        _add_interval_job(
+            f"acc_{acc_id}_fartovy",
+            module_registry.wrap_job("fartovy", fartovy_worker.run_cycle, account_id=acc_id),
+            minutes=4,
+        )
+    if zaruby_worker is not None:
+        zaruby_worker.on_wakeup_schedule = controller.schedule_wakeup
+        _add_interval_job(
+            f"acc_{acc_id}_zaruby",
+            module_registry.wrap_job("zaruby", zaruby_worker.run_cycle, account_id=acc_id),
+            minutes=4,
+        )
+    if status_guard_worker is not None:
+        sg_interval = max(1, min(1440, int(status_guard_interval_minutes or 10)))
+        _add_interval_job(
+            f"acc_{acc_id}_status_guard",
+            module_registry.wrap_job("status_guard", status_guard_worker.run_cycle, account_id=acc_id),
+            minutes=sg_interval,
+            name=f"Status Guard Worker for account {acc_id}",
+        )
+
+    r_interval = routine_interval_minutes or settings.ROUTINE_INTERVAL_MINUTES
+    routine_worker.on_business_reschedule = controller.reschedule_business_in
+    _add_interval_job(
+        f"acc_{acc_id}_routine",
+        module_registry.wrap_job("routine", routine_worker.run_cycle, account_id=acc_id),
+        minutes=r_interval,
+        name=f"Routine Worker for account {acc_id}",
+    )
+
+    msk_tz = timezone(timedelta(hours=3))
+    for cron_id, fn, h, m, s, cname in (
+        (f"acc_{acc_id}_daily_toilet_paper_msk", routine_worker.claim_daily_toilet_paper_if_ready, 0, 1, 0, "Daily Toilet Paper 00:01 MSK"),
+        (f"acc_{acc_id}_daily_podogrev_send_msk", routine_worker.send_podogrev_if_ready, 0, 0, 5, "Daily Podogrev Send 00:00:05 MSK"),
+        (f"acc_{acc_id}_daily_auto_interactions_msk", routine_worker.process_auto_interactions, 0, 0, 10, "Daily Auto Interactions 00:00:10 MSK"),
+    ):
+        scheduler.add_job(
+            fn,
+            trigger=CronTrigger(hour=h, minute=m, second=s, timezone=msk_tz),
+            id=cron_id,
+            name=f"{cname} for account {acc_id}",
+            replace_existing=True,
+            max_instances=1,
+        )
+        job_ids.append(cron_id)
+    routine_worker.on_katala_reschedule = controller.reschedule_katala_in
+
+    if boss_worker is not None:
+        boss_worker.on_activity_change = controller.set_boss_fast_mode
+        boss_worker.on_melee_reschedule = controller.reschedule_boss_melee_in
+        boss_sec = SchedulerController.BOSS_IDLE_INTERVAL_SEC
+        _add_interval_job(
+            f"acc_{acc_id}_boss",
+            module_registry.wrap_job("boss", boss_worker.run_cycle, account_id=acc_id),
+            seconds=boss_sec,
+            name=f"Boss Worker for account {acc_id}",
+        )
+        _add_interval_job(
+            f"acc_{acc_id}_boss_presets",
+            boss_worker.check_scheduled_presets,
+            minutes=1,
+            name=f"Boss Preset Scheduler for account {acc_id}",
+        )
+
+    if prison_worker is not None:
+        prison_worker.on_reschedule = controller.reschedule_prison_in
+        p_interval = prison_interval_minutes or settings.PRISON_INTERVAL_MINUTES
+        _add_interval_job(
+            f"acc_{acc_id}_prison",
+            module_registry.wrap_job("prison", prison_worker.run_cycle, account_id=acc_id),
+            minutes=p_interval,
+            name=f"Prison Worker for account {acc_id}",
+        )
+
+    if social_worker is not None:
+        s_interval = social_interval_minutes or settings.SOCIAL_INTERVAL_MINUTES
+        _add_interval_job(
+            f"acc_{acc_id}_social",
+            module_registry.wrap_job("social", social_worker.run_cycle, account_id=acc_id),
+            minutes=s_interval,
+            name=f"Social Worker for account {acc_id}",
+        )
+        _add_interval_job(
+            f"acc_{acc_id}_fast_friends",
+            social_worker.check_incoming_friend_requests,
+            seconds=SchedulerController.FRIEND_REQUESTS_FAST_SEC,
+            name=f"Fast Friend Requests Check for account {acc_id}",
+            coalesce=True,
+        )
+
+    if friend_outreach_worker is not None:
+        _add_interval_job(
+            f"acc_{acc_id}_friend_outreach",
+            module_registry.wrap_job("friend_outreach", friend_outreach_worker.run_cycle, account_id=acc_id),
+            extra_delay=10.0,
+            seconds=300,
+            name=f"Friend Outreach Worker for account {acc_id}",
+            coalesce=True,
+        )
+        _add_interval_job(
+            f"acc_{acc_id}_profile_enrichment",
+            friend_outreach_worker.run_profile_enrichment_pass,
+            extra_delay=15.0,
+            seconds=45,
+            name=f"Background Profile & Obshak Enrichment for account {acc_id}",
+            coalesce=True,
+        )
+
+    if state_hub is not None and hasattr(state_hub, "register_on_first_subscriber"):
+        def _on_first_sse(connected_acc_id: int) -> None:
+            if connected_acc_id == acc_id:
+                try:
+                    asyncio.get_running_loop().create_task(controller.on_ui_client_connected())
+                except RuntimeError:
+                    pass
+        controller._first_sub_cb = _on_first_sse
+        state_hub.register_on_first_subscriber(_on_first_sse)
+
+    _add_interval_job(
+        f"acc_{acc_id}_live_t1",
+        controller.refresh_tier1_periodic,
+        seconds=SchedulerController.TIER1_IDLE_SEC,
+        name=f"LiveStateHub Tier 1 for account {acc_id}",
+    )
+    _add_interval_job(
+        f"acc_{acc_id}_live_t2",
+        controller.refresh_tier2_periodic,
+        seconds=SchedulerController.TIER2_INTERVAL_SEC,
+        name=f"LiveStateHub Tier 2 for account {acc_id}",
+    )
+    _add_interval_job(
+        f"acc_{acc_id}_live_t3",
+        controller.refresh_tier3_periodic,
+        seconds=SchedulerController.TIER3_INTERVAL_SEC,
+        name=f"LiveStateHub Tier 3 for account {acc_id}",
+    )
+
+    if getattr(routine_worker, "db_engine", None) is not None:
+        from core.database import prune_old_notifications
+
+        async def _prune_notifs_job() -> None:
+            try:
+                await prune_old_notifications(routine_worker.db_engine, days=settings.NOTIFICATIONS_RETENTION_DAYS)
+            except Exception as pe:
+                logger.debug("Ошибка плановой очистки уведомлений: %s", pe)
+
+        _add_interval_job(
+            f"acc_{acc_id}_prune_notifs",
+            _prune_notifs_job,
+            hours=1,
+            name=f"Prune Notifications > {settings.NOTIFICATIONS_RETENTION_DAYS}d for account {acc_id}",
+        )
+
+    controller._account_job_ids = list(job_ids)
+    if not hasattr(scheduler, "_account_jobs") or not isinstance(getattr(scheduler, "_account_jobs"), dict):
+        setattr(scheduler, "_account_jobs", {})
+    scheduler._account_jobs[acc_id] = list(job_ids)
+    return job_ids
+
+
 def create_scheduler(
     routine_worker: RoutineWorker,
     boss_worker: Optional[BossWorker] = None,
@@ -639,7 +987,6 @@ def create_scheduler(
     status_guard_interval_minutes: int = 10,
 ) -> AsyncIOScheduler:
     """Создает и настраивает AsyncIOScheduler + SchedulerController для воркеров и фонового LiveStateHub."""
-    from core.module_registry import module_registry
     scheduler = AsyncIOScheduler()
     acc_id = routine_worker.account_id
     controller = SchedulerController(
@@ -655,281 +1002,20 @@ def create_scheduler(
     controller.zaruby_worker = zaruby_worker
     controller.friend_outreach_worker = friend_outreach_worker
     controller.status_guard_worker = status_guard_worker
-    controller.module_registry = module_registry
-    try:
-        from core.state_hub import state_hub
-        state_hub.register_wakeup_callback(controller.schedule_wakeup)
-    except Exception:
-        pass
 
-    if poker_worker is not None:
-        poker_worker.on_wakeup_schedule = controller.schedule_wakeup
-        scheduler.add_job(
-            module_registry.wrap_job("poker", poker_worker.run_cycle, account_id=acc_id),
-            trigger="interval",
-            minutes=4,
-            id=f"poker_worker_{acc_id}",
-            replace_existing=True,
-            max_instances=1,
-        )
-    if fartovy_worker is not None:
-        fartovy_worker.on_wakeup_schedule = controller.schedule_wakeup
-        scheduler.add_job(
-            module_registry.wrap_job("fartovy", fartovy_worker.run_cycle, account_id=acc_id),
-            trigger="interval",
-            minutes=4,
-            id=f"fartovy_worker_{acc_id}",
-            replace_existing=True,
-            max_instances=1,
-        )
-    if zaruby_worker is not None:
-        zaruby_worker.on_wakeup_schedule = controller.schedule_wakeup
-        scheduler.add_job(
-            module_registry.wrap_job("zaruby", zaruby_worker.run_cycle, account_id=acc_id),
-            trigger="interval",
-            minutes=4,
-            id=f"zaruby_worker_{acc_id}",
-            replace_existing=True,
-            max_instances=1,
-        )
-    if status_guard_worker is not None:
-        sg_interval = max(1, min(1440, int(status_guard_interval_minutes or 10)))
-        scheduler.add_job(
-            module_registry.wrap_job("status_guard", status_guard_worker.run_cycle, account_id=acc_id),
-            trigger="interval",
-            minutes=sg_interval,
-            id=f"status_guard_worker_{acc_id}",
-            name=f"Status Guard Worker for account {acc_id}",
-            replace_existing=True,
-            max_instances=1,
-        )
-
-    r_interval = routine_interval_minutes or settings.ROUTINE_INTERVAL_MINUTES
-    routine_worker.on_business_reschedule = controller.reschedule_business_in
-    scheduler.add_job(
-        module_registry.wrap_job("routine", routine_worker.run_cycle, account_id=acc_id),
-        trigger="interval",
-        minutes=r_interval,
-        id=f"routine_worker_{acc_id}",
-        name=f"Routine Worker for account {acc_id}",
-        replace_existing=True,
-        max_instances=1,
+    register_account_jobs(
+        scheduler,
+        account_id=acc_id,
+        controller=controller,
+        stagger_sec=0.0,
+        routine_interval_minutes=routine_interval_minutes,
+        boss_interval_minutes=boss_interval_minutes,
+        prison_interval_minutes=prison_interval_minutes,
+        social_interval_minutes=social_interval_minutes,
+        status_guard_interval_minutes=status_guard_interval_minutes,
     )
-    logger.info(f"RoutineWorker зарегистрирован с интервалом {r_interval} минут.")
-
-    msk_tz = timezone(timedelta(hours=3))
-    scheduler.add_job(
-        routine_worker.claim_daily_toilet_paper_if_ready,
-        trigger=CronTrigger(hour=0, minute=1, timezone=msk_tz),
-        id=f"daily_toilet_paper_msk_{acc_id}",
-        name=f"Daily Toilet Paper 00:01 MSK for account {acc_id}",
-        replace_existing=True,
-        max_instances=1,
-    )
-    logger.info("Cron-триггер ежедневной туалетной бумаги (00:01 МСК) зарегистрирован.")
-
-    scheduler.add_job(
-        routine_worker.send_podogrev_if_ready,
-        trigger=CronTrigger(hour=0, minute=0, second=5, timezone=msk_tz),
-        id=f"daily_podogrev_send_msk_{acc_id}",
-        name=f"Daily Podogrev Send 00:00:05 MSK for account {acc_id}",
-        replace_existing=True,
-        max_instances=1,
-    )
-    logger.info("Cron-триггер ежедневной раздачи подогревов (00:00:05 МСК) зарегистрирован.")
-
-    scheduler.add_job(
-        routine_worker.process_auto_interactions,
-        trigger=CronTrigger(hour=0, minute=0, second=10, timezone=msk_tz),
-        id=f"daily_auto_interactions_msk_{acc_id}",
-        name=f"Daily Auto Interactions 00:00:10 MSK for account {acc_id}",
-        replace_existing=True,
-        max_instances=1,
-    )
-    logger.info("Cron-триггер ежедневных авто-взаимодействий (00:00:10 МСК) зарегистрирован.")
-    routine_worker.on_katala_reschedule = controller.reschedule_katala_in
-
-    if boss_worker:
-        boss_worker.on_activity_change = controller.set_boss_fast_mode
-        boss_worker.on_melee_reschedule = controller.reschedule_boss_melee_in
-        boss_sec = SchedulerController.BOSS_IDLE_INTERVAL_SEC
-        scheduler.add_job(
-            module_registry.wrap_job("boss", boss_worker.run_cycle, account_id=acc_id),
-            trigger="interval",
-            seconds=boss_sec,
-            id=f"boss_worker_{acc_id}",
-            name=f"Boss Worker for account {acc_id}",
-            replace_existing=True,
-            max_instances=1,
-        )
-        logger.info(f"BossWorker зарегистрирован с адаптивным интервалом ({SchedulerController.BOSS_FAST_INTERVAL_SEC}с/{boss_sec}с).")
-
-        scheduler.add_job(
-            boss_worker.check_scheduled_presets,
-            trigger="interval",
-            minutes=1,
-            id=f"boss_preset_scheduler_{acc_id}",
-            name=f"Boss Preset Scheduler for account {acc_id}",
-            replace_existing=True,
-            max_instances=1,
-        )
-        logger.info("BossPreset scheduler зарегистрирован с интервалом 1 минута.")
-
-    if prison_worker:
-        prison_worker.on_reschedule = controller.reschedule_prison_in
-        p_interval = prison_interval_minutes or settings.PRISON_INTERVAL_MINUTES
-        scheduler.add_job(
-            module_registry.wrap_job("prison", prison_worker.run_cycle, account_id=acc_id),
-            trigger="interval",
-            minutes=p_interval,
-            id=f"prison_worker_{acc_id}",
-            name=f"Prison Worker for account {acc_id}",
-            replace_existing=True,
-            max_instances=1,
-        )
-        logger.info(f"PrisonWorker зарегистрирован с точным перерасчетом регена (резерв {p_interval} мин).")
-
-    if social_worker:
-        s_interval = social_interval_minutes or settings.SOCIAL_INTERVAL_MINUTES
-        scheduler.add_job(
-            module_registry.wrap_job("social", social_worker.run_cycle, account_id=acc_id),
-            trigger="interval",
-            minutes=s_interval,
-            id=f"social_worker_{acc_id}",
-            name=f"Social Worker for account {acc_id}",
-            replace_existing=True,
-            max_instances=1,
-        )
-        logger.info(f"SocialWorker зарегистрирован с интервалом {s_interval} минут.")
-
-        scheduler.add_job(
-            social_worker.check_incoming_friend_requests,
-            trigger="interval",
-            seconds=SchedulerController.FRIEND_REQUESTS_FAST_SEC,
-            id=f"friend_requests_fast_{acc_id}",
-            name=f"Fast Friend Requests Check for account {acc_id}",
-            replace_existing=True,
-            max_instances=1,
-            coalesce=True,
-        )
-        logger.info(
-            f"Быстрая проверка входящих заявок в друзья зарегистрирована с интервалом {SchedulerController.FRIEND_REQUESTS_FAST_SEC}с."
-        )
-
-    if friend_outreach_worker is not None:
-        scheduler.add_job(
-            module_registry.wrap_job("friend_outreach", friend_outreach_worker.run_cycle, account_id=acc_id),
-            trigger="interval",
-            seconds=300,
-            next_run_time=datetime.now(timezone.utc) + timedelta(seconds=10),
-            id=f"friend_outreach_worker_{acc_id}",
-            name=f"Friend Outreach Worker for account {acc_id}",
-            replace_existing=True,
-            max_instances=1,
-            coalesce=True,
-        )
-        scheduler.add_job(
-            friend_outreach_worker.run_profile_enrichment_pass,
-            trigger="interval",
-            seconds=45,
-            next_run_time=datetime.now(timezone.utc) + timedelta(seconds=15),
-            id=f"profile_obshak_enrichment_{acc_id}",
-            name=f"Background Profile & Obshak Enrichment for account {acc_id}",
-            replace_existing=True,
-            max_instances=1,
-            coalesce=True,
-        )
-        logger.info("FriendOutreachWorker и фоновое обогащение профилей/общака (45с, старт через 15с) зарегистрированы.")
-
-    # Многоуровневые фоновые обновления LiveStateHub (для бесшовного SSE UI)
-    if state_hub is not None and hasattr(state_hub, "register_on_first_subscriber"):
-        def _on_first_sse(connected_acc_id: int) -> None:
-            if connected_acc_id == acc_id:
-                try:
-                    asyncio.get_running_loop().create_task(controller.on_ui_client_connected())
-                except RuntimeError:
-                    pass
-        state_hub.register_on_first_subscriber(_on_first_sse)
-
-    scheduler.add_job(
-        controller.refresh_tier1_periodic,
-        trigger="interval",
-        seconds=SchedulerController.TIER1_IDLE_SEC,
-        id=f"hub_tier1_{acc_id}",
-        name=f"LiveStateHub Tier 1 for account {acc_id}",
-        replace_existing=True,
-        max_instances=1,
-    )
-    scheduler.add_job(
-        controller.refresh_tier2_periodic,
-        trigger="interval",
-        seconds=SchedulerController.TIER2_INTERVAL_SEC,
-        id=f"hub_tier2_{acc_id}",
-        name=f"LiveStateHub Tier 2 for account {acc_id}",
-        replace_existing=True,
-        max_instances=1,
-    )
-    scheduler.add_job(
-        controller.refresh_tier3_periodic,
-        trigger="interval",
-        seconds=SchedulerController.TIER3_INTERVAL_SEC,
-        id=f"hub_tier3_{acc_id}",
-        name=f"LiveStateHub Tier 3 for account {acc_id}",
-        replace_existing=True,
-        max_instances=1,
-    )
-
     if getattr(routine_worker, "db_engine", None) is not None:
-        from core.database import (
-            compact_database,
-            is_postgres_url,
-            measure_db_size_mb,
-            prune_old_notifications,
-            prune_old_records,
-        )
-        from sqlalchemy import text
-        async def _prune_notifs_job() -> None:
-            try:
-                await prune_old_notifications(routine_worker.db_engine, days=settings.NOTIFICATIONS_RETENTION_DAYS)
-            except Exception as pe:
-                logger.debug("Ошибка плановой очистки уведомлений: %s", pe)
-
-        async def _prune_db_records_job() -> None:
-            try:
-                await prune_old_records(routine_worker.db_engine, snapshot_days=30, action_log_days=14)
-                url_str = str(getattr(routine_worker.db_engine, "url", "") or "")
-                if is_postgres_url(url_str):
-                    await compact_database(routine_worker.db_engine)
-                    return
-                db_path = getattr(getattr(routine_worker.db_engine, "url", None), "database", None)
-                if db_path and str(db_path).strip() != ":memory:":
-                    if await measure_db_size_mb(routine_worker.db_engine) > 50.0:
-                        await compact_database(routine_worker.db_engine)
-                    else:
-                        async with routine_worker.db_engine.connect() as raw_conn:
-                            conn = await raw_conn.execution_options(isolation_level="AUTOCOMMIT")
-                            await conn.execute(text("PRAGMA wal_checkpoint(TRUNCATE)"))
-            except Exception as de:
-                logger.debug("Ошибка плановой очистки БД: %s", de)
-
-        scheduler.add_job(
-            _prune_notifs_job,
-            trigger="interval",
-            hours=1,
-            id=f"prune_notifications_{acc_id}",
-            name=f"Prune Notifications > {settings.NOTIFICATIONS_RETENTION_DAYS}d for account {acc_id}",
-            replace_existing=True,
-            max_instances=1,
-        )
-        scheduler.add_job(
-            _prune_db_records_job,
-            trigger="interval",
-            hours=24,
-            id=f"prune_db_records_{acc_id}",
-            name=f"Prune Old Snapshots/ActionLogs for account {acc_id}",
-            replace_existing=True,
-            max_instances=1,
-        )
+        register_global_maintenance_job(scheduler, routine_worker.db_engine)
 
     return scheduler
 

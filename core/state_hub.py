@@ -586,6 +586,12 @@ class LiveStateHub:
         if cb not in self._first_subscriber_callbacks:
             self._first_subscriber_callbacks.append(cb)
 
+    def unregister_on_first_subscriber(self, cb: Callable[[int], Any]) -> None:
+        try:
+            self._first_subscriber_callbacks.remove(cb)
+        except ValueError:
+            pass
+
     def subscribe(self, account_id: int = 1, maxsize: int = 32) -> asyncio.Queue:
         q: asyncio.Queue = asyncio.Queue(maxsize=maxsize)
         subs = self._subscribers.setdefault(account_id, set())
@@ -667,6 +673,12 @@ class LiveStateHub:
     def register_wakeup_callback(self, cb: Callable[[str, Optional[datetime]], Any]) -> None:
         if cb not in self._wakeup_callbacks:
             self._wakeup_callbacks.append(cb)
+
+    def unregister_wakeup_callback(self, cb: Callable[[str, Optional[datetime]], Any]) -> None:
+        try:
+            self._wakeup_callbacks.remove(cb)
+        except ValueError:
+            pass
 
     async def ensure_domain_fresh(
         self,

@@ -13,7 +13,8 @@ from core.config import settings
 from core.database import init_db, get_session, get_engine, ensure_primary_admin_account
 from core.models import Account, SessionData
 from core.scheduler import create_scheduler
-from core.runtime_registry import runtime_registry
+from core.lifecycle_manager import AccountLifecycleManager
+from core.runtime_registry import runtime_registry, set_lifecycle_manager
 from core.state_hub import state_hub
 from core.server_health import server_health_monitor, classify_server_failure, format_outage_duration
 from core.drop_parser import DropParser
@@ -196,37 +197,53 @@ async def run_bot(once_mode: bool = False) -> None:
         logger.info("Одиночный прогон завершен.")
         return
 
-    from core.database import get_or_create_config
+    from apscheduler.schedulers.asyncio import AsyncIOScheduler
     from core.module_registry import module_registry
-    cfg_boot = await get_or_create_config(account.id, get_engine())
-    sg_boot_interval = max(1, min(1440, int(getattr(cfg_boot, "status_guard_interval_minutes", 10) or 10)))
 
-    # Запуск планировщика
-    scheduler = create_scheduler(
-        routine_worker=routine_worker,
-        boss_worker=boss_worker,
-        prison_worker=prison_worker,
-        social_worker=social_worker,
-        poker_worker=poker_worker,
-        fartovy_worker=fartovy_worker,
-        zaruby_worker=zaruby_worker,
-        friend_outreach_worker=friend_outreach_worker,
-        status_guard_worker=status_guard_worker,
-        routine_interval_minutes=settings.ROUTINE_INTERVAL_MINUTES,
-        boss_interval_minutes=settings.BOSS_INTERVAL_MINUTES,
-        prison_interval_minutes=settings.PRISON_INTERVAL_MINUTES,
-        social_interval_minutes=settings.SOCIAL_INTERVAL_MINUTES,
-        status_guard_interval_minutes=sg_boot_interval,
+    scheduler = AsyncIOScheduler()
+    lifecycle_manager = AccountLifecycleManager(
+        scheduler=scheduler,
+        db_engine=db_engine,
+        tg_bot=bot,
+        state_hub=state_hub,
+        registry=runtime_registry,
     )
+    set_lifecycle_manager(lifecycle_manager)
+    await lifecycle_manager.start_all_active_accounts()
+
+    primary_rt = runtime_registry.get(account.id, fallback_default=False)
+    if primary_rt is None:
+        primary_rt = await lifecycle_manager.start_account(account.id, stagger_index=0)
+
+    setattr(scheduler, "controller", primary_rt.scheduler_controller)
+    auth_provider = primary_rt.auth_provider
+    http_client = primary_rt.http_client
+    player_api = primary_rt.player_api
+    boss_api = primary_rt.boss_api
+    prison_api = primary_rt.prison_api
+    social_api = primary_rt.social_api
+    routine_worker = primary_rt.routine_worker
+    boss_worker = primary_rt.boss_worker
+    prison_worker = primary_rt.prison_worker
+    social_worker = primary_rt.social_worker
+    friend_outreach_worker = primary_rt.friend_outreach_worker
+    poker_api = primary_rt.poker_api
+    fartovy_api = primary_rt.fartovy_api
+    wheel_api = primary_rt.wheel_api
+    zaruby_api = primary_rt.zaruby_api
+    poker_worker = primary_rt.poker_worker
+    fartovy_worker = primary_rt.fartovy_worker
+    zaruby_worker = primary_rt.zaruby_worker
+    status_guard_worker = primary_rt.status_guard_worker
 
     # Обновление глобального контекста для Telegram-бота и WebApp
     bot_context.account_id = account.id
-    bot_context.db_engine = get_engine()
+    bot_context.db_engine = db_engine
     bot_context.auth_provider = auth_provider
     bot_context.http_client = http_client
-    bot_context.notifier = notifier
+    bot_context.notifier = primary_rt.notifier
     bot_context.scheduler = scheduler
-    bot_context.scheduler_controller = getattr(scheduler, "controller", None)
+    bot_context.scheduler_controller = primary_rt.scheduler_controller
     bot_context.state_hub = state_hub
     bot_context.player_api = player_api
     bot_context.boss_api = boss_api
@@ -423,6 +440,8 @@ async def run_bot(once_mode: bool = False) -> None:
         except Exception:
             pass
         await server_health_monitor.stop_watchdog()
+        await lifecycle_manager.stop_all_accounts()
+        set_lifecycle_manager(None)
         scheduler.shutdown(wait=False)
         await bot_context.aclose()
         if bot:

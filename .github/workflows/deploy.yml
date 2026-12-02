@@ -112,15 +112,15 @@ jobs:
             set -euo pipefail
             cd /opt/prisonbot
             mkdir -p /opt/prisonbot/backups /opt/prisonbot/storage
-            DB_URL_CFG="$(grep -E '^DB_URL=' /opt/prisonbot/.env 2>/dev/null | head -n1 | cut -d= -f2- | tr -d '\"'\'''\''\r' || true)"
-            if echo "$DB_URL_CFG" | grep -qiE '^postgres(ql)?(\+[a-z0-9_]+)?://'; then
-              PG_DUMP_URL="$(echo "$DB_URL_CFG" | sed -E 's|^postgresql\+[a-z0-9_]+://|postgresql://|; s|^postgres://|postgresql://|')"
-              pg_dump "$PG_DUMP_URL" | gzip > "/opt/prisonbot/backups/prisonbot_$(date +%Y%m%d_%H%M%S).sql.gz"
-              ls -1t /opt/prisonbot/backups/prisonbot_*.sql.gz | tail -n +6 | xargs -r rm -f
-            elif [ -f /opt/prisonbot/storage/prison_bot.db ]; then
-              /opt/prisonbot/venv/bin/python -c "import sqlite3, time; src=sqlite3.connect('/opt/prisonbot/storage/prison_bot.db', timeout=10.0); dst=sqlite3.connect(f'/opt/prisonbot/backups/prison_bot_{time.strftime(\"%Y%m%d_%H%M%S\")}.db'); src.backup(dst); dst.close(); src.close()"
-              ls -1t /opt/prisonbot/backups/prison_bot_*.db | tail -n +6 | xargs -r rm -f
-            fi
+            backup() {
+              DB_URL_CFG="$(grep -E '^DB_URL=' /opt/prisonbot/.env 2>/dev/null | head -n1 | cut -d= -f2- | tr -d '\"'\'''\''\r' || true)"
+              if [ -n "$DB_URL_CFG" ]; then
+                PG_DUMP_URL="$(echo "$DB_URL_CFG" | sed -E 's|^postgresql\+[a-z0-9_]+://|postgresql://|; s|^postgres://|postgresql://|')"
+                pg_dump "$PG_DUMP_URL" | gzip > "/opt/prisonbot/backups/prisonbot_$(date +%Y%m%d_%H%M%S).sql.gz"
+                ls -1t /opt/prisonbot/backups/prisonbot_*.sql.gz | tail -n +6 | xargs -r rm -f
+              fi
+            }
+            backup
             PREV_SHA="$(git rev-parse HEAD)"
             rollback() {
               echo "Deploy failed! Rolling back to $PREV_SHA..."

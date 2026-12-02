@@ -110,26 +110,6 @@ def _collect_os_process_metrics() -> Dict[str, Any]:
     }
 
 
-def _resolve_sqlite_size_mb(db_engine: Any) -> float:
-    try:
-        url_str = str(getattr(db_engine, "url", "") or "")
-        if ":memory:" in url_str or "sqlite" not in url_str.lower():
-            return 0.0
-        # sqlite+aiosqlite:///relative_or_abs
-        db_path_str = url_str.split("///", 1)[-1] if "///" in url_str else ""
-        if not db_path_str:
-            return 0.0
-        base = Path(db_path_str)
-        total_bytes = 0
-        for suffix in ("", "-wal", "-shm"):
-            p = Path(str(base) + suffix)
-            if p.exists() and p.is_file():
-                total_bytes += p.stat().st_size
-        return round(total_bytes / (1024 * 1024), 3)
-    except Exception:
-        return 0.0
-
-
 async def collect_system_telemetry(
     db_engine: Optional[Any] = None,
     state_hub: Optional[Any] = None,

@@ -2928,13 +2928,19 @@ async def test_live_delta_and_sse_stream_with_query_token(web_setup):
 
 
 def test_normalize_db_url_resolves_to_storage():
-    """normalize_db_url приводит относительный путь SQLite к <PROJECT_ROOT>/storage/prison_bot.db."""
-    from core.database import normalize_db_url, PROJECT_ROOT
+    """normalize_db_url нормализует PostgreSQL URL и отклоняет SQLite."""
+    from core.database import normalize_db_url
 
-    expected_path = (PROJECT_ROOT / "storage" / "prison_bot.db").as_posix()
-    assert normalize_db_url("sqlite+aiosqlite:///storage/prison_bot.db") == f"sqlite+aiosqlite:///{expected_path}"
-    assert normalize_db_url("sqlite+aiosqlite:///prison_bot.db") == f"sqlite+aiosqlite:///{expected_path}"
-    assert normalize_db_url("sqlite+aiosqlite:///:memory:") == "sqlite+aiosqlite:///:memory:"
+    assert (
+        normalize_db_url("postgres://u:p@127.0.0.1:5432/prisonbot")
+        == "postgresql+asyncpg://u:p@127.0.0.1:5432/prisonbot"
+    )
+    assert (
+        normalize_db_url("postgresql://u:p@127.0.0.1:5432/prisonbot")
+        == "postgresql+asyncpg://u:p@127.0.0.1:5432/prisonbot"
+    )
+    with pytest.raises(ValueError):
+        normalize_db_url("sqlite+aiosqlite:///storage/prison_bot.db")
 
 
 @pytest.mark.asyncio

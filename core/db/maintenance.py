@@ -1,136 +1,48 @@
-import asyncio
 from datetime import datetime, timedelta
-import os
 from typing import Any, Dict, Optional
 from sqlalchemy import delete, select, text, update
-from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from core.db.engine import get_engine, get_session, is_postgres_url
+from core.db.engine import get_engine, get_session
 from core.models import ActionLog, PlayerSnapshot
 
 
-def _measure_sqlite_files_mb(db_path: str) -> float:
-    """Суммирует физический размер файлов SQLite (.db + -wal + -shm) в МБ."""
-    total_bytes = 0
-    for suffix in ("", "-wal", "-shm"):
-        candidate = f"{db_path}{suffix}"
-        if os.path.exists(candidate):
-            try:
-                total_bytes += os.path.getsize(candidate)
-            except OSError:
-                pass
-    return round(total_bytes / (1024.0 * 1024.0), 2)
-
-
 async def measure_db_size_mb(engine: Optional[AsyncEngine] = None) -> float:
-    """Возвращает размер БД в МБ (pg_database_size для PostgreSQL или размер файлов для SQLite)."""
+    """Возвращает размер БД PostgreSQL в МБ (pg_database_size)."""
     target_engine = engine or get_engine()
-    url_str = str(getattr(target_engine, "url", "") or "")
-    if is_postgres_url(url_str):
-        try:
-            async with target_engine.connect() as conn:
-                res = await conn.execute(text("SELECT pg_database_size(current_database())"))
-                size_bytes = int(res.scalar() or 0)
-                return round(size_bytes / (1024.0 * 1024.0), 2)
-        except Exception:
-            return 0.0
-    db_path = getattr(getattr(target_engine, "url", None), "database", None) if target_engine is not None else None
-    if not db_path or str(db_path).strip() == ":memory:":
+    try:
+        async with target_engine.connect() as conn:
+            res = await conn.execute(text("SELECT pg_database_size(current_database())"))
+            size_bytes = int(res.scalar() or 0)
+            return round(size_bytes / (1024.0 * 1024.0), 2)
+    except Exception:
         return 0.0
-    return _measure_sqlite_files_mb(str(db_path))
 
 
 async def compact_database(engine: Optional[AsyncEngine] = None) -> Dict[str, Any]:
-    """
-    Безопасно сжимает и обслуживает БД:
-    - PostgreSQL: VACUUM (ANALYZE) под AUTOCOMMIT.
-    - SQLite (legacy bridge): PRAGMA wal_checkpoint(TRUNCATE) + VACUUM.
-    """
+    """Выполняет безопасное обслуживание PostgreSQL: VACUUM (ANALYZE) под AUTOCOMMIT."""
     target_engine = engine or get_engine()
-    url_str = str(getattr(target_engine, "url", "") or "")
-    if is_postgres_url(url_str):
-        size_before = await measure_db_size_mb(target_engine)
-        vacuum_performed = False
-        warning: Optional[str] = None
-        try:
-            async with target_engine.connect() as raw_conn:
-                conn = await raw_conn.execution_options(isolation_level="AUTOCOMMIT")
-                await conn.execute(text("VACUUM (ANALYZE)"))
-                vacuum_performed = True
-        except Exception as e:
-            warning = str(e)
-        size_after = await measure_db_size_mb(target_engine)
-        saved = round(max(0.0, size_before - size_after), 2)
-        result: Dict[str, Any] = {
-            "vacuum_performed": vacuum_performed,
-            "size_before_mb": size_before,
-            "size_after_mb": size_after,
-            "freed_mb": saved,
-            "before_mb": size_before,
-            "after_mb": size_after,
-            "saved_mb": saved,
-            "engine": "postgresql",
-        }
-        if warning:
-            result["warning"] = warning
-        return result
-
-    db_path = getattr(getattr(target_engine, "url", None), "database", None) if target_engine is not None else None
-    if not db_path or str(db_path).strip() == ":memory:":
-        return {
-            "vacuum_performed": False,
-            "reason": "in_memory",
-            "size_before_mb": 0.0,
-            "size_after_mb": 0.0,
-            "freed_mb": 0.0,
-            "engine": "sqlite",
-        }
-
-    size_before = _measure_sqlite_files_mb(str(db_path))
+    size_before = await measure_db_size_mb(target_engine)
     vacuum_performed = False
     warning: Optional[str] = None
-
-    async with target_engine.connect() as raw_conn:
-        conn = await raw_conn.execution_options(isolation_level="AUTOCOMMIT")
-        try:
-            await conn.execute(text("PRAGMA wal_checkpoint(TRUNCATE)"))
-        except Exception as e:
-            warning = f"wal_checkpoint: {e}"
-
-        last_err: Optional[Exception] = None
-        for attempt in range(3):
-            try:
-                await conn.execute(text("VACUUM"))
-                vacuum_performed = True
-                last_err = None
-                break
-            except OperationalError as oe:
-                last_err = oe
-                if "locked" in str(oe).lower() and attempt < 2:
-                    await asyncio.sleep(0.5)
-                    continue
-                break
-            except Exception as e:
-                last_err = e
-                break
-
-        if last_err is not None:
-            warning = str(last_err)
-
-        if vacuum_performed:
-            try:
-                await conn.execute(text("PRAGMA wal_checkpoint(TRUNCATE)"))
-            except Exception:
-                pass
-
-    size_after = _measure_sqlite_files_mb(str(db_path))
-    freed_mb = round(max(0.0, size_before - size_after), 2)
+    try:
+        async with target_engine.connect() as raw_conn:
+            conn = await raw_conn.execution_options(isolation_level="AUTOCOMMIT")
+            await conn.execute(text("VACUUM (ANALYZE)"))
+            vacuum_performed = True
+    except Exception as e:
+        warning = str(e)
+    size_after = await measure_db_size_mb(target_engine)
+    saved = round(max(0.0, size_before - size_after), 2)
     result: Dict[str, Any] = {
         "vacuum_performed": vacuum_performed,
         "size_before_mb": size_before,
         "size_after_mb": size_after,
-        "freed_mb": freed_mb,
+        "freed_mb": saved,
+        "before_mb": size_before,
+        "after_mb": size_after,
+        "saved_mb": saved,
+        "engine": "postgresql",
     }
     if warning:
         result["warning"] = warning

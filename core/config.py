@@ -25,7 +25,7 @@ class Settings(BaseSettings):
     TG_SESSION_PATH: str = "storage/user_session"
 
     # Database Configuration
-    DB_URL: str = "sqlite+aiosqlite:///storage/prison_bot.db"
+    DB_URL: str = "postgresql+asyncpg://postgres:postgres@127.0.0.1:5432/prisonbot"
     DB_POOL_SIZE: int = 10
     DB_MAX_OVERFLOW: int = 20
     DB_POOL_RECYCLE_SEC: int = 1800

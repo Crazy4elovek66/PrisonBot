@@ -29,9 +29,12 @@ def test_project_root_and_normalize_db_url():
     assert (db_engine_mod.PROJECT_ROOT / "main.py").is_file()
     assert (db_engine_mod.PROJECT_ROOT / "core" / "database.py").is_file()
 
-    expected = (db_engine_mod.PROJECT_ROOT / "storage" / "prison_bot.db").resolve().as_posix()
-    normalized = legacy_db.normalize_db_url("sqlite+aiosqlite:///./storage/prison_bot.db")
-    assert normalized == f"sqlite+aiosqlite:///{expected}"
+    assert (
+        legacy_db.normalize_db_url("postgres://user:pass@localhost:5432/prisonbot")
+        == "postgresql+asyncpg://user:pass@localhost:5432/prisonbot"
+    )
+    with pytest.raises(ValueError):
+        legacy_db.normalize_db_url("sqlite+aiosqlite:///./storage/prison_bot.db")
 
 
 def test_facade_reexports_all_52_functions_and_constants():
@@ -42,7 +45,6 @@ def test_facade_reexports_all_52_functions_and_constants():
         db_engine_mod: [
             "PROJECT_ROOT",
             "normalize_db_url",
-            "_set_sqlite_pragmas",
             "get_engine",
             "get_session_factory",
             "reset_engine_cache",
@@ -86,7 +88,6 @@ def test_facade_reexports_all_52_functions_and_constants():
             "validate_notification_payload",
         ],
         maintenance: [
-            "_measure_sqlite_files_mb",
             "compact_database",
             "prune_old_records",
         ],

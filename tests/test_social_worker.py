@@ -775,7 +775,7 @@ async def test_fast_friend_requests_job_interval_and_instant_hub_sync(social_set
 
     assert SchedulerController.FRIEND_REQUESTS_FAST_SEC <= 45
     sched = create_scheduler(routine_worker=MagicMock(account_id=acc_id, db_engine=None), social_worker=worker)
-    job = sched.get_job(f"friend_requests_fast_{acc_id}")
+    job = sched.get_job(f"acc_{acc_id}_fast_friends")
     assert job is not None
     assert int(job.trigger.interval.total_seconds()) <= 45
 

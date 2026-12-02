@@ -238,7 +238,7 @@ async def test_status_guard_fixes_night_interval_trigger_and_shutdown(tmp_path, 
         status_guard_worker=sg_worker,
         status_guard_interval_minutes=25,
     )
-    job = scheduler.get_job("status_guard_worker_1")
+    job = scheduler.get_job("acc_1_status_guard")
     assert job is not None
     assert int(job.trigger.interval.total_seconds() // 60) == 25
 

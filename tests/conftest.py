@@ -4,8 +4,12 @@ from __future__ import annotations
 
 import asyncio
 
+from core.config import settings
 from core.db.engine import reset_engine_cache
-from tests._db_helpers import cleanup_stale_test_schemas
+from tests._db_helpers import cleanup_stale_test_schemas, get_test_db_url
+
+if str(getattr(settings, "DB_URL", "")).strip().lower().startswith("sqlite"):
+    settings.DB_URL = get_test_db_url()
 
 
 def _run_cleanup_safely() -> None:

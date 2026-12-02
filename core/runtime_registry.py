@@ -55,6 +55,14 @@ class AccountRuntime:
         self._is_running_manual: bool = False
 
     @property
+    def controller(self):
+        return self.scheduler_controller
+
+    @controller.setter
+    def controller(self, value) -> None:
+        self.scheduler_controller = value
+
+    @property
     def player_api(self):
         if self._player_api is not None:
             return self._player_api
@@ -204,6 +212,16 @@ class AccountRuntimeRegistry:
 
 
 runtime_registry = AccountRuntimeRegistry()
+_lifecycle_manager: Optional[Any] = None
+
+
+def set_lifecycle_manager(manager: Optional[Any]) -> None:
+    global _lifecycle_manager
+    _lifecycle_manager = manager
+
+
+def get_lifecycle_manager() -> Optional[Any]:
+    return _lifecycle_manager
 
 
 def get_account_runtime(

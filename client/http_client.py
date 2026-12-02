@@ -111,11 +111,13 @@ class GameHttpClient:
         enable_rate_limiter: Optional[bool] = None,
         rate_per_sec: float = 6.0,
         burst_capacity: float = 10.0,
+        proxy_url: Optional[str] = None,
     ):
         self.auth_provider = auth_provider
         self.base_url = base_url or settings.API_BASE_URL
         self._custom_client = custom_client
         self._client: Optional[httpx.AsyncClient] = custom_client
+        self.proxy_url: Optional[str] = str(proxy_url).strip() if proxy_url else None
         self.health_monitor: Optional[ServerHealthMonitor] = (
             health_monitor if health_monitor is not None else server_health_monitor
         )
@@ -156,18 +158,24 @@ class GameHttpClient:
     async def _get_client(self) -> httpx.AsyncClient:
         if self._client is None or self._client.is_closed:
             use_http2 = importlib.util.find_spec("h2") is not None
-            self._client = httpx.AsyncClient(
-                base_url=self.base_url,
-                http2=use_http2,
-                headers=settings.default_headers,
-                limits=httpx.Limits(
+            kwargs: Dict[str, Any] = {
+                "base_url": self.base_url,
+                "http2": use_http2,
+                "headers": settings.default_headers,
+                "limits": httpx.Limits(
                     max_keepalive_connections=10,
                     max_connections=20,
                     keepalive_expiry=60.0,
                 ),
-                timeout=httpx.Timeout(10.0, connect=3.0),
-            )
+                "timeout": httpx.Timeout(10.0, connect=3.0),
+            }
+            if self.proxy_url:
+                kwargs["proxy"] = self.proxy_url
+            self._client = httpx.AsyncClient(**kwargs)
         return self._client
+
+    def __repr__(self) -> str:
+        return f"GameHttpClient(base_url={self.base_url!r}, has_proxy={bool(self.proxy_url)})"
 
     async def aclose(self) -> None:
         if self._client and not self._client.is_closed and self._client != self._custom_client:

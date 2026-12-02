@@ -33,30 +33,44 @@ class AuthProvider:
         http_client: Optional[httpx.AsyncClient] = None,
         webview_extractor: Optional[WebViewExtractor] = None,
         db_engine: Optional[Any] = None,
+        proxy_url: Optional[str] = None,
+        session_path: Optional[str] = None,
     ):
         self.account_id = account_id
         self._custom_http = http_client
         self._http_client: Optional[httpx.AsyncClient] = None
         self.webview_extractor = webview_extractor or WebViewExtractor()
         self.db_engine = db_engine
+        self.proxy_url: Optional[str] = str(proxy_url).strip() if proxy_url else None
+        self.session_path: Optional[str] = str(session_path).strip() if session_path else None
         self._lock = asyncio.Lock()
+
+    def __repr__(self) -> str:
+        return (
+            f"AuthProvider(account_id={self.account_id!r}, "
+            f"has_proxy={bool(self.proxy_url)}, "
+            f"session_path={self.session_path!r})"
+        )
 
     async def _get_client(self) -> httpx.AsyncClient:
         if self._custom_http:
             return self._custom_http
         if self._http_client is None or self._http_client.is_closed:
             use_http2 = importlib.util.find_spec("h2") is not None
-            self._http_client = httpx.AsyncClient(
-                base_url=settings.API_BASE_URL,
-                http2=use_http2,
-                headers=settings.default_headers,
-                limits=httpx.Limits(
+            kwargs: Dict[str, Any] = {
+                "base_url": settings.API_BASE_URL,
+                "http2": use_http2,
+                "headers": settings.default_headers,
+                "limits": httpx.Limits(
                     max_keepalive_connections=4,
                     max_connections=8,
                     keepalive_expiry=60.0,
                 ),
-                timeout=httpx.Timeout(15.0, connect=4.0),
-            )
+                "timeout": httpx.Timeout(15.0, connect=4.0),
+            }
+            if self.proxy_url:
+                kwargs["proxy"] = self.proxy_url
+            self._http_client = httpx.AsyncClient(**kwargs)
         return self._http_client
 
     async def aclose(self) -> None:

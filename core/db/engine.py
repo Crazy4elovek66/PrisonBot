@@ -2,7 +2,6 @@ from contextlib import asynccontextmanager
 import logging
 import os
 from pathlib import Path
-import re
 from typing import Any, AsyncGenerator, Dict, Optional
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
@@ -10,7 +9,7 @@ from sqlalchemy.ext.asyncio import (
     async_sessionmaker,
     create_async_engine,
 )
-from sqlalchemy import text, event
+from sqlalchemy import text
 from sqlalchemy.pool import NullPool
 from core.config import settings
 from core.models import Base
@@ -26,7 +25,6 @@ from core.db.migrations import (
 )
 
 logger = logging.getLogger(__name__)
-_sqlite_legacy_warned = False
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 
@@ -50,60 +48,16 @@ def is_postgres_url(db_url: str) -> bool:
     return low.startswith(("postgresql+asyncpg://", "postgresql://", "postgres://"))
 
 
-def is_sqlite_url(db_url: str) -> bool:
-    low = str(db_url or "").strip().lower()
-    return low.startswith("sqlite")
-
-
 def normalize_db_url(db_url: str) -> str:
-    """
-    Нормализует URL БД:
-    - postgres:// и postgresql:// -> postgresql+asyncpg://
-    - относительные пути SQLite -> <PROJECT_ROOT>/storage/prison_bot.db
-    """
+    """Нормализует PostgreSQL URL к postgresql+asyncpg://. Не-PostgreSQL URL отклоняются."""
     raw = str(db_url or "").strip()
-    if not raw:
-        return raw
     if raw.startswith("postgres://"):
         return "postgresql+asyncpg://" + raw[len("postgres://"):]
     if raw.startswith("postgresql://"):
         return "postgresql+asyncpg://" + raw[len("postgresql://"):]
-    if raw.startswith("postgresql+"):
+    if raw.startswith("postgresql+asyncpg://"):
         return raw
-    if ":memory:" in raw:
-        return raw
-
-    match = re.match(r"^(sqlite(?:\+[a-z0-9_]+)?):///(.+)$", raw)
-    if not match:
-        return raw
-
-    scheme, raw_path = match.group(1), match.group(2)
-    # Уже абсолютный путь (Unix /... или Windows C:/... или C:\...)
-    if raw_path.startswith("/") or re.match(r"^[A-Za-z]:[/\\]", raw_path):
-        resolved = Path(raw_path)
-    else:
-        clean_rel = raw_path.lstrip("./\\")
-        if clean_rel == "prison_bot.db":
-            resolved = PROJECT_ROOT / "storage" / "prison_bot.db"
-        else:
-            resolved = (PROJECT_ROOT / clean_rel).resolve()
-
-    resolved.parent.mkdir(parents=True, exist_ok=True)
-    return f"{scheme}:///{resolved.as_posix()}"
-
-
-def _set_sqlite_pragmas(dbapi_connection, connection_record):
-    """Оптимизация производительности SQLite: WAL, быстрые тайм-ауты, кэш 16MB и хранение temp в RAM."""
-    try:
-        cursor = dbapi_connection.cursor()
-        cursor.execute("PRAGMA journal_mode=WAL;")
-        cursor.execute("PRAGMA synchronous=NORMAL;")
-        cursor.execute("PRAGMA busy_timeout=5000;")
-        cursor.execute("PRAGMA cache_size=-16000;")
-        cursor.execute("PRAGMA temp_store=MEMORY;")
-        cursor.close()
-    except Exception:
-        pass
+    raise ValueError("Only PostgreSQL (postgresql+asyncpg://) is supported")
 
 
 def reset_engine_cache() -> None:
@@ -119,32 +73,23 @@ def get_engine(
     use_null_pool: Optional[bool] = None,
     connect_args: Optional[Dict[str, Any]] = None,
 ) -> AsyncEngine:
-    global _engine, _sqlite_legacy_warned
+    global _engine
     if _engine is None or db_url is not None or use_null_pool is not None or connect_args is not None:
         url = normalize_db_url(db_url or settings.DB_URL)
         kwargs: Dict[str, Any] = {"echo": False, "future": True}
         if connect_args is not None:
             kwargs["connect_args"] = connect_args
 
-        if is_postgres_url(url):
-            should_null = use_null_pool if use_null_pool is not None else bool(os.environ.get("PYTEST_CURRENT_TEST"))
-            if should_null:
-                kwargs["poolclass"] = NullPool
-            else:
-                kwargs["pool_size"] = int(getattr(settings, "DB_POOL_SIZE", 10))
-                kwargs["max_overflow"] = int(getattr(settings, "DB_MAX_OVERFLOW", 20))
-                kwargs["pool_pre_ping"] = True
-                kwargs["pool_recycle"] = int(getattr(settings, "DB_POOL_RECYCLE_SEC", 1800))
-        elif is_sqlite_url(url) and not _sqlite_legacy_warned and not os.environ.get("PYTEST_CURRENT_TEST"):
-            _sqlite_legacy_warned = True
-            logger.warning(
-                "Используется legacy SQLite (%s). Для перехода на PostgreSQL 18 запустите scripts/migrate_sqlite_to_postgres.py",
-                url,
-            )
+        should_null = use_null_pool if use_null_pool is not None else bool(os.environ.get("PYTEST_CURRENT_TEST"))
+        if should_null:
+            kwargs["poolclass"] = NullPool
+        else:
+            kwargs["pool_size"] = int(getattr(settings, "DB_POOL_SIZE", 10))
+            kwargs["max_overflow"] = int(getattr(settings, "DB_MAX_OVERFLOW", 20))
+            kwargs["pool_pre_ping"] = True
+            kwargs["pool_recycle"] = int(getattr(settings, "DB_POOL_RECYCLE_SEC", 1800))
 
         engine = create_async_engine(url, **kwargs)
-        if is_sqlite_url(url):
-            event.listen(engine.sync_engine, "connect", _set_sqlite_pragmas)
         if db_url is None and use_null_pool is None and connect_args is None:
             _engine = engine
         return engine
@@ -169,16 +114,6 @@ def get_session_factory(engine: Optional[AsyncEngine] = None) -> async_sessionma
 
 async def init_db(engine: Optional[AsyncEngine] = None) -> None:
     eng = engine or get_engine()
-
-    # Configure WAL mode and performance PRAGMAs for file-based SQLite
-    url_str = str(eng.url)
-    if is_sqlite_url(url_str) and ":memory:" not in url_str:
-        async with eng.connect() as conn:
-            await conn.execute(text("PRAGMA journal_mode=WAL;"))
-            await conn.execute(text("PRAGMA synchronous=NORMAL;"))
-            await conn.execute(text("PRAGMA busy_timeout=5000;"))
-            await conn.execute(text("PRAGMA cache_size=-16000;"))
-            await conn.execute(text("PRAGMA temp_store=MEMORY;"))
 
     async with eng.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
