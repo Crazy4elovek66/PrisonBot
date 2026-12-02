@@ -87,9 +87,9 @@ async def test_outreach_sliding_24h_limit_and_worker_cycle(tmp_path):
         cfg_db.auto_friend_outreach = False
         cfg_db.outreach_criteria = {"enabled": False, "daily_limit": 2, "min_damage": 100_000, "sources": ["weekly_top"], "batch_size": 5}
         session.add_all([
-            TrackedCandidate(account_id=1, user_id=2001, nickname="Cand1", total_damage=1_000_000, authority=500, source="weekly_top"),
-            TrackedCandidate(account_id=1, user_id=2002, nickname="Cand2", total_damage=2_000_000, authority=600, source="weekly_top"),
-            TrackedCandidate(account_id=1, user_id=2003, nickname="Cand3", total_damage=3_000_000, authority=700, source="weekly_top"),
+            TrackedCandidate(user_id=2001, nickname="Cand1", total_damage=1_000_000, authority=500, source="weekly_top"),
+            TrackedCandidate(user_id=2002, nickname="Cand2", total_damage=2_000_000, authority=600, source="weekly_top"),
+            TrackedCandidate(user_id=2003, nickname="Cand3", total_damage=3_000_000, authority=700, source="weekly_top"),
         ])
         await session.commit()
 
@@ -138,7 +138,7 @@ async def test_outreach_worker_429_backoff(tmp_path):
         cfg_db.is_paused = False
         cfg_db.auto_friend_outreach = True
         cfg_db.outreach_criteria = {"enabled": True, "daily_limit": 50, "sources": ["weekly_top"], "batch_size": 5}
-        session.add(TrackedCandidate(account_id=1, user_id=3001, nickname="Cand429", total_damage=500_000, authority=100, source="weekly_top"))
+        session.add(TrackedCandidate(user_id=3001, nickname="Cand429", total_damage=500_000, authority=100, source="weekly_top"))
         await session.commit()
 
     social_api = AsyncMock()
@@ -186,9 +186,9 @@ async def test_run_profile_enrichment_pass_and_429_backoff_and_coverage(tmp_path
 
     now_dt = datetime.utcnow()
     async with get_session(engine) as session:
-        session.add(TrackedCandidate(account_id=1, user_id=6001, nickname="Unk1", source="weekly_top", obshak_type="unknown", last_seen_at=now_dt, total_damage=100))
-        session.add(TrackedCandidate(account_id=1, user_id=6002, nickname="Unk2", source="weekly_top", obshak_type="unknown", last_seen_at=now_dt - timedelta(seconds=10), total_damage=50))
-        session.add(TrackedCandidate(account_id=1, user_id=6003, nickname="FreshNone", source="weekly_top", has_obshak=False, obshak_type="none", obshak_checked_at=time.time()))
+        session.add(TrackedCandidate(user_id=6001, nickname="Unk1", source="weekly_top", obshak_type="unknown", last_seen_at=now_dt, total_damage=100))
+        session.add(TrackedCandidate(user_id=6002, nickname="Unk2", source="weekly_top", obshak_type="unknown", last_seen_at=now_dt - timedelta(seconds=10), total_damage=50))
+        session.add(TrackedCandidate(user_id=6003, nickname="FreshNone", source="weekly_top", has_obshak=False, obshak_type="none", obshak_checked_at=time.time()))
         await session.commit()
 
     social_api = AsyncMock()

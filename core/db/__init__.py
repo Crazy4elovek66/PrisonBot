@@ -97,6 +97,7 @@ from core.db.social_repo import (
     reconcile_friend_requests_with_friends,
     record_incoming_friend_request,
     record_outreach_history,
+    select_outreach_candidates_for_account,
     upsert_tracked_candidate,
 )
 
@@ -167,6 +168,7 @@ __all__ = [
     "record_incoming_friend_request",
     "mark_friends_removed_in_outreach",
     "reconcile_friend_requests_with_friends",
+    "select_outreach_candidates_for_account",
     "get_friends_source_analytics",
     "upsert_tracked_candidate",
     "get_candidates_needing_profile_enrichment",

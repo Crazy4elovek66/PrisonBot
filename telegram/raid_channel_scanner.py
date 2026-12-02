@@ -172,7 +172,6 @@ class RaidChannelScanner:
                                 cand = (
                                     await session.execute(
                                         select(TrackedCandidate).where(
-                                            TrackedCandidate.account_id == account_id,
                                             TrackedCandidate.user_id == uid_p,
                                         )
                                     )
@@ -184,7 +183,6 @@ class RaidChannelScanner:
                                 if not cand:
                                     session.add(
                                         TrackedCandidate(
-                                            account_id=account_id,
                                             user_id=uid_p,
                                             nickname=p_nick,
                                             photo_url=part.get("photoUrl"),

@@ -76,6 +76,7 @@ from core.db import (
     reset_game_guard,
     reset_katala_rubles_guard,
     save_player_snapshot,
+    select_outreach_candidates_for_account,
     trip_game_guard,
     trip_katala_rubles_guard,
     update_account_status,

@@ -175,7 +175,36 @@ def _migrate_tracked_candidates(connection) -> None:
             ddl_type = _sql_type(connection, col_type)
             connection.execute(text(f"ALTER TABLE tracked_candidates ADD COLUMN {col_name} {ddl_type};"))
 
+    if "account_id" in existing_cols:
+        connection.execute(
+            text(
+                """
+                DELETE FROM tracked_candidates a
+                USING (
+                    SELECT id,
+                           ROW_NUMBER() OVER (
+                               PARTITION BY user_id
+                               ORDER BY COALESCE(EXTRACT(EPOCH FROM enriched_at), 0) DESC,
+                                        COALESCE(EXTRACT(EPOCH FROM last_seen_at), 0) DESC,
+                                        COALESCE(score, 0) DESC,
+                                        id DESC
+                           ) AS rn
+                    FROM tracked_candidates
+                ) b
+                WHERE a.id = b.id AND b.rn > 1;
+                """
+            )
+        )
+        connection.execute(text("ALTER TABLE tracked_candidates DROP CONSTRAINT IF EXISTS uq_tracked_candidate_acc_user;"))
+        connection.execute(text("DROP INDEX IF EXISTS idx_tracked_candidates_acc_obshak_seen;"))
+        connection.execute(text("DROP INDEX IF EXISTS ix_tracked_candidates_account_id;"))
+        connection.execute(text("ALTER TABLE tracked_candidates DROP COLUMN IF EXISTS account_id;"))
+
+    connection.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS uq_tracked_candidates_user_id ON tracked_candidates (user_id);"))
+    connection.execute(text("CREATE INDEX IF NOT EXISTS idx_tracked_candidates_obshak_seen ON tracked_candidates (obshak_type, last_seen_at);"))
     connection.execute(text("CREATE INDEX IF NOT EXISTS ix_tracked_candidates_score ON tracked_candidates (score);"))
+    connection.execute(text("CREATE INDEX IF NOT EXISTS ix_tracked_candidates_enriched_at ON tracked_candidates (enriched_at);"))
+    connection.execute(text("CREATE INDEX IF NOT EXISTS ix_tracked_candidates_last_seen_at ON tracked_candidates (last_seen_at);"))
 
     # Сброс устаревших фиктивных значений урона 250/60/30, нулевых оружейных статов и нулевого авторитета для переобогащения реальными данными
     connection.execute(

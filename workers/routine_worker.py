@@ -282,7 +282,7 @@ class RoutineWorker:
                 async with get_session(self.db_engine) as session:
                     c_rows = (await session.execute(
                         select(TrackedCandidate.user_id)
-                        .where(TrackedCandidate.account_id == self.account_id)
+                        .order_by(TrackedCandidate.last_seen_at.desc())
                         .limit(200)
                     )).scalars().all()
                     for uid in c_rows:

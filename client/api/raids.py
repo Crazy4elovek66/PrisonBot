@@ -493,14 +493,12 @@ class RaidsAPI:
                     cand = seen_in_tx.get(uid_int)
                     if not cand:
                         stmt = select(TrackedCandidate).where(
-                            TrackedCandidate.account_id == account_id,
                             TrackedCandidate.user_id == uid_int,
                         )
                         cand = (await session.execute(stmt)).scalar_one_or_none()
 
                     if not cand:
                         cand = TrackedCandidate(
-                            account_id=account_id,
                             user_id=uid_int,
                             nickname=nick,
                             photo_url=photo,
@@ -577,9 +575,8 @@ class RaidsAPI:
         active_c = 0
         if db_engine:
             async with get_session(db_engine) as session:
-                t_stmt = select(func.count(TrackedCandidate.id)).where(TrackedCandidate.account_id == account_id)
+                t_stmt = select(func.count(TrackedCandidate.id))
                 a_stmt = select(func.count(TrackedCandidate.id)).where(
-                    TrackedCandidate.account_id == account_id,
                     TrackedCandidate.is_active_recently == True,
                 )
                 total_c = int((await session.execute(t_stmt)).scalar() or 0)
@@ -632,7 +629,7 @@ class RaidsAPI:
         if db_engine:
             try:
                 async with get_session(db_engine) as session:
-                    stmt = select(TrackedCandidate).where(TrackedCandidate.account_id == account_id)
+                    stmt = select(TrackedCandidate)
 
                     if source == "active":
                         stmt = stmt.where(
@@ -760,13 +757,11 @@ class RaidsAPI:
                     try:
                         async with get_session(db_engine) as session:
                             c_stmt = select(TrackedCandidate).where(
-                                TrackedCandidate.account_id == account_id,
                                 TrackedCandidate.user_id == uid_int,
                             )
                             c_exist = (await session.execute(c_stmt)).scalar_one_or_none()
                             if not c_exist:
                                 c_exist = TrackedCandidate(
-                                    account_id=account_id,
                                     user_id=uid_int,
                                     nickname=nick,
                                     photo_url=photo,
@@ -943,14 +938,12 @@ class RaidsAPI:
                 cand = seen_in_tx.get(uid_int)
                 if not cand:
                     stmt = select(TrackedCandidate).where(
-                        TrackedCandidate.account_id == account_id,
                         TrackedCandidate.user_id == uid_int,
                     )
                     cand = (await session.execute(stmt)).scalar_one_or_none()
 
                 if not cand:
                     cand = TrackedCandidate(
-                        account_id=account_id,
                         user_id=uid_int,
                         nickname=nick,
                         photo_url=photo,
@@ -1069,14 +1062,12 @@ class RaidsAPI:
                     cand = seen_in_tx.get(uid_int)
                     if not cand:
                         stmt = select(TrackedCandidate).where(
-                            TrackedCandidate.account_id == account_id,
                             TrackedCandidate.user_id == uid_int,
                         )
                         cand = (await session.execute(stmt)).scalar_one_or_none()
 
                     if not cand:
                         cand = TrackedCandidate(
-                            account_id=account_id,
                             user_id=uid_int,
                             nickname=nick,
                             photo_url=photo,
@@ -1168,7 +1159,6 @@ class RaidsAPI:
                 if not uid:
                     continue
                 stmt = select(TrackedCandidate).where(
-                    TrackedCandidate.account_id == account_id,
                     TrackedCandidate.user_id == int(uid),
                 )
                 cand = (await session.execute(stmt)).scalar_one_or_none()
@@ -1465,7 +1455,6 @@ class RaidsAPI:
                     cand = (
                         await session.execute(
                             select(TrackedCandidate).where(
-                                TrackedCandidate.account_id == account_id,
                                 TrackedCandidate.user_id == uid,
                             )
                         )
@@ -1476,7 +1465,6 @@ class RaidsAPI:
 
                     if not cand:
                         cand = TrackedCandidate(
-                            account_id=account_id,
                             user_id=uid,
                             nickname=nick,
                             photo_url=m.get("photoUrl") or m.get("avatarUrl"),
@@ -1561,7 +1549,6 @@ class RaidsAPI:
                 rows = (
                     await session.execute(
                         select(TrackedCandidate).where(
-                            TrackedCandidate.account_id == account_id,
                             TrackedCandidate.user_id.in_(clean_ids),
                         )
                     )
@@ -1589,7 +1576,6 @@ class RaidsAPI:
             rows_db = (
                 await session.execute(
                     select(TrackedCandidate).where(
-                        TrackedCandidate.account_id == account_id,
                         TrackedCandidate.user_id.in_(to_check_ids),
                     )
                 )

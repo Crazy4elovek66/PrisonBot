@@ -411,10 +411,20 @@ class FriendOutreachWorker:
                 pass
 
         if self.db_engine is not None:
+            from core.models import Account
             async with get_session(self.db_engine) as session:
+                if self_id is None:
+                    db_self_uid = (
+                        await session.execute(select(Account.game_user_id).where(Account.id == self.account_id))
+                    ).scalar_one_or_none()
+                    if db_self_uid is not None:
+                        self_id = int(db_self_uid)
                 rows = (
                     await session.execute(
-                        select(TrackedCandidate).where(TrackedCandidate.account_id == self.account_id)
+                        select(TrackedCandidate).order_by(
+                            TrackedCandidate.score.desc(),
+                            TrackedCandidate.last_seen_at.desc(),
+                        )
                     )
                 ).scalars().all()
                 candidates = list(rows)
@@ -514,6 +524,11 @@ class FriendOutreachWorker:
                 return {"status": "no_candidates", "sent_count": 0, **payload}
 
             batch_limit = min(remaining, criteria["batch_size"])
+            window_size = max(batch_limit * 4, 60)
+            if len(matched) > 1:
+                top_win = matched[:window_size]
+                random.shuffle(top_win)
+                matched = top_win + matched[window_size:]
             sent_in_cycle = 0
             self.last_error = ""
 

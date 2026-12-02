@@ -2112,7 +2112,7 @@ async def test_friends_summary_deltas_and_conversion(web_setup):
                 account_id=1, target_user_id=uid, source="tg_channel", status="accepted",
             ))
             session.add(TrackedCandidate(
-                account_id=1, user_id=uid, total_damage=450000,
+                user_id=uid, total_damage=450000,
             ))
         for i in range(4):
             session.add(SentFriendRequest(
@@ -3630,7 +3630,6 @@ async def test_raids_players_server_filtering_source_counts_and_reasons(web_setu
         # Добавляем 50 игроков weekly_top с огромным уроном и 2 игроков из tg_raids с малым уроном
         for i in range(1, 51):
             session.add(TrackedCandidate(
-                account_id=1,
                 user_id=700000 + i,
                 nickname=f"TopWeekly_{i}",
                 total_damage=10_000_000_000 + i,
@@ -3638,13 +3637,13 @@ async def test_raids_players_server_filtering_source_counts_and_reasons(web_setu
                 source="weekly_top",
             ))
         session.add(TrackedCandidate(
-            account_id=1, user_id=800001, nickname="TG_Raider_1", total_damage=200_000, authority=1000, source="tg_channel"
+            user_id=800001, nickname="TG_Raider_1", total_damage=200_000, authority=1000, source="tg_channel"
         ))
         session.add(TrackedCandidate(
-            account_id=1, user_id=800002, nickname="ОПГ_TG_2", total_damage=300_000, authority=2000, source="tg_raids"
+            user_id=800002, nickname="ОПГ_TG_2", total_damage=300_000, authority=2000, source="tg_raids"
         ))
         session.add(TrackedCandidate(
-            account_id=1, user_id=800003, nickname="Guild_Fighter", total_damage=5_000_000, authority=3000, source="guild"
+            user_id=800003, nickname="Guild_Fighter", total_damage=5_000_000, authority=3000, source="guild"
         ))
         # Игрок с ignored заявкой не должен получать ложное "Не подходит" без причины
         session.add(SentFriendRequest(

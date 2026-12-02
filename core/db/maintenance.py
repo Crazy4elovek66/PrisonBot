@@ -1,10 +1,10 @@
 from datetime import datetime, timedelta
 from typing import Any, Dict, Optional
-from sqlalchemy import delete, select, text, update
+from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from core.db.engine import get_engine, get_session
-from core.models import ActionLog, PlayerSnapshot
+from core.models import ActionLog, PlayerSnapshot, TrackedCandidate
 
 
 async def measure_db_size_mb(engine: Optional[AsyncEngine] = None) -> float:
@@ -55,6 +55,7 @@ async def prune_old_records(
     action_log_days: int = 14,
     batch_size: int = 1000,
     full_res_hours: int = 48,
+    stale_candidate_days: int = 90,
 ) -> Dict[str, int]:
     """
     Многоуровневая оптимизация и ретенция таблиц БД:
@@ -178,10 +179,33 @@ async def prune_old_records(
             if len(ids) < batch_size:
                 break
 
+    # 5. Очистка заброшенных кандидатов старше stale_candidate_days (по умолчанию 90 дней)
+    candidate_cutoff = now_utc - timedelta(days=max(1, int(stale_candidate_days)))
+    deleted_candidates = 0
+    while True:
+        async with get_session(engine) as session:
+            c_ids = (
+                await session.execute(
+                    select(TrackedCandidate.id)
+                    .where(
+                        func.coalesce(TrackedCandidate.last_seen_at, TrackedCandidate.first_seen_at) < candidate_cutoff
+                    )
+                    .limit(batch_size)
+                )
+            ).scalars().all()
+            if not c_ids:
+                break
+            res = await session.execute(delete(TrackedCandidate).where(TrackedCandidate.id.in_(c_ids)))
+            await session.commit()
+            deleted_candidates += int(res.rowcount or len(c_ids))
+            if len(c_ids) < batch_size:
+                break
+
     return {
         "snapshots": downsampled + deleted_old,
         "snapshots_raw_cleared": raw_cleared,
         "snapshots_downsampled": downsampled,
         "snapshots_deleted_old": deleted_old,
         "action_logs": deleted_logs,
+        "stale_candidates_deleted": deleted_candidates,
     }

@@ -514,7 +514,6 @@ async def test_radar_no_fake_250_60_30_and_real_stats_extraction():
     from datetime import datetime
     async with get_session(test_engine) as session:
         session.add(TrackedCandidate(
-            account_id=1,
             user_id=9000000000179416,
             nickname="RV ГАРИК",
             authority=0,
@@ -525,7 +524,6 @@ async def test_radar_no_fake_250_60_30_and_real_stats_extraction():
             enriched_at=datetime.utcnow(),
         ))
         session.add(TrackedCandidate(
-            account_id=1,
             user_id=9000000000475579,
             nickname="TheCheesechddr",
             authority=127707,
@@ -646,7 +644,6 @@ async def test_radar_weapon_damage_calculation_from_wearables_and_migration():
     await ensure_test_account(test_engine, 1)
     async with get_session(test_engine) as session:
         session.add(TrackedCandidate(
-            account_id=1,
             user_id=9000000000199999,
             nickname="NoWepCached",
             authority=1000000,
@@ -800,8 +797,8 @@ async def test_web_news_media_range_and_raids_players_endpoint(tmp_path, monkeyp
         await session.flush()
         session.add(BotConfig(account_id=acc.id, auto_friend_outreach=True))
         session.add_all([
-            TrackedCandidate(account_id=acc.id, user_id=101, nickname="First", total_damage=900, authority=1000, source="channel"),
-            TrackedCandidate(account_id=acc.id, user_id=202, nickname="Second", total_damage=2000, authority=3000, source="radar"),
+            TrackedCandidate(user_id=101, nickname="First", total_damage=900, authority=1000, source="channel"),
+            TrackedCandidate(user_id=202, nickname="Second", total_damage=2000, authority=3000, source="radar"),
         ])
         acc_id = acc.id
 

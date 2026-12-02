@@ -1,11 +1,14 @@
 from datetime import datetime
+import random
 import time
-from typing import Any, Dict, List, Optional
-from sqlalchemy import select
+from typing import Any, Dict, List, Optional, Set
+from sqlalchemy import func, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from core.db.engine import get_engine, get_session
 from core.models import (
+    Account,
     FriendOutreachHistory,
     FriendStats,
     IncomingFriendRequest,
@@ -398,9 +401,7 @@ async def get_friends_source_analytics(
             int(uid): int(dmg or 0)
             for uid, dmg in (
                 await session.execute(
-                    select(TrackedCandidate.user_id, TrackedCandidate.total_damage).where(
-                        TrackedCandidate.account_id == account_id
-                    )
+                    select(TrackedCandidate.user_id, TrackedCandidate.total_damage)
                 )
             ).all()
             if uid is not None
@@ -555,76 +556,84 @@ async def upsert_tracked_candidate(
     engine: Optional[Any] = None,
 ) -> None:
     """
-    Безопасный upsert кандидата в `tracked_candidates`.
+    Атомарный глобальный upsert кандидата в `tracked_candidates` (уникальность по user_id).
     НИКОГДА не затирает уже известное значение `obshak_type != "unknown"` значением `"unknown"`.
     """
+    from sqlalchemy import case
+
     eng = engine or get_engine()
     now_dt = datetime.utcnow()
+    uid = int(user_id)
     norm_src = normalize_outreach_source(source) if source else None
     new_ob_type = str(obshak_type or "unknown").strip().lower() if obshak_type is not None else "unknown"
+    eff_nick = (nickname or "").strip() or f"Игрок {uid}"
+    eff_auth = int(authority or 0)
+    eff_lvl = int(level or 0)
+    eff_tot_dmg = int(total_damage or 0)
+    eff_poi_dmg = int(poison_damage or 0)
+    eff_has_ob = bool(has_obshak) if new_ob_type != "unknown" else False
+    eff_chk_at = float(obshak_checked_at or now_dt.timestamp()) if new_ob_type != "unknown" else None
+    eff_active = bool(is_active_recently) if is_active_recently is not None else False
 
+    stmt = pg_insert(TrackedCandidate).values(
+        user_id=uid,
+        nickname=eff_nick,
+        source=norm_src or "weekly_top",
+        authority=eff_auth,
+        level=eff_lvl,
+        total_damage=eff_tot_dmg,
+        poison_damage=eff_poi_dmg,
+        brigade_name=brigade_name,
+        has_obshak=eff_has_ob,
+        obshak_type=new_ob_type,
+        obshak_checked_at=eff_chk_at,
+        is_active_recently=eff_active,
+        first_seen_at=now_dt,
+        last_seen_at=now_dt,
+        last_snapshot_at=now_dt,
+    )
+
+    update_set: Dict[str, Any] = {
+        "last_seen_at": now_dt,
+        "authority": func.greatest(func.coalesce(TrackedCandidate.authority, 0), eff_auth),
+        "level": func.greatest(func.coalesce(TrackedCandidate.level, 0), eff_lvl),
+        "total_damage": func.greatest(func.coalesce(TrackedCandidate.total_damage, 0), eff_tot_dmg),
+        "poison_damage": func.greatest(func.coalesce(TrackedCandidate.poison_damage, 0), eff_poi_dmg),
+    }
+    if nickname:
+        update_set["nickname"] = str(nickname).strip()
+    if norm_src:
+        update_set["source"] = norm_src
+    if brigade_name:
+        update_set["brigade_name"] = brigade_name
+    if is_active_recently:
+        update_set["is_active_recently"] = True
+    if new_ob_type != "unknown":
+        update_set["has_obshak"] = bool(has_obshak)
+        update_set["obshak_type"] = new_ob_type
+        update_set["obshak_checked_at"] = float(obshak_checked_at or now_dt.timestamp())
+        update_set["enriched_at"] = now_dt
+    else:
+        update_set["obshak_type"] = case(
+            (TrackedCandidate.obshak_type == "", "unknown"),
+            else_=TrackedCandidate.obshak_type,
+        )
+
+    stmt = stmt.on_conflict_do_update(index_elements=["user_id"], set_=update_set)
     async with get_session(eng) as session:
-        cand = (
-            await session.execute(
-                select(TrackedCandidate).where(
-                    TrackedCandidate.account_id == account_id,
-                    TrackedCandidate.user_id == int(user_id),
-                )
-            )
-        ).scalar_one_or_none()
-
-        if cand is None:
-            cand = TrackedCandidate(
-                account_id=account_id,
-                user_id=int(user_id),
-                nickname=nickname or f"Игрок {user_id}",
-                source=norm_src or "weekly_top",
-                authority=int(authority or 0),
-                level=int(level or 0),
-                total_damage=int(total_damage or 0),
-                poison_damage=int(poison_damage or 0),
-                brigade_name=brigade_name,
-                has_obshak=has_obshak if new_ob_type != "unknown" else None,
-                obshak_type=new_ob_type,
-                obshak_checked_at=obshak_checked_at if new_ob_type != "unknown" else None,
-                is_active_recently=bool(is_active_recently) if is_active_recently is not None else False,
-                last_seen_at=now_dt,
-            )
-            session.add(cand)
-        else:
-            cand.last_seen_at = now_dt
-            if nickname:
-                cand.nickname = nickname
-            if norm_src:
-                cand.source = norm_src
-            if authority is not None and int(authority) > int(cand.authority or 0):
-                cand.authority = int(authority)
-            if level is not None and int(level) > int(cand.level or 0):
-                cand.level = int(level)
-            if total_damage is not None and int(total_damage) > int(cand.total_damage or 0):
-                cand.total_damage = int(total_damage)
-            if poison_damage is not None and int(poison_damage) > int(cand.poison_damage or 0):
-                cand.poison_damage = int(poison_damage)
-            if brigade_name:
-                cand.brigade_name = brigade_name
-            if is_active_recently:
-                cand.is_active_recently = True
-            if new_ob_type != "unknown":
-                cand.has_obshak = bool(has_obshak)
-                cand.obshak_type = new_ob_type
-                cand.obshak_checked_at = float(obshak_checked_at or datetime.utcnow().timestamp())
+        await session.execute(stmt)
         await session.commit()
 
 
 async def get_candidates_needing_profile_enrichment(
     account_id: int = 1,
     limit: int = 25,
-    ttl_sec: int = 86400,
+    ttl_sec: int = 43200,
     prioritized_sources: Optional[List[str]] = None,
     engine: Optional[Any] = None,
 ) -> List[Any]:
     """
-    Возвращает кандидатов, у которых `obshak_type == 'unknown'` (приоритет)
+    Возвращает кандидатов из глобального `tracked_candidates`, у которых `obshak_type == 'unknown'` (приоритет)
     или устаревший `obshak_checked_at` (> ttl_sec), с учётом приоритетных источников и свежести.
     """
     eng = engine or get_engine()
@@ -635,7 +644,6 @@ async def get_candidates_needing_profile_enrichment(
         rows = (
             await session.execute(
                 select(TrackedCandidate)
-                .where(TrackedCandidate.account_id == account_id)
                 .order_by(TrackedCandidate.last_seen_at.desc(), TrackedCandidate.user_id.asc())
             )
         ).scalars().all()
@@ -677,9 +685,7 @@ async def get_obshak_coverage_stats(
     async with get_session(eng) as session:
         rows = (
             await session.execute(
-                select(TrackedCandidate.user_id, TrackedCandidate.obshak_type).where(
-                    TrackedCandidate.account_id == account_id
-                )
+                select(TrackedCandidate.user_id, TrackedCandidate.obshak_type)
             )
         ).all()
 
@@ -701,3 +707,68 @@ async def get_obshak_coverage_stats(
     unknown = by_type["unknown"]
     checked = max(0, total - unknown)
     return {"total": total, "checked": checked, "unknown": unknown, "by_type": by_type}
+
+
+async def select_outreach_candidates_for_account(
+    account_id: int = 1,
+    *,
+    limit: int = 20,
+    exclude_ids: Optional[Set[int]] = None,
+    engine: Optional[Any] = None,
+) -> List[TrackedCandidate]:
+    """
+    Подбирает кандидатов из глобального `tracked_candidates` для конкретного `account_id`:
+    исключает собственный `Account.game_user_id`, друзей из `friend_stats`,
+    `sent_friend_requests` и `friend_outreach_history` этого аккаунта.
+    Для защиты от одновременного «залпа» перемешивает топ-окно `max(limit * 4, 60)`.
+    """
+    eng = engine or get_engine()
+    acc_id = int(account_id or 1)
+    lim = max(1, int(limit or 20))
+    window_size = max(lim * 4, 60)
+
+    personal_excl: Set[int] = set(int(x) for x in (exclude_ids or set()) if x is not None)
+    personal_excl.update(await get_outreach_excluded_ids(acc_id, engine=eng))
+
+    async with get_session(eng) as session:
+        self_uid = (
+            await session.execute(select(Account.game_user_id).where(Account.id == acc_id))
+        ).scalar_one_or_none()
+        if self_uid is not None:
+            personal_excl.add(int(self_uid))
+
+        f_rows = (
+            await session.execute(
+                select(FriendStats.user_id).where(
+                    FriendStats.account_id == acc_id,
+                    FriendStats.is_current_friend == True,
+                )
+            )
+        ).scalars().all()
+        for uid in f_rows:
+            if uid is not None:
+                personal_excl.add(int(uid))
+
+        s_rows = (
+            await session.execute(
+                select(SentFriendRequest.target_user_id).where(
+                    SentFriendRequest.account_id == acc_id
+                )
+            )
+        ).scalars().all()
+        for uid in s_rows:
+            if uid is not None:
+                personal_excl.add(int(uid))
+
+        stmt = select(TrackedCandidate).order_by(
+            TrackedCandidate.score.desc(),
+            TrackedCandidate.last_seen_at.desc(),
+            TrackedCandidate.id.desc(),
+        )
+        if personal_excl:
+            stmt = stmt.where(TrackedCandidate.user_id.notin_(list(personal_excl)))
+        window = list((await session.execute(stmt.limit(window_size))).scalars().all())
+
+    if len(window) > 1:
+        random.shuffle(window)
+    return window[:lim]

@@ -405,7 +405,7 @@ async def get_unified_raids_players(
 
     async with get_session(engine) as session:
         all_rows = (
-            await session.execute(select(TrackedCandidate).where(TrackedCandidate.account_id == account_id))
+            await session.execute(select(TrackedCandidate))
         ).scalars().all()
 
         sent_rows = (
@@ -680,7 +680,7 @@ async def _build_outreach_status_payload(account_id: int = 1) -> Dict[str, Any]:
 
     async with get_session(engine) as session:
         all_rows = (
-            await session.execute(select(TrackedCandidate).where(TrackedCandidate.account_id == account_id))
+            await session.execute(select(TrackedCandidate))
         ).scalars().all()
         f_rows = (
             await session.execute(

@@ -406,7 +406,6 @@ async def test_social_worker_safe_auto_outreach(social_setup):
         # Добавляем 4 активных кандидата
         for i in range(1, 5):
             session.add(TrackedCandidate(
-                account_id=acc_id,
                 user_id=9000000000500000 + i,
                 nickname=f"ActiveCandidate_{i}",
                 authority=50000 + i * 1000,

@@ -50,7 +50,6 @@ class Account(Base):
     config = relationship("BotConfig", back_populates="account", uselist=False, cascade="all, delete-orphan")
     notifications = relationship("Notification", back_populates="account", cascade="all, delete-orphan")
     sent_friend_requests = relationship("SentFriendRequest", back_populates="account", cascade="all, delete-orphan")
-    tracked_candidates = relationship("TrackedCandidate", back_populates="account", cascade="all, delete-orphan")
     cached_raid_posts = relationship("CachedRaidPost", back_populates="account", cascade="all, delete-orphan")
     friend_stats = relationship("FriendStats", back_populates="account", cascade="all, delete-orphan")
     boss_friend_damage_logs = relationship("BossFriendDamageLog", back_populates="account", cascade="all, delete-orphan")
@@ -263,8 +262,7 @@ class TrackedCandidate(Base):
     __tablename__ = "tracked_candidates"
 
     id = Column(Integer, primary_key=True, autoincrement=True)
-    account_id = Column(Integer, ForeignKey("accounts.id", ondelete="CASCADE"), nullable=False, index=True)
-    user_id = Column(BigInteger, nullable=False, index=True)
+    user_id = Column(BigInteger, nullable=False, unique=True, index=True)
     nickname = Column(String(100), nullable=True)
     photo_url = Column(Text, nullable=True)
 
@@ -298,10 +296,10 @@ class TrackedCandidate(Base):
     last_seen_at = Column(DateTime, default=datetime.utcnow, nullable=False)
     last_snapshot_at = Column(DateTime, default=datetime.utcnow, nullable=False)
 
-    account = relationship("Account", back_populates="tracked_candidates")
-
     __table_args__ = (
-        UniqueConstraint("account_id", "user_id", name="uq_tracked_candidate_acc_user"),
+        Index("idx_tracked_candidates_obshak_seen", "obshak_type", "last_seen_at"),
+        Index("ix_tracked_candidates_enriched_at", "enriched_at"),
+        Index("ix_tracked_candidates_last_seen_at", "last_seen_at"),
     )
 
 

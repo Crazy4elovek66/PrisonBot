@@ -391,8 +391,8 @@ async def test_auto_interactions_targets_pool_and_limit_stop(tmp_path):
         session.add(acc)
         cfg = BotConfig(account_id=1, auto_biceps=True, auto_spit_balanda=False, auto_throw_yeast=True)
         session.add(cfg)
-        session.add(TrackedCandidate(account_id=1, user_id=202))
-        session.add(TrackedCandidate(account_id=1, user_id=1000))  # self -> excluded
+        session.add(TrackedCandidate(user_id=202))
+        session.add(TrackedCandidate(user_id=1000))  # self -> excluded
         session.add(SentFriendRequest(account_id=1, target_user_id=303))
         session.add(SentFriendRequest(account_id=1, target_user_id=202))  # duplicate -> deduplicated
         await session.commit()
