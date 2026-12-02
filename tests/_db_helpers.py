@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 from typing import Dict, Optional
 import uuid
@@ -10,7 +11,7 @@ from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 from sqlalchemy.pool import NullPool
 
-from core.db.engine import get_session, normalize_db_url
+from core.db.engine import get_session, normalize_db_url, reset_engine_cache
 from core.models import Account
 
 DEFAULT_TEST_DB_URL = "postgresql+asyncpg://postgres:postgres@127.0.0.1:5432/prisonbot_test"
@@ -42,19 +43,66 @@ async def create_test_pg_engine(schema: Optional[str] = None) -> AsyncEngine:
     return eng
 
 
+async def _drop_schema_with_retry(
+    admin_engine: AsyncEngine,
+    schema_name: str,
+    retries: int = 5,
+) -> None:
+    """Удаляет схему с retry при deadlock detected (40P01) / lock-ошибках и очищает зависшие коннекты в *_test БД."""
+    safe_schema = str(schema_name).replace('"', '""')
+    last_exc: Optional[Exception] = None
+    for attempt in range(1, retries + 1):
+        try:
+            async with admin_engine.begin() as conn:
+                await conn.execute(text(f'DROP SCHEMA IF EXISTS "{safe_schema}" CASCADE'))
+            return
+        except Exception as exc:
+            msg = str(exc).lower()
+            is_lock_err = (
+                "deadlock detected" in msg
+                or "40p01" in msg
+                or "lock timeout" in msg
+                or "lock_not_available" in msg
+                or "55p03" in msg
+                or "objectinuseerror" in msg
+                or "being accessed by other users" in msg
+            )
+            if not is_lock_err or attempt == retries:
+                raise
+            last_exc = exc
+            # Завершаем чужие зависшие бэкенды строго внутри тестовой БД (*_test)
+            try:
+                async with admin_engine.begin() as term_conn:
+                    await term_conn.execute(
+                        text(
+                            "SELECT pg_terminate_backend(pid) "
+                            "FROM pg_stat_activity "
+                            "WHERE datname = current_database() "
+                            "  AND current_database() LIKE '%test%' "
+                            "  AND pid <> pg_backend_pid()"
+                        )
+                    )
+            except Exception:
+                pass
+            await asyncio.sleep(0.15 * attempt)
+    if last_exc:
+        raise last_exc
+
+
 async def dispose_test_pg_engine(eng: Optional[AsyncEngine]) -> None:
-    """Закрывает движок и удаляет временную тестовую схему PostgreSQL."""
+    """Закрывает движок, сбрасывает глобальный кэш движка и устойчиво удаляет временную схему PostgreSQL."""
     if eng is None:
         return
     schema = _TEST_PG_SCHEMAS.pop(id(eng), None)
     try:
         await eng.dispose()
     finally:
+        reset_engine_cache()
+        await asyncio.sleep(0)
         if schema:
             admin_eng = create_async_engine(get_test_db_url(), poolclass=NullPool)
             try:
-                async with admin_eng.begin() as conn:
-                    await conn.execute(text(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE'))
+                await _drop_schema_with_retry(admin_eng, schema)
             finally:
                 await admin_eng.dispose()
 
@@ -106,9 +154,8 @@ async def cleanup_stale_test_schemas() -> int:
             )
             schemas = [str(r[0]) for r in res.fetchall() if str(r[0]).startswith("t_")]
         for sch in schemas:
-            async with admin_eng.begin() as conn:
-                await conn.execute(text(f'DROP SCHEMA IF EXISTS "{sch}" CASCADE'))
-                dropped += 1
+            await _drop_schema_with_retry(admin_eng, sch)
+            dropped += 1
         async with admin_eng.connect() as conn:
             tbl_res = await conn.execute(
                 text("SELECT tablename FROM pg_tables WHERE schemaname = 'public'")

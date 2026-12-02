@@ -359,3 +359,39 @@ async def test_phase3b_e2e_migrate_sqlite_to_postgres(tmp_path):
             assert acc_new.id >= 6
     finally:
         await dispose_test_pg_engine(eng)
+
+
+@pytest.mark.asyncio
+async def test_drop_schema_with_retry_recovers_from_deadlock(monkeypatch):
+    """Проверяет retry-логику _drop_schema_with_retry при deadlock detected на первых попытках."""
+    from contextlib import asynccontextmanager
+    from tests._db_helpers import _drop_schema_with_retry
+
+    executed_sqls: list[str] = []
+    drop_attempts = {"count": 0}
+    sleep_delays: list[float] = []
+
+    class _FakeConn:
+        async def execute(self, stmt):
+            sql_str = str(stmt)
+            executed_sqls.append(sql_str)
+            if "DROP SCHEMA IF EXISTS" in sql_str:
+                drop_attempts["count"] += 1
+                if drop_attempts["count"] <= 2:
+                    raise RuntimeError("deadlock detected (40P01)")
+
+    class _FakeAdminEngine:
+        @asynccontextmanager
+        async def begin(self):
+            yield _FakeConn()
+
+    async def _fake_sleep(sec: float):
+        sleep_delays.append(sec)
+
+    monkeypatch.setattr("tests._db_helpers.asyncio.sleep", _fake_sleep)
+
+    await _drop_schema_with_retry(_FakeAdminEngine(), "t_deadlock123", retries=5)
+    assert drop_attempts["count"] == 3
+    assert len(sleep_delays) == 2
+    assert any("pg_terminate_backend(pid)" in s for s in executed_sqls)
+    assert any('DROP SCHEMA IF EXISTS "t_deadlock123" CASCADE' in s for s in executed_sqls)

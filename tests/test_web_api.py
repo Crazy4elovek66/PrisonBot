@@ -96,20 +96,29 @@ async def web_setup(monkeypatch):
     bot_context.prison_worker = None
     bot_context.social_worker = None
 
-    transport = httpx.ASGITransport(app=app)
-    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-        yield client, engine
+    from core.db.engine import reset_engine_cache
+    from web.routes import _get_hub
 
-    bot_context.db_engine = None
-    bot_context._boss_api = None
-    bot_context._player_api = None
-    bot_context._prison_api = None
-    bot_context._social_api = None
-    bot_context.boss_worker = None
-    bot_context.routine_worker = None
-    bot_context.prison_worker = None
-    bot_context.social_worker = None
-    await dispose_test_pg_engine(engine)
+    transport = httpx.ASGITransport(app=app)
+    try:
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            yield client, engine
+    finally:
+        try:
+            _get_hub().clear()
+        except Exception:
+            pass
+        bot_context.db_engine = None
+        bot_context._boss_api = None
+        bot_context._player_api = None
+        bot_context._prison_api = None
+        bot_context._social_api = None
+        bot_context.boss_worker = None
+        bot_context.routine_worker = None
+        bot_context.prison_worker = None
+        bot_context.social_worker = None
+        reset_engine_cache()
+        await dispose_test_pg_engine(engine)
 
 
 @pytest.mark.asyncio
@@ -2921,10 +2930,14 @@ async def test_live_delta_and_sse_stream_with_query_token(web_setup):
     ticket = res_ticket.json()["ticket"]
 
     res_sse = await client.get(f"/api/v1/live/stream?ticket={ticket}&once=true")
-    assert res_sse.status_code == 200
-    assert "text/event-stream" in res_sse.headers.get("content-type", "")
-    assert "event: snapshot" in res_sse.text
-    assert "StreamHero" in res_sse.text
+    try:
+        assert res_sse.status_code == 200
+        assert "text/event-stream" in res_sse.headers.get("content-type", "")
+        assert "event: snapshot" in res_sse.text
+        assert "StreamHero" in res_sse.text
+    finally:
+        await res_sse.aclose()
+        hub.clear()
 
 
 def test_normalize_db_url_resolves_to_storage():
