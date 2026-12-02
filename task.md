@@ -1,159 +1,174 @@
-# ТЕХНИЧЕСКОЕ ЗАДАНИЕ: ПОЛНОЕ УДАЛЕНИЕ ПОЛЬЗОВАТЕЛЯ В АДМИН-ПАНЕЛИ (`/admin`) С ОСТАНОВКОЙ РАНТАЙМА, КАСКАДНОЙ ОЧИСТКОЙ БД И УДАЛЕНИЕМ ФАЙЛОВ СЕССИИ
+# ТЕХНИЧЕСКОЕ ЗАДАНИЕ: ЕДИНЫЙ ГЛОБАЛЬНЫЙ СПРАВОЧНИК ПРОПАРШЕННЫХ ИГРОКОВ (`tracked_candidates`) ДЛЯ МНОГОПОЛЬЗОВАТЕЛЬСКОЙ РАССЫЛКИ В ДРУЗЬЯ
 
-Ты выступаешь в роли Senior Principal Full-Stack & Security инженера (Python / AsyncIO / FastAPI / SQLAlchemy 2.0 / PostgreSQL 18 / Vanilla JavaScript / Pytest).
+Ты выступаешь в роли Senior Principal Database & Backend архитектора (Python / AsyncIO / SQLAlchemy 2.0 / PostgreSQL 18 / FastAPI / Pytest).
 
-В изолированной админ-панели `/admin` на вкладке «Пользователи и слоты» сейчас доступны действия `Пауза`, `Старт`, `Рестарт` и `Блок`. Для удобного тестирования повторного онбординга и модерации необходимо добавить кнопку **«Удалить»** с полным безопасным удалением пользователя: остановкой всех его задач на лету, удалением персональной Telethon-сессии с диска, каскадной очисткой всех его записей во всех таблицах PostgreSQL, освобождением слота и фиксацией действия в `AdminAuditLog`.
+В **Общак Боте** (`ObwakBot`) уже накоплена база пропаршенных игроков с бригад, топов и фонового обогащения в таблице `tracked_candidates`, но сейчас она изолирована по `account_id`. Из-за этого каждый новый пользователь стартует с пустой базой кандидатов, а все подключенные аккаунты тратят лишние запросы на повторный парсинг одних и тех же профилей и раздувают БД дублями.
+
+Необходимо перевести `tracked_candidates` в **единый глобальный уникальный справочник игроков** (уникальность по игровому ID игрока), сохранив при этом **строгую персональную изоляцию** списков друзей (`friend_stats`), отправленных заявок (`sent_friend_requests`) и истории рассылки (`friend_outreach_history`) по `account_id`, а также добавить защиту от одновременного «залпа» заявок несколькими аккаунтами по одному игроку и автоматическую очистку устаревших профилей старше 90 дней.
 
 **Жесткие ограничения и правила безопасности:**
-- **Жесткая защита суперадмина:** КАТЕГОРИЧЕСКИ ЗАПРЕЩЕНО удалять `account_id == 1` или любой аккаунт с `role == "superadmin"` - на бэкенде возвращать `HTTP 400`, а в таблице `/admin` кнопку «Удалить» для таких аккаунтов не отображать.
-- **Защита от Path Traversal при удалении сессий:** удалять с диска только файлы сессий, чей разрешенный путь (`Path.resolve()`) строго лежит внутри `<PROJECT_ROOT>/storage/sessions/` и начинается с `acc_{account_id}` (никогда не трогать админскую `storage/user_session` и любые файлы вне `storage/sessions/`).
-- **Изоляция данных аккаунта `#1` и других пользователей:** удаление `account_id = X` не должно затронуть ни одной строки других аккаунтов в PostgreSQL.
-- **НЕ изменять** основной клиентский фронтенд (`web/static/index.html`, `web/static/app.js`, `web/static/js/*`, `web/static/sw.js`), `ASSET_VERSION`, `version.json` и логику игровых воркеров.
+- **Сохранение накопленных данных без потерь:** идемпотентная миграция PostgreSQL 18 в `init_db()` обязана бережно перенести все уже существующие строки из `tracked_candidates` (дедуплицируя совпадения по игровому ID с сохранением наиболее свежей и полной записи).
+- **Строгая изоляция личной истории рассылки:** `friend_stats`, `sent_friend_requests`, `incoming_friend_requests` и `friend_outreach_history` остаются строго привязанными к `account_id`. Пользователь никогда не должен отправлять заявку самому себе (`Account.game_user_id`), своим текущим друзьям или тем, кому именно он уже отправлял заявку.
+- **Защита общей базы при удалении пользователя:** `delete_account_completely()` в `core/db/accounts_repo.py` обязан удалять только личную историю рассылки аккаунта и **никогда** не удалять записи из общего справочника `tracked_candidates`.
+- **НЕ изменять** клиентский фронтенд (`web/static/*`), `ASSET_VERSION`, `sw.js`, `version.json` вручную и изолированную админ-панель `/admin`.
 - **НЕ выполнять** `git commit`, `git push` и ручной SSH/SFTP-деплой на VPS.
-- В `RELEASE_NOTES.md` и рекомендованном сообщении коммита использовать строго нейтральные формулировки без упоминания админ-панели, названий БД и внутренней архитектуры.
+- В `RELEASE_NOTES.md` и рекомендованном сообщении коммита использовать строго нейтральные пользовательские формулировки без упоминания админ-панели, названий БД и внутренней архитектуры.
 - Во всех файлах, комментариях, тестах и `RELEASE_NOTES.md` использовать обычный дефис `-` вместо длинного тире.
 
 ---
 
 ## 1. ЦЕЛЬ И БИЗНЕС-ТРЕБОВАНИЯ
 
-1. **Репозиторий полного удаления аккаунта (`core/db/accounts_repo.py`):**
-   - Добавить функцию `async def delete_account_completely(account_id: int, engine: Optional[AsyncEngine] = None) -> Dict[str, Any]`:
-     - проверяет наличие записи в `accounts`; если не найдена - возвращает `{"deleted": False, "reason": "not_found"}`;
-     - проверяет защиту: если `acc.id == 1` или `acc.role == "superadmin"` - выбрасывает `ValueError("Cannot delete superadmin account")`;
-     - сохраняет сводку для аудита (`id`, `owner_tg_id`, `tg_username`, `nickname`, `status`, `session_name`) до удаления;
-     - в одной транзакции PostgreSQL удаляет все записи `WHERE account_id = :account_id`:
-       - из raw-таблиц `daily_resource_snapshots` и `monthly_tasks_schedule`;
-       - из всех дочерних ORM-таблиц в `reversed(Base.metadata.sorted_tables)`, у которых есть колонка `account_id` (исключая `accounts`, чтобы избежать `ForeignKeyViolationError`);
-       - удаляет саму запись из `accounts` (`WHERE id = :account_id`);
-     - возвращает `{"deleted": True, "account_id": account_id, "snapshot": {...}, "deleted_rows": <int>}`.
-   - Экспортировать `delete_account_completely` в `core/db/__init__.py` и `core/database.py`.
+1. **Глобальная модель и идемпотентная миграция `tracked_candidates` (`core/models.py`, `core/db/migrations.py`, `core/db/engine.py`):**
+   - Проанализировать текущую схему `TrackedCandidate` в `core/models.py` (точные имена колонок: игровой ID игрока, ник, статы, тип общака, `score`, временные метки обогащения/обнаружения).
+   - Перевести `TrackedCandidate` на глобальную модель:
+     - убрать обязательную привязку к `account_id` (удалить колонку `account_id` и ее `ForeignKey` из `TrackedCandidate`, чтобы ни один запрос и ни одно каскадное удаление аккаунта не могли отфильтровать или стереть общий справочник);
+     - обеспечить строгую уникальность по игровому ID игрока (`UNIQUE` ограничение / уникальный индекс на колонке игрового ID);
+     - заменить старый индекс `idx_tracked_candidates_acc_obshak_seen` на глобальные индексы для быстрого отбора и обогащения: по `(obshak_type, last_seen_at)`, по `(score)` и по `(enriched_at)` / `(last_seen_at)`.
+   - В `core/db/migrations.py` (`_migrate_tracked_candidates`) реализовать **идемпотентную миграцию для PostgreSQL 18**:
+     - если в существующей таблице `tracked_candidates` еще присутствует колонка `account_id`:
+       1. выполнить дедупликацию строк по игровому ID игрока (оставить одну самую свежую/полную строку - приоритет по `COALESCE(enriched_at, 0) DESC`, `COALESCE(last_seen_at, 0) DESC`, `COALESCE(score, 0) DESC`, `id DESC`);
+       2. удалить старые индексы/ограничения, завязанные на `account_id`;
+       3. удалить колонку `account_id` (`ALTER TABLE tracked_candidates DROP COLUMN IF EXISTS account_id`);
+       4. создать `UNIQUE INDEX` на игровом ID игрока и новые глобальные индексы (`CREATE INDEX IF NOT EXISTS ...`).
+     - повторный вызов `init_db()` обязан быть на 100% идемпотентным.
 
-2. **Безопасная очистка файлов персональной сессии и памяти:**
-   - Создать хелпер `remove_account_session_files(account_id: int, session_name: Optional[str]) -> List[str]`:
-     - определяет базовый каталог `<PROJECT_ROOT>/storage/sessions`;
-     - проверяет кандидаты путей (на базе `acc_{account_id}` и переданного `session_name`, если он валидно разрешается строго внутри `storage/sessions/`): `<base>`, `<base>.session`, `<base>.session-journal`, `<base>.session-wal`, `<base>.session-shm`;
-     - удаляет существующие файлы и возвращает список имен удаленных файлов (без раскрытия полных системных путей в API-ответе).
-   - Очистить per-account кэши в памяти:
-     - отменить незавершенный onboarding flow через `telegram_onboarding_manager.cancel_flow(account_id)`;
-     - остановить рантайм через `lifecycle_manager.stop_account(account_id)` (если `lifecycle_manager` активен);
-     - очистить `_last_known_resources_by_account.pop(account_id, None)` в `core/db/snapshots_repo.py`;
-     - очистить кэш состояния в `state_hub` для `account_id` (если есть метод очистки или внутренний словарь по `account_id`).
+2. **Общее пополнение и дедупликация обогащения (`core/db/social_repo.py`, `workers/social_worker.py`, `workers/friend_outreach_worker.py`):**
+   - Все операции записи/обновления кандидатов (`upsert` при парсинге бригад, топов, радара и фонового обогащения) выполняют атомарный PostgreSQL `INSERT ... ON CONFLICT (<game_id_col>) DO UPDATE SET ...`, обновляя поля профиля без затирания уже заполненных данных пустыми значениями (`COALESCE` / `CASE WHEN ...`).
+   - Сохранить обратную совместимость сигнатур публичных функций репозитория (если передается `account_id` в upsert-метод - принимать его как опциональный параметр без ошибки).
+   - **Общее обогащение (экономия запросов к игре):** при выборе кандидатов для фонового обогащения (`Background Profile & Obshak Enrichment`) брать профили из глобального `tracked_candidates`, которые еще не обогащались или обновлялись старше порога свежести (например, `>= 12` часов). Как только один аккаунт обогатил профиль игрока, остальные аккаунты сразу видят обновленные данные и не тратят повторные запросы.
 
-3. **Админ-эндпоинт (`web/admin_routes.py`):**
-   - Добавить `DELETE /api/v1/admin/accounts/{account_id}` под защитой `require_admin`:
-     - проверяет существование аккаунта (`404 Not Found`, если отсутствует);
-     - проверяет `account_id != 1` и `acc.role != "superadmin"` (иначе `400 Bad Request` с понятным сообщением `"Нельзя удалить аккаунт суперадмина"`);
-     - последовательно выполняет: `cancel_flow` -> `stop_account` -> `delete_account_completely` -> очистка кэшей памяти -> `remove_account_session_files`;
-     - записывает событие в `AdminAuditLog`: `action="account_delete"`, `target=f"account:{account_id}"`, детали с `owner_tg_id`, `nickname`, `status_before`, `deleted_rows` (без токенов и секретов);
-     - возвращает `{"success": True, "deleted_account_id": account_id, "deleted_rows": ..., "session_files_removed": len(...), "slots": <обновленная сводка слотов>}`.
+3. **Персональный отбор целей и защита от «залпа» (`core/db/social_repo.py`, `workers/friend_outreach_worker.py`, `web/routers/*`):**
+   - При подборе кандидатов для рассылки конкретного `account_id`:
+     - источник - общий справочник `tracked_candidates`;
+     - обязательные персональные исключения для этого `account_id`:
+       1. собственный игровой ID аккаунта (`Account.game_user_id`), чтобы бот никогда не слал заявку сам себе;
+       2. игроки из `friend_stats` данного `account_id` (текущие друзья);
+       3. игроки из `sent_friend_requests` данного `account_id`;
+       4. игроки из `friend_outreach_history` данного `account_id` (с учетом существующей логики повторных попыток / кулдаунов);
+     - применяются персональные фильтры из `BotConfig` данного `account_id` (тип общака, пороги рейтинга/статов и др.).
+   - **Защита от одновременного «залпа» несколькими аккаунтами:**
+     - при выборке целей для рассылки забирать расширенное топ-окно подходящих кандидатов по рейтингу (`window_size = max(limit * 4, 60)` с `ORDER BY score DESC`), после чего перемешивать это окно (`random.shuffle`) и возвращать нужные `limit` записей.
+     - это гарантирует, что все аккаунты берут сильных игроков из топа базы, но не бьют одновременно в одного и того же первого человека в списке.
 
-4. **Кнопка «Удалить» с подтверждением в `/admin` (`web/static/admin/admin.js`, `web/static/admin/admin.css`):**
-   - В таблице пользователей на вкладке «Пользователи и слоты»:
-     - для всех аккаунтов, кроме `id === 1` и `role === "superadmin"`, добавить кнопку **«Удалить»** (визуально отделена/опасный стиль);
-     - при клике показывать окно подтверждения (`confirm(...)` или встроенную модалку админки) с текстом:
-       `Полностью удалить пользователя #<id> (<имя / @username>)? Будут безвозвратно удалены профиль, статистика, настройки и сессия. Слот освободится.`;
-     - после подтверждения выполнять `DELETE /api/v1/admin/accounts/${id}`, обновлять таблицу аккаунтов, счетчик слотов и выводить статусное сообщение об успешном удалении.
+4. **Автоматическая гигиена и защита при удалении аккаунта (`core/db/maintenance.py`, `core/db/accounts_repo.py`):**
+   - В `core/db/maintenance.py:prune_old_records(...)` добавить параметр `stale_candidate_days: int = 90` и мягкую очистку совсем заброшенных записей в `tracked_candidates`, которые не встречались и не обновлялись дольше `90` дней (добавить счетчик удаленных кандидатов в возвращаемый словарь статистики).
+   - В `core/db/accounts_repo.py:delete_account_completely()` убедиться, что `tracked_candidates` не затрагивается при удалении пользователя (удаляются только персональные таблицы с `account_id`).
 
 ---
 
 ## 2. КОНФИГУРАЦИЯ
 
 ### Создаваемые файлы
-- `tests/test_admin_delete_account.py` - целевые тесты полного удаления аккаунта, защиты суперадмина, каскадной очистки всех таблиц, удаления файлов сессии и повторной регистрации.
+- `tests/test_global_tracked_candidates.py` - целевые тесты на единый справочник, дедупликацию миграции, общий доступ аккаунта `#2` к базе `#1`, персональные исключения (включая self-exclude), anti-stampede перемешивание, сохранность базы при удалении пользователя и 90-дневную очистку.
 
 ### Изменяемые файлы
-- `core/db/accounts_repo.py`, `core/db/__init__.py`, `core/database.py` - `delete_account_completely()`.
-- `core/db/snapshots_repo.py` - хелпер очистки `_last_known_resources_by_account` для удаленного `account_id`.
-- `web/admin_routes.py` - `DELETE /api/v1/admin/accounts/{account_id}` и хелпер `remove_account_session_files()`.
-- `web/static/admin/admin.js` и `web/static/admin/admin.css` - кнопка «Удалить» с подтверждением и обработчиком.
-- `RELEASE_NOTES.md` - нейтральная заметка (`<!-- bump: patch -->`).
+- `core/models.py` - перевод `TrackedCandidate` на глобальную уникальную схему без `account_id`.
+- `core/db/migrations.py` и `core/db/engine.py` - идемпотентная миграция `tracked_candidates` с дедупликацией существующих записей и глобальными индексами.
+- `core/db/social_repo.py` - атомарный глобальный upsert, персональный отбор целей с исключениями по `account_id` и anti-stampede окном, общее обогащение с TTL свежести.
+- `core/db/maintenance.py` - очистка заброшенных кандидатов старше 90 дней в `prune_old_records()`.
+- `core/db/accounts_repo.py` - проверка, что `delete_account_completely()` не трогает глобальный `tracked_candidates`.
+- `workers/friend_outreach_worker.py`, `workers/social_worker.py`, `web/routers/social.py` (и другие найденные точки вызова `TrackedCandidate`) - адаптация под глобальный справочник и корректное отображение доступного пула кандидатов в API.
+- Затронутые существующие тесты (`tests/test_friend_outreach_worker.py`, `tests/test_social_worker.py`, `tests/test_daily_actions.py`, `tests/test_db_optimization.py`, `tests/test_admin_delete_account.py` и др., где создавались `TrackedCandidate(account_id=...)`) - актуализация под глобальную схему.
+- `RELEASE_NOTES.md` - нейтральная заметка (`<!-- bump: minor -->`).
 
 ---
 
 ## 3. ЛОГИКА / АРХИТЕКТУРА
 
-### 3.1. Порядок каскадного удаления в PostgreSQL (`delete_account_completely`)
-```python
-# Внутри async with get_session(engine) as session:
-# 1. Загрузить Account(id=account_id). Если нет -> not_found.
-# 2. Если acc.id == 1 or acc.role == "superadmin" -> raise ValueError(...)
-# 3. Удалить из raw-таблиц:
-#    DELETE FROM daily_resource_snapshots WHERE account_id = :aid
-#    DELETE FROM monthly_tasks_schedule WHERE account_id = :aid
-# 4. Пройти по reversed(Base.metadata.sorted_tables):
-#    если tbl.name != "accounts" и "account_id" in tbl.c:
-#        res = await session.execute(tbl.delete().where(tbl.c.account_id == account_id))
-#        deleted_rows += int(res.rowcount or 0)
-# 5. Удалить из accounts:
-#    await session.execute(Account.__table__.delete().where(Account.id == account_id))
-# 6. await session.commit()
-```
+### 3.1. Идемпотентная миграция `tracked_candidates` в PostgreSQL 18
+```sql
+-- Выполняется только если колонка account_id еще существует в tracked_candidates:
+-- 1. Дедупликация по игровому ID (оставляем самую свежую и полную запись):
+DELETE FROM tracked_candidates a
+USING (
+    SELECT id,
+           ROW_NUMBER() OVER (
+               PARTITION BY <game_id_col>
+               ORDER BY COALESCE(enriched_at, 0) DESC,
+                        COALESCE(last_seen_at, 0) DESC,
+                        COALESCE(score, 0) DESC,
+                        id DESC
+           ) AS rn
+    FROM tracked_candidates
+) b
+WHERE a.id = b.id AND b.rn > 1;
 
-### 3.2. Безопасное удаление файлов сессии (`remove_account_session_files`)
-1. Вычислить `sessions_dir = (PROJECT_ROOT / "storage" / "sessions").resolve()`.
-2. Сформировать базовый путь `default_base = (sessions_dir / f"acc_{account_id}").resolve()`.
-3. Если передан `session_name`, вычислить `candidate = Path(session_name)` (относительно `PROJECT_ROOT`, если не абсолютный) -> `resolved = candidate.resolve()`. Принимать `resolved` ТОЛЬКО если `resolved.is_relative_to(sessions_dir)` и `resolved.name.startswith(f"acc_{account_id}")`.
-4. Для каждого валидного базового пути проверить суффиксы `("", ".session", ".session-journal", ".session-wal", ".session-shm")` и удалить найденные файлы (`unlink(missing_ok=True)`).
+-- 2. Снятие старых ограничений/индексов с account_id и удаление колонки:
+DROP INDEX IF EXISTS idx_tracked_candidates_acc_obshak_seen;
+ALTER TABLE tracked_candidates DROP COLUMN IF EXISTS account_id;
+
+-- 3. Глобальная уникальность и индексы:
+CREATE UNIQUE INDEX IF NOT EXISTS uq_tracked_candidates_game_id ON tracked_candidates (<game_id_col>);
+CREATE INDEX IF NOT EXISTS idx_tracked_candidates_obshak_seen ON tracked_candidates (obshak_type, last_seen_at);
+CREATE INDEX IF NOT EXISTS ix_tracked_candidates_score ON tracked_candidates (score);
+```
+*(Точное имя колонки игрового ID и временных меток сверить по `core/models.py` перед написанием SQL.)*
+
+### 3.2. Отбор кандидатов для `account_id` с защитой от «залпа»
+1. Получить `self_game_user_id` текущего аккаунта из `accounts` (если задан).
+2. Выбрать до `window_size = max(limit * 4, 60)` строк из глобального `tracked_candidates`, удовлетворяющих фильтрам `BotConfig` аккаунта и исключающих:
+   - `<game_id_col> == self_game_user_id`;
+   - `<game_id_col>` присутствует в `friend_stats` (`WHERE account_id = :aid`);
+   - `<game_id_col>` присутствует в `sent_friend_requests` (`WHERE account_id = :aid`);
+   - `<game_id_col>` присутствует в `friend_outreach_history` (`WHERE account_id = :aid`, с учетом действующих правил повторной отправки).
+3. Отсортировать выборку по `score DESC`, перемешать полученное топ-окно в памяти (`random.shuffle`) и вернуть первые `limit` кандидатов.
 
 ### 3.3. Обновление `RELEASE_NOTES.md`
 ```markdown
-<!-- bump: patch -->
-Улучшено управление профилями и корректное освобождение слотов при полном отключении аккаунта.
+<!-- bump: minor -->
+Добавлен единый обновляемый справочник игроков для ускоренного подбора и автоматической рассылки заявок в друзья с сохранением индивидуальной истории и фильтров каждого профиля.
 ```
 
 ---
 
 ## 4. ТЕСТИРОВАНИЕ
 
-Создать `tests/test_admin_delete_account.py` и прогнать полную регрессию на PostgreSQL 18.7:
+Создать `tests/test_global_tracked_candidates.py` и прогнать полную регрессию на PostgreSQL 18.7:
 
-1. **Авторизация и защита суперадмина:**
-   - Запрос `DELETE /api/v1/admin/accounts/2` без админ-токена (или с токеном обычного пользователя) -> `403 Forbidden`.
-   - Запрос `DELETE /api/v1/admin/accounts/1` -> `400 Bad Request`, аккаунт `#1` остается в БД.
-   - Запрос `DELETE /api/v1/admin/accounts/99` для аккаунта с `role="superadmin"` -> `400 Bad Request`.
-   - Запрос `DELETE /api/v1/admin/accounts/99999` -> `404 Not Found`.
-2. **Полный E2E цикл удаления пользователя (`account_id = 2`):**
-   - Создать аккаунты `#1` и `#2`; для обоих заполнить данные в `sessions`, `bot_configs`, `player_snapshots`, `notifications`, `action_logs`, `katala_guard_state`, `daily_resource_snapshots`, `monthly_tasks_schedule`.
-   - Создать тестовый файл сессии `acc_2.session` во временной директории `sessions` (подменив `PROJECT_ROOT` через `monkeypatch`) и файл-приманку `user_session.session` вне `sessions/`.
-   - Выполнить `DELETE /api/v1/admin/accounts/2` (с моком `lifecycle_manager.stop_account` и `telegram_onboarding_manager.cancel_flow`):
-     - ответ `200 OK`, `success: True`, `deleted_account_id == 2`, `session_files_removed >= 1`;
-     - `stop_account(2)` и `cancel_flow(2)` вызваны;
-     - в PostgreSQL не осталось ни одной строки для `account_id = 2` ни в `accounts`, ни в дочерних/raw таблицах;
-     - все строки аккаунта `#1` полностью сохранились;
-     - файл `acc_2.session` удален, а `user_session.session` не тронут;
-     - в `AdminAuditLog` появилась запись с `action == "account_delete"` и `target == "account:2"`;
-     - повторная регистрация того же `owner_tg_id` через `register_or_get_user_account` успешно создает новый чистый аккаунт.
-3. **Защита от Path Traversal в `remove_account_session_files`:**
-   - Передача `session_name="../user_session"` или `"/etc/passwd"` НЕ удаляет файл и возвращает пустой список.
-4. **Проверка JS и полная регрессия:**
-   - `node --check web/static/admin/admin.js` и все остальные JS-файлы -> код `0`.
-   - `python -m pytest -q tests/` на PostgreSQL 18.7 -> `0 failed`, висячих схем `t_*` и таблиц в `public` не осталось.
+1. **Идемпотентная миграция и дедупликация существующей таблицы:**
+   - В изолированной схеме PostgreSQL создать старую таблицу `tracked_candidates` с колонкой `account_id` и вставить дубли одного игрового ID от `account_id=1` (более свежий/полный) и `account_id=2` (устаревший), плюс уникального игрока от `account_id=1`.
+   - Запустить `init_db(eng)` -> дубль схлопнулся в одну наиболее свежую запись, колонка `account_id` удалена, уникальный индекс по игровому ID создан, повторный `init_db(eng)` проходит без ошибок.
+2. **Общий доступ к базе и строгая персональная изоляция рассылки:**
+   - Аккаунт `#1` добавляет/обогащает 10 игроков в `tracked_candidates`.
+   - Новый аккаунт `#2` сразу видит этих кандидатов для рассылки.
+   - Аккаунт `#1` отправляет заявку игроку `P1` (запись в `sent_friend_requests` / `friend_outreach_history` для `account_id=1`) -> для `#1` игрок `P1` исключается, а для `#2` игрок `P1` остается доступным!
+   - Игрок, чей игровой ID совпадает с `Account(id=2).game_user_id`, автоматически исключается из выборки для `#2`.
+   - Друзья из `friend_stats` аккаунта `#2` исключаются для `#2`, но не влияют на `#1`.
+3. **Защита от «залпа» (перемешивание топ-окна) и общее обогащение:**
+   - При наличии 40+ кандидатов многократные вызовы отбора возвращают сильных кандидатов из топ-окна в разном порядке (не строго детерминированно одну и ту же последовательность).
+   - После того как `#1` обогатил профиль игрока `P5`, в выборке на обогащение для `#2` игрок `P5` больше не возвращается в пределах TTL свежести.
+4. **Сохранность справочника при удалении пользователя и 90-дневная очистка:**
+   - Вызов `delete_account_completely(2)` удаляет личную историю рассылки `#2`, но оставляет все записи в глобальном `tracked_candidates` нетронутыми.
+   - Вызов `prune_old_records(eng, stale_candidate_days=90)` удаляет кандидатов старше 90 дней и сохраняет свежих.
+5. **Полный регрессионный прогон на PostgreSQL 18.7:**
+   - `node --check` по всем JS-файлам -> код `0`.
+   - `python -m pytest -q tests/` -> `0 failed` (все 487+ тестов зеленые), висячих схем `t_*` и таблиц в `public` не осталось.
 
 ---
 
 ## 5. ПОРЯДОК РЕАЛИЗАЦИИ ДЛЯ АГЕНТА
 
-- [ ] **Шаг 1. Каскадное удаление в БД и очистка сессий/кэшей**:
-  - Реализовать `delete_account_completely()` в `core/db/accounts_repo.py` (с защитой `id == 1` / `superadmin` и очисткой raw + ORM таблиц) и экспортировать в `core/db/__init__.py` / `core/database.py`.
-  - Добавить очистку `_last_known_resources_by_account` в `core/db/snapshots_repo.py` и безопасный хелпер `remove_account_session_files()`.
-- [ ] **Шаг 2. Админ-эндпоинт и UI кнопка «Удалить» в `/admin`**:
-  - Добавить `DELETE /api/v1/admin/accounts/{account_id}` в `web/admin_routes.py` с остановкой рантайма, отменой onboarding-flow и записью в `AdminAuditLog`.
-  - Добавить кнопку «Удалить» с подтверждением (скрытую для `id === 1` / `superadmin`) в `web/static/admin/admin.js` и `web/static/admin/admin.css`, не трогая основной клиентский фронтенд и `version.json`.
+- [ ] **Шаг 1. Аудит `TrackedCandidate` и перевод схемы/миграций на глобальную модель**:
+  - Проанализировать все использования `TrackedCandidate` и `tracked_candidates` по проекту (`core/models.py`, `core/db/*`, `workers/*`, `web/*`, `tests/*`).
+  - Обновить `core/models.py`, `core/db/migrations.py` и `core/db/engine.py` (дедупликация + удаление `account_id` + глобальные уникальные и поисковые индексы).
+- [ ] **Шаг 2. Репозиторий рассылки, общее обогащение и 90-дневная гигиена**:
+  - Обновить `core/db/social_repo.py`, `workers/social_worker.py`, `workers/friend_outreach_worker.py` и `web/routers/*` под глобальный `tracked_candidates` с персональными исключениями (включая `self_game_user_id`), anti-stampede перемешиванием топ-окна и общим TTL обогащения.
+  - Добавить очистку устаревших кандидатов старше 90 дней в `core/db/maintenance.py:prune_old_records()` и убедиться, что `core/db/accounts_repo.py:delete_account_completely()` не трогает `tracked_candidates`.
 - [ ] **Шаг 3. Тестирование, `RELEASE_NOTES.md` и финальная верификация**:
-  - Написать `tests/test_admin_delete_account.py` и обновить `RELEASE_NOTES.md` (`<!-- bump: patch -->`).
+  - Написать `tests/test_global_tracked_candidates.py`, актуализировать затронутые существующие тесты и обновить `RELEASE_NOTES.md` (`<!-- bump: minor -->`), не трогая фронтенд (`web/static/*`), `ASSET_VERSION`, `sw.js`, `version.json` и `/admin`.
   - Прогнать `node --check`, целевые тесты и полный `python -m pytest -q tests/` на PostgreSQL 18.7 (`0 failed`).
-  - Удалить `__pycache__` и `.pytest_cache`, убедиться в отсутствии висячих схем `t_*` и временных файлов в `git status --short` (`git commit` и `git push` НЕ делать!).
-  - В итоговом отчете привести сводку реализованного каскада удаления, проверки безопасности, результаты тестов и рекомендованное **нейтральное русскоязычное commit-сообщение** (без упоминания админ-панели, БД и внутренней архитектуры).
+  - Очистить `__pycache__` и `.pytest_cache`, убедиться в отсутствии висячих схем `t_*` и временных файлов в `git status --short` (`git commit` и `git push` НЕ выполнять!).
+  - В итоговом отчете привести: схему новой таблицы/индексов, перечень обновленных модулей, результаты тестов и рекомендованное **нейтральное русскоязычное commit-сообщение** (без упоминания админ-панели, БД и внутренней архитектуры).
 
 ### Команды верификации
 
 ```bash
-node --check web/static/admin/admin.js
 node --check web/static/app.js
 for f in web/static/js/*.js; do node --check "$f"; done
 node --check web/static/sw.js
-python -m pytest -v tests/test_admin_delete_account.py tests/test_phase3d_onboarding_and_admin_accounts.py tests/test_admin_panel.py
+node --check web/static/admin/admin.js
+python -m pytest -v tests/test_global_tracked_candidates.py tests/test_friend_outreach_worker.py tests/test_social_worker.py tests/test_daily_actions.py tests/test_db_optimization.py tests/test_admin_delete_account.py
 python -m pytest -q tests/
 git status --short
 ```
