@@ -109,6 +109,16 @@ async def cleanup_stale_test_schemas() -> int:
             async with admin_eng.begin() as conn:
                 await conn.execute(text(f'DROP SCHEMA IF EXISTS "{sch}" CASCADE'))
                 dropped += 1
+        async with admin_eng.connect() as conn:
+            tbl_res = await conn.execute(
+                text("SELECT tablename FROM pg_tables WHERE schemaname = 'public'")
+            )
+            public_tables = [str(r[0]) for r in tbl_res.fetchall()]
+        if public_tables:
+            async with admin_eng.begin() as conn:
+                for tbl in public_tables:
+                    safe_tbl = tbl.replace('"', '""')
+                    await conn.execute(text(f'DROP TABLE IF EXISTS public."{safe_tbl}" CASCADE'))
     finally:
         await admin_eng.dispose()
     return dropped

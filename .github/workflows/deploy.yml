@@ -73,6 +73,7 @@ jobs:
       - name: Run pytest suite
         env:
           TEST_DB_URL: postgresql+asyncpg://postgres:postgres@127.0.0.1:5432/prisonbot_test
+          DB_URL: postgresql+asyncpg://postgres:postgres@127.0.0.1:5432/prisonbot_test
         run: python -m pytest -q tests/
 
   deploy:

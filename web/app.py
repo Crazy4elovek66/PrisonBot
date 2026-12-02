@@ -44,7 +44,9 @@ class SSEAwareGZipMiddleware:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    engine = get_engine()
+    from bot.handlers import bot_context
+
+    engine = getattr(bot_context, "db_engine", None) or get_engine()
     await init_db(engine)
     try:
         await prune_old_notifications(engine, days=settings.NOTIFICATIONS_RETENTION_DAYS)

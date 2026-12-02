@@ -91,3 +91,13 @@ def test_gitignore_excludes_runtime_version():
         if line.strip() and not line.strip().startswith("#")
     }
     assert "storage/runtime_version.json" in lines
+
+
+def test_deploy_workflow_binds_test_and_db_url_to_prisonbot_test():
+    data = yaml.safe_load(WORKFLOW_PATH.read_text(encoding="utf-8"))
+    test_job = data["jobs"]["test"]
+    pytest_step = next(s for s in test_job["steps"] if s.get("name") == "Run pytest suite")
+    step_env = pytest_step.get("env") or {}
+    assert str(step_env.get("TEST_DB_URL", "")).endswith("/prisonbot_test")
+    assert str(step_env.get("DB_URL", "")).endswith("/prisonbot_test")
+
