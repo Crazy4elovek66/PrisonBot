@@ -35,6 +35,11 @@ _OPTIONAL_DAILY_EXTRA_KEYS = (
 )
 _last_known_resources: Dict[int, Dict[str, Any]] = {}
 
+
+def clear_last_known_resources(account_id: int) -> None:
+    """Удаляет кэш последних известных ресурсов для указанного account_id."""
+    _last_known_resources.pop(int(account_id), None)
+
 _DROP_NOTIFICATION_CATEGORIES = {
     "boss", "bosses", "prison", "prisons", "business",
     "katala", "wheel", "poker", "fartovy", "daily", "monthly", "zaruby",

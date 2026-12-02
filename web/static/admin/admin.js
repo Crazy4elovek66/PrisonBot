@@ -946,6 +946,7 @@ async function loadAdminAccounts() {
                 <button type="button" class="admin-btn admin-btn-primary admin-btn-sm" data-acc-act="resume" data-acc-id="${acc.id}">Старт</button>
                 <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-acc-act="reload" data-acc-id="${acc.id}">Рестарт</button>
                 <button type="button" class="admin-btn admin-btn-danger admin-btn-sm" data-acc-act="suspend" data-acc-id="${acc.id}">Блок</button>
+                ${acc.id !== 1 && acc.role !== "superadmin" ? `<button type="button" class="admin-btn admin-btn-delete admin-btn-sm" data-acc-del="${acc.id}" data-acc-label="${_escAdmin(nameParts.join(" · ") || "Без имени")}">Удалить</button>` : ""}
               </div>
             </td>
           </tr>
@@ -966,6 +967,13 @@ async function loadAdminAccounts() {
         adminChangeAccountTier(aid, sel.value);
       });
     });
+    tbody.querySelectorAll("[data-acc-del]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const aid = Number(btn.getAttribute("data-acc-del"));
+        const label = btn.getAttribute("data-acc-label") || "Без имени";
+        adminDeleteAccount(aid, label);
+      });
+    });
   } catch (e) {
     if (typeof showAdminToast === "function") showAdminToast(e.message || "Ошибка загрузки аккаунтов", "error");
   }
@@ -981,6 +989,44 @@ async function adminAccountAction(accountId, action) {
     await loadAdminAccounts();
   } catch (e) {
     if (typeof showAdminToast === "function") showAdminToast(e.message || "Ошибка действия", "error");
+  }
+}
+
+async function adminDeleteAccount(accountId, label) {
+  const msg = `Полностью удалить пользователя #${accountId} (${label})? Будут безвозвратно удалены профиль, статистика, настройки и сессия. Слот освободится.`;
+  let confirmed = false;
+  const modal = document.getElementById("admin-confirm-modal");
+  const titleEl = document.getElementById("admin-confirm-title");
+  const textEl = document.getElementById("admin-confirm-text");
+  const okBtn = document.getElementById("btn-confirm-ok");
+  const cancelBtn = document.getElementById("btn-confirm-cancel");
+  if (modal && titleEl && textEl && okBtn && cancelBtn) {
+    confirmed = await new Promise((resolve) => {
+      titleEl.textContent = "Удаление пользователя";
+      textEl.textContent = msg;
+      modal.style.display = "flex";
+      const cleanup = (res) => {
+        modal.style.display = "none";
+        okBtn.onclick = null;
+        cancelBtn.onclick = null;
+        resolve(res);
+      };
+      okBtn.onclick = () => cleanup(true);
+      cancelBtn.onclick = () => cleanup(false);
+    });
+  } else if (typeof confirm === "function") {
+    confirmed = confirm(msg);
+  }
+  if (!confirmed) return;
+
+  try {
+    const res = await adminFetch(`/accounts/${accountId}`, { method: "DELETE" });
+    if (typeof showAdminToast === "function") {
+      showAdminToast(`Пользователь #${accountId} удален (записей: ${res.deleted_rows || 0})`, "success");
+    }
+    await loadAdminAccounts();
+  } catch (e) {
+    if (typeof showAdminToast === "function") showAdminToast(e.message || "Ошибка удаления", "error");
   }
 }
 

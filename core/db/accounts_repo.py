@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from core.config import settings
 from core.db.engine import get_engine, get_session
-from core.models import Account, BotConfig
+from core.models import Account, Base, BotConfig
 
 TIER_PRIORITY_MAP: Dict[str, int] = {
     "free": 0,
@@ -509,3 +509,52 @@ async def update_account_status(
         await session.refresh(acc)
         session.expunge(acc)
         return acc
+
+
+async def delete_account_completely(
+    account_id: int,
+    engine: Optional[AsyncEngine] = None,
+) -> Dict[str, Any]:
+    """Каскадно удаляет аккаунт и все его дочерние/raw записи в PostgreSQL (с защитой суперадмина)."""
+    eng = _resolve_engine(engine)
+    acc_id = int(account_id)
+    async with get_session(eng) as session:
+        res = await session.execute(select(Account).where(Account.id == acc_id))
+        acc = res.scalar_one_or_none()
+        if acc is None:
+            return {"deleted": False, "reason": "not_found"}
+        if acc.id == 1 or str(acc.role or "").strip().lower() == "superadmin":
+            raise ValueError("Cannot delete superadmin account")
+
+        snapshot = {
+            "id": acc.id,
+            "owner_tg_id": acc.owner_tg_id,
+            "owner_username": acc.owner_username,
+            "nickname": acc.nickname,
+            "status": acc.status,
+            "session_name": acc.session_name,
+        }
+
+        deleted_rows = 0
+        for raw_tbl in ("daily_resource_snapshots", "monthly_tasks_schedule"):
+            r_raw = await session.execute(
+                text(f"DELETE FROM {raw_tbl} WHERE account_id = :aid"),
+                {"aid": acc_id},
+            )
+            deleted_rows += int(r_raw.rowcount or 0)
+
+        for tbl in reversed(Base.metadata.sorted_tables):
+            if tbl.name != "accounts" and "account_id" in tbl.c:
+                r_orm = await session.execute(tbl.delete().where(tbl.c.account_id == acc_id))
+                deleted_rows += int(r_orm.rowcount or 0)
+
+        r_acc = await session.execute(Account.__table__.delete().where(Account.__table__.c.id == acc_id))
+        deleted_rows += int(r_acc.rowcount or 0)
+        await session.commit()
+
+        return {
+            "deleted": True,
+            "account_id": acc_id,
+            "snapshot": snapshot,
+            "deleted_rows": deleted_rows,
+        }

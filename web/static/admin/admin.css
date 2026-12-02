@@ -427,3 +427,14 @@ svg.ui-svg-icon {
   gap: 4px;
 }
 
+.admin-btn-delete {
+  background: rgba(145, 32, 42, 0.25);
+  color: #fca5a5;
+  border: 1px solid rgba(220, 38, 38, 0.55);
+}
+
+.admin-btn-delete:hover:not(:disabled) {
+  background: rgba(185, 28, 28, 0.45);
+  color: #ffffff;
+}
+
