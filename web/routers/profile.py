@@ -499,7 +499,7 @@ async def get_live_profile(account_id: int = 1, force: bool = Query(False)) -> D
         try:
             from core.database import compute_daily_resource_deltas
             resource_deltas = _finalize_resource_deltas(
-                await compute_daily_resource_deltas(currencies_payload, engine=engine)
+                await compute_daily_resource_deltas(currencies_payload, engine=engine, account_id=account_id)
             )
         except Exception as rd_err:
             logger.debug("compute_daily_resource_deltas in get_live_profile failed: %s", rd_err)
@@ -799,12 +799,18 @@ async def get_monthly_state(account_id: int = 1, force: bool = Query(False)) -> 
             if gy and gm:
                 cur_ym = f"{int(gy):04d}-{int(gm):02d}"
 
-        history_rows = await get_monthly_tasks(cur_ym, engine=engine) if engine else []
+        history_rows = await get_monthly_tasks(cur_ym, engine=engine, account_id=account_id) if engine else []
         parsed = parse_monthly_state(st, history_rows=history_rows)
 
         if engine and parsed.get("schedule"):
             try:
-                await upsert_monthly_tasks(parsed["year_month"], parsed["schedule"], source="api", engine=engine)
+                await upsert_monthly_tasks(
+                    parsed["year_month"],
+                    parsed["schedule"],
+                    source="api",
+                    engine=engine,
+                    account_id=account_id,
+                )
             except Exception as db_err:
                 logger.debug("upsert_monthly_tasks in get_monthly_state failed: %s", db_err)
 

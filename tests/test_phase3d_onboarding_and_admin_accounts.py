@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import json
@@ -261,11 +262,22 @@ async def test_phase3d_telegram_onboarding_phone_2fa_and_qr(monkeypatch):
 
         monkeypatch.setattr("core.onboarding._exchange_credentials_with_game_server", _fake_exchange_3)
 
-        q1 = await mgr.start_qr_login(3, client_factory=lambda _p: qr_client)
+        q1 = await mgr.start_qr_login(
+            3,
+            client_factory=lambda _p: qr_client,
+            db_engine=eng,
+            lifecycle_manager=fake_lm,
+            webview_extractor=fake_wv,
+        )
         assert q1["state"] == "awaiting_qr"
         assert q1["qr_svg_data_uri"].startswith("data:image/svg+xml;base64,")
 
-        q2 = await mgr.poll_qr_login(3, q1["flow_id"], db_engine=eng, lifecycle_manager=fake_lm, webview_extractor=fake_wv)
+        q2 = {}
+        for _ in range(30):
+            q2 = await mgr.poll_qr_login(3, q1["flow_id"], db_engine=eng, lifecycle_manager=fake_lm, webview_extractor=fake_wv)
+            if q2.get("status") == "active":
+                break
+            await asyncio.sleep(0.05)
         assert q2["status"] == "active"
         async with get_session(eng) as session:
             acc3 = (await session.execute(select(Account).where(Account.id == 3))).scalar_one()

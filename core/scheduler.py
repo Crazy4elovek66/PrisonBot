@@ -553,7 +553,7 @@ class SchedulerController:
         """Отменяет все фоновые задачи и отписывает колбэки контроллера."""
         if self.state_hub is not None:
             if hasattr(self.state_hub, "unregister_wakeup_callback"):
-                self.state_hub.unregister_wakeup_callback(self.schedule_wakeup)
+                self.state_hub.unregister_wakeup_callback(self.schedule_wakeup, account_id=self.account_id)
             if self._first_sub_cb is not None and hasattr(self.state_hub, "unregister_on_first_subscriber"):
                 self.state_hub.unregister_on_first_subscriber(self._first_sub_cb)
         tasks = [
@@ -762,7 +762,7 @@ def register_account_jobs(
     controller.module_registry = module_registry
     state_hub = controller.state_hub
     if state_hub is not None and hasattr(state_hub, "register_wakeup_callback"):
-        state_hub.register_wakeup_callback(controller.schedule_wakeup)
+        state_hub.register_wakeup_callback(controller.schedule_wakeup, account_id=acc_id)
 
     job_ids: List[str] = []
     now_utc = datetime.now(timezone.utc)

@@ -44,6 +44,26 @@ class OnboardingError(Exception):
         self.code = code
 
 
+def normalize_phone_number(raw: str) -> str:
+    """Умная нормализация номера телефона для входа в Telegram."""
+    s = str(raw or "").strip()
+    has_plus = s.startswith("+")
+    digits = re.sub(r"\D+", "", s)
+    if not digits:
+        raise OnboardingError("Введите номер телефона.")
+    if has_plus:
+        if not (10 <= len(digits) <= 15):
+            raise OnboardingError("Некорректная длина номера телефона (ожидается 10-15 цифр).")
+        return f"+{digits}"
+    if len(digits) == 10:
+        return f"+7{digits}"
+    if len(digits) == 11 and digits[0] in ("7", "8"):
+        return f"+7{digits[1:]}"
+    if 10 <= len(digits) <= 15:
+        return f"+{digits}"
+    raise OnboardingError("Проверьте номер телефона (например: +7 999 123-45-67 или 9991234567).")
+
+
 def extract_game_credentials_from_input(raw_input: str) -> Dict[str, str]:
     """Извлекает initData или refreshToken из ссылки WebView, сырого initData, JWT или JSON."""
     cleaned = str(raw_input or "").strip()
@@ -319,7 +339,7 @@ class _TgOnboardingFlow:
     flow_id: str
     account_id: int
     mode: str  # "phone" | "qr"
-    state: str  # "awaiting_code" | "awaiting_qr" | "awaiting_2fa"
+    state: str  # "awaiting_code" | "awaiting_qr" | "awaiting_2fa" | "completed" | "error"
     client: Any
     session_path: str
     session_name: str
@@ -327,6 +347,12 @@ class _TgOnboardingFlow:
     phone: Optional[str] = None
     phone_code_hash: Optional[str] = None
     qr_login: Optional[Any] = None
+    qr_url: Optional[str] = None
+    qr_svg_data_uri: Optional[str] = None
+    bg_task: Optional[asyncio.Task] = None
+    result: Optional[Dict[str, Any]] = None
+    error: Optional[str] = None
+    cancelled: bool = False
 
 
 class TelegramOnboardingManager:
@@ -368,8 +394,11 @@ class TelegramOnboardingManager:
         flow = self._flows.pop(flow_id, None)
         if flow is None:
             return
+        flow.cancelled = True
         if self._account_flow.get(flow.account_id) == flow_id:
             self._account_flow.pop(flow.account_id, None)
+        if flow.bg_task is not None and flow.bg_task is not asyncio.current_task() and not flow.bg_task.done():
+            flow.bg_task.cancel()
         try:
             await flow.client.disconnect()
         except Exception:
@@ -438,9 +467,7 @@ class TelegramOnboardingManager:
         if not self.is_telethon_available() and client_factory is None:
             raise OnboardingError("Вход через Telegram временно недоступен.", status_code=503, code="telethon_unavailable")
 
-        clean_phone = re.sub(r"[\s\-()]+", "", str(phone or "").strip())
-        if len(clean_phone) < 8:
-            raise OnboardingError("Укажите корректный номер телефона с кодом страны.")
+        clean_phone = normalize_phone_number(phone)
 
         acc_id = int(account_id)
         async with self._lock:
@@ -537,11 +564,107 @@ class TelegramOnboardingManager:
                 http_client=http_client,
             )
 
+    async def _finalize_qr_flow(
+        self,
+        flow: _TgOnboardingFlow,
+        *,
+        db_engine: Optional[Any] = None,
+        lifecycle_manager: Optional[Any] = None,
+        webview_extractor: Optional[Any] = None,
+        http_client: Optional[httpx.AsyncClient] = None,
+    ) -> Dict[str, Any]:
+        try:
+            if webview_extractor is not None:
+                init_data = await webview_extractor.fetch_fresh_init_data(session_path=flow.session_path)
+            else:
+                init_data = await self._extract_init_data_from_client(flow.client)
+        finally:
+            try:
+                await flow.client.disconnect()
+            except Exception:
+                pass
+
+        return await connect_account_via_game_input(
+            flow.account_id,
+            init_data,
+            db_engine=db_engine,
+            lifecycle_manager=lifecycle_manager,
+            http_client=http_client,
+            session_name=flow.session_name,
+        )
+
+    async def _run_qr_wait_loop(
+        self,
+        flow: _TgOnboardingFlow,
+        *,
+        db_engine: Optional[Any] = None,
+        lifecycle_manager: Optional[Any] = None,
+        webview_extractor: Optional[Any] = None,
+        http_client: Optional[httpx.AsyncClient] = None,
+    ) -> None:
+        deadline = flow.created_at + self.FLOW_TTL_SEC
+        try:
+            while not flow.cancelled and time.monotonic() < deadline:
+                try:
+                    await flow.qr_login.wait(timeout=28.0)
+                    if flow.cancelled:
+                        return
+                    res = await self._finalize_qr_flow(
+                        flow,
+                        db_engine=db_engine,
+                        lifecycle_manager=lifecycle_manager,
+                        webview_extractor=webview_extractor,
+                        http_client=http_client,
+                    )
+                    flow.result = res
+                    flow.state = "completed"
+                    return
+                except asyncio.TimeoutError:
+                    if flow.cancelled or time.monotonic() >= deadline:
+                        break
+                    try:
+                        await flow.qr_login.recreate()
+                        flow.qr_url = flow.qr_login.url
+                        flow.qr_svg_data_uri = self.make_qr_svg_data_uri(flow.qr_login.url)
+                    except Exception as rec_exc:
+                        logger.warning("Ошибка обновления QR-токена для аккаунта %s: %s", flow.account_id, rec_exc)
+                        flow.error = "Не удалось обновить QR-код."
+                        flow.state = "error"
+                        return
+                except SessionPasswordNeededError:
+                    flow.state = "awaiting_2fa"
+                    return
+                except asyncio.CancelledError:
+                    return
+                except Exception as exc:
+                    logger.warning("Ошибка фонового QR-входа для аккаунта %s: %s", flow.account_id, exc)
+                    flow.error = "Не удалось завершить вход по QR-коду."
+                    flow.state = "error"
+                    try:
+                        await flow.client.disconnect()
+                    except Exception:
+                        pass
+                    return
+
+            if not flow.cancelled and flow.state == "awaiting_qr":
+                flow.error = "QR-код истек. Сгенерируйте новый."
+                flow.state = "error"
+                try:
+                    await flow.client.disconnect()
+                except Exception:
+                    pass
+        except asyncio.CancelledError:
+            return
+
     async def start_qr_login(
         self,
         account_id: int,
         *,
         client_factory: Optional[Callable[[str], Any]] = None,
+        db_engine: Optional[Any] = None,
+        lifecycle_manager: Optional[Any] = None,
+        webview_extractor: Optional[Any] = None,
+        http_client: Optional[httpx.AsyncClient] = None,
     ) -> Dict[str, Any]:
         if not self.is_telethon_available() and client_factory is None:
             raise OnboardingError("Вход через Telegram временно недоступен.", status_code=503, code="telethon_unavailable")
@@ -568,6 +691,7 @@ class TelegramOnboardingManager:
                 raise OnboardingError("Не удалось создать QR-код для входа.")
 
             flow_id = uuid.uuid4().hex
+            qr_svg = self.make_qr_svg_data_uri(qr_login.url)
             flow = _TgOnboardingFlow(
                 flow_id=flow_id,
                 account_id=acc_id,
@@ -577,14 +701,25 @@ class TelegramOnboardingManager:
                 session_path=sess_path,
                 session_name=sess_name,
                 qr_login=qr_login,
+                qr_url=qr_login.url,
+                qr_svg_data_uri=qr_svg,
+            )
+            flow.bg_task = asyncio.create_task(
+                self._run_qr_wait_loop(
+                    flow,
+                    db_engine=db_engine,
+                    lifecycle_manager=lifecycle_manager,
+                    webview_extractor=webview_extractor,
+                    http_client=http_client,
+                )
             )
             self._flows[flow_id] = flow
             self._account_flow[acc_id] = flow_id
             return {
                 "flow_id": flow_id,
                 "state": "awaiting_qr",
-                "qr_url": qr_login.url,
-                "qr_svg_data_uri": self.make_qr_svg_data_uri(qr_login.url),
+                "qr_url": flow.qr_url,
+                "qr_svg_data_uri": flow.qr_svg_data_uri,
                 "expires_at": int(time.time() + self.FLOW_TTL_SEC),
             }
 
@@ -606,35 +741,38 @@ class TelegramOnboardingManager:
             if flow is None or flow.account_id != acc_id or flow.mode != "qr":
                 raise OnboardingError("QR-код истек. Сгенерируйте новый.", status_code=400, code="flow_expired")
 
-            try:
-                if flow.state == "awaiting_2fa":
-                    if not password:
-                        return {"flow_id": flow_id, "state": "awaiting_2fa"}
-                    await flow.client.sign_in(password=str(password))
-                else:
-                    try:
-                        await flow.qr_login.wait(timeout=0.15)
-                    except asyncio.TimeoutError:
-                        return {"flow_id": flow_id, "state": "awaiting_qr"}
-                    except SessionPasswordNeededError:
-                        if password:
-                            await flow.client.sign_in(password=str(password))
-                        else:
-                            flow.state = "awaiting_2fa"
-                            return {"flow_id": flow_id, "state": "awaiting_2fa"}
-            except OnboardingError:
-                raise
-            except Exception as exc:
-                logger.warning("Ошибка QR-входа Telegram для аккаунта %s: %s", acc_id, exc)
-                raise OnboardingError("Не удалось завершить вход по QR-коду.")
+            if flow.state == "completed" and flow.result is not None:
+                res = dict(flow.result)
+                await self._close_flow(flow_id)
+                return res
 
-            return await self._complete_tg_flow(
-                flow,
-                db_engine=db_engine,
-                lifecycle_manager=lifecycle_manager,
-                webview_extractor=webview_extractor,
-                http_client=http_client,
-            )
+            if flow.state == "error":
+                err_msg = flow.error or "Не удалось завершить вход по QR-коду."
+                await self._close_flow(flow_id)
+                raise OnboardingError(err_msg)
+
+            if flow.state == "awaiting_2fa":
+                if not password:
+                    return {"flow_id": flow_id, "state": "awaiting_2fa"}
+                try:
+                    await flow.client.sign_in(password=str(password))
+                except Exception as exc:
+                    logger.warning("Ошибка 2FA при QR-входе для аккаунта %s: %s", acc_id, exc)
+                    raise OnboardingError("Неверный пароль 2FA. Проверьте данные и попробуйте снова.")
+                return await self._complete_tg_flow(
+                    flow,
+                    db_engine=db_engine,
+                    lifecycle_manager=lifecycle_manager,
+                    webview_extractor=webview_extractor,
+                    http_client=http_client,
+                )
+
+            return {
+                "flow_id": flow_id,
+                "state": "awaiting_qr",
+                "qr_url": flow.qr_url,
+                "qr_svg_data_uri": flow.qr_svg_data_uri,
+            }
 
 
 telegram_onboarding_manager = TelegramOnboardingManager()

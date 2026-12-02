@@ -232,7 +232,7 @@ def test_ui_fixes_and_favicons():
     styles_css = (static_dir / "styles.css").read_text(encoding="utf-8")
 
     # 1. Title & Favicons
-    assert "<title>PrisonBot - Панель управления</title>" in index_html
+    assert "<title>Общак Бот - Панель управления</title>" in index_html
     assert "favicon.svg" in index_html
     assert (static_dir / "assets" / "icons" / "favicon.svg").exists()
     assert (static_dir / "assets" / "icons" / "favicon-16x16.png").exists()

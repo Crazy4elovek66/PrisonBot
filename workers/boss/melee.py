@@ -58,6 +58,21 @@ MELEE_CONFIG = {
 }
 
 
+def _parse_melee_cooldown_from_message(msg: Optional[str]) -> float:
+    """Парсит остаток КД вида 'Перезарядка kneeear (осталось: 06:59:44)' в секунды."""
+    import re
+    text = str(msg or "")
+    m_hms = re.search(r"(\d{1,3}):(\d{2}):(\d{2})", text)
+    if m_hms:
+        h, m, s = int(m_hms.group(1)), int(m_hms.group(2)), int(m_hms.group(3))
+        return float(h * 3600 + m * 60 + s)
+    m_ms = re.search(r"осталось\s*[:\-]?\s*(\d{1,3}):(\d{2})", text, flags=re.IGNORECASE)
+    if m_ms:
+        m, s = int(m_ms.group(1)), int(m_ms.group(2))
+        return float(m * 60 + s)
+    return 0.0
+
+
 def _extract_fight_session_key(session_data: Optional[Dict[str, Any]]) -> Optional[str]:
     """Возвращает детерминированный ключ активной боевой сессии (sessionId или составной ключ)."""
     if not isinstance(session_data, dict) or not session_data:
@@ -126,12 +141,17 @@ def compute_melee_weapon_cooldowns(
     w_stats = weapon_stats_effective if isinstance(weapon_stats_effective, dict) else {}
     targets = available_weapons if available_weapons is not None else list(MELEE_CONFIG.keys())
     cooldowns: Dict[str, float] = {}
+    w_data_lower = {str(k).lower(): v for k, v in w_data.items()}
+    w_stats_lower = {str(k).lower(): v for k, v in w_stats.items()}
 
     for w in targets:
         cfg = MELEE_CONFIG.get(w)
         if not cfg:
             continue
-        w_entry = w_data.get(w) if isinstance(w_data.get(w), dict) else {}
+        raw_entry = w_data.get(w)
+        if not isinstance(raw_entry, dict):
+            raw_entry = w_data_lower.get(w.lower())
+        w_entry = raw_entry if isinstance(raw_entry, dict) else {}
         if w_entry:
             if w_entry.get("ready") is True or w_entry.get("isReady") is True:
                 cooldowns[w] = 0.0
@@ -144,7 +164,14 @@ def compute_melee_weapon_cooldowns(
                 except (TypeError, ValueError):
                     pass
 
-        cd_raw = w_stats.get(cfg["cooldown_key"]) or w_data.get(cfg["cooldown_key"]) or cfg["default_cooldown"]
+        cd_key_low = cfg["cooldown_key"].lower()
+        cd_raw = (
+            w_stats.get(cfg["cooldown_key"])
+            or w_stats_lower.get(cd_key_low)
+            or w_data.get(cfg["cooldown_key"])
+            or w_data_lower.get(cd_key_low)
+            or cfg["default_cooldown"]
+        )
         try:
             cooldown_sec = float(cd_raw)
         except (TypeError, ValueError):
@@ -152,7 +179,8 @@ def compute_melee_weapon_cooldowns(
         if cooldown_sec <= 0:
             cooldown_sec = float(cfg["default_cooldown"])
 
-        last_raw = w_data.get(cfg["last_time_key"]) or w_entry.get("lastTime")
+        last_key_low = cfg["last_time_key"].lower()
+        last_raw = w_data.get(cfg["last_time_key"]) or w_data_lower.get(last_key_low) or w_entry.get("lastTime")
         last_dt = parse_iso_utc(last_raw)
         if last_dt is None:
             cooldowns[w] = 0.0
@@ -345,9 +373,11 @@ class BossMeleeMixin:
                         battle_ended = True
                         self._reset_melee_fight_state(None)
                         break
+                    msg_cd = _parse_melee_cooldown_from_message(err_msg)
+                    eff_backoff = max(msg_cd, 120.0)
                     self._melee_reject_session_key = current_session_key
-                    self._melee_reject_until[weapon_name] = time.monotonic() + 120.0
-                    rej_dt = datetime.now(timezone.utc) + timedelta(seconds=120.0)
+                    self._melee_reject_until[weapon_name] = time.monotonic() + eff_backoff
+                    rej_dt = datetime.now(timezone.utc) + timedelta(seconds=eff_backoff)
                     self._melee_next_ready_at[weapon_name] = rej_dt
                     self.melee_ready_at[weapon_name] = max(self.melee_ready_at.get(weapon_name, 0.0), rej_dt.timestamp())
                     continue
@@ -435,6 +465,7 @@ class BossMeleeMixin:
                         battle_ended = True
                         self._reset_melee_fight_state(None)
                         break
+                    msg_cd = _parse_melee_cooldown_from_message(err_text)
                     parsed_cd = 120.0
                     try:
                         fresh_w = await self.api.get_weapons()
@@ -450,7 +481,7 @@ class BossMeleeMixin:
                             parsed_cd = float(recomputed.get(weapon_name, 0.0))
                     except Exception:
                         pass
-                    eff_backoff = max(parsed_cd, 120.0)
+                    eff_backoff = max(msg_cd, parsed_cd, 120.0)
                     self._melee_reject_session_key = current_session_key
                     self._melee_reject_until[weapon_name] = time.monotonic() + eff_backoff
                     rej_dt = datetime.now(timezone.utc) + timedelta(seconds=eff_backoff)

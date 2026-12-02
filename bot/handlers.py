@@ -184,7 +184,7 @@ async def execute_manual_run(ctx: BotContext, reply_target: Any) -> None:
 @router.message(Command("start"))
 async def cmd_start(message: Message) -> None:
     text = (
-        "👋 <b>Добро пожаловать в панель управления PrisonBot!</b>\n\n"
+        "👋 <b>Добро пожаловать в панель управления Общак Бот (ObwakBot)!</b>\n\n"
         "Доступные команды:\n"
         "• /status — сводка по персонажу и балансам\n"
         "• /logs — последние 10 логов активности\n"
@@ -329,12 +329,12 @@ def format_public_start_reply(
 
     if acc_status == "pending_auth":
         return (
-            "Добро пожаловать в PrisonBot! Для вас зарезервирован свободный слот - откройте панель для подключения.",
+            "Добро пожаловать в Общак Бот! Для вас зарезервирован свободный слот - откройте панель для подключения.",
             kb,
         )
 
     return (
-        "Добро пожаловать в PrisonBot! Ваш слот активен и готов к работе.",
+        "Добро пожаловать в Общак Бот! Ваш слот активен и готов к работе.",
         kb,
     )
 

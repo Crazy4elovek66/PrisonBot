@@ -18,8 +18,8 @@ def test_ui_theme_index_and_static_delivery():
     assert "theme_concrete_copper.css?v=" in html
     assert "styles.css?v=" in html
     assert 'id="pb-metal-defs"' in html
-    assert 'cc-brand-prison">Prison</span>' in html
-    assert 'cc-brand-bot">Bot</span>' in html
+    assert 'cc-brand-prison">Общак</span>' in html
+    assert 'cc-brand-bot">Бот</span>' in html
     assert "cc-header-stamp" in html
     assert "cc-barbed-wire" in html
     assert 'id="btn-theme-quick-toggle"' not in html
@@ -54,7 +54,7 @@ def test_ui_theme_css_strictly_isolated():
 
 def test_sw_version_updated():
     sw = Path("web/static/sw.js").read_text(encoding="utf-8")
-    assert "prisonbot-assets-v60" in sw
+    assert "prisonbot-assets-v61" in sw
     assert "SKIP_WAITING" in sw
 
 

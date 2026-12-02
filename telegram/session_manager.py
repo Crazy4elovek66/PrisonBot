@@ -4,6 +4,7 @@ from pathlib import Path
 from typing import Optional, Callable
 from telethon import TelegramClient
 from core.config import settings
+from core.version import get_telethon_client_metadata
 
 logger = logging.getLogger(__name__)
 
@@ -18,15 +19,14 @@ def get_telegram_client(session_path: Optional[str] = None) -> TelegramClient:
     path = session_path or settings.TG_SESSION_PATH
     Path(path).parent.mkdir(parents=True, exist_ok=True)
 
+    meta = get_telethon_client_metadata()
     client = TelegramClient(
         path,
         api_id=settings.TG_API_ID,
         api_hash=settings.TG_API_HASH,
-        device_model="Desktop",
-        system_version="Windows 11",
-        app_version="5.0.1",
         lang_code=settings.CLIENT_LANGUAGE,
         system_lang_code=settings.CLIENT_LANGUAGE,
+        **meta,
     )
     return client
 

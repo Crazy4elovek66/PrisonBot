@@ -309,7 +309,11 @@ async def post_account_connect_tg_qr_start(
     eng = _resolve_db_engine()
     acc = await _resolve_connectable_account(principal, eng)
     try:
-        res = await telegram_onboarding_manager.start_qr_login(acc.id)
+        res = await telegram_onboarding_manager.start_qr_login(
+            acc.id,
+            db_engine=eng,
+            lifecycle_manager=get_lifecycle_manager(),
+        )
         return {"success": True, **res}
     except OnboardingError as exc:
         _raise_onboarding_http(exc)

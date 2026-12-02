@@ -254,7 +254,7 @@ async def get_state(
                 if game_res_data.get(gr_k) is not None:
                     delta_input[dst_k] = game_res_data[gr_k]
             resource_deltas = _finalize_resource_deltas(
-                await compute_daily_resource_deltas(delta_input, engine=engine)
+                await compute_daily_resource_deltas(delta_input, engine=engine, account_id=account_id)
             )
         except Exception as rd_err:
             logger.debug("compute_daily_resource_deltas in get_state failed: %s", rd_err)

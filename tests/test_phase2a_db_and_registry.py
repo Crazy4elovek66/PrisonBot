@@ -188,7 +188,7 @@ async def test_db_lifecycle_and_multi_account_isolation(tmp_path):
         )
         assert deltas2 is not None
         assert deltas2["day_msk"] == fixed_day_msk
-        assert deltas2["deltas"]["cigarettes"] == 410
+        assert deltas2["deltas"]["cigarettes"] == 10
         assert legacy_db._last_known_resources[1]["cigarettes"] == 125
         assert legacy_db._last_known_resources[2]["cigarettes"] == 510
 

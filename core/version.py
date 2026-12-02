@@ -469,8 +469,25 @@ def invalidate_version_cache() -> None:
     _CLIENT_ASSET_VERSION_CACHE = None
 
 
-CLIENT_ASSET_VERSION = "20261202_02"
+CLIENT_ASSET_VERSION = "20261202_03"
 _CLIENT_ASSET_VERSION_CACHE: Optional[str] = None
+
+
+def get_telethon_client_metadata() -> Dict[str, str]:
+    """Возвращает метаданные устройства Telethon для Общак Бот с актуальной версией."""
+    app_ver = "3.8.0"
+    try:
+        info = get_version_info()
+        ver = str((info or {}).get("version") or "").strip().lstrip("vV")
+        if ver:
+            app_ver = ver
+    except Exception:
+        pass
+    return {
+        "device_model": "ObwakBot",
+        "system_version": "Web",
+        "app_version": app_ver,
+    }
 
 
 def get_client_asset_version() -> str:

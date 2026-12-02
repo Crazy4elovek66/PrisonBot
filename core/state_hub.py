@@ -154,6 +154,7 @@ class LiveStateHub:
         self._domain_locks: Dict[Tuple[int, str], asyncio.Lock] = {}
         self._domain_fetchers: Dict[str, Callable[[int], Awaitable[Any]]] = {}
         self._wakeup_callbacks: List[Callable[[str, Optional[datetime]], Any]] = []
+        self._wakeup_callbacks_by_account: Dict[int, List[Callable[[str, Optional[datetime]], Any]]] = {}
         self._first_subscriber_callbacks: List[Callable[[int], Any]] = []
         self._state_revision: Dict[int, int] = {}
         self._shutting_down: bool = False
@@ -670,15 +671,42 @@ class LiveStateHub:
     def register_domain_fetcher(self, domain: str, fetcher: Callable[[int], Awaitable[Any]]) -> None:
         self._domain_fetchers[domain] = fetcher
 
-    def register_wakeup_callback(self, cb: Callable[[str, Optional[datetime]], Any]) -> None:
-        if cb not in self._wakeup_callbacks:
-            self._wakeup_callbacks.append(cb)
+    def register_wakeup_callback(
+        self,
+        cb: Callable[[str, Optional[datetime]], Any],
+        account_id: Optional[int] = None,
+    ) -> None:
+        if account_id is None:
+            if cb not in self._wakeup_callbacks:
+                self._wakeup_callbacks.append(cb)
+        else:
+            acc_id = int(account_id)
+            bucket = self._wakeup_callbacks_by_account.setdefault(acc_id, [])
+            if cb not in bucket:
+                bucket.append(cb)
 
-    def unregister_wakeup_callback(self, cb: Callable[[str, Optional[datetime]], Any]) -> None:
-        try:
-            self._wakeup_callbacks.remove(cb)
-        except ValueError:
-            pass
+    def unregister_wakeup_callback(
+        self,
+        cb: Callable[[str, Optional[datetime]], Any],
+        account_id: Optional[int] = None,
+    ) -> None:
+        if account_id is None:
+            try:
+                self._wakeup_callbacks.remove(cb)
+            except ValueError:
+                pass
+            for bucket in self._wakeup_callbacks_by_account.values():
+                try:
+                    bucket.remove(cb)
+                except ValueError:
+                    pass
+        else:
+            bucket = self._wakeup_callbacks_by_account.get(int(account_id))
+            if bucket is not None:
+                try:
+                    bucket.remove(cb)
+                except ValueError:
+                    pass
 
     async def ensure_domain_fresh(
         self,
@@ -762,8 +790,10 @@ class LiveStateHub:
             wake_targets.extend(["boss", "zaruby"])
         elif event_type in ("fartovy_spun", "social_changed", "routine_action"):
             wake_targets.append("zaruby")
+        acc_callbacks = list(self._wakeup_callbacks_by_account.get(int(account_id), []))
+        targets_callbacks = acc_callbacks + list(self._wakeup_callbacks)
         for target in wake_targets:
-            for cb in list(self._wakeup_callbacks):
+            for cb in targets_callbacks:
                 try:
                     cb(target, datetime.now(timezone.utc))
                 except Exception:

@@ -67,10 +67,33 @@ function _obHideGate() {
   }
 }
 
+function _obSyncAccountCache(accountId) {
+  if (accountId == null) return;
+  try {
+    const nextId = String(accountId);
+    const prevId = localStorage.getItem("obwak_last_account_id");
+    if (prevId && prevId !== nextId) {
+      const toRemove = [];
+      for (let i = 0; i < localStorage.length; i += 1) {
+        const k = localStorage.key(i);
+        if (k && (k.startsWith("obwak_state_cache_acc_") || k === "prisonbot_audit_sort")) {
+          toRemove.push(k);
+        }
+      }
+      toRemove.forEach((k) => localStorage.removeItem(k));
+    }
+    localStorage.setItem("obwak_last_account_id", nextId);
+    window._obCurrentAccountId = Number(accountId);
+  } catch (e) {}
+}
+
 async function _obHandleSuccess(res) {
   _obStopQrPolling();
   _obActiveFlowId = null;
   _obHideGate();
+  if (res && res.account_id != null) {
+    _obSyncAccountCache(res.account_id);
+  }
   _obNotify("Игровой аккаунт подключен!", "success");
   if (typeof _obOnConnectedCb === "function") {
     try {
@@ -104,8 +127,8 @@ function _obRenderRegisterScreen(me) {
   return `
     <div class="ob-panel">
       <div class="ob-brand-head">
-        <div class="ob-title">Открытая регистрация</div>
-        <div class="ob-subtitle">Доступ к автономной панели управления</div>
+        <div class="ob-title">Общак Бот - Открытая регистрация</div>
+        <div class="ob-subtitle">Доступ к автономной панели управления ObwakBot</div>
       </div>
       <div class="ob-slot-meter">
         <div class="ob-slot-label">Занято ${activeCount} из ${maxCount} стартовых слотов</div>
@@ -162,8 +185,8 @@ function _obRenderConnectScreen(me, isReconnect) {
     <div class="ob-panel ob-panel-wide">
       <div class="ob-header-row">
         <div>
-          <div class="ob-title">Подключение игрового аккаунта</div>
-          <div class="ob-subtitle">Выберите удобный способ подключения к игре</div>
+          <div class="ob-title">Общак Бот - Подключение игрового аккаунта</div>
+          <div class="ob-subtitle">Выберите удобный способ подключения к игре (ObwakBot)</div>
         </div>
         ${closeBtn}
       </div>
@@ -203,7 +226,7 @@ function _obRenderConnectScreen(me, isReconnect) {
           </div>
 
           <div id="ob-tg-phone-pane" class="ob-tg-pane">
-            <input type="tel" id="ob-tg-phone" class="ob-input" placeholder="+79991234567">
+            <input type="tel" id="ob-tg-phone" class="ob-input" placeholder="+7 999 123-45-67 или 9991234567">
             <button type="button" id="ob-btn-tg-send-code" class="btn btn-primary ob-btn-full">Отправить код</button>
 
             <div id="ob-tg-code-step" style="display:none;">
@@ -219,8 +242,8 @@ function _obRenderConnectScreen(me, isReconnect) {
             <button type="button" id="ob-btn-tg-qr-start" class="btn btn-primary ob-btn-full">Показать QR-код</button>
             <div id="ob-tg-qr-box" class="ob-qr-box" style="display:none;">
               <img id="ob-tg-qr-img" alt="QR для входа в Telegram" class="ob-qr-img">
-              <div class="ob-qr-hint">Откройте Telegram - Настройки - Устройства - Подключить устройство</div>
-              <a id="ob-tg-qr-link" href="#" target="_blank" rel="noopener noreferrer" class="btn btn-secondary btn-sm">Открыть ссылку в Telegram</a>
+              <div class="ob-qr-hint">Отсканируйте QR-код на другом устройстве: Telegram -> Настройки -> Устройства -> Подключить устройство. Код обновляется автоматически.</div>
+              <button type="button" id="ob-btn-qr-copy" class="btn btn-secondary btn-sm">Скопировать ссылку</button>
               <div id="ob-tg-qr-2fa-wrap" style="display:none; width:100%;">
                 <input type="password" id="ob-tg-qr-2fa" class="ob-input" placeholder="Облачный пароль (2FA)">
                 <button type="button" id="ob-btn-tg-qr-2fa" class="btn btn-primary ob-btn-full">Подтвердить 2FA</button>
@@ -358,11 +381,32 @@ function _obBindHandlers(me, isReconnect) {
       try {
         const res = await _obRequest("/account/connect/tg/qr/start", { method: "POST" });
         _obActiveFlowId = res.flow_id;
+        window._obCurrentQrUrl = res.qr_url || "";
         const box = document.getElementById("ob-tg-qr-box");
         const img = document.getElementById("ob-tg-qr-img");
-        const link = document.getElementById("ob-tg-qr-link");
+        const copyBtn = document.getElementById("ob-btn-qr-copy");
         if (img) img.src = res.qr_svg_data_uri || "";
-        if (link) link.href = res.qr_url || "#";
+        if (copyBtn) {
+          copyBtn.onclick = async () => {
+            const urlVal = window._obCurrentQrUrl || "";
+            if (!urlVal) return;
+            try {
+              if (navigator.clipboard && navigator.clipboard.writeText) {
+                await navigator.clipboard.writeText(urlVal);
+              } else {
+                const ta = document.createElement("textarea");
+                ta.value = urlVal;
+                document.body.appendChild(ta);
+                ta.select();
+                document.execCommand("copy");
+                document.body.removeChild(ta);
+              }
+              _obNotify("Ссылка скопирована", "success");
+            } catch (err) {
+              _obNotify("Не удалось скопировать ссылку", "error");
+            }
+          };
+        }
         if (box) box.style.display = "flex";
 
         _obQrPollTimer = setInterval(async () => {
@@ -372,11 +416,16 @@ function _obBindHandlers(me, isReconnect) {
               method: "POST",
               body: { flow_id: _obActiveFlowId },
             });
-            if (p.state === "awaiting_2fa") {
+            if (p.state === "awaiting_qr" && p.qr_svg_data_uri) {
+              if (img && img.src !== p.qr_svg_data_uri) {
+                img.src = p.qr_svg_data_uri;
+              }
+              if (p.qr_url) window._obCurrentQrUrl = p.qr_url;
+            } else if (p.state === "awaiting_2fa") {
               _obStopQrPolling();
               const w = document.getElementById("ob-tg-qr-2fa-wrap");
               if (w) w.style.display = "block";
-            } else if (p.status === "active") {
+            } else if (p.state === "completed" || p.status === "active") {
               await _obHandleSuccess(p);
             }
           } catch (err) {
@@ -475,6 +524,9 @@ async function checkOnboardingGate(options) {
 
   try {
     const me = await _obRequest("/account/me");
+    if (me && me.account_id != null) {
+      _obSyncAccountCache(me.account_id);
+    }
     if (me.is_superadmin === true || me.status === "active") {
       _obHideGate();
       return { allowed: true, me };

@@ -209,17 +209,19 @@ def _validate_daily_resources(resources: object) -> Optional[dict]:
 async def get_daily_resource_baseline(
     day_msk: str,
     engine: Optional[AsyncEngine] = None,
+    account_id: int = 1,
 ) -> Optional[dict]:
-    """Возвращает сохранённый базовый снимок ресурсов за указанную московскую дату (YYYY-MM-DD)."""
+    """Возвращает сохранённый базовый снимок ресурсов за указанную московскую дату (YYYY-MM-DD) для account_id."""
+    acc_id = int(account_id or 1)
     async with get_session(engine) as session:
         res = await session.execute(
             text(
                 "SELECT day_msk, cigarettes, sugar, rubles, paper, soap, stew, "
                 "match_red, match_green, match_blue, wheel_tickets, poker_chips, "
                 "weapon_poison, weapon_gunshot, weapon_knife, captured_at "
-                "FROM daily_resource_snapshots WHERE day_msk = :day_msk"
+                "FROM daily_resource_snapshots WHERE account_id = :account_id AND day_msk = :day_msk"
             ),
-            {"day_msk": day_msk},
+            {"account_id": acc_id, "day_msk": day_msk},
         )
         row = res.fetchone()
         if not row:
@@ -259,7 +261,8 @@ async def ensure_daily_resource_baseline(
     if valid is None:
         return None
 
-    _last_known_resources[int(account_id or 1)] = {k: valid[k] for k in _DAILY_RESOURCE_KEYS}
+    acc_id = int(account_id or 1)
+    _last_known_resources[acc_id] = {k: valid[k] for k in _DAILY_RESOURCE_KEYS}
     cap_ts = captured_at or datetime.now(MSK_TZ).isoformat()
     cutoff_day = (datetime.now(MSK_TZ) - timedelta(days=90)).strftime("%Y-%m-%d")
 
@@ -267,15 +270,16 @@ async def ensure_daily_resource_baseline(
         await session.execute(
             text(
                 "INSERT INTO daily_resource_snapshots "
-                "(day_msk, cigarettes, sugar, rubles, paper, soap, stew, "
+                "(account_id, day_msk, cigarettes, sugar, rubles, paper, soap, stew, "
                 "match_red, match_green, match_blue, wheel_tickets, poker_chips, "
                 "weapon_poison, weapon_gunshot, weapon_knife, captured_at) "
-                "VALUES (:day_msk, :cigarettes, :sugar, :rubles, :paper, :soap, :stew, "
+                "VALUES (:account_id, :day_msk, :cigarettes, :sugar, :rubles, :paper, :soap, :stew, "
                 ":match_red, :match_green, :match_blue, :wheel_tickets, :poker_chips, "
                 ":weapon_poison, :weapon_gunshot, :weapon_knife, :captured_at) "
-                "ON CONFLICT (day_msk) DO NOTHING"
+                "ON CONFLICT (account_id, day_msk) DO NOTHING"
             ),
             {
+                "account_id": acc_id,
                 "day_msk": day_msk,
                 "cigarettes": valid["cigarettes"],
                 "sugar": valid["sugar"],
@@ -300,17 +304,17 @@ async def ensure_daily_resource_baseline(
                 await session.execute(
                     text(
                         f"UPDATE daily_resource_snapshots SET {extra_col} = :val "
-                        f"WHERE day_msk = :day_msk AND {extra_col} IS NULL"
+                        f"WHERE account_id = :account_id AND day_msk = :day_msk AND {extra_col} IS NULL"
                     ),
-                    {"val": valid[extra_col], "day_msk": day_msk},
+                    {"val": valid[extra_col], "account_id": acc_id, "day_msk": day_msk},
                 )
         await session.execute(
-            text("DELETE FROM daily_resource_snapshots WHERE day_msk < :cutoff_day"),
-            {"cutoff_day": cutoff_day},
+            text("DELETE FROM daily_resource_snapshots WHERE account_id = :account_id AND day_msk < :cutoff_day"),
+            {"account_id": acc_id, "cutoff_day": cutoff_day},
         )
         await session.commit()
 
-    return await get_daily_resource_baseline(day_msk, engine=engine)
+    return await get_daily_resource_baseline(day_msk, engine=engine, account_id=acc_id)
 
 
 async def compute_daily_resource_deltas(

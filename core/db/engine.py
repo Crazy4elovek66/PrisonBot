@@ -127,7 +127,8 @@ async def init_db(engine: Optional[AsyncEngine] = None) -> None:
             text(
                 """
                 CREATE TABLE IF NOT EXISTS daily_resource_snapshots (
-                    day_msk TEXT PRIMARY KEY,
+                    account_id INTEGER NOT NULL DEFAULT 1,
+                    day_msk TEXT NOT NULL,
                     cigarettes BIGINT NOT NULL,
                     sugar BIGINT NOT NULL,
                     rubles BIGINT NOT NULL,
@@ -142,12 +143,17 @@ async def init_db(engine: Optional[AsyncEngine] = None) -> None:
                     weapon_poison BIGINT DEFAULT NULL,
                     weapon_gunshot BIGINT DEFAULT NULL,
                     weapon_knife BIGINT DEFAULT NULL,
-                    captured_at TEXT NOT NULL
+                    captured_at TEXT NOT NULL,
+                    PRIMARY KEY (account_id, day_msk)
                 );
                 """
             )
         )
         existing_snapshot_cols = await conn.run_sync(_get_columns, "daily_resource_snapshots")
+        if "account_id" not in existing_snapshot_cols:
+            await conn.execute(text("ALTER TABLE daily_resource_snapshots ADD COLUMN account_id INTEGER NOT NULL DEFAULT 1"))
+            await conn.execute(text("ALTER TABLE daily_resource_snapshots DROP CONSTRAINT IF EXISTS daily_resource_snapshots_pkey"))
+            await conn.execute(text("ALTER TABLE daily_resource_snapshots ADD PRIMARY KEY (account_id, day_msk)"))
         if "stew" not in existing_snapshot_cols:
             await conn.execute(text("ALTER TABLE daily_resource_snapshots ADD COLUMN stew BIGINT NOT NULL DEFAULT 0"))
         for extra_col in _DAILY_EXTRA_MIGRATION_KEYS:
@@ -167,6 +173,7 @@ async def init_db(engine: Optional[AsyncEngine] = None) -> None:
             text(
                 """
                 CREATE TABLE IF NOT EXISTS monthly_tasks_schedule (
+                    account_id INTEGER NOT NULL DEFAULT 1,
                     year_month TEXT NOT NULL,
                     day_num INTEGER NOT NULL,
                     date_iso TEXT NOT NULL,
@@ -178,11 +185,16 @@ async def init_db(engine: Optional[AsyncEngine] = None) -> None:
                     status TEXT DEFAULT 'upcoming',
                     source TEXT DEFAULT 'api',
                     updated_at DOUBLE PRECISION NOT NULL,
-                    PRIMARY KEY (year_month, day_num)
+                    PRIMARY KEY (account_id, year_month, day_num)
                 );
                 """
             )
         )
+        existing_monthly_cols = await conn.run_sync(_get_columns, "monthly_tasks_schedule")
+        if "account_id" not in existing_monthly_cols:
+            await conn.execute(text("ALTER TABLE monthly_tasks_schedule ADD COLUMN account_id INTEGER NOT NULL DEFAULT 1"))
+            await conn.execute(text("ALTER TABLE monthly_tasks_schedule DROP CONSTRAINT IF EXISTS monthly_tasks_schedule_pkey"))
+            await conn.execute(text("ALTER TABLE monthly_tasks_schedule ADD PRIMARY KEY (account_id, year_month, day_num)"))
 
 
 @asynccontextmanager

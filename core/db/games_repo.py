@@ -13,6 +13,7 @@ async def upsert_monthly_tasks(
     days_list: list,
     source: str = "api",
     engine: Optional[AsyncEngine] = None,
+    account_id: int = 1,
 ) -> int:
     """
     Атомарно сохраняет/обновляет расписание месячных делюг в monthly_tasks_schedule.
@@ -39,12 +40,13 @@ async def upsert_monthly_tasks(
     if not valid_items:
         return 0
 
+    acc_id = int(account_id or 1)
     now_ts = time.time()
     count = 0
     async with get_session(engine) as session:
         await session.execute(
-            text("DELETE FROM monthly_tasks_schedule WHERE year_month != :year_month"),
-            {"year_month": year_month},
+            text("DELETE FROM monthly_tasks_schedule WHERE account_id = :account_id AND year_month != :year_month"),
+            {"account_id": acc_id, "year_month": year_month},
         )
         for day_num, item in valid_items:
             date_iso = str(item.get("date_iso") or f"{year_month}-{day_num:02d}")
@@ -59,13 +61,13 @@ async def upsert_monthly_tasks(
                 text(
                     """
                     INSERT INTO monthly_tasks_schedule (
-                        year_month, day_num, date_iso, task_key, task_title, task_description,
+                        account_id, year_month, day_num, date_iso, task_key, task_title, task_description,
                         target_value, progress_value, status, source, updated_at
                     ) VALUES (
-                        :year_month, :day_num, :date_iso, :task_key, :task_title, :task_description,
+                        :account_id, :year_month, :day_num, :date_iso, :task_key, :task_title, :task_description,
                         :target_value, :progress_value, :status, :source, :updated_at
                     )
-                    ON CONFLICT(year_month, day_num) DO UPDATE SET
+                    ON CONFLICT(account_id, year_month, day_num) DO UPDATE SET
                         date_iso = excluded.date_iso,
                         task_key = CASE WHEN excluded.task_key != '' THEN excluded.task_key ELSE monthly_tasks_schedule.task_key END,
                         task_title = CASE WHEN excluded.task_title != '' THEN excluded.task_title ELSE monthly_tasks_schedule.task_title END,
@@ -78,6 +80,7 @@ async def upsert_monthly_tasks(
                     """
                 ),
                 {
+                    "account_id": acc_id,
                     "year_month": year_month,
                     "day_num": day_num,
                     "date_iso": date_iso,
@@ -99,16 +102,18 @@ async def upsert_monthly_tasks(
 async def get_monthly_tasks(
     year_month: str,
     engine: Optional[AsyncEngine] = None,
+    account_id: int = 1,
 ) -> list:
-    """Возвращает сохранённое расписание месячных делюг для указанного YYYY-MM."""
+    """Возвращает сохранённое расписание месячных делюг для указанного YYYY-MM и account_id."""
+    acc_id = int(account_id or 1)
     async with get_session(engine) as session:
         res = await session.execute(
             text(
                 "SELECT year_month, day_num, date_iso, task_key, task_title, task_description, "
                 "target_value, progress_value, status, source, updated_at "
-                "FROM monthly_tasks_schedule WHERE year_month = :ym ORDER BY day_num ASC"
+                "FROM monthly_tasks_schedule WHERE account_id = :account_id AND year_month = :ym ORDER BY day_num ASC"
             ),
-            {"ym": year_month},
+            {"account_id": acc_id, "ym": year_month},
         )
         return [
             {
