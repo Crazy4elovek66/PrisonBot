@@ -4,8 +4,8 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>PrisonBot Control Plane - Админ-панель</title>
-  <link rel="icon" type="image/svg+xml" href="__ADMIN_PREFIX__/static/assets/icons/favicon.svg">
+  <title>Общак Бот - Админ-панель</title>
+  <link rel="icon" type="image/svg+xml" href="__ADMIN_PREFIX__/static/admin/favicon.svg">
   <link rel="stylesheet" href="__ADMIN_PREFIX__/static/admin/admin.css">
 </head>
 
@@ -14,12 +14,9 @@
   <main id="admin-login-view" class="admin-login-wrap" style="display: none;">
     <section class="admin-login-card">
       <div class="admin-login-head">
-        <svg class="ui-svg-icon admin-brand-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
-          <path d="m9 12 2 2 4-4"/>
-        </svg>
+        <img src="__ADMIN_PREFIX__/static/admin/favicon.svg" class="admin-brand-svg" width="28" height="28" alt="Общак Бот">
         <div>
-          <h1 class="admin-login-title">PrisonBot Control Plane</h1>
+          <h1 class="admin-login-title">Общак Бот - Админ-панель</h1>
           <p class="admin-login-sub">Изолированная панель управления</p>
         </div>
       </div>
@@ -39,10 +36,8 @@
   <div id="admin-app-view" class="admin-shell" style="display: none;">
     <header class="admin-topbar">
       <div class="admin-topbar-left">
-        <svg class="ui-svg-icon admin-brand-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
-        </svg>
-        <span class="admin-brand-title">PrisonBot Control Plane</span>
+        <img src="__ADMIN_PREFIX__/static/admin/favicon.svg" class="admin-brand-svg" width="24" height="24" alt="Общак Бот">
+        <span class="admin-brand-title">Общак Бот - Админ-панель</span>
         <span id="admin-version-badge" class="admin-pill">v3.x</span>
         <span id="admin-conn-badge" class="admin-pill admin-pill-ok">Связь OK</span>
       </div>
@@ -81,6 +76,7 @@
     <main class="admin-main">
       <!-- Вкладка: Модули -->
       <section id="tab-modules" class="admin-pane active">
+        <div id="admin-overview-kpis" class="admin-kpi-grid" style="margin-bottom: 12px;"></div>
         <div id="admin-modules-grid" class="admin-modules-grid"></div>
       </section>
 
@@ -135,7 +131,27 @@
 
         <div class="admin-card" style="margin-top: 12px;">
           <div class="admin-card-head">
-            <h2 class="admin-card-title">Топ действий по типам</h2>
+            <h2 class="admin-card-title">Сводка по модулям</h2>
+          </div>
+          <div class="admin-table-wrap">
+            <table class="admin-table">
+              <thead>
+                <tr>
+                  <th>Модуль</th>
+                  <th>Всего</th>
+                  <th>Успешно</th>
+                  <th>Ошибки</th>
+                  <th>Успех %</th>
+                </tr>
+              </thead>
+              <tbody id="admin-stats-modules-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="admin-card" style="margin-top: 12px;">
+          <div class="admin-card-head">
+            <h2 class="admin-card-title">Топ действий по типам (все)</h2>
           </div>
           <div class="admin-table-wrap">
             <table class="admin-table">
@@ -189,6 +205,11 @@
                 <option value="WARNING">WARNING</option>
                 <option value="ERROR">ERROR</option>
               </select>
+              <select id="admin-log-limit" class="admin-input admin-select-sm" title="Лимит строк">
+                <option value="200" selected>200 строк</option>
+                <option value="500">500 строк</option>
+                <option value="1000">1000 строк</option>
+              </select>
               <input id="admin-log-search" type="text" class="admin-input admin-input-sm" placeholder="Фильтр по тексту или модулю...">
               <label class="admin-check-label"><input id="admin-log-autoscroll" type="checkbox" checked> Автоскролл</label>
             </div>
@@ -210,6 +231,7 @@
             <div>
               <h2 class="admin-card-title">Мысль персонажа (StatusGuard)</h2>
               <p class="admin-card-sub">Мониторинг и автоматическое восстановление статуса в игре</p>
+              <div id="status-guard-summary-pill" class="admin-pill" style="margin-top: 6px;">Пользователей с измененными мыслями: 0 из 0</div>
             </div>
             <label class="admin-switch">
               <input type="checkbox" id="cfg-status_guard_enabled">
@@ -294,10 +316,15 @@
 
       <!-- Вкладка: Журнал аудита -->
       <section id="tab-audit" class="admin-pane">
-        <div class="admin-card">
+        <div class="admin-subtabs" role="tablist">
+          <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm active" data-audit-subtab="admin">Аудит администратора</button>
+          <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-audit-subtab="users">Действия пользователей</button>
+        </div>
+
+        <div id="audit-subpane-admin" class="admin-card">
           <div class="admin-card-head">
             <div>
-              <h2 class="admin-card-title">Журнал аудита</h2>
+              <h2 class="admin-card-title">Журнал аудита администратора</h2>
               <p class="admin-card-sub">Последние 50 действий администратора</p>
             </div>
           </div>
@@ -315,6 +342,29 @@
               <tbody id="admin-audit-tbody"></tbody>
             </table>
           </div>
+        </div>
+
+        <div id="audit-subpane-users" class="admin-card" style="display: none;">
+          <div class="admin-card-head">
+            <div>
+              <h2 class="admin-card-title">Действия пользователей</h2>
+              <p class="admin-card-sub">Хронологическая лента событий всех подключенных аккаунтов</p>
+            </div>
+            <div class="admin-toolbar-row" style="margin-bottom: 0;">
+              <select id="audit-user-filter" class="admin-input admin-select-sm">
+                <option value="">Все пользователи</option>
+              </select>
+              <select id="audit-cat-filter" class="admin-input admin-select-sm">
+                <option value="all">Все категории</option>
+                <option value="bosses">Боссы</option>
+                <option value="prisons">Ходки</option>
+                <option value="business">Бизнес</option>
+                <option value="other">Другое</option>
+              </select>
+              <button id="btn-audit-user-refresh" type="button" class="admin-btn admin-btn-secondary admin-btn-sm">Обновить</button>
+            </div>
+          </div>
+          <div id="admin-user-actions-list" class="admin-user-feed"></div>
         </div>
       </section>
     </main>

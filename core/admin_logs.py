@@ -43,9 +43,9 @@ def sanitize_log_message(text: Any) -> str:
 
 
 class AdminLogBufferHandler(logging.Handler):
-    """Кольцевой буфер последних 500 записей Python logging с потокобезопасным pub/sub для SSE."""
+    """Кольцевой буфер последних 1500 записей Python logging с потокобезопасным pub/sub для SSE."""
 
-    def __init__(self, maxlen: int = 500) -> None:
+    def __init__(self, maxlen: int = 1500) -> None:
         super().__init__()
         self._maxlen = max(10, int(maxlen))
         self._buffer: Deque[Dict[str, Any]] = deque(maxlen=self._maxlen)
@@ -94,7 +94,7 @@ class AdminLogBufferHandler(logging.Handler):
     def get_recent(self, level: str = "ALL", q: str = "", limit: int = 200) -> List[Dict[str, Any]]:
         lvl = str(level or "ALL").strip().upper()
         needle = str(q or "").strip().lower()
-        lim = max(1, min(500, int(limit or 200)))
+        lim = max(1, min(1000, int(limit or 200)))
 
         with self._lock:
             snapshot = list(self._buffer)
@@ -128,7 +128,7 @@ class AdminLogBufferHandler(logging.Handler):
             return len(self._subscribers)
 
 
-admin_log_buffer = AdminLogBufferHandler(maxlen=500)
+admin_log_buffer = AdminLogBufferHandler(maxlen=1500)
 
 
 def install_admin_log_handler(level: int = logging.INFO) -> AdminLogBufferHandler:

@@ -13,7 +13,11 @@ from sqlalchemy import func, select, update
 
 from bot.handlers import bot_context
 from core.admin_logs import admin_log_buffer
-from core.admin_telemetry import collect_admin_stats, collect_system_telemetry
+from core.admin_telemetry import (
+    collect_admin_stats,
+    collect_global_candidates_summary,
+    collect_system_telemetry,
+)
 from core.config import settings
 from core.database import (
     compact_database,
@@ -30,7 +34,7 @@ from core.database import (
     reset_game_guard,
     reset_katala_rubles_guard,
 )
-from core.models import Account, ActionLog, AdminAuditLog, BotConfig, SessionData
+from core.models import Account, ActionLog, AdminAuditLog, BotConfig, Notification, SessionData
 from core.module_registry import module_registry
 from core.version import get_version_info
 from web.auth import (
@@ -383,6 +387,7 @@ async def get_admin_overview(account_id: int = 1) -> Dict[str, Any]:
             )
     except Exception:
         pass
+    global_candidates = await collect_global_candidates_summary(engine)
     counts = {
         "total": len(modules),
         "running": sum(1 for m in modules if m["state"] == "running"),
@@ -398,6 +403,7 @@ async def get_admin_overview(account_id: int = 1) -> Dict[str, Any]:
         "app_version": get_version_info(),
         "accounts_total": accounts_total,
         "active_accounts": active_accounts,
+        "global_candidates": global_candidates,
         "module_counts": counts,
         "modules": modules,
         "guards": guards,
@@ -701,15 +707,138 @@ async def get_admin_audit_logs(account_id: int = 1, limit: int = 50) -> Dict[str
     return {"success": True, "logs": items}
 
 
+@admin_router.get("/audit/user-actions")
+async def get_admin_user_actions_audit(
+    account_id: Optional[int] = Query(None),
+    category: Optional[str] = Query(None),
+    limit: int = Query(100, ge=1, le=500),
+    offset: int = Query(0, ge=0),
+) -> Dict[str, Any]:
+    """Хронологическая лента пользовательских событий из notifications по всем или выбранному аккаунту."""
+    from datetime import timedelta
+    from sqlalchemy import and_
+
+    engine = _get_engine()
+    msk_tz = timezone(timedelta(hours=3))
+    cat_norm_map = {
+        "boss": "bosses",
+        "bosses": "bosses",
+        "prison": "prisons",
+        "prisons": "prisons",
+        "business": "business",
+        "other": "other",
+    }
+    eff_cat = cat_norm_map.get(str(category or "").strip().lower()) if category and str(category).lower() != "all" else None
+
+    async with get_session(engine) as session:
+        all_accs = (
+            await session.execute(select(Account).order_by(Account.id.asc()))
+        ).scalars().all()
+        acc_map: Dict[int, Account] = {int(a.id): a for a in all_accs}
+
+        conds = []
+        if account_id is not None:
+            conds.append(Notification.account_id == int(account_id))
+        if eff_cat is not None:
+            conds.append(Notification.category == eff_cat)
+
+        total_stmt = select(func.count(Notification.id))
+        if conds:
+            total_stmt = total_stmt.where(and_(*conds))
+        total_cnt = int((await session.scalar(total_stmt)) or 0)
+
+        stmt = (
+            select(Notification)
+            .order_by(Notification.created_at.desc(), Notification.id.desc())
+            .offset(int(offset))
+            .limit(int(limit))
+        )
+        if conds:
+            stmt = stmt.where(and_(*conds))
+        rows = (await session.execute(stmt)).scalars().all()
+
+    def _acc_label(acc_obj: Optional[Account], aid: int) -> str:
+        if acc_obj is None:
+            return f"Аккаунт #{aid}"
+        nick = str(getattr(acc_obj, "nickname", "") or "").strip()
+        if nick:
+            return nick
+        uname = str(getattr(acc_obj, "owner_username", "") or "").strip()
+        if uname:
+            return f"@{uname.lstrip('@')}"
+        return f"Аккаунт #{aid}"
+
+    items: List[Dict[str, Any]] = []
+    for n in rows:
+        aid = int(n.account_id)
+        user_label = _acc_label(acc_map.get(aid), aid)
+        dt = n.created_at
+        if dt is not None and dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        dt_msk = dt.astimezone(msk_tz) if dt is not None else datetime.now(msk_tz)
+        fmt_time = dt_msk.strftime("%H:%M %d.%m.%Y")
+        clean_title = str(n.title or n.subtitle or "Событие").strip()
+        items.append(
+            {
+                "id": int(n.id),
+                "account_id": aid,
+                "user_label": user_label,
+                "category": str(n.category or "other"),
+                "title": clean_title,
+                "subtitle": n.subtitle,
+                "created_at_iso": dt.isoformat() if dt else None,
+                "formatted_time_msk": fmt_time,
+                "formatted_line": f"{user_label}: {clean_title} {fmt_time}",
+            }
+        )
+
+    accounts_list = [{"id": int(a.id), "label": _acc_label(a, int(a.id))} for a in all_accs]
+    return {
+        "success": True,
+        "items": items,
+        "accounts": accounts_list,
+        "total": total_cnt,
+    }
+
+
 # ============================================================================
 # STATUS GUARD ENDPOINTS (/api/v1/admin/status-guard*)
 # ============================================================================
 
 @admin_router.get("/status-guard")
 async def get_admin_status_guard(account_id: int = 1) -> Dict[str, Any]:
-    """Возвращает настройки и состояние авто-контроля мысли персонажа (только админ)."""
-    cfg = await get_or_create_config(account_id, _get_engine())
-    return {"success": True, **_serialize_status_guard(cfg)}
+    """Возвращает настройки и состояние авто-контроля мысли персонажа + статистику по всем аккаунтам."""
+    engine = _get_engine()
+    cfg = await get_or_create_config(account_id, engine)
+
+    total_accounts = 0
+    enabled_accounts = 0
+    customized_accounts = 0
+    applied_accounts = 0
+    try:
+        async with get_session(engine) as session:
+            total_accounts = int((await session.scalar(select(func.count(Account.id)))) or 0)
+            cfgs = (await session.execute(select(BotConfig))).scalars().all()
+            for c in cfgs:
+                is_en = bool(getattr(c, "status_guard_enabled", False))
+                has_txt = bool(str(getattr(c, "status_guard_text", "") or "").strip())
+                if is_en:
+                    enabled_accounts += 1
+                if is_en or has_txt:
+                    customized_accounts += 1
+                if getattr(c, "status_guard_last_enforced_at", None) is not None:
+                    applied_accounts += 1
+    except Exception:
+        pass
+
+    return {
+        "success": True,
+        "total_accounts": total_accounts,
+        "enabled_accounts": enabled_accounts,
+        "customized_accounts": customized_accounts,
+        "applied_accounts": applied_accounts,
+        **_serialize_status_guard(cfg),
+    }
 
 
 @admin_router.patch("/status-guard")
@@ -942,8 +1071,15 @@ async def get_admin_telemetry() -> Dict[str, Any]:
         state_hub=hub,
         asset_cache_manager=acm,
         health_monitor=shm,
+        scheduler=getattr(bot_context, "scheduler", None),
     )
     return {"success": True, **data}
+
+
+@admin_router.get("/system")
+async def get_admin_system() -> Dict[str, Any]:
+    """Развернутый мониторинг сервера VPS, проекта Общак Бот и сторонних сервисов."""
+    return await get_admin_telemetry()
 
 
 @admin_router.get("/stats")
@@ -961,7 +1097,7 @@ async def get_admin_stats(
 async def get_admin_logs(
     level: str = Query("ALL"),
     q: str = Query(""),
-    limit: int = Query(200, ge=1, le=500),
+    limit: int = Query(200, ge=1, le=1000),
 ) -> Dict[str, Any]:
     entries = admin_log_buffer.get_recent(level=level, q=q, limit=limit)
     return {"success": True, "logs": entries, "total": len(entries)}
@@ -972,17 +1108,19 @@ async def stream_admin_logs(
     request: Request,
     level: str = Query("ALL"),
     q: str = Query(""),
+    limit: int = Query(200, ge=1, le=1000),
 ):
     import json as _json
 
     lvl = str(level or "ALL").strip().upper()
     needle = str(q or "").strip().lower()
+    init_limit = max(1, min(1000, int(limit) if isinstance(limit, (int, float, str)) else 200))
 
     async def _event_gen():
         loop = asyncio.get_running_loop()
         queue = admin_log_buffer.subscribe(loop)
         try:
-            init_logs = admin_log_buffer.get_recent(level=lvl, q=needle, limit=100)
+            init_logs = admin_log_buffer.get_recent(level=lvl, q=needle, limit=init_limit)
             yield f"event: init\ndata: {_json.dumps({'logs': init_logs}, ensure_ascii=False)}\n\n"
             while True:
                 if await request.is_disconnected():

@@ -438,3 +438,54 @@ svg.ui-svg-icon {
   color: #ffffff;
 }
 
+.admin-brand-svg {
+  border-radius: 6px;
+  flex-shrink: 0;
+  display: block;
+}
+
+.admin-subtabs {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 12px;
+  flex-wrap: wrap;
+}
+
+.admin-user-feed {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 520px;
+  overflow-y: auto;
+  padding-top: 4px;
+}
+
+.admin-feed-line {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--border);
+  font-size: 12.5px;
+}
+
+.admin-feed-cat {
+  color: #e89c52;
+  font-size: 11px;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+.admin-feed-text {
+  color: #f3ede6;
+  word-break: break-word;
+}
+
+.admin-feed-empty {
+  color: var(--muted);
+  font-size: 12.5px;
+  padding: 16px 4px;
+}
+

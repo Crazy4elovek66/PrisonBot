@@ -293,6 +293,64 @@ function renderStatusGuard(data) {
   if (obsEl) obsEl.textContent = data.lastObserved ? String(data.lastObserved) : "-";
   if (enfEl) enfEl.textContent = fmtMsk(data.lastEnforcedAt);
   if (cntEl && txtEl) cntEl.textContent = `${txtEl.value.length} / ${data.maxLength || 55}`;
+
+  const sumPill = document.getElementById("status-guard-summary-pill");
+  if (sumPill && data.total_accounts !== undefined) {
+    const cust = Number(data.customized_accounts || 0);
+    const tot = Number(data.total_accounts || 0);
+    const en = Number(data.enabled_accounts || 0);
+    const app = Number(data.applied_accounts || 0);
+    sumPill.textContent = `Пользователей с измененными мыслями: ${cust} из ${tot} (вкл: ${en}, применено: ${app})`;
+  }
+}
+
+async function loadStatusGuardSummary() {
+  try {
+    const data = await adminFetch("/status-guard");
+    renderStatusGuard(data);
+  } catch (err) {
+    console.warn("loadStatusGuardSummary error:", err);
+  }
+}
+
+let _activeAuditSubtab = "admin";
+
+async function loadUserActionsAudit() {
+  const listEl = document.getElementById("admin-user-actions-list");
+  const userSel = document.getElementById("audit-user-filter");
+  const catSel = document.getElementById("audit-cat-filter");
+  if (!listEl) return;
+
+  const accId = userSel ? String(userSel.value || "").trim() : "";
+  const cat = catSel ? String(catSel.value || "all").trim() : "all";
+  const qs = new URLSearchParams();
+  qs.set("limit", "100");
+  if (accId) qs.set("account_id", accId);
+  if (cat && cat !== "all") qs.set("category", cat);
+
+  try {
+    const res = await adminFetch(`/audit/user-actions?${qs.toString()}`);
+    if (userSel && Array.isArray(res.accounts)) {
+      const prev = userSel.value;
+      userSel.innerHTML = `<option value="">Все пользователи</option>` + res.accounts
+        .map((a) => `<option value="${a.id}">${esc(a.label)}</option>`)
+        .join("");
+      userSel.value = prev;
+    }
+    const items = Array.isArray(res.items) ? res.items : [];
+    if (items.length === 0) {
+      listEl.innerHTML = `<div class="admin-feed-empty">Событий по выбранному фильтру нет</div>`;
+      return;
+    }
+    listEl.innerHTML = items.map((it) => `
+      <div class="admin-feed-line">
+        <span class="admin-feed-cat">[${esc(it.category)}]</span>
+        <span class="admin-feed-text">${esc(it.formatted_line)}</span>
+      </div>
+    `).join("");
+  } catch (err) {
+    showAdminToast(err.message, "err");
+  }
 }
 
 async function loadAuditLogs() {
@@ -337,6 +395,29 @@ async function loadOverview() {
   renderModules(data.modules || []);
   renderGuards(data.guards || []);
   renderStatusGuard(data.status_guard || {});
+
+  const ovKpis = document.getElementById("admin-overview-kpis");
+  if (ovKpis) {
+    const gc = data.global_candidates || {};
+    const totCand = Number(gc.total_candidates || 0);
+    const enrCand = Number(gc.enriched_candidates || 0);
+    const add24 = Number(gc.added_24h || 0);
+    const withAuth = Number(gc.with_authority || 0);
+    const accTot = Number(data.accounts_total || 0);
+    const accAct = Number(data.active_accounts || 0);
+    ovKpis.innerHTML = `
+      <div class="admin-kpi-card">
+        <div class="admin-kpi-label">База игроков (общая)</div>
+        <div class="admin-kpi-val">${totCand.toLocaleString("ru-RU")}</div>
+        <div class="admin-kpi-sub">Обогащено: ${enrCand.toLocaleString("ru-RU")} | С авторитетом: ${withAuth.toLocaleString("ru-RU")} | +${add24.toLocaleString("ru-RU")} за 24ч</div>
+      </div>
+      <div class="admin-kpi-card">
+        <div class="admin-kpi-label">Аккаунты платформы</div>
+        <div class="admin-kpi-val">${accAct} / ${accTot}</div>
+        <div class="admin-kpi-sub">Активных из всех зарегистрированных</div>
+      </div>
+    `;
+  }
 }
 
 function initAdminUi() {
@@ -346,7 +427,11 @@ function initAdminUi() {
       document.querySelectorAll(".admin-tab").forEach((t) => t.classList.toggle("active", t === tab));
       document.querySelectorAll(".admin-pane").forEach((p) => p.classList.toggle("active", p.id === `tab-${target}`));
 
-      if (target === "audit") loadAuditLogs();
+      if (target === "audit") {
+        if (_activeAuditSubtab === "users") loadUserActionsAudit();
+        else loadAuditLogs();
+      }
+      if (target === "status-guard") loadStatusGuardSummary();
       if (target === "stats") loadAdminStats();
       if (target === "users") loadAdminAccounts();
       if (target === "system") {
@@ -540,6 +625,28 @@ function initAdminUi() {
       connectAdminLogStream();
     }
   });
+  document.getElementById("admin-log-limit")?.addEventListener("change", () => {
+    const logsPane = document.getElementById("tab-logs");
+    if (logsPane && logsPane.classList.contains("active")) {
+      connectAdminLogStream();
+    }
+  });
+  document.querySelectorAll("[data-audit-subtab]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const sub = btn.getAttribute("data-audit-subtab") || "admin";
+      _activeAuditSubtab = sub;
+      document.querySelectorAll("[data-audit-subtab]").forEach((b) => b.classList.toggle("active", b === btn));
+      const pAdmin = document.getElementById("audit-subpane-admin");
+      const pUsers = document.getElementById("audit-subpane-users");
+      if (pAdmin) pAdmin.style.display = sub === "admin" ? "block" : "none";
+      if (pUsers) pUsers.style.display = sub === "users" ? "block" : "none";
+      if (sub === "users") loadUserActionsAudit();
+      else loadAuditLogs();
+    });
+  });
+  document.getElementById("audit-user-filter")?.addEventListener("change", loadUserActionsAudit);
+  document.getElementById("audit-cat-filter")?.addEventListener("change", loadUserActionsAudit);
+  document.getElementById("btn-audit-user-refresh")?.addEventListener("click", loadUserActionsAudit);
   document.getElementById("admin-log-search")?.addEventListener("input", renderLogConsole);
   document.getElementById("btn-log-clear")?.addEventListener("click", () => {
     _logEntries = [];
@@ -702,6 +809,19 @@ function renderAdminStats(data) {
     }).join("");
   }
 
+  const modTbody = document.getElementById("admin-stats-modules-tbody");
+  if (modTbody) {
+    modTbody.innerHTML = (act.by_module || []).map((row) => `
+      <tr>
+        <td><b>${esc(row.module)}</b></td>
+        <td>${row.total}</td>
+        <td style="color:var(--ok);">${row.success}</td>
+        <td style="color:${row.failed > 0 ? "var(--danger)" : "var(--muted)"};">${row.failed}</td>
+        <td>${row.success_rate_pct}%</td>
+      </tr>
+    `).join("") || `<tr><td colspan="5" style="color:var(--muted);">Нет записей за период</td></tr>`;
+  }
+
   const tbody = document.getElementById("admin-stats-actions-tbody");
   if (tbody) {
     tbody.innerHTML = (act.by_action || []).map((row) => `
@@ -737,44 +857,66 @@ function fmtUptime(sec) {
 function renderAdminTelemetry(data) {
   const grid = document.getElementById("admin-telemetry-grid");
   if (!grid || !data) return;
-  const proc = data.process || {};
-  const sys = data.system || {};
+  const host = data.host || data.system || {};
+  const obw = data.obwakbot || data.process || {};
   const db = data.database || {};
   const tbl = db.tables || {};
   const ac = data.asset_cache || {};
   const conn = data.connections || {};
-  const loadStr = Array.isArray(sys.load_avg) ? sys.load_avg.join(" / ") : (sys.cpu_percent != null ? `${sys.cpu_percent}%` : "-");
+  const other = data.other_services || {};
+  const srvList = Array.isArray(other.services) ? other.services.slice() : [];
+  if (other.other_summary) srvList.push(other.other_summary);
+
+  const loadStr = Array.isArray(host.load_avg) ? host.load_avg.join(" / ") : (host.cpu_percent != null ? `${host.cpu_percent}%` : "-");
+  const srvRowsHtml = srvList.map((s) => `
+    <tr>
+      <td><b>${esc(s.service_name)}</b></td>
+      <td>${s.process_count ?? 1}</td>
+      <td>${esc(s.status || "running")}</td>
+      <td>${s.cpu_percent != null ? `${s.cpu_percent}%` : "-"}</td>
+      <td>${s.ram_mb != null ? `${s.ram_mb} МБ (${s.ram_percent ?? 0}%)` : "-"}</td>
+    </tr>
+  `).join("") || `<tr><td colspan="5" style="color:var(--muted);">Сторонние процессы не обнаружены</td></tr>`;
 
   grid.innerHTML = `
     <div class="admin-card">
-      <h3 class="admin-card-title">Сервер и процесс</h3>
+      <h3 class="admin-card-title">Блок 1. Сервер (VPS)</h3>
       <div class="module-meta">
-        <div>Аптайм: <b>${esc(fmtUptime(proc.uptime_seconds))}</b></div>
-        <div>CPU / Load: <b>${esc(loadStr)}</b></div>
-        <div>RAM процесса: <b>${proc.rss_mb != null ? `${proc.rss_mb} МБ` : "-"}</b></div>
-        <div>RAM системы: <b>${sys.mem_used_mb != null ? `${sys.mem_used_mb}/${sys.mem_total_mb} МБ` : "-"}</b></div>
-        <div>Диск свободно: <b>${sys.disk_free_gb != null ? `${sys.disk_free_gb} ГБ` : "-"}</b></div>
-        <div>Диск занято: <b>${sys.disk_used_pct != null ? `${sys.disk_used_pct}%` : "-"}</b></div>
+        <div>Хост: <b>${esc(host.hostname || "-")}</b> (${esc(host.os || host.platform || "-")}, ${esc(host.arch || "-")})</div>
+        <div>Аптайм хоста: <b>${esc(host.uptime_seconds != null ? fmtUptime(host.uptime_seconds) : "-")}</b></div>
+        <div>CPU: <b>${host.cpu_cores ?? "-"} ядер</b> | Загрузка: <b>${host.cpu_percent != null ? `${host.cpu_percent}%` : "-"}</b> | LA: <b>${esc(loadStr)}</b></div>
+        <div>RAM: <b>${host.mem_used_mb != null ? `${host.mem_used_mb}/${host.mem_total_mb} МБ (${host.mem_percent ?? 0}%)` : "-"}</b></div>
+        <div>Swap: <b>${host.swap_used_mb != null ? `${host.swap_used_mb}/${host.swap_total_mb} МБ (${host.swap_percent ?? 0}%)` : "-"}</b></div>
+        <div>Диск: <b>${host.disk_used_gb != null ? `${host.disk_used_gb}/${host.disk_total_gb} ГБ` : "-"}</b> (свободно ${host.disk_free_gb ?? "-"} ГБ, ${host.disk_used_pct ?? "-"}%)</div>
+        <div>Сеть: <b>${host.net_connections != null ? `${host.net_connections} соед.` : "-"}</b></div>
       </div>
     </div>
     <div class="admin-card">
-      <h3 class="admin-card-title">База данных SQLite (${db.size_mb ?? 0} МБ)</h3>
+      <h3 class="admin-card-title">Блок 2. Проект Общак Бот</h3>
       <div class="module-meta">
-        <div>Уведомления: <b>${tbl.notifications ?? 0}</b></div>
-        <div>ActionLog: <b>${tbl.action_logs ?? 0}</b></div>
-        <div>Снимки: <b>${tbl.player_snapshots ?? 0}</b></div>
-        <div>Аудит: <b>${tbl.admin_audit_logs ?? 0}</b></div>
-        <div>Друзья: <b>${tbl.friend_stats ?? 0}</b></div>
-        <div>Кандидаты: <b>${tbl.tracked_candidates ?? 0}</b></div>
+        <div>Версия: <b>v${esc(obw.version || "3.x")}</b> | PID: <b>${obw.pid ?? "-"}</b> | Аптайм: <b>${esc(fmtUptime(obw.uptime_seconds))}</b></div>
+        <div>CPU процесса: <b>${obw.cpu_percent != null ? `${obw.cpu_percent}%` : "-"}</b> | Потоки: <b>${obw.threads ?? "-"}</b> | FD: <b>${obw.open_fds ?? "-"}</b></div>
+        <div>RAM процесса (RSS / VMS): <b>${obw.ram_rss_mb ?? obw.rss_mb ?? "-"} / ${obw.ram_vms_mb ?? obw.vms_mb ?? "-"} МБ</b> (${obw.ram_percent ?? 0}%)</div>
+        <div>База PostgreSQL: <b>${obw.db_size_mb ?? db.size_mb ?? 0} МБ</b> (кандидаты: ${tbl.tracked_candidates ?? 0})</div>
+        <div>Кэш ассетов: <b>${obw.asset_cache_mb ?? Number(ac.total_mb ?? 0).toFixed(2)} / ${Number(ac.max_mb ?? ac.limit_mb ?? 0).toFixed(0)} МБ</b> (${obw.asset_cache_files ?? ac.files_count ?? 0} ф.) | Сессии: <b>${obw.sessions_dir_mb ?? 0} МБ</b></div>
+        <div>Аккаунты: <b>${obw.active_accounts ?? 0}/${obw.total_accounts ?? 0}</b> | Задачи: <b>${obw.scheduler_jobs ?? 0}</b> | SSE: <b>${obw.hub_sse_clients ?? conn.hub_sse_clients ?? 0}</b> / <b>${obw.admin_log_sse_clients ?? conn.admin_log_sse_clients ?? 0}</b></div>
       </div>
     </div>
-    <div class="admin-card">
-      <h3 class="admin-card-title">Кэш ассетов и подключения</h3>
-      <div class="module-meta">
-        <div>Файлов в кэше: <b>${ac.files_count ?? 0}</b></div>
-        <div>Объем кэша: <b>${Number(ac.total_mb ?? ac.size_mb ?? 0).toFixed(2)} / ${Number(ac.max_mb ?? ac.limit_mb ?? 0).toFixed(0)} МБ</b></div>
-        <div>SSE LiveStateHub: <b>${conn.hub_sse_clients ?? 0}</b></div>
-        <div>SSE Логов: <b>${conn.admin_log_sse_clients ?? 0}</b></div>
+    <div class="admin-card" style="grid-column: 1 / -1;">
+      <h3 class="admin-card-title">Блок 3. Другие проекты и сервисы на сервере</h3>
+      <div class="admin-table-wrap">
+        <table class="admin-table">
+          <thead>
+            <tr>
+              <th>Сервис / Проект</th>
+              <th>Процессов</th>
+              <th>Статус</th>
+              <th>CPU %</th>
+              <th>RAM</th>
+            </tr>
+          </thead>
+          <tbody>${srvRowsHtml}</tbody>
+        </table>
       </div>
     </div>
   `;
@@ -782,7 +924,7 @@ function renderAdminTelemetry(data) {
 
 async function loadAdminTelemetry() {
   try {
-    const data = await adminFetch("/telemetry");
+    const data = await adminFetch("/system");
     renderAdminTelemetry(data);
   } catch (err) {
     showAdminToast(err.message, "err");
@@ -842,12 +984,13 @@ function renderLogConsole() {
 function connectAdminLogStream() {
   disconnectAdminLogStream();
   const lvl = document.getElementById("admin-log-level")?.value || "ALL";
+  const lim = Math.max(1, Math.min(1000, Number(document.getElementById("admin-log-limit")?.value || 200)));
   const statusEl = document.getElementById("admin-log-sse-status");
   if (statusEl) {
     statusEl.textContent = "Подключение...";
     statusEl.className = "admin-pill";
   }
-  const url = `${ADMIN_BASE_PREFIX}/api/v1/admin/logs/stream?level=${encodeURIComponent(lvl)}`;
+  const url = `${ADMIN_BASE_PREFIX}/api/v1/admin/logs/stream?level=${encodeURIComponent(lvl)}&limit=${lim}`;
   const es = new EventSource(url, { withCredentials: true });
   _logEventSource = es;
 
@@ -860,7 +1003,7 @@ function connectAdminLogStream() {
   es.addEventListener("init", (ev) => {
     try {
       const data = JSON.parse(ev.data || "{}");
-      _logEntries = Array.isArray(data.logs) ? data.logs.slice(-500) : [];
+      _logEntries = Array.isArray(data.logs) ? data.logs.slice(-1000) : [];
       renderLogConsole();
     } catch (e) {}
   });
@@ -868,7 +1011,7 @@ function connectAdminLogStream() {
     try {
       const entry = JSON.parse(ev.data || "{}");
       _logEntries.push(entry);
-      if (_logEntries.length > 500) _logEntries.shift();
+      if (_logEntries.length > 1000) _logEntries.shift();
       renderLogConsole();
     } catch (e) {}
   });

@@ -67,7 +67,7 @@ async def test_admin_auth_cookie_logout_bruteforce_and_acl(tmp_path, monkeypatch
                 assert r.status_code == 200
                 assert "text/html" in r.headers.get("content-type", "")
                 assert r.headers.get("cache-control") == "no-store"
-                assert "PrisonBot Control Plane" in r.text
+                assert "Общак Бот - Админ-панель" in r.text
 
             # 2. Login with valid token -> HttpOnly SameSite=Strict cookie
             r_login = await client.post("/api/v1/admin/auth/login", json={"token": "super_secret_admin_123"})
