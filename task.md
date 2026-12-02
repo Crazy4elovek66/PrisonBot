@@ -1,215 +1,228 @@
-# ТЕХНИЧЕСКОЕ ЗАДАНИЕ: ФАЗА 3Г - ГИБРИДНЫЙ ОНБОРДИНГ НОВЫХ ИГРОКОВ (`initData` И TELEGRAM КОД/QR), ЭКРАНЫ СЛОТОВ И ЛИСТА ОЖИДАНИЯ В MINI APP И УПРАВЛЕНИЕ ПОЛЬЗОВАТЕЛЯМИ В `/admin`
+# ТЕХНИЧЕСКОЕ ЗАДАНИЕ: ФАЗА 3Д - ПОЛНАЯ ИЗОЛЯЦИЯ МУЛЬТИАККАУНТА (ДЕЛЬТЫ, КАТАЛА, КЭШ, `LiveStateHub`), ФИКС QR И ТЕЛЕФОНА, РЕБРЕНДИНГ В `ОБЩАК БОТ` (`ObwakBot`) И ФИКС КД `kneeEar`
 
-Ты выступаешь в роли Senior Principal Full-Stack & Security архитектора (Python / AsyncIO / FastAPI / Telethon / PostgreSQL 18 / Vanilla JavaScript / HTML / CSS / Pytest).
+Ты выступаешь в роли Senior Principal Full-Stack & Distributed Systems архитектора (Python / AsyncIO / FastAPI / Telethon / PostgreSQL 18 / Vanilla JavaScript / Pytest).
 
-Это финальный этап **Фазы 3**, завершающий подготовку платформы к открытому запуску для первых реальных пользователей. На предыдущих шагах реализованы: модель `Account` со слотами и листом ожидания (`Фаза 3А`), 100% переход на PostgreSQL 18 (`Фаза 3Б`) и `AccountLifecycleManager` с динамическим запуском/остановкой аккаунтов на лету (`Фаза 3В`).
-
-Необходимо реализовать:
-1. **Гибридный онбординг новых игроков** с двумя понятными способами подключения на выбор пользователя:
-   - **Через ссылку / `initData` из игры** (без входа в Telegram, с умным разбором URL/строки/токена и честным пояснением, что автопродление работает само, а обновление нужно лишь при редком сбросе сессии игрой);
-   - **Через Telegram (номер + код + 2FA или QR-код)** (полный автопилот: бот создает персональную изолированную сессию и сам восстанавливает доступ даже после сброса сессии игрой).
-2. **Экраны статуса доступа, листа ожидания и подключения в Mini App** (в единой теме «Бетон и Медь», без единого регресса для `superadmin` и уже активных пользователей).
-3. **Защиту изоляции сессий в `AuthProvider`** (запрет fallback на админскую `storage/user_session` для обычных пользователей + rate-limited уведомление игроку в Telegram при истечении игровой сессии).
-4. **Вкладку «Пользователи и слоты» в изолированной админ-панели `/admin`** для просмотра очереди, управления слотами, продвижения из листа ожидания и запуска/паузы/блокировки аккаунтов на лету.
+Боевой тест на двух одновременно работающих аккаунтах (`#1` и `#2`) на PostgreSQL 18.7 подтвердил стабильность параллельного исполнения, но выявил 5 конкретных проблем, которые необходимо полностью устранить до публичного открытия сервиса:
+1. **Утечка данных и дельт между аккаунтами:** у нового аккаунта `#2` дельты ресурсов отображаются в огромный минус (считаются относительно утреннего баланса аккаунта `#1`), при первом входе на 1-2 секунды мелькает кэш админской статистики, Катала у `#2` ошибочно берет суточный лимит `#1` из БД, а wakeup-сигналы `LiveStateHub` синхронно дергают `boss_worker` сразу у обоих аккаунтов.
+2. **QR-авторизация:** после сканирования QR ничего не происходит (короткий `wait(timeout=0.15)` пропускает `UpdateLoginToken` и не обновляет протухший токен), а кнопка «Открыть ссылку в Telegram» внутри Mini App WebView не работает.
+3. **Ввод телефона:** формат без `+7` (например, `9997549818` или `89997549818`) отклоняется вместо умной нормализации.
+4. **Ребрендинг и динамическая `app_version` в Telegram:** переименовать видимый интерфейс в **Общак Бот** (`ObwakBot`), включая боковую панель меню, `<title>`, тексты онбординга и метаданные устройства Telethon (`device_model="ObwakBot"`, `system_version="Web"`, динамическая `app_version` из `core/version.py`).
+5. **Фикс КД авто-рукопашки `kneeEar`:** в `workers/boss_worker.py` бот повторно пытается ударить `kneeEar` при активном серверном КД (`HTTP 400: Перезарядка kneeear`).
 
 **Жесткие ограничения и правила безопасности:**
-- **Zero Regression для `superadmin` (`account_id = 1`) и активных пользователей:** при входе `superadmin` или `active`-пользователя интерфейс Mini App открывается 1-в-1 как раньше без навязчивых экранов и без изменения существующей верстки разделов.
-- **Строгая изоляция Telethon-сессий:** каждый пользователь, выбравший вход через Telegram, обязан получать строго свою изолированную сессию `storage/sessions/acc_{account_id}` (с правами `chmod 700` на каталог). Обычный пользователь (`account_id != 1`) ни при каких обстоятельствах не должен обращаться к админской сессии `storage/user_session`.
-- **Запрет Emoji в UI:** во всех файлах `web/static/index.html` и `web/static/js/*.js` строго запрещены символы Emoji (использовать только `UI_SVG_ICONS` / inline SVG, чтобы проходил строгий статический аудит `tests/test_ui_theme.py`), и запрещены пустые `<button></button>`.
-- **Секреты не логируются:** `initData`, `accessToken`, `refreshToken`, коды подтверждения Telegram, 2FA-пароли и строки `qr_url` запрещено писать в логи и `AdminAuditLog`.
+- **НЕ трогать инфраструктурные пути и системные имена:** `/opt/prisonbot`, `prisonbot.service`, имя БД `prisonbot` / `prisonbot_test`, Nginx-префикс `/prison/` и структуру GitHub Actions НЕ менять. Ребрендинг касается только видимых пользователю текстов, заголовков, меню и `device_model` в Telethon.
+- **Zero Regression для всех 478+ тестов и основного аккаунта `#1`:** миграция `daily_resource_snapshots` на составной ключ `(account_id, day_msk)` обязана сохранить уже существующие строки аккаунта `#1` в PostgreSQL без потери данных.
+- **Запрет Emoji в UI:** во всех файлах `web/static/index.html` и `web/static/js/*.js` строго запрещены символы Emoji и пустые `<button></button>` (`tests/test_ui_theme.py` обязан проходить).
+- **Секреты не логируются:** номера телефонов (в полном виде), коды подтверждения, 2FA-пароли, `qr_url`, `initData` и токены не должны попадать в логи.
 - **НЕ выполнять** `git commit`, `git push` и ручной SSH/SFTP-деплой на VPS.
 - **НЕ менять** `version.json` вручную.
-- В `RELEASE_NOTES.md` и рекомендованном сообщении коммита использовать строго нейтральный пользовательский текст (`<!-- bump: minor -->` или `<!-- bump: patch -->`) без упоминания админ-панели, названий БД и внутренней архитектуры.
+- В `RELEASE_NOTES.md` и рекомендованном сообщении коммита использовать строго нейтральный пользовательский текст (`<!-- bump: patch -->`) без упоминания админ-панели, названий БД и внутренней архитектуры.
 - Во всех файлах, комментариях, текстах UI, тестах и `RELEASE_NOTES.md` использовать обычный дефис `-` вместо длинного тире.
 
 ---
 
 ## 1. ЦЕЛЬ И БИЗНЕС-ТРЕБОВАНИЯ
 
-1. **Сервис гибридного онбординга (`core/onboarding.py`):**
-   - **Умный парсер игровых данных `extract_game_credentials_from_input(raw_input: str)`:**
-     - Принимает в одном поле ввода любой из трех форматов:
-       1. Полную ссылку из Telegram WebView с `#tgWebAppData=...` или `?tgWebAppData=...` (корректно выполняет URL-декодирование, включая двойное кодирование, и извлекает чистую строку `initData`);
-       2. Чистую строку `initData` (`query_id=...&user=...&auth_date=...&hash=...` или `user=...&auth_date=...&hash=...`);
-       3. Прямой `refreshToken` (JWT-строку вида `eyJ...` или JSON-объект `{"refreshToken": "..."}`).
-     - Возвращает `{"mode": "init_data", "init_data": "..."}` или `{"mode": "refresh_token", "refresh_token": "..."}`, либо выбрасывает `OnboardingError` с понятным русскоязычным пояснением.
-   - **Подключение по `initData` / ссылке (`connect_account_via_game_input`):**
-     - Выполняет авторизацию на игровом сервере (`POST /api/auth/login` с `initData` или `POST /api/auth/refresh` с `refreshToken`) и получает `accessToken`, `refreshToken`, `access_exp`.
-     - Проверяет валидность сессии через `POST /api/player/init`, извлекает `game_user_id` и `nickname`.
-     - Защита от дублей: если другой активный аккаунт (с другим `id`) уже привязан к этому `game_user_id`, возвращает понятную ошибку `OnboardingError("Этот игровой аккаунт уже подключен к другому профилю")`.
-     - Шифрует и сохраняет `SessionData` в PostgreSQL, обновляет `Account` (`game_user_id`, `nickname`, `status="active"`), создает `BotConfig` (если отсутствует) и мгновенно запускает/перезагружает рантайм через `lifecycle_manager.start_account(account_id)` (или `reload_account(account_id)` при переподключении).
-   - **Подключение через Telegram (`TelegramOnboardingManager` - код и QR):**
-     - Управляет временными сессиями входа в памяти с жестким TTL (`300` секунд) и автоочисткой брошенных подключений (чтобы не утекали сокеты и RAM).
-     - Изолированный путь сессии: `storage/sessions/acc_{account_id}` (создает каталог `storage/sessions/`).
-     - **Ветка «Номер + код (+ 2FA)»:**
-       - `start_phone_login(account_id, phone)` -> подключает `TelegramClient`, вызывает `send_code_request(phone)`, возвращает `{"flow_id", "state": "awaiting_code"}`;
-       - `verify_phone_code(account_id, flow_id, code, password=None)` -> вызывает `sign_in(phone, code)`. При `SessionPasswordNeededError` возвращает `{"flow_id", "state": "awaiting_2fa"}` (не закрывая клиент); при переданном `password` вызывает `sign_in(password=password)` и завершает онбординг.
-     - **Ветка «QR-код»:**
-       - `start_qr_login(account_id)` -> подключает `TelegramClient`, вызывает `client.qr_login()`, генерирует компактный SVG data-URI QR-кода (через легкую pure-Python библиотеку `segno>=1.6.0` в `requirements.txt`), возвращает `{"flow_id", "state": "awaiting_qr", "qr_url", "qr_svg_data_uri", "expires_at"}`;
-       - `poll_qr_login(account_id, flow_id, password=None)` -> неблокирующе проверяет `qr_login.wait(timeout=0.15)` (или применяет `sign_in(password=password)`, если ранее требовался 2FA). При `SessionPasswordNeededError` возвращает `{"state": "awaiting_2fa"}`; при успехе завершает онбординг.
-     - **Завершение Telethon-онбординга:** через подключенный клиент запрашивает `initData` игры (`WebViewExtractor`), выполняет вход в игру, проверяет `/api/player/init`, сохраняет зашифрованные токены + `Account.session_name = f"storage/sessions/acc_{account_id}"` + `Account.status = "active"`, отключает временный клиент онбординга и запускает `lifecycle_manager.start_account(account_id)` / `reload_account(account_id)`.
-     - При отсутствии `TG_API_ID` / `TG_API_HASH` в конфиге возвращает аккуратную ошибку `telethon_unavailable` (способ через `initData` при этом работает полностью автономно).
+1. **Полная изоляция БД, кэшей и событий по `account_id`:**
+   - **`daily_resource_snapshots` и `_last_known_resources` (`core/db/migrations.py`, `core/db/snapshots_repo.py`, `web/routers/*`):**
+     - Добавить колонку `account_id INTEGER NOT NULL DEFAULT 1` в `daily_resource_snapshots` (если отсутствует) и перевести `PRIMARY KEY` с `(day_msk)` на `(account_id, day_msk)` в идемпотентной миграции `init_db()` (сохраняя все существующие строки с `account_id = 1`).
+     - Заменить глобальный словарь `_last_known_resources` на per-account словарь `_last_known_resources_by_account: Dict[int, dict]`.
+     - Прокинуть обязательный (с дефолтом `account_id: int = 1` для обратной совместимости старых вызовов) параметр `account_id` в `get_daily_resource_baseline`, `ensure_daily_resource_baseline`, `compute_daily_resource_deltas` и во все места их вызова (`web/routers/*`, `workers/*`).
+     - **Инвариант для нового пользователя:** при первом входе нового аккаунта его текущие ресурсы фиксируются как базовый снимок за `day_msk` именно для его `account_id`, поэтому дельты в первый момент равны `0` (никаких минусов из чужого аккаунта!).
+   - **Аудит и изоляция остальных таблиц (`katala_guard_state`, `game_guard_state`, `boss_battle_snapshots`, `monthly_tasks_schedule`, `core/models.py`, `client/api/katala.py`, `core/db/*`):**
+     - Провести полный аудит всех таблиц в `core/models.py`, `core/db/*` и `client/api/katala.py` на предмет отсутствующего `WHERE ... account_id = :account_id` или отсутствующей колонки `account_id`.
+     - Гарантировать, что `katala_guard_state` фильтрует и сохраняет состояние строго по `account_id` (аккаунт `#2` не видит суточный лимит аккаунта `#1`!).
+     - Проверить `boss_battle_snapshots`, `game_guard_state`, `daily_interaction_targets`, `cached_raid_posts` и `monthly_tasks_schedule`: везде, где данные персональны для аккаунта, обеспечить строгую фильтрацию по `account_id` (для общих игровых таблиц вроде `monthly_tasks_schedule` убедиться, что личный `progress_value`/`status` не утекает между аккаунтами - добавить `account_id` в `PRIMARY KEY (account_id, year_month, day_num)` с сохранением записей `#1`!).
+   - **Изоляция `LiveStateHub` и wakeup-колбэков (`core/state_hub.py`, `core/scheduler.py`, `core/lifecycle_manager.py`):**
+     - Проверить регистрацию wakeup-колбэков (`register_wakeup_callback`, `register_on_first_subscriber`, `BattleWatcher`): событие или запрос для аккаунта `#1` должно будить воркеры **только** аккаунта `#1`, а не всех запущенных аккаунтов одновременно.
+   - **Изоляция фронтенд-кэша `localStorage` (`web/static/js/live_sse.js`, `web/static/js/onboarding.js`, `web/static/app.js`):**
+     - Привязать ключи кэширования состояния в `localStorage` / `sessionStorage` к текущему `account_id` (например, `obwak_state_cache_acc_<id>`).
+     - При получении `GET /api/v1/account/me` (или сразу после успешного онбординга/переподключения): если сохраненный `last_account_id` не совпадает с текущим `account_id` - немедленно очищать старый UI-кэш состояния и не рендерить чужие цифры до прихода свежего ответа `/api/v1/state` текущего аккаунта.
 
-2. **Изоляция `AuthProvider` и уведомление об истечении сессии (`client/auth_provider.py`):**
-   - В `AuthProvider`:
-     - если `self.account_id != 1` и у аккаунта не задан `session_name` (пользователь подключился через `initData` без Telegram-сессии), при отказе `refreshToken` **строго запретить** fallback на дефолтный `settings.TG_SESSION_PATH` (`storage/user_session`)!
-     - вместо этого поднять `AuthError("Игровая сессия истекла - требуется повторное подключение")` и отправить пользователю (`Account.owner_tg_id`) rate-limited уведомление в Telegram (не чаще 1 раза в 6 часов на аккаунт) с понятным текстом и кнопкой открытия Mini App.
-     - если `Account.session_name` задан - использовать строго его путь в `WebViewExtractor`.
+2. **Исправление QR-авторизации и умная нормализация телефона (`core/onboarding.py`, `web/routers/accounts.py`, `web/static/js/onboarding.js`):**
+   - **Фоновый QR-вход (`TelegramOnboardingManager`):**
+     - Вместо короткого `qr_login.wait(timeout=0.15)` внутри HTTP-запроса `/poll` запускать долгоживущую фоновую `asyncio.Task` сразу при `start_qr_login(account_id)`:
+       - задача вызывает `await qr_login.wait(timeout=28)` в цикле;
+       - если токен истек (`asyncio.TimeoutError`) и flow еще жив (до общего TTL 300с) -> вызывает `await qr_login.recreate()`, перегенерирует `qr_url` и `qr_svg_data_uri` и обновляет состояние flow;
+       - если пользователь отсканировал QR и требуется 2FA (`SessionPasswordNeededError`) -> переводит состояние flow в `awaiting_2fa` (не закрывая клиент);
+       - если вход завершен успешно -> автоматически завершает игровой онбординг (`WebViewExtractor` -> `/api/auth/login` -> `/api/player/init` -> сохранение зашифрованных токенов и `session_name` -> `status="active"` -> `lifecycle_manager.start_account`), переводит состояние flow в `completed` и сохраняет итоговый payload.
+     - Эндпоинт `POST /api/v1/account/connect/tg/qr/poll` становится мгновенным и неблокирующим: читает актуальное состояние flow (`awaiting_qr` с актуальным `qr_svg_data_uri`/`qr_url` на случай автообновления, `awaiting_2fa`, `completed`, `error`) или принимает `password` при `awaiting_2fa` и завершает вход.
+     - В UI (`web/static/js/onboarding.js`):
+       - заменить неработающую в WebView кнопку «Открыть ссылку в Telegram» на кнопку **«Скопировать ссылку»** (с копированием в буфер обмена и toast «Ссылка скопирована») + понятную короткую подсказку: «Отсканируйте QR-код на другом устройстве: Telegram -> Настройки -> Устройства -> Подключить устройство. Код обновляется автоматически.»;
+       - при получении обновленного `qr_svg_data_uri` из `/poll` плавно обновлять картинку QR в DOM.
+   - **Умная нормализация номера телефона (`normalize_phone_number(raw: str) -> str`):**
+     - Реализовать единую функцию на бэкенде (`core/onboarding.py`) и дублирующую визуальную подсказку/подготовку на фронтенде (`web/static/js/onboarding.js`):
+       - удаляет пробелы, скобки, дефисы, точки и прочий мусор;
+       - `10` цифр (например, `9997549818` -> `+79997549818`);
+       - `11` цифр, начинающихся с `8` (`89997549818` -> `+79997549818`);
+       - `11` цифр, начинающихся с `7` (`79997549818` -> `+79997549818`);
+       - явный международный формат с `+` (`+380...`, `+375...`, `+49...`, `+1...`) оставляет как `+<digits>` (валидация длины `10..15` цифр);
+       - при некорректной длине (< 10 или > 15 цифр) возвращает понятную ошибку `OnboardingError("Проверьте номер телефона (например: +7 999 123-45-67 или 9991234567)")`.
+   - **Динамическая `app_version` и бренд устройства в Telethon (`core/onboarding.py`, `client/webview.py`):**
+     - Создать хелпер `get_telethon_client_metadata() -> dict` (например, в `core/version.py` или `client/webview.py`), возвращающий:
+       - `device_model`: `"ObwakBot"`
+       - `system_version`: `"Web"`
+       - `app_version`: актуальная версия из `get_version_info()["version"]` (например, `"3.8.0"`, с fallback `"3.8.0"`).
+     - Передавать `**get_telethon_client_metadata()` во все вызовы `TelegramClient(...)` в `core/onboarding.py` и `client/webview.py`.
 
-3. **API-эндпоинты онбординга (`web/routers/accounts.py`):**
-   - Расширить `GET /api/v1/account/me`: добавить поля `has_game_session` (`bool`), `has_tg_session` (`bool`), `is_running` (`bool`), `telethon_available` (`bool`), `nickname`.
-   - Добавить эндпоинты (доступны авторизованному пользователю со статусом `pending_auth`, `active`, `paused`, и `superadmin`; для `waitlisted` / `suspended` -> `403`):
-     - `POST /api/v1/account/connect/init-data` - подключение/переподключение по ссылке/`initData`/`refreshToken`;
-     - `POST /api/v1/account/connect/tg/phone/start` - отправка кода Telegram;
-     - `POST /api/v1/account/connect/tg/phone/verify` - проверка кода / 2FA-пароля;
-     - `POST /api/v1/account/connect/tg/qr/start` - старт QR-входа;
-     - `POST /api/v1/account/connect/tg/qr/poll` - опрос статуса QR-входа / передача 2FA;
-     - `POST /api/v1/account/connect/cancel` - отмена незавершенного шага входа;
-     - `POST /api/v1/account/disconnect` - остановка рантайма (`stop_account`), очистка токенов и перевод аккаунта в `pending_auth`.
+3. **Ребрендинг видимого интерфейса в `Общак Бот` (`ObwakBot`):**
+   - Обновить видимые названия в пользовательском интерфейсе:
+     - `web/static/index.html`: `<title>Общак Бот</title>`, название/логотип в боковой панели меню (и мобильной шапке, если есть) -> **Общак Бот** (с подзаголовком/тегом `ObwakBot`, если подходит по стилю);
+     - `web/static/js/onboarding.js`: упоминания названия сервиса в текстах экранов входа/очереди -> **Общак Бот** (`ObwakBot`);
+     - `bot/handlers.py` / `bot/notifier.py` / `core/onboarding.py`: пользовательские приветствия и сообщения бота -> **Общак Бот** (`ObwakBot`).
+   - Проверить, чтобы нигде не добавились Emoji, а все проверки в `tests/test_ui_theme.py` и `tests/test_web_endpoints.py` проходили чисто.
+   - Синхронно обновить версии ассетов: `ASSET_VERSION = "20261202_03"` (`web/static/app.js`, `web/static/index.html`, `core/version.py`) и `ASSET_CACHE_NAME = "prisonbot-assets-v61"` (`web/static/sw.js`).
 
-4. **Экраны доступа, очереди и подключения в Mini App (`web/static/js/onboarding.js`, `web/static/index.html`, `web/static/theme_concrete_copper.css`, `web/static/app.js`, `web/static/sw.js`):**
-   - Создать модуль `web/static/js/onboarding.js` (подключить в `index.html` и добавить в `tests/_frontend_helpers.py:FRONTEND_JS_ORDER`).
-   - При старте Mini App (для обычного пользователя, если не используется админ-токен) проверять `GET /api/v1/account/me`:
-     - если `is_superadmin === true` или `status === "active"` -> сразу открывается обычный интерфейс (0 задержки и 0 изменений дизайна). Дополнительно в настройках/профиле активного пользователя доступна компактная кнопка «Переподключить игру» для обновления сессии при необходимости;
-     - если `registered === false` -> экран «Открытая регистрация» со счетчиком слотов (`Занято X из Y`) и кнопкой «Занять слот» / «Встать в очередь»;
-     - если `status === "waitlisted"` -> экран «Все стартовые слоты заняты» с крупной позицией `#N`, счетчиком `active/max`, пояснением об автоматическом уведомлении в Telegram и кнопкой «Проверить статус»;
-     - если `status === "pending_auth"` -> экран **«Подключение игрового аккаунта»** с двумя понятными карточками на выбор:
-       1. **«Через ссылку из игры (initData)»** - бейдж `Без входа в Telegram`, честная подпись `Автопродление работает само; обновить ссылку нужно только при редком сбросе сессии игрой`, умное поле ввода, сворачиваемая пошаговая памятка в 3 пункта, кнопка «Подключить игру»;
-       2. **«Через Telegram (код или QR)»** - бейдж `Полный автопилот`, честная подпись `Не нужно искать ссылку вручную, бот сам восстановит доступ даже после сброса сессии игрой. Личные чаты не читаются, сессию можно отключить в настройках Telegram`, переключатель `По номеру и коду` / `По QR-коду` (отображение QR + кнопка открытия ссылки + поле 2FA при необходимости).
-     - если `status === "suspended"` -> нейтральный экран ограничения доступа.
-   - Синхронно обновить версии ассетов: `ASSET_VERSION = "20261202_02"` в `web/static/app.js`, `web/static/index.html`, `core/version.py` (если указано), и `ASSET_CACHE_NAME = "prisonbot-assets-v60"` в `web/static/sw.js`.
-
-5. **Управление пользователями и слотами в `/admin` (`web/admin_routes.py`, `web/static/admin/*`):**
-   - Добавить эндпоинты под `require_admin` (с записью действий в `AdminAuditLog`):
-     - `GET /api/v1/admin/accounts` - сводка слотов + `lifecycle` snapshot + список всех аккаунтов (без секретов/прокси);
-     - `POST /api/v1/admin/accounts/{account_id}/action` (`pause` | `resume` | `activate` | `suspend` | `reload` | `stop`) - меняет статус в БД и сразу управляет `lifecycle_manager`;
-     - `POST /api/v1/admin/accounts/promote-next` - продвигает самого приоритетного из листа ожидания в `pending_auth` и отправляет ему уведомление в Telegram о свободном слоте;
-     - `POST /api/v1/admin/accounts/{account_id}/tier` - смена `tier` (`free` / `paid` / `vip`), `priority_score` и `expires_days`;
-     - `POST /api/v1/admin/slots/config` - оперативное изменение `max_active_user_slots` и `registration_mode`.
-   - В `web/static/admin/admin.html` и `web/static/admin/admin.js` добавить вкладку «Пользователи и слоты» (KPI слотов, кнопка «Продвинуть из очереди», настройка лимита слотов / режима регистрации, таблица аккаунтов с действиями).
+4. **Фикс КД авто-рукопашки `kneeEar` (`workers/boss_worker.py`):**
+   - Проанализировать, почему в логе аккаунта `#1` для `kneeEar` бот вывел `Авто-рукопашка: удар kneeEar ГОТОВ (last=2026-12-02T04:24:18.23Z...)`, но игровой сервер ответил `HTTP 400: {"success":false,"message":"Перезарядка kneeear (осталось: 06:59:44)"}` (разница ровно ~8 часов КД при том, что остальные удары были на КД `25175s` / ~7 часов):
+     - проверить таблицу/словарь длительностей КД рукопашных ударов и сопоставление регистра ключей (`kneeEar` vs `kneeear` / `lastUsedAt` / `cooldownSeconds` из `/api/boss/weapons`);
+     - добавить обработку ответа `HTTP 400` с текстом `Перезарядка ... (осталось: HH:MM:SS)` - парсить оставшееся время и кэшировать локальный КД по `(account_id, weapon_key)`, чтобы бот не долбил этот удар повторно до истечения серверного КД.
 
 ---
 
 ## 2. КОНФИГУРАЦИЯ
 
-### Создаваемые файлы
-- `core/onboarding.py` - парсер `initData`/URL/токена, `connect_account_via_game_input()`, `TelegramOnboardingManager` (phone+code+2FA и QR-вход с `segno` SVG).
-- `web/static/js/onboarding.js` - контроллер экранов регистрации, листа ожидания и гибридного подключения в Mini App.
-- `tests/test_phase3d_onboarding_and_admin_accounts.py` - полный набор тестов на оба способа онбординга, изоляцию `AuthProvider`, уведомление об истечении сессии, API `/api/v1/account/connect/*`, админское управление аккаунтами/слотами и проверку UI/VM.
-
 ### Изменяемые файлы
-- `requirements.txt` - добавление `segno>=1.6.0` (установить локально `pip install segno`).
-- `client/auth_provider.py` - запрет fallback на админскую сессию для `account_id != 1` без `session_name` + rate-limited уведомление пользователя в Telegram.
-- `web/routers/accounts.py` - расширение `GET /api/v1/account/me` + маршруты `/api/v1/account/connect/*` и `/api/v1/account/disconnect`.
-- `web/admin_routes.py` - маршруты `/api/v1/admin/accounts`, `/api/v1/admin/accounts/{id}/action`, `/api/v1/admin/accounts/promote-next`, `/api/v1/admin/accounts/{id}/tier`, `/api/v1/admin/slots/config`.
-- `web/static/index.html`, `web/static/app.js`, `web/static/theme_concrete_copper.css`, `web/static/sw.js`, `core/version.py` - разметка `#onboarding-gate`, подключение `js/onboarding.js`, стили в теме «Бетон и Медь», бамп `ASSET_VERSION = "20261202_02"` и `prisonbot-assets-v60`.
-- `web/static/admin/admin.html`, `web/static/admin/admin.js`, `web/static/admin/admin.css` - вкладка «Пользователи и слоты».
-- `tests/_frontend_helpers.py` и `tests/test_phase2d_frontend_modules.py` - учет 11-го модуля `web/static/js/onboarding.js`.
-- `RELEASE_NOTES.md` - нейтральная заметка (`<!-- bump: minor -->`).
+- `core/db/migrations.py`, `core/db/snapshots_repo.py`, `core/db/games_repo.py`, `core/models.py` - изоляция `daily_resource_snapshots`, `katala_guard_state`, `monthly_tasks_schedule` и аудит остальных таблиц по `account_id`.
+- `client/api/katala.py`, `workers/routine_worker.py`, `web/routers/*` - передача `account_id` в `compute_daily_resource_deltas`, `katala` и смежные вызовы.
+- `core/state_hub.py`, `core/scheduler.py`, `core/lifecycle_manager.py` - изоляция wakeup-колбэков и `BattleWatcher` строго по `account_id`.
+- `core/version.py`, `client/webview.py`, `core/onboarding.py` - `get_telethon_client_metadata()`, фоновая `asyncio.Task` для QR-входа с автообновлением токена, `normalize_phone_number()`.
+- `web/routers/accounts.py` - неблокирующий `/connect/tg/qr/poll` с поддержкой `completed` и обновленного `qr_svg_data_uri`.
+- `workers/boss_worker.py` - фикс расчета КД `kneeEar` и кэширование серверного `Перезарядка ... (осталось: HH:MM:SS)`.
+- `web/static/index.html`, `web/static/app.js`, `web/static/sw.js`, `web/static/js/onboarding.js`, `web/static/js/live_sse.js`, `bot/handlers.py` - ребрендинг в **Общак Бот** (`ObwakBot`), кнопка «Скопировать ссылку» для QR, подсказка/подготовка телефона, per-account `localStorage` кэш, бамп `ASSET_VERSION = "20261202_03"` и `prisonbot-assets-v61`.
+- `tests/test_phase3e_isolation_and_auth_fixes.py` (новый файл тестов) + актуализация версий ассетов в затронутых тестах (`test_ui_theme.py`, `test_asset_cache.py`, `test_improvements_v2.py`, `test_pre_phase2_fixes.py`, `test_web_endpoints.py`).
+- `RELEASE_NOTES.md` - нейтральная заметка (`<!-- bump: patch -->`).
 
 ---
 
 ## 3. ЛОГИКА / АРХИТЕКТУРА
 
-### 3.1. Парсер `extract_game_credentials_from_input(raw_input: str)`
-1. Убрать пробелы/переносы строк по краям.
-2. Если строка является JSON-объектом (`raw.startswith("{")`):
-   - распарсить и искать `initData` / `init_data` или `refreshToken` / `refresh_token`.
-3. Если строка содержит `tgWebAppData=`:
-   - извлечь значение параметра `tgWebAppData` (из фрагмента `#...` или query `?....`), выполнить `urllib.parse.unquote` (до 2 раз, пока не появятся `hash=` и `auth_date=` / `user=`).
-4. Если строка содержит `hash=` и (`user=` или `query_id=`):
-   - вернуть `{"mode": "init_data", "init_data": cleaned}`.
-5. Если строка похожа на JWT (3 сегмента через `.`, длина >= 40) и не содержит `=`:
-   - вернуть `{"mode": "refresh_token", "refresh_token": cleaned}`.
-6. Иначе выбросить `OnboardingError("Не удалось распознать ссылку или данные игры. Вставьте полную ссылку с tgWebAppData или строку initData.")`.
+### 3.1. Миграция `daily_resource_snapshots` и `monthly_tasks_schedule` на `(account_id, ...)`
+1. В `core/db/migrations.py` / `init_db()`:
+   - Проверить наличие колонки `account_id` в `daily_resource_snapshots` через `sqlalchemy.inspect`:
+     - если отсутствует -> выполнить:
+       ```sql
+       ALTER TABLE daily_resource_snapshots ADD COLUMN account_id INTEGER NOT NULL DEFAULT 1;
+       ALTER TABLE daily_resource_snapshots DROP CONSTRAINT IF EXISTS daily_resource_snapshots_pkey;
+       ALTER TABLE daily_resource_snapshots ADD PRIMARY KEY (account_id, day_msk);
+       ```
+   - Аналогично для `monthly_tasks_schedule`:
+     - если колонка `account_id` отсутствует -> добавить `account_id INTEGER NOT NULL DEFAULT 1` и обновить `PRIMARY KEY (account_id, year_month, day_num)`.
+   - В `core/db/snapshots_repo.py`:
+     - `INSERT INTO daily_resource_snapshots (account_id, day_msk, ...) VALUES (:account_id, :day_msk, ...) ON CONFLICT (account_id, day_msk) DO NOTHING`;
+     - все `SELECT`, `UPDATE`, `DELETE` фильтруются по `WHERE account_id = :account_id AND day_msk = :day_msk`.
 
-### 3.2. Безопасность и TTL в `TelegramOnboardingManager`
-- Максимум 1 активный незавершенный flow на один `account_id`: новый `start_phone_login` / `start_qr_login` автоматически закрывает предыдущий flow этого `account_id`.
-- Перед каждым действием выполняется `_cleanup_expired()` - отключает и удаляет все flow старше `300` секунд.
-- Путь сессии: `PROJECT_ROOT / "storage" / "sessions" / f"acc_{account_id}"`; перед созданием вызывается `mkdir(parents=True, exist_ok=True)`.
-- Генерация QR SVG через `segno`:
-  ```python
-  import io, base64, segno
-  qr = segno.make(qr_url, error="m")
-  buf = io.BytesIO()
-  qr.save(buf, kind="svg", scale=6, border=2, dark="#1f1a17", light="#f5efe6")
-  qr_svg_data_uri = "data:image/svg+xml;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
-  ```
+### 3.2. Фоновый QR-вход (`core/onboarding.py`)
+```python
+# Концептуальная схема фонового QR-flow:
+# start_qr_login(account_id):
+#   client = TelegramClient(session_path, api_id, api_hash, **get_telethon_client_metadata())
+#   await client.connect()
+#   qr_login = await client.qr_login()
+#   flow.state = "awaiting_qr"
+#   flow.qr_url = qr_login.url
+#   flow.qr_svg_data_uri = _make_qr_svg(qr_login.url)
+#   flow.bg_task = asyncio.create_task(_run_qr_wait_loop(flow))
+#
+# _run_qr_wait_loop(flow):
+#   while not flow.cancelled and time.monotonic() < flow.expires_at:
+#       try:
+#           await flow.qr_login.wait(timeout=28.0)
+#           # Успешное сканирование без 2FA -> завершаем игровой онбординг
+#           flow.result = await _finalize_telethon_onboarding(flow)
+#           flow.state = "completed"
+#           return
+#       except asyncio.TimeoutError:
+#           await flow.qr_login.recreate()
+#           flow.qr_url = flow.qr_login.url
+#           flow.qr_svg_data_uri = _make_qr_svg(flow.qr_login.url)
+#       except SessionPasswordNeededError:
+#           flow.state = "awaiting_2fa"
+#           return
+#       except Exception as exc:
+#           flow.error = str(exc)
+#           flow.state = "error"
+#           return
+```
+- При отмене (`cancel_flow`) или завершении обязательно отменять `bg_task` и вызывать `await client.disconnect()` в `finally`.
 
-### 3.3. Изоляция `AuthProvider` для `initData`-пользователей
-- В `AuthProvider.get_valid_token()`:
-  - при неудаче `refreshToken` читать `Account.session_name` из БД;
-  - если `self.account_id != 1` и `not acc.session_name`:
-    - НЕ вызывать `self.webview_extractor` с дефолтным `TG_SESSION_PATH`!
-    - отправить rate-limited уведомление (кэш `_EXPIRY_NOTIFY_LAST_TS: Dict[int, float]` с окном `21600` сек) на `acc.owner_tg_id` (если задан и доступен Telegram-бот) и выбросить `AuthError("Game session expired: manual reconnect required")`.
+### 3.3. Умная нормализация телефона (`normalize_phone_number`)
+```python
+def normalize_phone_number(raw: str) -> str:
+    s = (raw or "").strip()
+    has_plus = s.startswith("+")
+    digits = re.sub(r"\D+", "", s)
+    if not digits:
+        raise OnboardingError("Введите номер телефона.")
+    if has_plus:
+        if not (10 <= len(digits) <= 15):
+            raise OnboardingError("Некорректная длина номера телефона (ожидается 10-15 цифр).")
+        return f"+{digits}"
+    if len(digits) == 10:
+        return f"+7{digits}"
+    if len(digits) == 11 and digits[0] in ("7", "8"):
+        return f"+7{digits[1:]}"
+    if 10 <= len(digits) <= 15:
+        return f"+{digits}"
+    raise OnboardingError("Проверьте номер телефона (например: +7 999 123-45-67 или 9991234567).")
+```
 
-### 3.4. Встраивание `#onboarding-gate` в Mini App без поломки существующего UI
-- В `web/static/index.html` разместить скрытый по умолчанию (`style="display:none;"`) контейнер `<div id="onboarding-gate" class="onboarding-gate"></div>`.
-- В `web/static/js/onboarding.js`:
-  - `checkOnboardingGate()` вызывается при старте: если используется `X-Admin-Token` (локальный браузерный вход админа) - сразу возвращает `allowed: true` без показа гейта;
-  - для Telegram WebApp вызывает `GET /api/v1/account/me`:
-    - при `is_superadmin === true || status === "active"` -> скрывает `#onboarding-gate` и возвращает `allowed: true`;
-    - при `registered === false` / `waitlisted` / `pending_auth` / `suspended` -> рендерит соответствующий экран в `#onboarding-gate`, скрывая загрузку основных игровых разделов (чтобы не сыпать `403` в консоль браузера!).
-  - после успешного подключения (`POST /api/v1/account/connect/...` вернул `success: true` и `status: "active"`) -> скрывает `#onboarding-gate`, показывает toast «Игровой аккаунт подключен!» и запускает штатную загрузку панели (`refreshState()` + `connectLiveStream()`).
+### 3.4. Изоляция `LiveStateHub` и фронтенд-кэша
+- В `core/state_hub.py` / `core/scheduler.py`: убедиться, что `register_wakeup_callback` / `on_first_subscriber` принимают `account_id` и при событии по `account_id = X` вызывают колбэк строго для `X`, а не для всех зарегистрированных аккаунтов.
+- На фронтенде (`web/static/js/live_sse.js` / `web/static/js/onboarding.js`): хранить кэш снимка под ключом с `account_id`; при смене `account_id` сбрасывать DOM-значения и предыдущий кэш перед загрузкой состояния нового профиля.
 
 ### 3.5. Обновление `RELEASE_NOTES.md`
 ```markdown
-<!-- bump: minor -->
-Добавлено подключение игрового аккаунта прямо в интерфейсе (через ссылку из игры или вход в Telegram по коду и QR-коду), а также экраны статуса слотов и листа ожидания для новых пользователей.
+<!-- bump: patch -->
+Обновлено название интерфейса на Общак Бот, улучшена авторизация по QR-коду и распознаванию номера телефона, исправлена изоляция статистики и суточных дельт между разными профилями, а также уточнен учет перезарядки рукопашных ударов.
 ```
 
 ---
 
 ## 4. ТЕСТИРОВАНИЕ
 
-Создать `tests/test_phase3d_onboarding_and_admin_accounts.py` и прогнать всю тестовую базу на PostgreSQL 18.7:
+Создать `tests/test_phase3e_isolation_and_auth_fixes.py` и прогнать полную регрессию на PostgreSQL 18.7:
 
-1. **Парсер `extract_game_credentials_from_input`:**
-   - Полная ссылка `https://oldprison-prod.luckygem.online/#tgWebAppData=user%3D...%26hash%3Dabc&tgWebAppVersion=7.0` -> корректно извлекает `init_data`.
-   - Двойное URL-кодирование `tgWebAppData` -> корректно извлекает `init_data`.
-   - Чистая строка `query_id=...&user=...&auth_date=1700000000&hash=abc` -> `mode="init_data"`.
-   - Прямой JWT `refreshToken` и JSON `{"refreshToken": "..."}` -> `mode="refresh_token"`.
-   - Мусорный ввод -> `OnboardingError`.
-2. **Подключение через `initData` и мгновенный запуск рантайма:**
-   - Пользователь в `pending_auth` отправляет `POST /api/v1/account/connect/init-data` (с замоканным игровым HTTP-клиентом: `/api/auth/login` + `/api/player/init`) -> `200 OK`, токены сохраняются зашифрованными в `SessionData`, `Account` переходит в `status="active"` с `game_user_id` и `nickname`, вызывается `lifecycle_manager.start_account(acc_id)`.
-   - Попытка подключить тот же `game_user_id` к другому аккаунту -> `409 Conflict` / ошибка дубля.
-   - Пользователь в `waitlisted` при вызове `POST /api/v1/account/connect/init-data` -> `403 Forbidden`.
-   - `POST /api/v1/account/disconnect` останавливает рантайм, очищает токены и возвращает `status="pending_auth"`.
-3. **Подключение через Telegram (`TelegramOnboardingManager` с моком `TelegramClient`):**
-   - Phone + Code -> `awaiting_code` -> `verify_phone_code` -> `active`, `Account.session_name == "storage/sessions/acc_<id>"`, запуск рантайма.
-   - Phone + Code + 2FA (`SessionPasswordNeededError`) -> `awaiting_2fa` -> передача `password` -> `active`.
-   - QR-вход: `start_qr_login` возвращает `qr_svg_data_uri.startswith("data:image/svg+xml;base64,")`, `poll_qr_login` при завершении переводит аккаунт в `active` и запускает рантайм.
-4. **Изоляция `AuthProvider` при истечении `refreshToken`:**
-   - Для `account_id=2` без `session_name` при отказе `/api/auth/refresh` НЕ вызывается `WebViewExtractor` с админской сессией, поднимается `AuthError` и отправляется rate-limited уведомление пользователю (повторный сбой в пределах 6ч не спамит).
-5. **Админ-управление пользователями и слотами (`/api/v1/admin/accounts*`):**
-   - Обычный пользователь на `/api/v1/admin/accounts` -> `403 Forbidden`.
-   - Админ получает список аккаунтов + сводку слотов, может поставить аккаунт на паузу / возобновить / заблокировать (с записью в `AdminAuditLog`), изменить `tier`/`priority_score`, обновить `max_active_user_slots` и вызвать `promote-next` (продвигая самого приоритетного кандидата из очереди и отправляя ему уведомление в Telegram).
-6. **Фронтенд и полный регрессионный прогон:**
-   - `node --check` для `app.js`, всех 11 модулей `web/static/js/*.js` (включая `onboarding.js`), `sw.js` и `web/static/admin/admin.js` -> код `0`.
-   - `tests/test_ui_theme.py` (строгий аудит отсутствия Emoji и пустых кнопок) и `tests/test_phase2d_frontend_modules.py` (VM-загрузка всех 12 JS-файлов и прокси `/prison/js/onboarding.js`) -> `0 failed`.
+1. **Изоляция `daily_resource_snapshots` и дельт между аккаунтами:**
+   - Сохранить для `account_id=1` утренний снимок (`cigarettes=75000, sugar=112000`), затем впервые вызвать `compute_daily_resource_deltas` для `account_id=2` (`cigarettes=2647, sugar=1692`) -> дельты для `account_id=2` строго равны `0` (никаких `-72296`!), при этом дельты `account_id=1` не нарушены.
+   - При последующем изменении у `account_id=2` (`cigarettes=2747`) его дельта становится `+100`, а у `account_id=1` остается своей.
+   - Проверить идемпотентную миграцию старой таблицы `daily_resource_snapshots` (без `account_id`) -> данные `#1` сохраняются, `PRIMARY KEY` становится `(account_id, day_msk)`.
+2. **Изоляция Каталы (`katala_guard_state`) и `monthly_tasks_schedule`:**
+   - Зафиксировать суточный лимит Каталы для `account_id=1` -> для `account_id=2` Катала НЕ считается сыгранной!
+   - Сохранить прогресс `monthly_tasks_schedule` для `account_id=1` и `account_id=2` -> данные полностью изолированы.
+3. **Изоляция wakeup-колбэков `LiveStateHub`:**
+   - Зарегистрировать wakeup-колбэки для `account_id=1` и `account_id=2`; событие для `account_id=1` вызывает колбэк только для `1` и не вызывает для `2`.
+4. **Фоновый QR-вход, автообновление QR, нормализация телефона и динамическая `app_version`:**
+   - `normalize_phone_number`: `"9997549818"` -> `"+79997549818"`, `"8 (999) 754-98-18"` -> `"+79997549818"`, `"79997549818"` -> `"+79997549818"`, `"+380501234567"` -> `"+380501234567"`, `"123"` -> `OnboardingError`.
+   - Фоновый QR-flow с замоканным `TelegramClient`: при `TimeoutError` вызывает `recreate()` и обновляет `qr_url`/`qr_svg_data_uri`; при успешном завершении `wait()` фоновая задача сама переводит flow в `completed` и запускает аккаунт; при `SessionPasswordNeededError` переходит в `awaiting_2fa`.
+   - `get_telethon_client_metadata()` возвращает `device_model == "ObwakBot"`, `system_version == "Web"` и динамическую `app_version` из `get_version_info()["version"]`.
+5. **Фикс КД `kneeEar` (`workers/boss_worker.py`):**
+   - Проверить корректный расчет КД `kneeEar` и кэширование серверного ответа `HTTP 400: {"success":false,"message":"Перезарядка kneeear (осталось: 06:59:44)"}` (повторный цикл не отправляет повторный запрос на `kneeEar` до истечения КД).
+6. **Ребрендинг, UI-аудит и полная регрессия:**
+   - Проверить наличие `Общак Бот` в `web/static/index.html`, отсутствие Emoji и пустых кнопок (`tests/test_ui_theme.py`), прохождение `tests/test_phase2d_frontend_modules.py` и `node --check` по всем JS-файлам.
    - Полный `python -m pytest -q tests/` на PostgreSQL 18.7 -> `0 failed`, висячих схем `t_*` и таблиц в `public` не осталось.
 
 ---
 
 ## 5. ПОРЯДОК РЕАЛИЗАЦИИ ДЛЯ АГЕНТА
 
-- [ ] **Шаг 1. Зависимость `segno`, `core/onboarding.py` и изоляция `AuthProvider`**:
-  - Добавить `segno>=1.6.0` в `requirements.txt` и установить в текущее окружение.
-  - Реализовать `core/onboarding.py` (`extract_game_credentials_from_input`, `connect_account_via_game_input`, `TelegramOnboardingManager` для phone+code+2FA и QR).
-  - Обновить `client/auth_provider.py` (запрет fallback на админскую сессию для `account_id != 1` без `session_name`, персональный `session_name`, rate-limited Telegram-уведомление об истечении сессии).
-- [ ] **Шаг 2. API онбординга и админ-API управления пользователями/слотами**:
-  - Расширить `web/routers/accounts.py` (`GET /api/v1/account/me`, `POST /api/v1/account/connect/*`, `POST /api/v1/account/disconnect`).
-  - Добавить админ-эндпоинты управления аккаунтами, очередью и слотами в `web/admin_routes.py` (под `require_admin` с `AdminAuditLog`).
-- [ ] **Шаг 3. UI онбординга в Mini App и вкладка «Пользователи и слоты» в `/admin`**:
-  - Создать `web/static/js/onboarding.js`, добавить `#onboarding-gate` в `web/static/index.html` и стили в `web/static/theme_concrete_copper.css` (строго без Emoji и без пустых кнопок!).
-  - Синхронно обновить `ASSET_VERSION = "20261202_02"` (`app.js`, `index.html`, `core/version.py`) и `prisonbot-assets-v60` (`sw.js`).
-  - Добавить вкладку «Пользователи и слоты» в `web/static/admin/admin.html`, `admin.js`, `admin.css`.
-- [ ] **Шаг 4. Тесты, `RELEASE_NOTES.md` и финальная верификация**:
-  - Обновить `tests/_frontend_helpers.py` и `tests/test_phase2d_frontend_modules.py` под 11-й модуль `js/onboarding.js`.
-  - Написать `tests/test_phase3d_onboarding_and_admin_accounts.py` и обновить `RELEASE_NOTES.md` (`<!-- bump: minor -->`), не трогая `version.json`.
-  - Прогнать `node --check` по всем JS-файлам (включая `onboarding.js` и `admin.js`), целевые тесты и полный `python -m pytest -q tests/` на PostgreSQL 18.7 (`0 failed`).
-  - Очистить `__pycache__` и `.pytest_cache`, убедиться в отсутствии висячих схем `t_*` и временных файлов в `git status --short` (`git commit` и `git push` НЕ выполнять!).
-  - В итоговом отчете привести сводку новых маршрутов, подтверждение работы обоих способов онбординга, результаты тестов и рекомендованное **нейтральное русскоязычное commit-сообщение** (без упоминания внутренней архитектуры, БД и админ-панели).
+- [ ] **Шаг 1. Аудит и полная изоляция БД, кэшей и `LiveStateHub` по `account_id`**:
+  - Мигрировать `daily_resource_snapshots` и `monthly_tasks_schedule` на составной `PRIMARY KEY` с `account_id`, перевести `_last_known_resources` на словарь по `account_id`.
+  - Проверить и исправить изоляцию `katala_guard_state` (и всех остальных таблиц в `core/db/*` и `client/api/katala.py`) по `account_id`.
+  - Изолировать wakeup-колбэки `LiveStateHub` по `account_id` и привязать `localStorage`-кэш на фронтенде к `account_id`.
+- [ ] **Шаг 2. Фикс QR-авторизации, нормализации телефона и динамическая `app_version`**:
+  - Перевести `TelegramOnboardingManager` в `core/onboarding.py` на фоновую `asyncio.Task` с автообновлением QR и неблокирующим `/poll`.
+  - Реализовать `normalize_phone_number()` и `get_telethon_client_metadata()` (`device_model="ObwakBot"`, `system_version="Web"`, динамическая `app_version` из `core/version.py`) и прокинуть метаданные в `core/onboarding.py` и `client/webview.py`.
+  - Заменить в `web/static/js/onboarding.js` неработающую кнопку открытия `tg://` на «Скопировать ссылку» с понятной подсказкой и автообновлением QR-картинки.
+- [ ] **Шаг 3. Ребрендинг в `Общак Бот` (`ObwakBot`) и фикс КД `kneeEar`**:
+  - Обновить боковую панель меню, `<title>` и пользовательские тексты на **Общак Бот** (`ObwakBot`) без Emoji и без изменения серверных путей.
+  - Синхронно обновить `ASSET_VERSION = "20261202_03"` (`app.js`, `index.html`, `core/version.py`) и `prisonbot-assets-v61` (`sw.js`).
+  - Исправить учет КД `kneeEar` и обработку `HTTP 400 Перезарядка ... (осталось: HH:MM:SS)` в `workers/boss_worker.py`.
+- [ ] **Шаг 4. Тестирование, `RELEASE_NOTES.md` и финальная верификация**:
+  - Написать `tests/test_phase3e_isolation_and_auth_fixes.py`, обновить ожидания версий ассетов в затронутых тестах и обновить `RELEASE_NOTES.md` (`<!-- bump: patch -->`), не трогая `version.json`.
+  - Прогнать `node --check` по всем JS-файлам, целевые тесты и полный `python -m pytest -q tests/` на PostgreSQL 18.7 (`0 failed`).
+  - Очистить `__pycache__` и `.pytest_cache`, убедиться в отсутствии висячих схем `t_*` и временных файлов в `git status --short` (`git commit` и `git push` НЕ делать!).
+  - В итоговом отчете привести: перечень изолированных таблиц/кэшей, подтверждение работы фонового QR-flow и нормализации телефона, детали фикса `kneeEar`, результаты тестов и рекомендованное **нейтральное русскоязычное commit-сообщение** (без упоминания внутренней архитектуры, БД и админ-панели).
 
 ### Команды верификации
 
@@ -218,7 +231,7 @@ node --check web/static/app.js
 for f in web/static/js/*.js; do node --check "$f"; done
 node --check web/static/sw.js
 node --check web/static/admin/admin.js
-python -m pytest -v tests/test_phase3d_onboarding_and_admin_accounts.py tests/test_phase2d_frontend_modules.py tests/test_ui_theme.py tests/test_admin_panel.py tests/test_phase3a_multiuser_auth_and_slots.py tests/test_phase3c_lifecycle_manager.py
+python -m pytest -v tests/test_phase3e_isolation_and_auth_fixes.py tests/test_phase3d_onboarding_and_admin_accounts.py tests/test_katala.py tests/test_boss_worker.py tests/test_ui_theme.py tests/test_phase2d_frontend_modules.py
 python -m pytest -q tests/
 git status --short
 ```
