@@ -1,16 +1,16 @@
-# ТЕХНИЧЕСКОЕ ЗАДАНИЕ: ФАЗА 3А - ПОЛЬЗОВАТЕЛИ, ОТКРЫТАЯ САМОРЕГИСТРАЦИЯ С ЛИМИТОМ СЛОТОВ И ЛИСТОМ ОЖИДАНИЯ, СТРОГАЯ АВТОРИЗАЦИЯ И ИЗОЛЯЦИЯ ПО `account_id`
+# ТЕХНИЧЕСКОЕ ЗАДАНИЕ: ФАЗА 3Б - ПОЛНЫЙ ПЕРЕВОД СЛОЯ БД, МИГРАЦИЙ, ВСЕХ 463+ АВТОТЕСТОВ И GITHUB ACTIONS CI НА POSTGRESQL 18 (`asyncpg`) С СКРИПТОМ БЕЗОПАСНОГО ПЕРЕЕЗДА VPS
 
-Ты выступаешь в роли Senior Principal Backend & Security архитектора (Python / AsyncIO / FastAPI / SQLAlchemy / Aiogram / Pytest).
+Ты выступаешь в роли Senior Principal Database & Backend архитектора (Python / AsyncIO / SQLAlchemy 2.0 / PostgreSQL 18 / `asyncpg` / FastAPI / GitHub Actions / Pytest).
 
-Это первый этап **Фазы 3** (подготовка проекта к многопользовательскому запуску с открытой саморегистрацией, контролем нагрузки через лимит активных слотов, сбором реального спроса через лист ожидания и заделом под будущую платную приоритезацию / перекупку слотов).
+На локальном ноутбуке разработчика уже установлен и запущен **PostgreSQL 18.7** (`127.0.0.1:5432`, суперпользователь `postgres`, пароль `postgres`) и созданы две базы данных: `prisonbot` и `prisonbot_test`.
 
-После завершения Фазы 2 (`core/db/`, `core/runtime_registry.py`, `web/routers/`, `workers/boss/`, `core/drops/`, `web/static/js/`) необходимо внедрить многопользовательскую модель аккаунтов, систему слотов и листа ожидания, строгую tenant-изоляцию всех API и SSE-потоков по `account_id`, а также публичный вход `/start` в Telegram-боте для новых игроков, сохранив **100% обратной совместимости** с текущим основным аккаунтом администратора (`account_id = 1`), админ-панелью `/admin` и всеми `459` автотестами.
+Цель **Фазы 3Б** - полностью перевести слой базы данных, схему/миграции, обслуживание БД, **все 463+ автотестов** и GitHub Actions CI на настоящий **PostgreSQL 18 (`postgresql+asyncpg`)**, а также подготовить надежный скрипт переноса данных с существующего SQLite на боевом VPS (`scripts/migrate_sqlite_to_postgres.py`) без потери истории и без простоя.
 
 **Жесткие ограничения и правила безопасности:**
-- **Zero Regression для владельца (`account_id = 1`) и `/admin`:** текущая работа основного аккаунта, вход по `X-Admin-Token`, вход админа по `X-Telegram-Init-Data`, `HttpOnly` cookie в `/admin` и все `AdminOnlyFilter` команды бота (`/status`, `/pause`, `/resume`, `/logs`, `/run`, `cb_*`) должны работать **1-в-1** как раньше.
-- **Строгая межпользовательская изоляция (Zero Cross-Tenant Leaks):** обычный пользователь (не `superadmin`) ни при каких обстоятельствах не может читать или менять данные, конфиги, уведомления или SSE-поток чужого `account_id` (любая попытка подставить чужой `account_id` -> жесткий `403 Forbidden`), и не имеет доступа к `/admin`.
-- **Безопасная миграция SQLite без пересоздания таблиц:** расширение таблицы `accounts` выполнять строго идемпотентным `ALTER TABLE ADD COLUMN` в `core/db/migrations.py` (для новых пользователей без привязанного телефона использовать уникальный плейсхолдер `phone = f"tg:{tg_id}"`, чтобы не ломать существующее ограничение `NOT NULL UNIQUE` в SQLite и PostgreSQL).
-- **НЕ изменять** файлы фронтенда (`web/static/*`), `ASSET_VERSION`, `sw.js`, `version.json` вручную и изолированную админ-панель `/admin`.
+- **Zero-Downtime Bridge на момент деплоя Фазы 3Б:** на боевом VPS прямо сейчас еще крутится `/opt/prisonbot/storage/prison_bot.db`, и PostgreSQL 18 будет установлен на VPS сразу ПОСЛЕ деплоя этого релиза. Поэтому в `core/db/engine.py`, `core/db/migrations.py` и `deploy.yml` на время переезда необходимо сохранить минимальную обратную совместимость, если в `.env` на VPS еще указан `sqlite+aiosqlite` (с выводом `WARNING` о необходимости запуска `scripts/migrate_sqlite_to_postgres.py`), чтобы `git push` гарантированно прошел health-check на VPS. При этом **100% всех автотестов (`pytest`) и GitHub Actions CI** обязаны выполняться строго на **настоящем PostgreSQL 18** (ни один рабочий/тестовый прогон `pytest` не использует SQLite, кроме одного изолированного теста самого скрипта переноса `migrate_sqlite_to_postgres.py`!).
+- **Строгие внешние ключи (`ForeignKey`) в PostgreSQL:** в отличие от SQLite, PostgreSQL всегда проверяет `FOREIGN KEY`. Все тесты, вставляющие дочерние сущности (`BotConfig`, `PlayerSnapshot`, `Notification`, `ActionLog`, `BossPreset`, `SessionData`, `FriendStats` и т.д.), обязаны иметь существующую запись в `accounts` (через хелпер `ensure_test_account(eng, 1)`).
+- **Никаких утечек event loop в `asyncpg` + `pytest-asyncio`:** при запуске под `PYTEST_CURRENT_TEST` (или `use_null_pool=True`) движок PostgreSQL обязан использовать `NullPool`, а в продакшене - пул соединений (`pool_size=10`, `max_overflow=20`, `pool_pre_ping=True`, `pool_recycle=1800`).
+- **НЕ изменять** файлы фронтенда (`web/static/*`), `ASSET_VERSION`, `sw.js`, `version.json` вручную и логику игровых воркеров/таймеров.
 - **НЕ выполнять** `git commit`, `git push` и ручной SSH/SFTP-деплой на VPS.
 - В `RELEASE_NOTES.md` написать строго нейтральный пользовательский текст (`<!-- bump: patch -->`) без упоминания админ-панели и внутренних архитектурных деталей.
 - Во всех файлах, комментариях, тестах и `RELEASE_NOTES.md` использовать обычный дефис `-` вместо длинного тире.
@@ -19,228 +19,209 @@
 
 ## 1. ЦЕЛЬ И БИЗНЕС-ТРЕБОВАНИЯ
 
-1. **Расширение модели `Account` и миграция (`core/models.py`, `core/db/migrations.py`, `core/config.py`):**
-   - Добавить настройки платформы в `core/config.py`:
-     - `REGISTRATION_MODE: str = "open"` (`"open"` | `"closed"` | `"invite_only"`);
-     - `MAX_ACTIVE_USER_SLOTS: int = 10` (лимит активных пользовательских слотов; аккаунты с `role = "superadmin"` не расходуют пользовательские слоты);
-     - `WAITLIST_ENABLED: bool = True`.
-   - Расширить таблицу `accounts` (`core/models.py` + идемпотентная миграция `_migrate_accounts` в `core/db/migrations.py`, вызываемая из `init_db()`):
-     - `owner_tg_id` (`BigInteger`, nullable=True, index=True) - Telegram ID владельца аккаунта;
-     - `owner_username` (`String(100)`, nullable=True) - `@username` в Telegram;
-     - `role` (`String(20)`, default=`"user"`, nullable=False) - `"superadmin"` | `"user"`;
-     - `status` (`String(20)`, default=`"active"`, nullable=False) - `"pending_auth"` | `"active"` | `"waitlisted"` | `"paused"` | `"suspended"`;
-     - `tier` (`String(20)`, default=`"free"`, nullable=False) - `"free"` | `"paid"` | `"vip"` | `"admin"`;
-     - `priority_score` (`Integer`, default=`0`, nullable=False) - числовой приоритет слота/очереди (`free = 0`, `paid = 100`, `vip = 500`, `admin = 1000` - готовый фундамент для будущей платной приоритезации и перекупки слотов);
-     - `proxy_url` (`Text`, nullable=True) - персональный прокси (хранится зашифрованным через `core.crypto.encrypt_secret`);
-     - `session_name` (`String(120)`, nullable=True) - персональный путь/имя Telethon-сессии;
-     - `expires_at` (`DateTime`, nullable=True) - опциональный срок действия платного доступа;
-     - `waitlist_joined_at` (`DateTime`, nullable=True) - время попадания в лист ожидания;
-     - `waitlist_notified_at` (`DateTime`, nullable=True) - время отправки уведомления об освобождении слота.
+1. **Зависимости и конфигурация PostgreSQL (`requirements.txt`, `core/config.py`, `.env.example`):**
+   - Добавить `asyncpg>=0.30.0` в `requirements.txt` и установить его в текущее Python-окружение (`pip install asyncpg`).
+   - В `core/config.py` добавить настройки пула PostgreSQL:
+     - `DB_POOL_SIZE: int = 10`
+     - `DB_MAX_OVERFLOW: int = 20`
+     - `DB_POOL_RECYCLE_SEC: int = 1800`
+     - сохранить дефолт `DB_URL` совместимым на время переезда VPS (либо читать из `.env`), документировав `postgresql+asyncpg://postgres:postgres@127.0.0.1:5432/prisonbot` в `.env.example`.
 
-2. **Репозиторий аккаунтов, слотов и листа ожидания (`core/db/accounts_repo.py`):**
-   - Реализовать чистый сервисный слой управления пользователями и слотами (с реэкспортом через `core/db/__init__.py` и `core/database.py`):
-     - `ensure_primary_admin_account(...)` - привязывает `account_id = 1` к `settings.ADMIN_TG_ID` (если задан), гарантируя `role="superadmin"`, `status="active"`, `tier="admin"`, `priority_score=1000`;
-     - `get_account_by_id(...)`, `get_account_by_tg_id(...)`, `list_accounts(...)`;
-     - `get_slot_capacity_stats(...)` - возвращает точную сводку емкости: `max_active_slots`, `active_user_slots` (аккаунты `role != "superadmin"` со статусом `"active"` или `"pending_auth"`), `occupied_free_slots`, `occupied_paid_slots`, `free_slots_left`, `waitlist_count`, `total_registered_users`, `registration_mode`;
-     - `register_or_get_telegram_user(...)` - идемпотентная открытая саморегистрация под `asyncio.Lock` (защита от гонки за последний слот):
-       - если `tg_id == settings.ADMIN_TG_ID` (> 0) -> возвращает `superadmin`-аккаунт;
-       - если пользователь уже зарегистрирован -> обновляет `owner_username` / `nickname` и возвращает текущий статус + актуальную `waitlist_position` (если `status == "waitlisted"`);
-       - если `registration_mode == "closed"` -> возвращает статус `"closed"` без создания записи;
-       - если `active_user_slots < max_active_slots` -> создает `Account` со статусом `"pending_auth"` (слот зарезервирован за пользователем до подключения игровой сессии в Фазе 3В), `phone=f"tg:{tg_id}"`, `role="user"`, `tier="free"`, `priority_score=0` и автоматически создает `BotConfig`;
-       - если все слоты заняты (`active_user_slots >= max_active_slots`) и `WAITLIST_ENABLED=True` -> создает `Account` со статусом `"waitlisted"`, `waitlist_joined_at=utcnow()` (фиксируя 100% органического спроса игроков в БД!) и возвращает его точную позицию в очереди `waitlist_position`;
-     - `get_waitlist_position(account_id, ...)` - рассчитывает 1-based позицию в очереди `status == "waitlisted"` с сортировкой `priority_score DESC, waitlist_joined_at ASC, id ASC`;
-     - `promote_next_from_waitlist(...)` - если есть свободный слот, выбирает следующего кандидата с максимальным `priority_score` (при равенстве - кто раньше встал), переводит в `"pending_auth"` и фиксирует `waitlist_notified_at`;
-     - `upgrade_account_tier_and_priority(...)` - обновляет `tier`, `priority_score`, `expires_at` (задел под будущую оплату/перекупку слота);
-     - `update_account_status(...)` - безопасная смена статуса аккаунта (`active`, `paused`, `suspended`, `waitlisted`).
+2. **Полная поддержка PostgreSQL 18 в слое БД (`core/db/*`, `core/models.py`, `core/scheduler.py`, `core/admin_telemetry.py`, `web/admin_routes.py`):**
+   - **`core/db/engine.py`:**
+     - `normalize_db_url(db_url)` поддерживает `postgresql+asyncpg://...`, автоматически нормализует `postgres://` и `postgresql://` в `postgresql+asyncpg://`, и определяет `is_postgres_url(url)` / `is_sqlite_url(url)`;
+     - `get_engine(db_url=None, *, use_null_pool=None, connect_args=None)`:
+       - для PostgreSQL в проде настраивает `pool_size=settings.DB_POOL_SIZE`, `max_overflow=settings.DB_MAX_OVERFLOW`, `pool_pre_ping=True`, `pool_recycle=settings.DB_POOL_RECYCLE_SEC`;
+       - для PostgreSQL под `PYTEST_CURRENT_TEST` (или `use_null_pool=True`) использует `poolclass=NullPool` (исключает `RuntimeError: Event loop is closed` между тестами `pytest-asyncio`);
+       - для legacy SQLite (временный мост до переезда VPS) логирует однократный `WARNING` и сохраняет прежние PRAGMA.
+   - **`core/db/migrations.py` и `init_db()`:**
+     - Заменить SQLite-специфичный `PRAGMA table_info(...)` на единый диалекто-независимый хелпер `_get_table_columns(sync_conn, table_name)` через `sqlalchemy.inspect(sync_conn).get_columns(table_name)` (работает одинаково в PostgreSQL 18 и в legacy SQLite, включая пользовательские `search_path`-схемы в тестах!).
+     - Устранить все несовместимости типов и синтаксиса SQL в миграциях и `init_db()`:
+       - `DATETIME` -> `TIMESTAMP` (в PostgreSQL) / `DATETIME` (в SQLite) через хелпер `_sql_type(dialect, ...)`!
+       - `BOOLEAN NOT NULL DEFAULT 1` / `DEFAULT 0` -> `BOOLEAN NOT NULL DEFAULT TRUE` / `DEFAULT FALSE`;
+       - `UPDATE bot_configs SET auto_masters = FALSE WHERE auto_prison = TRUE AND auto_masters = TRUE` (в PostgreSQL нельзя сравнивать `BOOLEAN` с `0`/`1`!);
+       - `REAL` для Unix-таймстампов (`friend_outreach_history.accepted_at`, `monthly_tasks_schedule.updated_at`) -> `DOUBLE PRECISION` (иначе 32-битный `REAL` в PG теряет точность epoch-секунд!);
+       - `INTEGER` для крупных балансов ресурсов в `daily_resource_snapshots` (`cigarettes`, `sugar`, `rubles`, `paper`, `soap`, `stew`, опциональные колонки) -> `BIGINT`;
+       - в `core/db/snapshots_repo.py` заменить `INSERT OR IGNORE INTO daily_resource_snapshots ...` на стандартный `INSERT INTO daily_resource_snapshots (...) VALUES (...) ON CONFLICT (...) DO NOTHING` (проверить актуальный `PRIMARY KEY` таблицы `daily_resource_snapshots` на диске - с учетом `account_id`, если добавлен в Фазе 2А!) и убрать лишний `PRAGMA table_info` при каждом чтении/записи;
+       - в `core/db/games_repo.py:upsert_monthly_tasks()` удалить ошибочно скопированный `PRAGMA table_info(daily_resource_snapshots)` и убедиться, что `ON CONFLICT (year_month, day_num) DO UPDATE SET ...` работает чисто на PostgreSQL 18.
+   - **`core/models.py`:**
+     - Проверить все колонки на совместимость с PostgreSQL 18:
+       - отсутствие `server_default="0"` / `"1"` для `Boolean` (только `False`/`True` или `text("false")`/`text("true")`);
+       - все ID пользователей Telegram/игры и крупные суммы урона/HP/ресурсов имеют тип `BigInteger`;
+       - `DateTime` колонки везде согласованы (naive UTC `datetime.utcnow` - убедиться, что нигде не передается timezone-aware `datetime` в `TIMESTAMP WITHOUT TIME ZONE`, иначе `asyncpg` выбросит `DataError: can't subtract offset-naive and offset-aware datetimes`! Добавить аудит всех записей `DateTime` по проекту).
+   - **`core/db/maintenance.py`, `core/scheduler.py`, `core/admin_telemetry.py`, `web/admin_routes.py`:**
+     - Добавить `measure_db_size_mb(engine)` (async): на PostgreSQL выполняет `SELECT pg_database_size(current_database())` и возвращает размер в МБ (на legacy SQLite делегирует `_measure_sqlite_files_mb`);
+     - `compact_database(engine)`: на PostgreSQL под `AUTOCOMMIT` выполняет `VACUUM (ANALYZE)` (без `PRAGMA wal_checkpoint`!) и возвращает контракт `{before_mb, after_mb, saved_mb, vacuum_performed: True, engine: "postgresql"}`;
+     - В `core/scheduler.py:_prune_db_records_job()`: для PostgreSQL вызывать `prune_old_records()` и `compact_database()` без `PRAGMA wal_checkpoint(TRUNCATE)`;
+     - В `core/admin_telemetry.py:collect_system_telemetry()`: определять размер БД через `await measure_db_size_mb(engine)` (чтобы в админке `/admin` корректно отображался размер базы PostgreSQL, а не `0.0 MB`).
 
-3. **Многопользовательская аутентификация и строгая tenant-изоляция (`web/auth.py`, `web/deps.py`, `web/routes.py`, `web/routers/accounts.py`, `web/routers/system.py`):**
-   - Добавить `parse_telegram_init_data(init_data, bot_token, *, max_age_sec=None, now_ts=None) -> Optional[Dict[str, Any]]` (проверяет HMAC-SHA256 и свежесть `auth_date`, возвращает `user`-словарь для любого Telegram-пользователя), сохранив `validate_telegram_init_data(...)` на 100% обратно совместимой.
-   - Ввести `AuthPrincipal` (`actor_type`, `is_superadmin`, `tg_id`, `account_id`, `account_status`, `role`, `tier`) и резолвер `resolve_auth_principal(...)`.
-   - Привязать одноразовые SSE-тикеты (`issue_live_ticket`, `consume_live_ticket`, `consume_live_ticket_info`) к `(account_id, is_superadmin)`:
-     - `POST /api/v1/live/ticket` выдает тикет строго на `account_id` текущего пользователя;
-     - `GET /api/v1/live/stream` проверяет, что запрошенный `account_id` совпадает с `ticket.account_id` (если не `is_superadmin`), иначе возвращает `403 Forbidden`.
-   - Обеспечить сквозную tenant-изоляцию всех 100+ маршрутов на `api_router` через кастомный `TenantScopedAPIRoute` (`web/deps.py` + `web/routes.py`) без изменения сигнатур эндпоинтов и без поломки прямых вызовов в тестах:
-     - для обычного пользователя (`not is_superadmin`) со статусом `"active"`, `"pending_auth"` или `"paused"`:
-       - если в query передан `account_id != principal.account_id` -> мгновенный `403 Forbidden` (`Cross-tenant account access denied`);
-       - если `account_id` не передан в query -> автоматически подставляется `account_id={principal.account_id}` в `scope["query_string"]` до вызова хендлера, поэтому пользователь всегда получает только свои данные;
-     - для пользователя со статусом `"waitlisted"`, `"suspended"` или незарегистрированного при обращении к игровым маршрутам `/api/v1/*` -> `403 Forbidden` с понятным кодом причины (`account_waitlisted` / `account_suspended` / `account_not_registered`);
-     - для `superadmin` (`X-Admin-Token`, `tg_superadmin`, админ-cookie) сохраняется полный доступ к любому `account_id` (по умолчанию `1`).
-   - Добавить новый роутер `web/routers/accounts.py` (подключен на `public_router`, авторизует любого валидного пользователя Telegram через `X-Telegram-Init-Data` или суперадмина через `X-Admin-Token`):
-     - `GET /api/v1/account/me` - возвращает текущий профиль доступа пользователя (`registered`, `account_id`, `tg_id`, `role`, `status`, `tier`, `priority_score`, `waitlist_position`, `is_superadmin`, `slots`);
-     - `POST /api/v1/account/register` - открытая саморегистрация из Telegram Mini App (резервирует свободный слот либо ставит в лист ожидания `waitlisted` и возвращает полную карточку статуса + `slots`).
+3. **Скрипт безопасного переноса данных `scripts/migrate_sqlite_to_postgres.py` и скрипт установки VPS `scripts/setup_postgres_vps.sh`:**
+   - Создать `scripts/migrate_sqlite_to_postgres.py`:
+     - CLI-параметры: `--sqlite` (путь к `storage/prison_bot.db`), `--postgres` (URL целевой БД PostgreSQL), `--truncate-target` (очистить целевые таблицы перед импортом для идемпотентного повторного запуска), `--verify-only` (только сверка количества строк);
+     - Инициализирует схему целевой БД через `init_db(pg_engine)`;
+     - Переносит все таблицы в строго топологическом порядке (`accounts` первой, затем все зависимые таблицы по `Base.metadata.sorted_tables`, затем raw-таблицы `daily_resource_snapshots` и `monthly_tasks_schedule`);
+     - Корректно конвертирует типы из SQLite в PostgreSQL (`0/1` -> `bool`, ISO-строки дат -> naive UTC `datetime`, JSON-строки -> `dict`/`list`);
+     - Синхронизирует все PostgreSQL sequences (`SELECT setval(pg_get_serial_sequence(..., 'id'), COALESCE(MAX(id), 1), MAX(id) IS NOT NULL)`) после вставки явных `id`, чтобы следующие `INSERT` не ловили `UniqueViolationError`;
+     - В конце сверяет точное совпадение `COUNT(*)` по каждой таблице и выводит сводную таблицу (возвращает код `0` при 100% совпадении, код `1` при расхождении).
+   - Создать `scripts/setup_postgres_vps.sh` (для ручного запуска на Ubuntu 24.04 VPS после деплоя):
+     - Устанавливает PostgreSQL 18 из официального репозитория PGDG (`postgresql-18`), создает роль `prisonbot` с надежным сгенерированным паролем, базу `prisonbot`, применяет экономный конфиг памяти (`shared_buffers=128MB`, `work_mem=4MB`, `max_connections=60`, `effective_cache_size=384MB`) в `/etc/postgresql/18/main/conf.d/99-prisonbot.conf` и печатает готовую строку `DB_URL=...` для `/opt/prisonbot/.env`.
 
-4. **Публичный вход `/start` и уведомление о занятых слотах в Telegram-боте (`bot/handlers.py`, `main.py`):**
-   - Сохранить существующий админский `router` с `AdminOnlyFilter()` без ослаблений (админ по `/start` по-прежнему видит свою панель управления и все админ-команды).
-   - Добавить отдельный `public_bot_router = Router()` (регистрируется в `Dispatcher` в `main.py` **после** админского `router`), обрабатывающий `/start` для всех остальных пользователей:
-     - вызывает `register_or_get_telegram_user(...)`;
-     - если регистрация закрыта -> вежливый ответ о временном закрытии набора;
-     - если выделен слот (`pending_auth` / `active`) -> приветствие с подтверждением свободного слота и кнопкой «Открыть панель» (если задан `WEBAPP_PUBLIC_URL`);
-     - если все слоты заняты (`waitlisted`) -> понятное сообщение: «Все стартовые слоты сейчас заняты (`active/max`). Вы добавлены в лист ожидания на позицию `#N` - бот автоматически напишет вам, как только освободится место или мы расширим сервер!»;
-     - если аккаунт заблокирован (`suspended`) -> нейтральное сообщение об ограничении доступа.
+4. **100% перевод всех 463+ автотестов и GitHub Actions CI на PostgreSQL 18:**
+   - Создать `tests/_db_helpers.py` и `tests/conftest.py`:
+     - `get_test_db_url()` читает `TEST_DB_URL` из env (по умолчанию `postgresql+asyncpg://postgres:postgres@127.0.0.1:5432/prisonbot_test`);
+     - `create_test_pg_engine()` создает уникальную изолированную схему `t_<hex10>` в `prisonbot_test` и возвращает `AsyncEngine` с `NullPool` и `connect_args={"server_settings": {"search_path": f"{schema},public"}}` (плюс сохраняет `eng._test_pg_schema = schema`);
+     - `dispose_test_pg_engine(eng)` выполняет `DROP SCHEMA IF EXISTS <schema> CASCADE` и `await eng.dispose()`;
+     - `ensure_test_account(eng, account_id=1, ...)` создает тестовый `Account` (через `ON CONFLICT DO NOTHING` / проверку наличия) для соблюдения `FOREIGN KEY` в PostgreSQL;
+     - `tests/conftest.py` при старте и завершении сессии pytest подчищает возможные зависшие схемы `t_*` и сбрасывает `reset_engine_cache()`.
+   - Перевести **все 30+ существующих тестовых файлов** с `sqlite+aiosqlite` на `tests/_db_helpers.py` (настоящий PostgreSQL 18!).
+   - Обновить `.github/workflows/deploy.yml`:
+     - в job `test` добавить сервисный контейнер `postgres:18` с healthcheck `pg_isready`, `POSTGRES_USER: postgres`, `POSTGRES_PASSWORD: postgres`, `POSTGRES_DB: prisonbot_test` и переменной `TEST_DB_URL: postgresql+asyncpg://postgres:postgres@127.0.0.1:5432/prisonbot_test`;
+     - в job `deploy` (SSH-скрипт бэкапа) проверять `DB_URL` в `/opt/prisonbot/.env`: если `postgresql` - делать `pg_dump` в `/opt/prisonbot/backups/prisonbot_YYYYMMDD_HHMMSS.sql.gz` (хранить последние 5), иначе на время переезда сохранять бэкап SQLite.
 
 ---
 
 ## 2. КОНФИГУРАЦИЯ
 
 ### Создаваемые файлы
-- `core/db/accounts_repo.py` - репозиторий аккаунтов, слотов, листа ожидания, промоушена и приоритетов.
-- `web/routers/accounts.py` - маршруты `GET /api/v1/account/me` и `POST /api/v1/account/register`.
-- `tests/test_phase3a_multiuser_auth_and_slots.py` - полный набор тестов на миграцию `accounts`, открытую саморегистрацию, лимит слотов, лист ожидания с приоритетами, кросс-тенантную изоляцию API и SSE, а также публичный `/start` бота.
+- `scripts/migrate_sqlite_to_postgres.py` - утилита переноса и сверки данных из SQLite в PostgreSQL 18.
+- `scripts/setup_postgres_vps.sh` - скрипт установки и настройки PostgreSQL 18 на Ubuntu VPS.
+- `tests/_db_helpers.py` - фабрика изолированных PostgreSQL-схем (`create_test_pg_engine`, `dispose_test_pg_engine`, `ensure_test_account`, `get_test_db_url`).
+- `tests/conftest.py` - сессионная очистка временных тестовых схем `t_*` в `prisonbot_test` и сброс кэша движка.
+- `tests/test_phase3b_postgres.py` - целевые тесты PostgreSQL 18 (пул/NullPool, миграции на старой схеме PG, `BIGINT`, `DOUBLE PRECISION`, `ForeignKey`, `VACUUM (ANALYZE)`, `pg_database_size`, end-to-end перенос через `scripts/migrate_sqlite_to_postgres.py`).
 
 ### Изменяемые файлы
-- `core/config.py` - параметры `REGISTRATION_MODE`, `MAX_ACTIVE_USER_SLOTS`, `WAITLIST_ENABLED`.
-- `core/models.py` - многопользовательские колонки на модели `Account`.
-- `core/db/migrations.py` - идемпотентная миграция `_migrate_accounts(conn)` (вызывается в `core/db/engine.py:init_db()`).
-- `core/db/engine.py` - вызов `_migrate_accounts` внутри `init_db()`.
-- `core/db/__init__.py` и `core/database.py` - реэкспорт функций из `core/db/accounts_repo.py`.
-- `web/auth.py` - `AuthPrincipal`, `parse_telegram_init_data()`, `resolve_auth_principal()`, расширение `verify_admin()`, привязка `account_id` в `issue_live_ticket()` / `consume_live_ticket_info()` / `verify_live_stream_auth()`.
-- `web/deps.py` - `TenantScopedAPIRoute` для автоматического скоупинга и защиты `account_id` на всех маршрутах `api_router`.
-- `web/routers/system.py` - привязка тикета к `principal.account_id` в `create_live_stream_ticket()` и проверка `account_id` в `stream_live_state()`.
-- `web/routers/__init__.py` и `web/routes.py` - подключение `TenantScopedAPIRoute` на `api_router`, подключение `web/routers/accounts.py` в `public_router`, реэкспорт новых символов.
-- `bot/handlers.py` - `public_bot_router` с открытым `/start` (саморегистрация / слот / лист ожидания) без ослабления `AdminOnlyFilter`.
-- `main.py` - вызов `ensure_primary_admin_account()` при старте и подключение `public_bot_router` в `Dispatcher` строго после админского `router`.
+- `requirements.txt` - добавление `asyncpg>=0.30.0`.
+- `core/config.py` - добавление `DB_POOL_SIZE`, `DB_MAX_OVERFLOW`, `DB_POOL_RECYCLE_SEC`.
+- `core/models.py` - аудит и выравнивание типов/дефолтов для PostgreSQL 18 (без поломки существующих имен колонок).
+- `core/db/engine.py`, `core/db/migrations.py`, `core/db/snapshots_repo.py`, `core/db/games_repo.py`, `core/db/maintenance.py`, `core/db/accounts_repo.py`, `core/db/social_repo.py`, `core/db/config_repo.py`, `core/db/__init__.py`, `core/database.py` - полная поддержка PostgreSQL 18 + временный bridge для VPS до запуска миграции.
+- `core/scheduler.py`, `core/admin_telemetry.py`, `web/admin_routes.py` - `measure_db_size_mb()` и PG-обслуживание вместо `PRAGMA wal_checkpoint`.
+- `.github/workflows/deploy.yml` - `services: postgres:18` в CI и поддержка `pg_dump`-бэкапов на VPS.
+- Все существующие файлы в `tests/` (30+ файлов), где использовался `sqlite+aiosqlite` - перевод на PostgreSQL 18 через `tests/_db_helpers.py`.
 - `RELEASE_NOTES.md` - нейтральная заметка `<!-- bump: patch -->`.
 
 ---
 
 ## 3. ЛОГИКА / АРХИТЕКТУРА
 
-### 3.1. Идемпотентная миграция `accounts` (`core/db/migrations.py`)
-1. Добавить `_migrate_accounts(conn)`:
-   - через `PRAGMA table_info(accounts)` (для SQLite) проверять отсутствующие колонки и добавлять их через `ALTER TABLE accounts ADD COLUMN ...`:
-     - `owner_tg_id BIGINT`
-     - `owner_username VARCHAR(100)`
-     - `role VARCHAR(20) DEFAULT 'user' NOT NULL`
-     - `status VARCHAR(20) DEFAULT 'active' NOT NULL`
-     - `tier VARCHAR(20) DEFAULT 'free' NOT NULL`
-     - `priority_score INTEGER DEFAULT 0 NOT NULL`
-     - `proxy_url TEXT`
-     - `session_name VARCHAR(120)`
-     - `expires_at DATETIME`
-     - `waitlist_joined_at DATETIME`
-     - `waitlist_notified_at DATETIME`
-   - создать индекс `CREATE INDEX IF NOT EXISTS ix_accounts_owner_tg_id ON accounts (owner_tg_id)` и `CREATE INDEX IF NOT EXISTS ix_accounts_status_priority ON accounts (status, priority_score, waitlist_joined_at)`.
-2. Обратить внимание на совместимость со старыми записями: существующий `account_id = 1` после миграции автоматически получает `status = 'active'` и при вызове `ensure_primary_admin_account()` получает `role = 'superadmin'`, `tier = 'admin'`, `priority_score = 1000`, `owner_tg_id = settings.ADMIN_TG_ID` (если `ADMIN_TG_ID > 0`).
+### 3.1. Движок и пулы соединений (`core/db/engine.py`)
+1. `normalize_db_url(db_url: str) -> str`:
+   - `postgres://...` -> `postgresql+asyncpg://...`
+   - `postgresql://...` (без драйвера) -> `postgresql+asyncpg://...`
+   - `postgresql+asyncpg://...` -> без изменений
+   - `sqlite...` -> прежняя резолюция пути относительно `PROJECT_ROOT` (временный мост для VPS).
+2. `get_engine(db_url=None, *, use_null_pool=None, connect_args=None) -> AsyncEngine`:
+   - Для PostgreSQL:
+     - если `use_null_pool is True` или (`use_null_pool is None` и `os.environ.get("PYTEST_CURRENT_TEST")`): передавать `poolclass=NullPool`;
+     - иначе передавать `pool_size=settings.DB_POOL_SIZE`, `max_overflow=settings.DB_MAX_OVERFLOW`, `pool_pre_ping=True`, `pool_recycle=settings.DB_POOL_RECYCLE_SEC`.
+   - Защититься от `TypeError` при передаче `connect_args`: если `connect_args` не `None`, прокидывать его в `create_async_engine`.
 
-### 3.2. Атомарная саморегистрация, слоты и приоритет листа ожидания (`core/db/accounts_repo.py`)
-1. Использовать модульный `asyncio.Lock` (`_registration_lock`) внутри `register_or_get_telegram_user()` для исключения гонки, когда два новых игрока одновременно нажимают `/start` на последнем свободном слоте.
-2. Формула занятых слотов:
-   - пользовательскими считаются аккаунты `Account.role != "superadmin"` и `Account.status.in_(("active", "pending_auth"))`;
-   - `occupied_paid_slots` - среди них те, у кого `tier in ("paid", "vip")`;
-   - `occupied_free_slots` - среди них `tier == "free"`;
-   - `free_slots_left = max(0, effective_max_slots - active_user_slots)`.
-3. Формула позиции в листе ожидания `get_waitlist_position(account_id)`:
-   - выборка всех `Account` с `status == "waitlisted"`, отсортированных по `Account.priority_score.desc(), Account.waitlist_joined_at.asc(), Account.id.asc()`;
-   - возврат 1-based индекса целевого `account_id` (или `None`, если аккаунт не в листе ожидания).
-4. Формула промоушена `promote_next_from_waitlist()`:
-   - проверяет `free_slots_left > 0`;
-   - берет первого из отсортированной очереди (`priority_score DESC, waitlist_joined_at ASC, id ASC`), ставит `status = "pending_auth"`, `waitlist_notified_at = datetime.utcnow()`, коммитит и возвращает его (в Фазе 3В планировщик/бот сможет автоматически слать ему уведомление в Telegram!).
+### 3.2. Диалекто-безопасные миграции и `DateTime` аудит (`core/db/migrations.py`, `core/db/*`)
+1. В `core/db/migrations.py`:
+   - Написать хелпер `_get_columns(sync_conn, table_name: str) -> set[str]` через `sqlalchemy.inspect(sync_conn).get_columns(table_name)`.
+   - Написать хелпер `_is_pg(sync_conn) -> bool` (`sync_conn.dialect.name == "postgresql"`).
+   - Во всех `_migrate_*` функциях (`_migrate_accounts`, `_migrate_bot_configs`, `_migrate_notifications`, `_migrate_tracked_candidates`, `_migrate_sent_friend_requests`, `_migrate_boss_presets`):
+     - `DATETIME` -> `"TIMESTAMP"` для PG;
+     - `REAL` -> `"DOUBLE PRECISION"` для PG;
+     - `BOOLEAN ... DEFAULT 1` / `DEFAULT 0` -> `"BOOLEAN NOT NULL DEFAULT TRUE"` / `"DEFAULT FALSE"` для PG;
+     - `UPDATE bot_configs SET auto_masters = FALSE WHERE auto_prison = TRUE AND auto_masters = TRUE` (работает в PG и SQLite 3.23+!).
+2. **Аудит timezone-aware `datetime` (критично для `asyncpg`!):**
+   - `asyncpg` строго запрещает записывать timezone-aware `datetime(..., tzinfo=timezone.utc)` в колонки `TIMESTAMP WITHOUT TIME ZONE` (`DateTime` без `timezone=True`)!
+   - Проверить по всему проекту (`workers/*`, `web/*`, `core/*`, `client/*`, `tests/*`), где в ORM-модели (`created_at`, `updated_at`, `resolved_at`, `expires_at`, `last_seen_at`, `waitlist_joined_at`, `waitlist_notified_at` и др.) может записываться `datetime.now(timezone.utc)` вместо `datetime.utcnow()` / `.replace(tzinfo=None)`.
+   - Исправить все найденные места (привести к naive UTC `datetime.now(timezone.utc).replace(tzinfo=None)`), чтобы исключить `asyncpg.exceptions.DataError` в продакшене и тестах!
 
-### 3.3. Аутентификация и `TenantScopedAPIRoute` (`web/auth.py`, `web/deps.py`, `web/routes.py`)
-1. В `web/auth.py`:
-   - `parse_telegram_init_data(init_data, bot_token, *, max_age_sec=None, now_ts=None) -> Optional[Dict[str, Any]]`:
-     - выполняет шаги 1-5 алгоритма Telegram WebApp (HMAC-SHA256 + `auth_date` в пределах `max_age_sec`, не из будущего `> now + 60`);
-     - парсит `params["user"]` (JSON) и возвращает `{"user": user_dict, "user_id": int(user_dict["id"]), "auth_date": auth_date, "params": params}` (или `None`, если подпись/дата/user невалидны).
-   - `validate_telegram_init_data(init_data, bot_token, admin_id, *, max_age_sec=None, now_ts=None) -> bool`:
-     - полностью сохраняет старое поведение (вызывает проверку подписи + `auth_date` и при `admin_id > 0` проверяет `user_id == admin_id`).
-   - `resolve_auth_principal(...)`:
-     - 1) `X-Admin-Token` -> при `is_admin_token_allowed()` и совпадении с `settings.WEB_ADMIN_TOKEN` возвращает `AuthPrincipal(actor_type="admin_token", is_superadmin=True, account_id=1, role="superadmin", account_status="active", tier="admin")`.
-     - 2) `X-Telegram-Init-Data` -> валидирует через `parse_telegram_init_data`:
-       - если `settings.ADMIN_TG_ID > 0 and user_id == settings.ADMIN_TG_ID` -> `AuthPrincipal(actor_type="tg_superadmin", is_superadmin=True, tg_id=user_id, account_id=1, role="superadmin", account_status="active", tier="admin")`;
-       - иначе ищет `Account` по `owner_tg_id == user_id` в БД (`bot_context.db_engine` или `get_engine()`):
-         - если найден -> возвращает `AuthPrincipal(actor_type="tg_user", is_superadmin=(acc.role == "superadmin"), tg_id=user_id, account_id=acc.id, role=acc.role, account_status=acc.status, tier=acc.tier)`;
-         - если не найден -> возвращает `AuthPrincipal(actor_type="tg_unregistered", is_superadmin=False, tg_id=user_id, account_id=None, role="guest", account_status="unregistered", tier="free")` (для `/account/me` и `/account/register`), но `verify_admin()` для защищенных маршрутов `api_router` отклоняет его с `403 Forbidden`!
-   - `verify_admin(request: Request = None, ...)`:
-     - сохраняет все прежние коды ошибок (`401` без заголовков или при неверном токене, `403` при невалидном `initData` или запрещенном дефолтном токене);
-     - пропускает `is_superadmin=True` и обычных пользователей с `account_id is not None` и `account_status in ("active", "pending_auth", "paused")`;
-     - отклоняет `waitlisted` (`403`, `detail="Forbidden: account_waitlisted"`), `suspended` (`403`, `detail="Forbidden: account_suspended"`) и незарегистрированных (`403`, `detail="Forbidden: Invalid Telegram WebApp signature or unauthorized user"`);
-     - записывает `request.state.principal = principal` (если `request is not None`).
-2. В `web/deps.py`:
-   - `class TenantScopedAPIRoute(APIRoute)`:
-     - в `get_route_handler()` оборачивает `original = super().get_route_handler()`;
-     - если в запросе есть `X-Telegram-Init-Data` и нет валидного `X-Admin-Token`:
-       - заранее определяет `principal` (кэшируя в `request.state.principal`, чтобы `verify_admin` не делал повторный запрос в БД);
-       - если `principal` валиден и `not principal.is_superadmin` и `principal.account_id is not None`:
-         - проверяет `request.query_params.get("account_id")`:
-           - если передан и не равен `principal.account_id` -> возвращает `JSONResponse(status_code=403, content={"detail": "Forbidden: Cross-tenant account access denied"})`;
-           - если не передан -> дописывает `account_id={principal.account_id}` в `request.scope["query_string"]` и сбрасывает кэш `request._query_params`, чтобы FastAPI автоматически передал `account_id = principal.account_id` в любой из 100+ обработчиков `web/routers/*`!
-3. В `web/auth.py` + `web/routers/system.py` (SSE-изоляция):
-   - `_LIVE_TICKETS: Dict[str, Tuple[float, int, bool]] = {}` (хранит `(exp_mono, account_id, is_superadmin)`).
-   - `issue_live_ticket(ttl_sec: float = 60.0, *, account_id: int = 1, is_superadmin: bool = True) -> str`.
-   - `consume_live_ticket_info(ticket: Optional[str]) -> Optional[Dict[str, Any]]` возвращает `{"account_id": acc_id, "is_superadmin": is_admin}` и удаляет тикет.
-   - `consume_live_ticket(ticket: Optional[str]) -> bool` вызывает `consume_live_ticket_info(ticket) is not None` (100% обратная совместимость с `tests/test_security_phase1a.py`!).
-   - `POST /api/v1/live/ticket`: берет `principal = getattr(request.state, "principal", None)` и вызывает `issue_live_ticket(ttl_sec=60.0, account_id=effective_acc_id, is_superadmin=is_sup)`.
-   - `GET /api/v1/live/stream`: `verify_live_stream_auth` сохраняет `request.state.sse_ticket_info` / `request.state.principal`, и если подключился не-суперадмин с `account_id != allowed_account_id` -> `403 Forbidden`, а если `account_id` не передан в query -> подписывает стрим строго на `allowed_account_id`.
+### 3.3. Изоляция тестов на PostgreSQL 18 (`tests/_db_helpers.py`, `tests/conftest.py`)
+1. Схема `create_test_pg_engine()`:
+   ```python
+   async def create_test_pg_engine() -> AsyncEngine:
+       url = get_test_db_url()
+       schema = f"t_{uuid.uuid4().hex[:10]}"
+       admin_eng = create_async_engine(url, poolclass=NullPool)
+       try:
+           async with admin_eng.begin() as conn:
+               await conn.execute(text(f'CREATE SCHEMA "{schema}"'))
+       finally:
+           await admin_eng.dispose()
 
-### 3.4. Публичный `/start` в Telegram-боте (`bot/handlers.py`, `main.py`)
-- Вынести логику формирования текста ответа для обычного пользователя в чистую тестируемую функцию `format_public_start_reply(account, *, slots, waitlist_position=None, registration_closed=False) -> Tuple[str, Optional[InlineKeyboardMarkup]]`.
-- Создать `public_bot_router = Router()` с `@public_bot_router.message(Command("start"))`:
-  - админские сообщения перехватываются раньше на `router` (где стоит `AdminOnlyFilter()`), поэтому `public_bot_router` обрабатывает только остальных пользователей;
-  - в `main.py` подключать `dp.include_router(bot_router)` первым и `dp.include_router(public_bot_router)` вторым.
+       eng = create_async_engine(
+           url,
+           poolclass=NullPool,
+           connect_args={"server_settings": {"search_path": f"{schema},public"}},
+       )
+       setattr(eng, "_test_pg_schema", schema)
+       return eng
+   ```
+2. `dispose_test_pg_engine(eng)`:
+   - закрывает `eng` (`await eng.dispose()`);
+   - если на `eng` задан `_test_pg_schema`, подключается к `get_test_db_url()` и выполняет `DROP SCHEMA IF EXISTS "<schema>" CASCADE`.
+3. **Важно про `search_path` и `init_db()`:**
+   - При использовании `search_path = "<schema>,public"` в `Base.metadata.create_all` и `sqlalchemy.inspect(conn).get_columns(table_name)` убедиться, что `public` схема в `prisonbot_test` пуста (никаких таблиц в `public`), иначе `inspect` может увидеть таблицу из `public`! В `tests/conftest.py` при старте pytest-сессии очищать `public` или ставить `search_path = "{schema}"` (только уникальная схема без `,public` - это еще чище и безопаснее!).
+4. При переводе существующих тестов (особенно `test_boss_worker.py`, `test_web_api.py`, `test_raids_api.py`, `test_admin_panel.py`, `test_phase2a_db_and_registry.py`, `test_phase3a_multiuser_auth_and_slots.py`):
+   - гарантировать `await dispose_test_pg_engine(eng)` в `finally` (или через async fixture `yield`), чтобы в `prisonbot_test` не копились схемы;
+   - добавлять `await ensure_test_account(eng, 1)` (и `2`, если тест мультиаккаунтный) там, где тест вставляет дочерние строки без явного создания `Account`.
+
+### 3.4. Скрипт переноса `scripts/migrate_sqlite_to_postgres.py`
+1. Открывает исходный SQLite через стандартный `sqlite3` (read-only `uri=True` или обычный `connect`) и целевой PostgreSQL через `get_engine(pg_url, use_null_pool=True)`.
+2. Вызывает `await init_db(pg_engine)`.
+3. Если передан `--truncate-target`: выполняет `TRUNCATE TABLE ... RESTART IDENTITY CASCADE` для всех переносимых таблиц.
+4. Переносит данные батчами (`500` строк) по всем таблицам из `Base.metadata.sorted_tables` + `daily_resource_snapshots` + `monthly_tasks_schedule`, приводя `bool` / `datetime` / `JSON` значения к типам PostgreSQL.
+5. Для каждой таблицы с целочисленным первичным ключом `id` выполняет `SELECT setval(pg_get_serial_sequence(:tbl, 'id'), COALESCE(MAX(id), 1), MAX(id) IS NOT NULL) FROM <tbl>`.
+6. Сверяет `COUNT(*)` в SQLite и PostgreSQL по каждой таблице и печатает отчет.
 
 ### 3.5. Обновление `RELEASE_NOTES.md`
 ```markdown
 <!-- bump: patch -->
-Подготовлена многопользовательская система аккаунтов с лимитом активных слотов, листом ожидания и строгим разграничением доступа между пользователями.
+Подготовлена полноценная поддержка PostgreSQL 18 для высоконагруженной многопользовательской работы, обновлен механизм обслуживания базы данных и добавлена утилита безопасного переноса данных.
 ```
 
 ---
 
 ## 4. ТЕСТИРОВАНИЕ
 
-Создать `tests/test_phase3a_multiuser_auth_and_slots.py` и прогнать всю тестовую базу:
+Создать `tests/test_phase3b_postgres.py` и добиться **100% прохождения всех 463+ тестов на реальном PostgreSQL 18**:
 
-1. **Идемпотентная миграция `accounts` и `ensure_primary_admin_account`:**
-   - На старой схеме `accounts` (без новых колонок) вызов `init_db(engine)` добавляет все 11 новых колонок без потери существующей записи `account_id=1`, повторный `init_db(engine)` проходит идемпотентно.
-   - `ensure_primary_admin_account` переводит `account_id=1` в `role="superadmin"`, `tier="admin"`, `priority_score=1000`.
-2. **Открытая саморегистрация, лимит слотов и лист ожидания с приоритетами:**
-   - При `MAX_ACTIVE_USER_SLOTS = 2` и существующем `superadmin` (`account_id=1`):
-     - Игрок A (`tg_id=1001`) регистрируется -> получает слот (`status="pending_auth"`, `active_user_slots=1`, `free_slots_left=1`).
-     - Игрок B (`tg_id=1002`) регистрируется -> получает последний слот (`status="pending_auth"`, `active_user_slots=2`, `free_slots_left=0`).
-     - Игрок C (`tg_id=1003`) и Игрок D (`tg_id=1004`) регистрируются -> оба попадают в `status="waitlisted"` с позициями `1` и `2` (`waitlist_count=2`, `total_registered_users=4`).
-     - Повторный вызов `register_or_get_telegram_user(1003)` идемпотентен (не создает дубль, возвращает ту же позицию `1`).
-     - Повышение приоритета Игрока D (`upgrade_account_tier_and_priority(acc_d.id, tier="paid", priority_score=100)`) поднимает Игрока D на позицию `1` перед Игроком C (`2`).
-     - После перевода Игрока B в `"suspended"` вызов `promote_next_from_waitlist()` продвигает именно Игрока D (как более приоритетного!) в `"pending_auth"` и фиксирует `waitlist_notified_at`.
-   - При `REGISTRATION_MODE = "closed"` новый игрок получает отказ без создания записи.
-3. **API-эндпоинты `/api/v1/account/me` и `/api/v1/account/register`:**
-   - Валидный `X-Telegram-Init-Data` нового пользователя -> `GET /api/v1/account/me` возвращает `registered=False` и актуальную сводку `slots`.
-   - `POST /api/v1/account/register` выдает слот (или ставит в `waitlisted` при заполнении) и возвращает `account_id`, `status`, `waitlist_position`, `slots`.
-4. **Строгая межпользовательская изоляция (`TenantScopedAPIRoute`) и SSE-тикеты:**
-   - Обычный пользователь (`account_id=2`, `status="active"`) с валидным `X-Telegram-Init-Data`:
-     - `GET /api/v1/config` (без `?account_id`) автоматически получает данные строго аккаунта `2` (а НЕ `1`!);
-     - `GET /api/v1/config?account_id=1` (попытка чужого аккаунта) -> `403 Forbidden`!
-     - `GET /api/v1/notifications?account_id=1` -> `403 Forbidden`!
-     - `POST /api/v1/live/ticket` выдает тикет, привязанный к `account_id=2`; попытка открыть `GET /api/v1/live/stream?ticket=...&account_id=1` -> `403 Forbidden`!
-     - Попытка доступа к `/admin/api/overview` -> `403 Forbidden`!
-   - Пользователь в `waitlisted` или `suspended` при запросе `GET /api/v1/config` -> `403 Forbidden` (но `GET /api/v1/account/me` возвращает `200 OK` с его позицией в очереди!).
-   - Суперадмин (`X-Admin-Token` или `ADMIN_TG_ID`) по-прежнему имеет доступ и к `account_id=1`, и к `account_id=2`.
-5. **Публичный `/start` Telegram-бота:**
-   - Проверка `format_public_start_reply` и хендлера `public_bot_router` для всех 4 сценариев (выдан слот, лист ожидания `#N`, регистрация закрыта, заблокирован) + проверка, что `AdminOnlyFilter` по-прежнему блокирует не-админа на админском `router`.
-6. **Полный регрессионный прогон:**
-   - `node --check web/static/app.js && for f in web/static/js/*.js; do node --check "$f"; done && node --check web/static/sw.js && node --check web/static/admin/admin.js`
-   - `python -m pytest -q tests/` -> `0 failed` (все 459+ тестов зеленые, включая `test_security_phase1a.py`, `test_admin_panel.py`, `test_bot_handlers.py`, `test_phase2a_db_and_registry.py`, `test_phase2b_routers.py`).
+1. **Проверка PostgreSQL 18 движка, пулов и `normalize_db_url`:**
+   - `normalize_db_url("postgres://u:p@h:5432/db") == "postgresql+asyncpg://u:p@h:5432/db"`.
+   - Проверка `SELECT current_setting('server_version_num')` -> версия >= 160000 (локально 180007).
+   - Проверка `NullPool` под `PYTEST_CURRENT_TEST` и `AsyncAdaptedQueuePool` при `use_null_pool=False`.
+2. **Проверка идемпотентных миграций на реальном PostgreSQL 18:**
+   - В изолированной схеме создать урезанные старые таблицы (`accounts`, `bot_configs`, `notifications`, `daily_resource_snapshots`) без новых колонок -> запустить `init_db(eng)` -> проверить добавление всех колонок с правильными типами (`BIGINT`, `TIMESTAMP`, `BOOLEAN`, `DOUBLE PRECISION`), повторный `init_db(eng)` идемпотентен.
+3. **Проверка PG-специфичных инвариантов:**
+   - `daily_resource_snapshots` выдерживает `BIGINT` балансы (`> 3_000_000_000`, например `cigarettes = 5_000_000_000`) и идемпотентный `ON CONFLICT DO NOTHING`.
+   - `monthly_tasks_schedule` сохраняет точный `DOUBLE PRECISION` timestamp (`updated_at`) без потери миллисекунд и обновляется через `ON CONFLICT DO UPDATE`.
+   - `ForeignKey` реально срабатывает в PostgreSQL (попытка вставить `PlayerSnapshot(account_id=999999)` без `Account` вызывает `IntegrityError`).
+   - `measure_db_size_mb(eng) > 0` и `compact_database(eng)` успешно выполняет `VACUUM (ANALYZE)` и возвращает `vacuum_performed=True`.
+4. **End-to-End тест утилиты `scripts/migrate_sqlite_to_postgres.py`:**
+   - Создать во временной папке `tmp_path / "legacy.db"` небольшой синтетический SQLite-файл с заполненными записями в `accounts` (id=1, id=5), `sessions`, `bot_configs`, `player_snapshots`, `notifications`, `boss_presets`, `daily_resource_snapshots`, `monthly_tasks_schedule`.
+   - Запустить функцию миграции в изолированную схему PostgreSQL 18 -> проверить:
+     - 100% совпадение количества строк по всем таблицам;
+     - корректные типы (`bool`, `datetime`, `dict` JSON);
+     - синхронизацию sequences: следующая вставка нового `Account` получает `id >= 6` (не конфликтует с `id=5`!);
+     - повторный запуск с `truncate_target=True` идемпотентен.
+5. **Полный регрессионный прогон на PostgreSQL 18:**
+   - Проверка отсутствия `sqlite+aiosqlite` в обычных тестах (`tests/`, кроме самого `test_phase3b_postgres.py` для теста мигратора).
+   - `node --check web/static/app.js && for f in web/static/js/*.js; do node --check "$f"; done && node --check web/static/sw.js && node --check web/static/admin/admin.js` -> код `0`.
+   - `python -m pytest -q tests/` -> **0 failed** (все 463+ тестов зеленые на реальном PostgreSQL 18.7!).
+   - После прогона в `prisonbot_test` не осталось висячих схем `t_*`.
 
 ---
 
 ## 5. ПОРЯДОК РЕАЛИЗАЦИИ ДЛЯ АГЕНТА
 
-- [ ] **Шаг 1. Схема БД, миграция и репозиторий аккаунтов/слотов**:
-  - Добавить `REGISTRATION_MODE`, `MAX_ACTIVE_USER_SLOTS`, `WAITLIST_ENABLED` в `core/config.py`.
-  - Расширить `Account` в `core/models.py` и добавить `_migrate_accounts(conn)` в `core/db/migrations.py` + вызов в `core/db/engine.py:init_db()`.
-  - Создать `core/db/accounts_repo.py` и реэкспортировать функции в `core/db/__init__.py` и `core/database.py`.
-- [ ] **Шаг 2. Многопользовательская авторизация, `TenantScopedAPIRoute` и роутер `/api/v1/account/*`**:
-  - Обновить `web/auth.py` (`AuthPrincipal`, `parse_telegram_init_data`, `resolve_auth_principal`, `verify_admin`, привязка `account_id` в `issue_live_ticket`/`consume_live_ticket_info`/`verify_live_stream_auth`).
-  - Реализовать `TenantScopedAPIRoute` в `web/deps.py` и подключить его на `api_router` в `web/routes.py`.
-  - Обновить `create_live_stream_ticket` и `stream_live_state` в `web/routers/system.py` для жесткой привязки SSE к `account_id`.
-  - Создать `web/routers/accounts.py` (`GET /api/v1/account/me`, `POST /api/v1/account/register`) и подключить в `web/routers/__init__.py` и `web/routes.py`.
-- [ ] **Шаг 3. Публичный `/start` в Telegram-боте и инициализация в `main.py`**:
-  - Добавить `public_bot_router` и `format_public_start_reply` в `bot/handlers.py` (не трогая `AdminOnlyFilter` на админском `router`).
-  - В `main.py` вызвать `ensure_primary_admin_account` при запуске и подключить `public_bot_router` после `bot_router`.
-- [ ] **Шаг 4. Тестирование, `RELEASE_NOTES.md` и проверка чистоты**:
-  - Написать `tests/test_phase3a_multiuser_auth_and_slots.py` и обновить `RELEASE_NOTES.md` (`<!-- bump: patch -->`), не трогая фронтенд (`web/static/*`), `ASSET_VERSION`, `sw.js`, `version.json` и `/admin`.
-  - Прогнать `node --check`, целевой набор и полный `python -m pytest -q tests/` (`0 failed`).
+- [ ] **Шаг 1. Установка `asyncpg` и перевод слоя БД (`core/db/*`, `core/models.py`, `core/scheduler.py`, `core/admin_telemetry.py`) на PostgreSQL 18**:
+  - Добавить `asyncpg>=0.30.0` в `requirements.txt`, выполнить `pip install asyncpg` и проверить подключение к `postgresql+asyncpg://postgres:postgres@127.0.0.1:5432/prisonbot_test`.
+  - Обновить `core/config.py`, `core/db/engine.py`, `core/db/migrations.py`, `core/db/snapshots_repo.py`, `core/db/games_repo.py`, `core/db/maintenance.py`, `core/models.py`, `core/scheduler.py`, `core/admin_telemetry.py` и провести аудит naive/aware `DateTime` по всему проекту (сохранив временный SQLite-bridge до переезда VPS).
+- [ ] **Шаг 2. Создание `scripts/migrate_sqlite_to_postgres.py`, `scripts/setup_postgres_vps.sh` и обновление `.github/workflows/deploy.yml`**:
+  - Реализовать утилиту переноса и сверки SQLite -> PostgreSQL 18 (с `setval` последовательностей) и скрипт установки PG 18 на Ubuntu VPS.
+  - Добавить `services: postgres:18` и `TEST_DB_URL` в `.github/workflows/deploy.yml`, а также поддержку `pg_dump`-бэкапов в SSH-деплое.
+- [ ] **Шаг 3. Перевод всех 30+ тестовых файлов на PostgreSQL 18 и создание `tests/test_phase3b_postgres.py`**:
+  - Создать `tests/_db_helpers.py` и `tests/conftest.py` (изолированные схемы `t_*` + `NullPool` + `ensure_test_account`).
+  - Перевести все тесты в `tests/` с SQLite на PostgreSQL 18, устранив все ошибки `ForeignKeyViolationError` / `DataError` / `PRAGMA`.
+  - Написать `tests/test_phase3b_postgres.py` (включая end-to-end тест `migrate_sqlite_to_postgres.py`) и обновить `RELEASE_NOTES.md` (`<!-- bump: patch -->`), не трогая фронтенд (`web/static/*`), `ASSET_VERSION`, `sw.js` и `version.json`.
+- [ ] **Шаг 4. Полная верификация на PostgreSQL 18.7 и очистка**:
+  - Прогнать `node --check` по всем JS-файлам и полный `python -m pytest -q tests/` (`0 failed` на PostgreSQL 18.7).
+  - Убедиться, что в БД `prisonbot_test` не осталось висячих временных схем `t_*`.
   - Удалить `__pycache__` и `.pytest_cache`, проверить `git status --short` (сам агент `git commit` и `git push` НЕ делает!).
-  - В итоговом отчете привести сводку новых колонок `accounts`, список методов `accounts_repo.py`, проверку изоляции `TenantScopedAPIRoute` / SSE, результаты тестов и рекомендованное нейтральное русскоязычное commit-сообщение.
+  - В итоговом отчете привести: перечень устраненных несовместимостей SQLite -> PostgreSQL 18, список переведенных тестовых файлов, результаты `pytest` на PostgreSQL 18.7, готовность `scripts/migrate_sqlite_to_postgres.py` и `scripts/setup_postgres_vps.sh`, а также рекомендованное нейтральное русскоязычное commit-сообщение.
 
 ### Команды верификации
 
@@ -249,7 +230,7 @@ node --check web/static/app.js
 for f in web/static/js/*.js; do node --check "$f"; done
 node --check web/static/sw.js
 node --check web/static/admin/admin.js
-python -m pytest -v tests/test_phase3a_multiuser_auth_and_slots.py tests/test_security_phase1a.py tests/test_admin_panel.py tests/test_bot_handlers.py tests/test_phase2a_db_and_registry.py tests/test_phase2b_routers.py
+python -m pytest -v tests/test_phase3b_postgres.py tests/test_db_optimization.py tests/test_phase2a_db_and_registry.py tests/test_phase3a_multiuser_auth_and_slots.py tests/test_ci_workflow.py
 python -m pytest -q tests/
 git status --short
 ```
