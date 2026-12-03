@@ -543,3 +543,12 @@ class AdminAuditLog(Base):
     ip_address = Column(String(64), nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow, index=True, nullable=False)
 
+
+class GlobalSetting(Base):
+    """Глобальные настройки платформы (key-value)."""
+    __tablename__ = "global_settings"
+
+    key = Column(String(64), primary_key=True)
+    value_json = Column(Text, nullable=False, default="{}")
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
+

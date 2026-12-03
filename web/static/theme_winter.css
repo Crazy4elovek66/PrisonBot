@@ -1,0 +1,86 @@
+/* ==========================================================================
+   PRISONBOT SEASONAL LAYER: "ХОЛОДНЫЙ БЕТОН, ИНЕЙ И ТЕПЛАЯ МЕДЬ" (WINTER)
+   Полностью изолирована под html[data-season="winter"].
+   При снятии data-season интерфейс на 100% возвращается в "Бетон и Медь".
+   ========================================================================== */
+
+html[data-season="winter"] {
+  --cc-bg: #0d1014;
+  --cc-surface: #131820;
+  --cc-surface-elevated: #171d27;
+  --cc-recessed: #0b0e12;
+  --cc-border: rgba(168, 206, 236, 0.14);
+  --cc-border-soft: rgba(168, 206, 236, 0.09);
+
+  --background: #0d1014;
+  --card: #131820;
+  --popover: #131820;
+  --secondary: #171d27;
+  --muted: #10151c;
+  --border: rgba(168, 206, 236, 0.14);
+  --input: #141a22;
+
+  background-color: #0d1014;
+  overflow-x: clip;
+  overflow-y: auto;
+  height: auto;
+  min-height: 100%;
+  scrollbar-width: thin;
+  scrollbar-color: #32404f #0d1014;
+}
+
+html[data-season="winter"] body {
+  background-color: #0d1014;
+  overflow-x: clip;
+  overflow-y: visible;
+  height: auto;
+  min-height: 100%;
+}
+
+html[data-season="winter"] ::-webkit-scrollbar-track {
+  background: #0d1014;
+}
+
+html[data-season="winter"] ::-webkit-scrollbar-thumb {
+  background: #32404f;
+  border-radius: 3px;
+}
+
+html[data-season="winter"] ::-webkit-scrollbar-thumb:hover {
+  background: #4a5d72;
+}
+
+/* Поверхностные слои интерфейса строго выше фонового canvas (z-index: 1) */
+html[data-season="winter"] .app-shell,
+html[data-season="winter"] .main-content,
+html[data-season="winter"] .drawer-panel {
+  position: relative;
+  z-index: 2;
+}
+
+/* Верхний HUD: холодный графит с инеем и тонкой морозно-медной кромкой */
+html[data-season="winter"] .hud-header {
+  background: linear-gradient(180deg, rgba(13, 16, 20, 0.96) 0%, rgba(19, 24, 32, 0.92) 100%);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  border-bottom: 1px solid rgba(168, 206, 236, 0.18);
+  box-shadow: 0 2px 14px rgba(0, 0, 0, 0.55), inset 0 -1px 0 rgba(217, 119, 54, 0.18);
+}
+
+/* Карточки и модалки: холодный бетон + легкий ледяной блик по верхней кромке */
+html[data-season="winter"] .card,
+html[data-season="winter"] .modal-card,
+html[data-season="winter"] .stat-card,
+html[data-season="winter"] .boss-card,
+html[data-season="winter"] .prison-card,
+html[data-season="winter"] .routine-card,
+html[data-season="winter"] .currency-pill {
+  background-color: #131820;
+  border-color: rgba(168, 206, 236, 0.14);
+  box-shadow: inset 0 1px 0 rgba(210, 236, 255, 0.12), 0 6px 20px rgba(0, 0, 0, 0.42);
+}
+
+html[data-season="winter"] .drawer-panel {
+  background-color: #11161d;
+  border-right-color: rgba(168, 206, 236, 0.14);
+}

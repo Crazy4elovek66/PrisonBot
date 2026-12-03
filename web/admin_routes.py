@@ -4,7 +4,7 @@ import logging
 import re
 import time
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Response, status
 from fastapi.responses import StreamingResponse
@@ -84,6 +84,12 @@ class StatusGuardUpdatePayload(BaseModel):
 
 class StatusGuardApplyPayload(BaseModel):
     text: Optional[str] = None
+
+
+class UiAppearanceUpdatePayload(BaseModel):
+    season: Literal["none", "winter"]
+    winter_snow: Optional[bool] = None
+    winter_garland: Optional[bool] = None
 
 
 def _get_engine():
@@ -1173,6 +1179,39 @@ async def export_admin_snapshot(
             "Cache-Control": "no-store",
         },
     )
+
+
+@admin_router.get("/appearance")
+async def get_admin_ui_appearance():
+    """Возвращает текущие глобальные настройки сезонного оформления."""
+    from core.ui_appearance import get_ui_appearance
+
+    return await get_ui_appearance(engine=_get_engine())
+
+
+@admin_router.post("/appearance")
+async def update_admin_ui_appearance(payload: UiAppearanceUpdatePayload, request: Request):
+    """Обновляет глобальную сезонную тему оформления WebApp и пишет аудит."""
+    from core.ui_appearance import set_ui_appearance
+
+    engine = _get_engine()
+    before, after = await set_ui_appearance(
+        engine=engine,
+        season=payload.season,
+        winter_snow=payload.winter_snow,
+        winter_garland=payload.winter_garland,
+    )
+    await log_admin_action(
+        actor=await get_admin_actor(request),
+        action="set_ui_appearance",
+        target="ui_appearance",
+        before=before,
+        after=after,
+        ip_address=get_client_ip(request),
+        account_id=1,
+        engine=engine,
+    )
+    return after
 
 
 @admin_router.get("/stats")

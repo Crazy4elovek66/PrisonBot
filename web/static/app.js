@@ -4,7 +4,7 @@
  */
 
 const API_BASE = "/api/v1";
-const ASSET_VERSION = "20261203_02";
+const ASSET_VERSION = "20261203_03";
 
 function escapeHtml(str) {
   if (str === null || str === undefined) return "";
@@ -342,20 +342,68 @@ let imageCache = new Map();
 // 1. TELEGRAM WEBAPP & AUTH
 // ============================================================================
 
-const TG_CHROME_BG_HEX = "#0e0e0f";
+const SEASONAL_THEME_STORAGE_KEY = "obwak_seasonal_theme";
 const tg = window.Telegram?.WebApp;
 
+function getActiveTelegramBgHex() {
+  const season = document.documentElement.getAttribute("data-season");
+  return season === "winter" ? "#0d1014" : "#0e0e0f";
+}
+
 function applyTelegramChromeColors() {
+  const bgHex = getActiveTelegramBgHex();
+  try {
+    const metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) metaTheme.setAttribute("content", bgHex);
+  } catch (_) {}
   if (!tg) return;
   try {
-    if (typeof tg.setHeaderColor === "function") tg.setHeaderColor(TG_CHROME_BG_HEX);
+    if (typeof tg.setHeaderColor === "function") tg.setHeaderColor(bgHex);
   } catch (_) {}
   try {
-    if (typeof tg.setBackgroundColor === "function") tg.setBackgroundColor(TG_CHROME_BG_HEX);
+    if (typeof tg.setBackgroundColor === "function") tg.setBackgroundColor(bgHex);
   } catch (_) {}
   try {
-    if (typeof tg.setBottomBarColor === "function") tg.setBottomBarColor(TG_CHROME_BG_HEX);
+    if (typeof tg.setBottomBarColor === "function") tg.setBottomBarColor(bgHex);
   } catch (_) {}
+}
+
+function applySeasonalAppearance(cfg) {
+  const data = cfg && typeof cfg === "object" ? cfg : {};
+  const season = data.season === "winter" ? "winter" : "none";
+  if (season === "winter") {
+    document.documentElement.setAttribute("data-season", "winter");
+  } else {
+    document.documentElement.removeAttribute("data-season");
+  }
+  try {
+    localStorage.setItem(SEASONAL_THEME_STORAGE_KEY, season);
+  } catch (_) {}
+  applyTelegramChromeColors();
+  if (window.SeasonalEffects && typeof window.SeasonalEffects.apply === "function") {
+    window.SeasonalEffects.apply(data);
+  }
+}
+
+async function loadAndApplySeasonalAppearance() {
+  try {
+    const resp = await fetch(`${API_BASE}/ui/appearance`, { cache: "no-store" });
+    if (!resp.ok) return;
+    const data = await resp.json();
+    applySeasonalAppearance(data);
+  } catch (_) {
+    // Fail-open: оставляем кэшированную или базовую тему
+  }
+}
+
+if (typeof document !== "undefined") {
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", () => {
+      loadAndApplySeasonalAppearance();
+    });
+  } else {
+    loadAndApplySeasonalAppearance();
+  }
 }
 
 function isMobileTelegramPlatform(webApp) {

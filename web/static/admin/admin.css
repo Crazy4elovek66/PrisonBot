@@ -500,3 +500,31 @@ svg.ui-svg-icon {
   color: #ffffff;
 }
 
+.admin-appearance-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+
+.admin-appearance-toggle-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.admin-appearance-toggle-label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text, #edeae4);
+}
+
+#admin-appearance-badge.is-winter {
+  background: rgba(56, 189, 248, 0.14);
+  border-color: rgba(125, 211, 252, 0.45);
+  color: #bae6fd;
+}
+

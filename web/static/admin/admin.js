@@ -406,6 +406,7 @@ async function loadOverview() {
   renderModules(data.modules || []);
   renderGuards(data.guards || []);
   renderStatusGuard(data.status_guard || {});
+  loadAdminAppearance().catch(() => {});
 
   const ovKpis = document.getElementById("admin-overview-kpis");
   if (ovKpis) {
@@ -429,6 +430,23 @@ async function loadOverview() {
       </div>
     `;
   }
+}
+
+function renderAdminAppearanceState(appCfg) {
+  const isWinter = Boolean(appCfg && appCfg.season === "winter");
+  const cb = document.getElementById("cfg-winter-season");
+  const badge = document.getElementById("admin-appearance-badge");
+  if (cb) cb.checked = isWinter;
+  if (badge) {
+    badge.textContent = isWinter ? "Включена (Морозная зима)" : "Выключена (Бетон и Медь)";
+    badge.classList.toggle("is-winter", isWinter);
+  }
+}
+
+async function loadAdminAppearance() {
+  const appCfg = await adminFetch("/appearance");
+  renderAdminAppearanceState(appCfg);
+  return appCfg;
 }
 
 function initAdminUi() {
@@ -488,6 +506,27 @@ function initAdminUi() {
       await adminFetch("/auth/logout", { method: "POST" });
     } catch (e) {}
     showLoginView();
+  });
+
+  document.getElementById("cfg-winter-season")?.addEventListener("change", async (e) => {
+    const cb = e.target;
+    const nextSeason = cb.checked ? "winter" : "none";
+    try {
+      const updated = await adminFetch("/appearance", {
+        method: "POST",
+        body: JSON.stringify({ season: nextSeason }),
+      });
+      renderAdminAppearanceState(updated);
+      showAdminToast(
+        updated.season === "winter"
+          ? "Морозная тема (Зима) включена для всех пользователей"
+          : "Возвращена классическая тема (Бетон и Медь)"
+      );
+    } catch (err) {
+      cb.checked = !cb.checked;
+      renderAdminAppearanceState({ season: cb.checked ? "winter" : "none" });
+      showAdminToast(err.message || "Ошибка переключения темы", "err");
+    }
   });
 
   document.getElementById("btn-admin-refresh")?.addEventListener("click", async () => {

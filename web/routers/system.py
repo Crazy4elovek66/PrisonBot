@@ -15,6 +15,7 @@ from sqlalchemy import delete, func, select, update
 
 from client.api.raids import RaidsAPI
 from core.database import get_engine, get_or_create_config, get_session, save_player_snapshot
+from core.ui_appearance import DEFAULT_UI_APPEARANCE, get_ui_appearance
 from core.drop_parser import CURRENCY_LABELS, DropParser
 from core.models import (
     Account,
@@ -62,6 +63,19 @@ from web.deps import (
 logger = logging.getLogger(__name__)
 router = APIRouter()
 public_subrouter = APIRouter()
+
+
+@public_subrouter.get("/ui/appearance")
+async def get_public_ui_appearance():
+    """Публичный легкий эндпоинт глобальной сезонной темы оформления."""
+    try:
+        from bot.handlers import bot_context
+
+        eng = getattr(bot_context, "db_engine", None) or get_engine()
+        data = await get_ui_appearance(engine=eng)
+    except Exception:
+        data = dict(DEFAULT_UI_APPEARANCE)
+    return JSONResponse(content=data, headers={"Cache-Control": "no-store"})
 
 @router.get("/ping")
 async def get_system_ping(account_id: int = 1) -> Dict[str, Any]:
