@@ -110,6 +110,8 @@ def test_winter_theme_isolation_admin_only_toggle_and_snow_controller():
     assert "overscroll-behavior-y: none" not in winter_css
     assert "overflow-x: clip;" in winter_css
     assert 'html[data-season="winter"]' in winter_css
+    for selector_token in (".drawer", ".drawer-header", ".drawer-item", ".drawer-footer", "#btn-logout-token", ".cc-barbed-wire"):
+        assert selector_token in winter_css
 
     assert "seasonal-snow-canvas" in snow_js
     assert "visibilitychange" in snow_js
