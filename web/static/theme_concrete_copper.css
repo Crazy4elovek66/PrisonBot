@@ -67,10 +67,19 @@ html[data-theme="concrete-copper"] {
 }
 
 /* Базовый фон с процедурной бетонной микротекстурой (напрямую на body без лишнего stacking context) */
+html[data-theme="concrete-copper"] {
+  background-color: #0e0e0f;
+  overscroll-behavior-y: none;
+  scrollbar-width: thin;
+  scrollbar-color: #3a342f #0e0e0f;
+}
+
 html[data-theme="concrete-copper"] body {
   background-color: var(--cc-bg);
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='160' height='160' filter='url(%23n)' opacity='0.04'/%3E%3C/svg%3E");
   color: var(--cc-text);
+  overscroll-behavior-y: none;
+  padding-bottom: calc(16px + max(env(safe-area-inset-bottom, 0px), var(--tg-safe-area-inset-bottom, 0px)));
 }
 
 /* Табулярные цифры для всех таймеров, балансов и счетчиков */
@@ -91,14 +100,14 @@ html[data-theme="concrete-copper"] .hud-bell-badge {
 
 /* Кастомный скроллбар */
 html[data-theme="concrete-copper"] ::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+  width: 5px;
+  height: 5px;
 }
 html[data-theme="concrete-copper"] ::-webkit-scrollbar-track {
-  background: var(--cc-recessed);
+  background: #0e0e0f;
 }
 html[data-theme="concrete-copper"] ::-webkit-scrollbar-thumb {
-  background: #332f2b;
+  background: #3a342f;
   border-radius: 3px;
 }
 html[data-theme="concrete-copper"] ::-webkit-scrollbar-thumb:hover {
@@ -112,11 +121,14 @@ html[data-theme="concrete-copper"] .hud-header {
   position: sticky;
   top: 0;
   z-index: 40;
-  background: linear-gradient(180deg, rgba(28, 26, 25, 0.96) 0%, rgba(16, 15, 14, 0.96) 100%);
-  border-bottom: 1px solid var(--cc-border);
-  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.04);
+  background: linear-gradient(180deg, #0e0e0f 0%, rgba(16, 15, 14, 0.96) 100%);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  border-top: none;
+  border-bottom: 1px solid rgba(217, 119, 54, 0.22);
+  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.5);
   gap: 6px;
-  padding: 0 10px;
+  padding: max(0px, env(safe-area-inset-top, 0px), var(--tg-content-safe-area-inset-top, 0px)) 10px 0;
 }
 
 html[data-theme="concrete-copper"] .hud-left,

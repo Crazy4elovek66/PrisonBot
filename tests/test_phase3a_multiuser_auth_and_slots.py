@@ -330,9 +330,9 @@ async def test_phase3a_public_start_handler_and_admin_filter_preserved(tmp_path,
     msg1.answer.assert_awaited_once()
     text1 = msg1.answer.call_args.args[0]
     kb1 = msg1.answer.call_args.kwargs["reply_markup"]
-    assert "свободный слот" in text1
+    assert "Общак Бот" in text1
     assert kb1 is not None
-    assert kb1.inline_keyboard[0][0].text == "Открыть панель"
+    assert kb1.inline_keyboard[0][0].text == "Открыть Общак"
 
     # Сценарий 2: лист ожидания #1
     msg2 = SimpleNamespace(

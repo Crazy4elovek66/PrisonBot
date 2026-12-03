@@ -1,30 +1,30 @@
+import html
 import logging
-import asyncio
-from typing import Optional, Any
-from datetime import datetime, timezone
+from typing import Any, Optional
 
-from aiogram import Router, F
-from aiogram.types import Message, CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton, WebAppInfo
-from aiogram.utils.keyboard import InlineKeyboardBuilder
+from aiogram import Router
 from aiogram.filters import Command
-from sqlalchemy import select
-from core.config import settings
+from aiogram.types import (
+    BotCommand,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    MenuButtonWebApp,
+    Message,
+    WebAppInfo,
+)
 
-from core.database import get_session
-from core.models import PlayerSnapshot, ActionLog
+from core.config import settings
 from core.runtime_registry import AccountRuntime, runtime_registry
 from core.state_hub import state_hub
-from bot.filters import AdminOnlyFilter
 
 logger = logging.getLogger(__name__)
 
 router = Router()
-router.message.filter(AdminOnlyFilter())
-router.callback_query.filter(AdminOnlyFilter())
+public_bot_router = Router()
 
 
 class BotContext(AccountRuntime):
-    """Контекст зависимостей Telegram-бота управления."""
+    """Контекст зависимостей Telegram-бота."""
 
     def __init__(
         self,
@@ -52,246 +52,42 @@ bot_context = BotContext(account_id=1)
 runtime_registry.register(1, bot_context, make_default=True)
 
 
-def get_main_keyboard(is_paused: bool = False) -> InlineKeyboardMarkup:
-    """Формирование клавиатуры управления ботом."""
-    builder = InlineKeyboardBuilder()
-    pause_text = "▶️ Возобновить" if is_paused else "⏸ Пауза"
-    pause_cb = "cb_resume" if is_paused else "cb_pause"
-
-    builder.row(
-        InlineKeyboardButton(text="📊 Статус", callback_data="cb_status"),
-        InlineKeyboardButton(text="🚀 Запустить сейчас", callback_data="cb_run"),
+def build_welcome_text(first_name: Optional[str] = None) -> str:
+    """Формирует приветственное HTML-сообщение для /start."""
+    safe_name = html.escape((first_name or "").strip())
+    greeting = f"<b>{safe_name}, привет! Это Общак Бот</b>" if safe_name else "<b>Привет! Это Общак Бот</b>"
+    return (
+        f"{greeting}\n\n"
+        "Автоматизация и удобный WebApp-клиент для Тюряги - работает 24/7, даже когда ты не в сети.\n\n"
+        "<b>Что умеет бот:</b>\n"
+        "- <b>Боссы</b> - очередь, пресеты, рукопашка, докуп ключей и сбор наград\n"
+        "- <b>Ходки и мастера</b> - автослив энергии (день/ночь) и умные подогревы\n"
+        "- <b>Делюги и события</b> - бизнесы, туалетка, календарь, Меняла и авто-взаимодействия\n"
+        "- <b>Игры и Зарубы</b> - Катала, Покер, Фартовый и Колесо с защитой валют\n"
+        "- <b>Кореша и Примерочная</b> - фильтры заявок, тату, шмот, хаты и лента дропов\n\n"
+        "Нажми кнопку ниже, чтобы открыть приложение."
     )
-    builder.row(
-        InlineKeyboardButton(text=pause_text, callback_data=pause_cb),
-        InlineKeyboardButton(text="📜 Логи", callback_data="cb_logs"),
+
+
+def build_welcome_keyboard(webapp_url: str) -> Optional[InlineKeyboardMarkup]:
+    """Формирует единственную inline-кнопку «Открыть Общак»."""
+    url = (webapp_url or "").strip()
+    if not url or not url.startswith("http"):
+        return None
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [InlineKeyboardButton(text="Открыть Общак", web_app=WebAppInfo(url=url))]
+        ]
     )
-    if settings.WEBAPP_PUBLIC_URL and settings.WEBAPP_PUBLIC_URL.strip():
-        builder.row(
-            InlineKeyboardButton(
-                text="📱 Открыть WebApp",
-                web_app=WebAppInfo(url=settings.WEBAPP_PUBLIC_URL.strip()),
-            )
-        )
-    return builder.as_markup()
-
-
-async def build_status_text(ctx: BotContext) -> str:
-    """Генерация сводки статуса игрока и планировщика."""
-    snapshot: Optional[PlayerSnapshot] = None
-    last_log: Optional[ActionLog] = None
-
-    try:
-        async with get_session(ctx.db_engine) as session:
-            stmt_snap = select(PlayerSnapshot).order_by(PlayerSnapshot.id.desc()).limit(1)
-            res_snap = await session.execute(stmt_snap)
-            snapshot = res_snap.scalar_one_or_none()
-
-            stmt_log = select(ActionLog).order_by(ActionLog.id.desc()).limit(1)
-            res_log = await session.execute(stmt_log)
-            last_log = res_log.scalar_one_or_none()
-    except Exception as e:
-        logger.error("Ошибка выборки статуса из БД: %s", e)
-
-    scheduler_status = "⏸ <b>На паузе</b>" if ctx.is_paused() else "🟢 <b>Активен</b>"
-
-    if snapshot:
-        text = (
-            "📊 <b>Статус персонажа:</b>\n\n"
-            f"🎖 Уровень: <b>{snapshot.level}</b> | "
-            f"👑 Авторитет: <b>{snapshot.authority}</b> | "
-            f"💪 Бицуха: <b>{snapshot.biceps}</b>\n"
-            f"⚡️ Энергия: <b>{snapshot.energy}/{snapshot.max_energy}</b>\n\n"
-            "💰 <b>Балансы:</b>\n"
-            f"  🚬 Папиросы: <b>{snapshot.cigarettes}</b>\n"
-            f"  🍬 Сахар: <b>{snapshot.sugar}</b>\n"
-            f"  💵 Рубли: <b>{snapshot.rubles}</b>\n"
-            f"  🧻 Бумага: <b>{snapshot.paper}</b>\n"
-            f"  🧼 Мыло: <b>{snapshot.soap}</b>\n\n"
-            f"⏱ Планировщик: {scheduler_status}\n"
-        )
-    else:
-        text = (
-            "📊 <b>Статус персонажа:</b>\n\n"
-            "<i>Снимков игрока пока нет в базе данных.</i>\n\n"
-            f"⏱ Планировщик: {scheduler_status}\n"
-        )
-
-    if last_log:
-        ts_str = last_log.created_at.strftime("%H:%M:%S UTC") if last_log.created_at else "-"
-        status_txt = "✅" if last_log.success else "❌"
-        text += f"Последнее действие: {status_txt} <code>{last_log.action_type}</code> ({ts_str})"
-    else:
-        text += "Последнее действие: <i>нет записей</i>"
-
-    return text
-
-
-async def build_logs_text(ctx: BotContext) -> str:
-    """Генерация списка последних 10 действий."""
-    try:
-        async with get_session(ctx.db_engine) as session:
-            stmt = select(ActionLog).order_by(ActionLog.id.desc()).limit(10)
-            res = await session.execute(stmt)
-            logs = res.scalars().all()
-    except Exception as e:
-        logger.error("Ошибка выборки логов из БД: %s", e)
-        return f"❌ Ошибка загрузки логов: {e}"
-
-    if not logs:
-        return "📜 <b>Логи действий:</b>\n\n<i>Записей пока нет.</i>"
-
-    lines = ["📜 <b>Последние 10 действий:</b>\n"]
-    for entry in logs:
-        ts = entry.created_at.strftime("%H:%M:%S") if entry.created_at else "--:--:--"
-        st = "✅" if entry.success else "❌"
-        lines.append(f"• [{ts}] {st} <code>{entry.action_type}</code> (код {entry.status_code})")
-
-    return "\n".join(lines)
-
-
-async def execute_manual_run(ctx: BotContext, reply_target: Any) -> None:
-    """Фоновый запуск всех воркеров с уведомлением о завершении."""
-    if ctx._is_running_manual:
-        await reply_target.answer("⚠️ Внеочередной прогон уже выполняется!")
-        return
-
-    ctx._is_running_manual = True
-    await reply_target.answer("🚀 <b>Запущен внеочередной прогон воркеров...</b>", parse_mode="HTML")
-
-    async def _runner():
-        try:
-            if ctx.routine_worker:
-                await ctx.routine_worker.run_cycle()
-            if ctx.boss_worker:
-                await ctx.boss_worker.run_cycle()
-            if ctx.prison_worker:
-                await ctx.prison_worker.run_cycle()
-            if ctx.social_worker:
-                await ctx.social_worker.run_cycle()
-            await reply_target.answer("✅ <b>Внеочередной прогон успешно завершен!</b>", parse_mode="HTML")
-        except Exception as e:
-            logger.error("Ошибка во время ручного прогона: %s", e)
-            await reply_target.answer(f"❌ <b>Ошибка при прогоне:</b> {e}", parse_mode="HTML")
-        finally:
-            ctx._is_running_manual = False
-
-    asyncio.create_task(_runner())
-
-
-# --- ОБРАБОТЧИКИ КОМАНД ---
-
-@router.message(Command("start"))
-async def cmd_start(message: Message) -> None:
-    text = (
-        "👋 <b>Добро пожаловать в панель управления Общак Бот (ObwakBot)!</b>\n\n"
-        "Доступные команды:\n"
-        "• /status — сводка по персонажу и балансам\n"
-        "• /logs — последние 10 логов активности\n"
-        "• /run — принудительный запуск всех воркеров\n"
-        "• /pause — поставить планировщик на паузу\n"
-        "• /resume — возобновить работу планировщика"
-    )
-    kb = get_main_keyboard(is_paused=bot_context.is_paused())
-    await message.answer(text, parse_mode="HTML", reply_markup=kb)
-
-
-@router.message(Command("status"))
-async def cmd_status(message: Message) -> None:
-    text = await build_status_text(bot_context)
-    kb = get_main_keyboard(is_paused=bot_context.is_paused())
-    await message.answer(text, parse_mode="HTML", reply_markup=kb)
-
-
-@router.message(Command("logs"))
-async def cmd_logs(message: Message) -> None:
-    text = await build_logs_text(bot_context)
-    kb = get_main_keyboard(is_paused=bot_context.is_paused())
-    await message.answer(text, parse_mode="HTML", reply_markup=kb)
-
-
-@router.message(Command("run"))
-async def cmd_run(message: Message) -> None:
-    await execute_manual_run(bot_context, message)
-
-
-@router.message(Command("pause"))
-async def cmd_pause(message: Message) -> None:
-    bot_context.pause()
-    kb = get_main_keyboard(is_paused=True)
-    await message.answer("⏸ <b>Планировщик поставлен на паузу.</b>", parse_mode="HTML", reply_markup=kb)
-
-
-@router.message(Command("resume"))
-async def cmd_resume(message: Message) -> None:
-    bot_context.resume()
-    kb = get_main_keyboard(is_paused=False)
-    await message.answer("▶️ <b>Планировщик возобновлен.</b>", parse_mode="HTML", reply_markup=kb)
-
-
-# --- ОБРАБОТЧИКИ ИНЛАЙН-КНОПОК ---
-
-@router.callback_query(F.data == "cb_status")
-async def cb_status(query: CallbackQuery) -> None:
-    text = await build_status_text(bot_context)
-    kb = get_main_keyboard(is_paused=bot_context.is_paused())
-    try:
-        await query.message.edit_text(text, parse_mode="HTML", reply_markup=kb)
-    except Exception:
-        await query.message.answer(text, parse_mode="HTML", reply_markup=kb)
-    await query.answer()
-
-
-@router.callback_query(F.data == "cb_logs")
-async def cb_logs(query: CallbackQuery) -> None:
-    text = await build_logs_text(bot_context)
-    kb = get_main_keyboard(is_paused=bot_context.is_paused())
-    try:
-        await query.message.edit_text(text, parse_mode="HTML", reply_markup=kb)
-    except Exception:
-        await query.message.answer(text, parse_mode="HTML", reply_markup=kb)
-    await query.answer()
-
-
-@router.callback_query(F.data == "cb_run")
-async def cb_run(query: CallbackQuery) -> None:
-    await execute_manual_run(bot_context, query.message)
-    await query.answer("Запуск...")
-
-
-@router.callback_query(F.data == "cb_pause")
-async def cb_pause(query: CallbackQuery) -> None:
-    bot_context.pause()
-    kb = get_main_keyboard(is_paused=True)
-    text = await build_status_text(bot_context)
-    try:
-        await query.message.edit_text(text, parse_mode="HTML", reply_markup=kb)
-    except Exception:
-        pass
-    await query.answer("Планировщик на паузе")
-
-
-@router.callback_query(F.data == "cb_resume")
-async def cb_resume(query: CallbackQuery) -> None:
-    bot_context.resume()
-    kb = get_main_keyboard(is_paused=False)
-    text = await build_status_text(bot_context)
-    try:
-        await query.message.edit_text(text, parse_mode="HTML", reply_markup=kb)
-    except Exception:
-        pass
-    await query.answer("Планировщик возобновлен")
-
-
-public_bot_router = Router()
 
 
 def format_public_start_reply(
-    account,
+    account: Any,
     *,
     slots: dict,
     waitlist_position: Optional[int] = None,
     registration_closed: bool = False,
+    first_name: Optional[str] = None,
 ) -> tuple[str, Optional[InlineKeyboardMarkup]]:
     """Формирует текст ответа и клавиатуру для публичного входа /start."""
     if registration_closed or account is None:
@@ -318,46 +114,62 @@ def format_public_start_reply(
             None,
         )
 
-    kb = None
     pub_url = str(getattr(settings, "WEBAPP_PUBLIC_URL", "") or "").strip()
-    if pub_url.startswith("http"):
-        kb = InlineKeyboardMarkup(
-            inline_keyboard=[
-                [InlineKeyboardButton(text="Открыть панель", web_app=WebAppInfo(url=pub_url))]
-            ]
-        )
-
-    if acc_status == "pending_auth":
-        return (
-            "Добро пожаловать в Общак Бот! Для вас зарезервирован свободный слот - откройте панель для подключения.",
-            kb,
-        )
-
-    return (
-        "Добро пожаловать в Общак Бот! Ваш слот активен и готов к работе.",
-        kb,
-    )
+    kb = build_welcome_keyboard(pub_url)
+    return build_welcome_text(first_name=first_name), kb
 
 
-@public_bot_router.message(Command("start"))
-async def cmd_public_start(message: Message) -> None:
-    """Публичный вход /start для новых и обычных пользователей."""
+@router.message(Command("start"))
+async def cmd_start(message: Message) -> None:
+    """Публичный приветственный экран /start для любого пользователя Telegram."""
     user = getattr(message, "from_user", None)
-    if user is None or not getattr(user, "id", None):
-        return
-    from core.database import register_or_get_telegram_user
-
+    first_name = getattr(user, "first_name", None) if user is not None else None
     eng = getattr(bot_context, "db_engine", None)
-    res = await register_or_get_telegram_user(
-        tg_id=int(user.id),
-        username=getattr(user, "username", None),
-        nickname=getattr(user, "full_name", None) or getattr(user, "first_name", None),
-        engine=eng,
+
+    if eng is not None and user is not None and getattr(user, "id", None):
+        from core.database import register_or_get_telegram_user
+
+        res = await register_or_get_telegram_user(
+            tg_id=int(user.id),
+            username=getattr(user, "username", None),
+            nickname=getattr(user, "full_name", None) or first_name,
+            engine=eng,
+        )
+        text, kb = format_public_start_reply(
+            res.get("account"),
+            slots=res.get("slots") or {},
+            waitlist_position=res.get("waitlist_position"),
+            registration_closed=bool(res.get("registration_closed")),
+            first_name=first_name,
+        )
+        await message.answer(text, parse_mode="HTML", reply_markup=kb)
+        return
+
+    pub_url = str(getattr(settings, "WEBAPP_PUBLIC_URL", "") or "").strip()
+    await message.answer(
+        build_welcome_text(first_name=first_name),
+        parse_mode="HTML",
+        reply_markup=build_welcome_keyboard(pub_url),
     )
-    text, kb = format_public_start_reply(
-        res.get("account"),
-        slots=res.get("slots") or {},
-        waitlist_position=res.get("waitlist_position"),
-        registration_closed=bool(res.get("registration_closed")),
-    )
-    await message.answer(text, reply_markup=kb)
+
+
+cmd_public_start = cmd_start
+
+
+async def setup_bot_ui(bot: Any, webapp_url: Optional[str] = None) -> None:
+    """Настраивает список команд (/start) и кнопку меню «Открыть Общак» в Telegram."""
+    if bot is None:
+        return
+    try:
+        await bot.set_my_commands([BotCommand(command="start", description="Запустить Общак Бот")])
+    except Exception as e:
+        logger.warning("Не удалось обновить команды бота (set_my_commands): %s", e)
+
+    url = str(webapp_url if webapp_url is not None else getattr(settings, "WEBAPP_PUBLIC_URL", "") or "").strip()
+    if url.startswith("http"):
+        try:
+            await bot.set_chat_menu_button(
+                menu_button=MenuButtonWebApp(text="Открыть Общак", web_app=WebAppInfo(url=url))
+            )
+        except Exception as e:
+            logger.warning("Не удалось настроить кнопку меню бота (set_chat_menu_button): %s", e)

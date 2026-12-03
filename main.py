@@ -39,7 +39,7 @@ from workers.fartovy_worker import FartovyWorker
 from workers.zaruby_worker import ZarubyWorker
 from workers.status_guard_worker import StatusGuardWorker
 from bot.notifier import TelegramNotifier
-from bot.handlers import router as bot_router, public_bot_router, bot_context
+from bot.handlers import router as bot_router, public_bot_router, bot_context, setup_bot_ui
 from web.app import app as web_app
 
 logging.basicConfig(
@@ -392,6 +392,7 @@ async def run_bot(once_mode: bool = False) -> None:
 
     polling_task = None
     if bot and dp:
+        await setup_bot_ui(bot, getattr(settings, "WEBAPP_PUBLIC_URL", ""))
         polling_task = asyncio.create_task(dp.start_polling(bot, handle_signals=False))
         logger.info("Telegram polling запущен.")
 

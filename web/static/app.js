@@ -4,7 +4,7 @@
  */
 
 const API_BASE = "/api/v1";
-const ASSET_VERSION = "20261202_05";
+const ASSET_VERSION = "20261202_06";
 
 function escapeHtml(str) {
   if (str === null || str === undefined) return "";
@@ -342,11 +342,33 @@ let imageCache = new Map();
 // 1. TELEGRAM WEBAPP & AUTH
 // ============================================================================
 
+const TG_CHROME_BG_HEX = "#0e0e0f";
 const tg = window.Telegram?.WebApp;
+
+function applyTelegramChromeColors() {
+  if (!tg) return;
+  try {
+    if (typeof tg.setHeaderColor === "function") tg.setHeaderColor(TG_CHROME_BG_HEX);
+  } catch (_) {}
+  try {
+    if (typeof tg.setBackgroundColor === "function") tg.setBackgroundColor(TG_CHROME_BG_HEX);
+  } catch (_) {}
+  try {
+    if (typeof tg.setBottomBarColor === "function") tg.setBottomBarColor(TG_CHROME_BG_HEX);
+  } catch (_) {}
+}
+
 if (tg) {
   try {
     tg.ready();
     tg.expand();
+    applyTelegramChromeColors();
+    if (typeof tg.disableVerticalSwipes === "function") {
+      tg.disableVerticalSwipes();
+    }
+    if (typeof tg.onEvent === "function") {
+      tg.onEvent("themeChanged", applyTelegramChromeColors);
+    }
     if (tg.enableClosingConfirmation) {
       tg.enableClosingConfirmation();
     }

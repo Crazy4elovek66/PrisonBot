@@ -12,7 +12,14 @@ from core.database import get_engine, init_db, get_session
 from core.models import Account, PlayerSnapshot, ActionLog
 from bot.filters import AdminOnlyFilter
 from bot.notifier import TelegramNotifier
-from bot.handlers import BotContext, build_status_text, build_logs_text, get_main_keyboard
+from bot.handlers import (
+    BotContext,
+    build_welcome_keyboard,
+    build_welcome_text,
+    cmd_start,
+    router as bot_router,
+    setup_bot_ui,
+)
 
 
 @pytest.mark.asyncio
@@ -100,51 +107,63 @@ async def bot_test_setup():
 
 
 @pytest.mark.asyncio
-async def test_status_formatting_and_pause_resume(bot_test_setup):
-    """Проверка форматирования текста /status и переключения режимов паузы планировщика."""
-    engine = bot_test_setup
+async def test_public_start_welcome_and_single_button(monkeypatch):
+    """Команда /start доступна любому пользователю и отдает ровно одну кнопку 'Открыть Общак'."""
+    monkeypatch.setattr(settings, "ADMIN_TG_ID", 111111)
+    monkeypatch.setattr(settings, "WEBAPP_PUBLIC_URL", "https://obwak.example.com/")
 
-    mock_scheduler = MagicMock()
-    mock_scheduler.pause = MagicMock()
-    mock_scheduler.resume = MagicMock()
-    mock_scheduler.state = 1  # STATE_RUNNING
+    msg = SimpleNamespace(
+        from_user=SimpleNamespace(id=999888777, username="player1", first_name="Иван <Tag>"),
+        answer=AsyncMock(),
+    )
+    await cmd_start(msg)
+    msg.answer.assert_awaited_once()
+    text = msg.answer.call_args.args[0]
+    kwargs = msg.answer.call_args.kwargs
 
-    ctx = BotContext(db_engine=engine, scheduler=mock_scheduler)
+    assert kwargs["parse_mode"] == "HTML"
+    assert "Иван &lt;Tag&gt;" in text
+    assert "Общак Бот" in text
+    for forbidden in ("/status", "/logs", "/run", "/pause", "/resume", "Открыть WebApp"):
+        assert forbidden not in text
 
-    # 1. Проверка активного статуса
-    assert ctx.is_paused() is False
-    status_text = await build_status_text(ctx)
-    assert "25" in status_text  # Уровень
-    assert "88800" in status_text  # Авторитет
-    assert "65/100" in status_text  # Энергия
-    assert "5500" in status_text  # Папиросы
-    assert "777" in status_text  # Рубли
-    assert "Активен" in status_text
-    assert "prison_work" in status_text
+    kb = kwargs["reply_markup"]
+    assert kb is not None
+    assert len(kb.inline_keyboard) == 1
+    assert len(kb.inline_keyboard[0]) == 1
+    btn = kb.inline_keyboard[0][0]
+    assert btn.text == "Открыть Общак"
+    assert btn.web_app.url == "https://obwak.example.com/"
 
-    # 2. Проверка паузы
-    ctx.pause()
-    mock_scheduler.pause.assert_called_once()
-    assert ctx.is_paused() is True
-    status_text_paused = await build_status_text(ctx)
-    assert "На паузе" in status_text_paused
+    # При пустом WEBAPP_PUBLIC_URL клавиатура None (без падения)
+    assert build_welcome_keyboard("") is None
+    assert "Привет! Это Общак Бот" in build_welcome_text(None)
 
-    # 3. Проверка возобновления
-    ctx.resume()
-    mock_scheduler.resume.assert_called_once()
-    assert ctx.is_paused() is False
 
-    # 4. Проверка клавиатуры
-    kb_active = get_main_keyboard(is_paused=False)
-    assert any(b.text == "⏸ Пауза" for row in kb_active.inline_keyboard for b in row)
+def test_legacy_commands_and_callbacks_removed():
+    """Устаревшие команды (/status, /logs, /run, /pause, /resume) и callback-кнопки удалены с роутера."""
+    assert len(bot_router.callback_query.handlers) == 0
+    assert len(bot_router.message.handlers) == 1
+    h = bot_router.message.handlers[0]
+    assert h.callback is cmd_start
 
-    kb_paused = get_main_keyboard(is_paused=True)
-    assert any(b.text == "▶️ Возобновить" for row in kb_paused.inline_keyboard for b in row)
 
-    # 5. Проверка форматирования логов
-    logs_text = await build_logs_text(ctx)
-    assert "prison_work" in logs_text
-    assert "200" in logs_text
+@pytest.mark.asyncio
+async def test_setup_bot_ui_commands_and_menu_button():
+    """setup_bot_ui выставляет в меню команд только /start и кнопку MenuButtonWebApp 'Открыть Общак'."""
+    mock_bot = MagicMock()
+    mock_bot.set_my_commands = AsyncMock()
+    mock_bot.set_chat_menu_button = AsyncMock()
+
+    await setup_bot_ui(mock_bot, "https://obwak.example.com/")
+    mock_bot.set_my_commands.assert_awaited_once()
+    cmds = mock_bot.set_my_commands.call_args.args[0]
+    assert [c.command for c in cmds] == ["start"]
+
+    mock_bot.set_chat_menu_button.assert_awaited_once()
+    menu_btn = mock_bot.set_chat_menu_button.call_args.kwargs["menu_button"]
+    assert menu_btn.text == "Открыть Общак"
+    assert menu_btn.web_app.url == "https://obwak.example.com/"
 
 
 @pytest.mark.asyncio
