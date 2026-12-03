@@ -1,158 +1,182 @@
-# ТЕХНИЧЕСКОЕ ЗАДАНИЕ: УСТРАНЕНИЕ СДВИГА ID В АВТОДОКУПЕ КЛЮЧЕЙ БОССОВ (МАХНО / ЛЮТЫЙ), ЗАЩИТА ОТ 429 ПРИ ПОКУПКЕ КЛЮЧЕЙ, ФИКС КД РУКОПАШКИ И ПОЛИРОВКА ТЕЛЕМЕТРИИ ПО ЖИВОМУ СЛЕПКУ
+# ТЕХНИЧЕСКОЕ ЗАДАНИЕ: ОФОРМЛЕНИЕ ПРИВЕТСТВЕННОГО ЭКРАНА TELEGRAM-БОТА (`/start`), ОТКЛЮЧЕНИЕ СТАРЫХ КОМАНД И БЕСШОВНАЯ ВИЗУАЛЬНАЯ ИНТЕГРАЦИЯ WEBAPP В СТИЛЕ «БЕТОН И МЕДЬ»
 
-Ты выступаешь в роли Senior Principal Python Backend инженера (Python / AsyncIO / FastAPI / SQLAlchemy 2.0 / PostgreSQL 18 / psutil / Pytest).
+Ты выступаешь в роли Senior Principal Full-Stack & Frontend инженера (Python / Aiogram 3 / FastAPI / Telegram Mini Apps SDK / HTML5 / CSS3 / Vanilla JavaScript / Pytest).
 
-Анализ живого диагностического слепка продакшн-сервера (`obwakbot-snapshot-2026-12-02_18-11.md`, версия `v3.11.3`) выявил точные первопричины 4 реальных проблем:
-1. **КРИТИЧНО - Сдвиг ID на 1 босса в автодокупе ключей (`workers/boss/summon.py`):**
-   - У аккаунта `#1` в интерфейсе включена галочка автодокупа **только для Махно (`6 / 18 руб.`)**, при этом Махно стоит на позиции `#3` очереди (`5/7`, `0/3` ключей от Сизого), а на балансе достаточно рублей (`597 руб.`, несгораемый остаток `0`).
-   - Вместо Махно бот пропускает его и пытается докупать ключи / призывать **Лютого (`ID=4`, Авторитетный)** (у которого галочка автодокупа выключена!), что подтверждается слепком: в `boss_buy_blocklist` попал именно **Лютый (`ID=4`)**, а в логе `ActionLog` в `16:14` зафиксирован `buy_boss_key -> HTTP 429`, в `16:16` `boss_buy_circuit_breaker -> HTTP 400` на Лютого, после чего бот ушел бить Палыча, Циклопа, Раису, Беса и Паленого, так и не добив Махно до `7/7`.
-   - Причина: чекбоксы в UI подписаны по **целевому призываемому боссу** (`Сизый 3/9`, `Махно 6/18`, `Лютый 18/54`, `Циклоп 3/9`, `Раиса 6/6`, `Бес 18/54`), тогда как `workers/boss/summon.py` проверяет `key_boss_id not in selected_ids` (ID босса-донора ключа: у Махно `boss_id=3`, но `key_boss_id=2` от Сизого; у Лютого `boss_id=4`, а `key_boss_id=3` от Махно!). В результате проверка `2 in [3]` дает `False` для Махно, а `3 in [3]` дает `True` для Лютого.
-2. **Частые `HTTP 429` на `/api/boss/buy-keys` (10 ошибок в `ActionLog`):**
-   - При покупке нескольких ключей подряд (или повторных попытках) сервер игры отвечает `429 Too Many Requests`. Необходимо сверить контракт `/api/boss/buy-keys` в `parsed_js/bundle.js` (поддержка `count`/`quantity` в одном запросе либо корректная пауза и retry с backoff).
-3. **25 ошибок `boss_melee_hit` на перезарядке (`workers/boss/melee.py`):**
-   - В `ActionLog` зафиксировано 20 ошибок подряд каждые 2 минуты (`08:04 - 08:42`): `{"success":false,"message":"Перезарядка kneeear (осталось: 07:20:00)"}`, а также ошибки по `kickballs` (`12:09 - 15:44`) и `pokeeyes` (`17:32`). Причина - рассинхрон регистра имен ударов (`kneeear` vs `kneeEar`) или отсутствие сохранения оставшегося КД из ответа сервера при отказе.
-4. **Два мелких дефекта из слепка:**
-   - В `client/api/raids.py`: `[WARNING] Ошибка получения списка набора бригад: 'list' object has no attribute 'get'` после `GET /api/guild/recruitment/list?limit=100 -> 200 OK` (API возвращает JSON-массив `list`, а код вызывает `.get()`).
-   - В `core/admin_telemetry.py` и `core/admin_snapshot.py`: `CPU процесса` показывает `0.0%` и `VMS` показывает `- МБ` (нужно кэшировать `psutil.Process` на уровне модуля и читать `vms`), в таблице `## 4. Состояние модулей планировщика` колонка `Интервал (с)` пустая (`-`), а время в сыром UTC ISO; в `## 5. Предохранители` вложенная строка `- Акк #1: Лютый...` разрывает Markdown-таблицу.
+Платформа **Общак Бот** (`ObwakBot`) готова к многопользовательскому запуску, и сейчас требуется привести в порядок пользовательскую «витрину» - как в самом чате Telegram-бота, так и в оформлении окна WebApp (Mini App):
+1. **Чистый приветственный экран бота без старых команд (`bot/handlers.py`, `main.py`):**
+   - Сейчас после `/start` бот показывает устаревшее техническое меню с командами (`/status`, `/logs`, `/run`, `/pause`, `/resume`) и 5 кнопками (`Статус`, `Запустить сейчас`, `Пауза`, `Логи`, `Открыть WebApp`), к тому же закрытое `AdminOnlyFilter`.
+   - Необходимо полностью отключить устаревший командно-кнопочный функционал в чате бота и оставить аккуратное, понятное **приветственное сообщение для любого пользователя** с кратким и емким описанием возможностей **Общак Бот** и **единственной кнопкой** `Открыть Общак` (вместо `Открыть WebApp`).
+2. **Бесшовное и стильное оформление окна Telegram WebApp (`web/static/index.html`, `web/static/app.js`, `web/static/theme_concrete_copper.css`, `web/static/styles.css`):**
+   - Сейчас при открытии Mini App в Telegram сверху (шапка `ОБЩАК БОТ`) и снизу (полоса `@obwak_bot`) отображаются стандартные **синие поля Telegram** (`#17212b`), которые резко контрастируют с темной графитово-бетонной палитрой приложения «Бетон и Медь», а справа на десктопе торчит системный светлый скроллбар.
+   - Необходимо перекрасить системные панели Telegram (верхнюю шапку, фон viewport и нижнюю панель) точно в базовый цвет темы через Telegram WebApp SDK (`setHeaderColor`, `setBackgroundColor`, `setBottomBarColor`), устранить синюю вспышку при загрузке, добавить бесшовную стыковку верхнего HUD, аккуратный темный скроллбар и поддержку `safe-area` на мобильных устройствах.
 
 **Жесткие ограничения и правила безопасности:**
-- **Fail-Closed защита рублей и бумаги:** НЕ ослаблять проверку несгораемого остатка (`reserve`), белого списка боссов и защиту от переплаты.
-- **Клиентский Mini App:** менять `web/static/index.html` / `web/static/js/*` ТОЛЬКО если в чекбоксах автодокупа реально сохраняются неверные ID (если там уже хранятся `boss_id` целевых боссов `2, 3, 4, 10, 11, 12` - клиентский фронтенд, `ASSET_VERSION` и `sw.js` НЕ трогать!).
-- **НЕ менять** `version.json` вручную.
+- **Многопользовательский доступ к `/start`:** команда `/start` должна отвечать **любому** пользователю Telegram (не только `ADMIN_TG_ID`), корректно экранируя `first_name` через `html.escape`, при этом реальная авторизация и лимит слотов по-прежнему контролируются внутри WebApp.
+- **Сохранность уведомлений:** НЕ ломать `bot/notifier.py` - отправка игровых/сервисных уведомлений в Telegram должна продолжить работать в штатном режиме.
+- **Запрет Emoji в клиентском WebApp UI:** во всех файлах `web/static/index.html`, `web/static/app.js` и `web/static/js/*.js` строго запрещены символы Emoji и пустые `<button></button>` (`tests/test_ui_theme.py` обязан проходить!). В тексте самого Telegram-сообщения в `bot/handlers.py` легкое и сдержанное оформление допустимо, но без перегруза.
+- **НЕ менять** `version.json` вручную, **НЕ трогать** админ-панель (`/admin`) и бизнес-логику воркеров.
 - **НЕ выполнять** `git commit`, `git push` и ручной SSH/SFTP-деплой на VPS.
-- В `RELEASE_NOTES.md` и рекомендованном сообщении коммита использовать строго нейтральные пользовательские формулировки (`<!-- bump: patch -->`) без упоминания админ-панели, названий БД и внутренней архитектуры.
-- Во всех файлах, комментариях, текстах UI, тестах и `RELEASE_NOTES.md` использовать обычный дефис `-` вместо длинного тире.
+- В `RELEASE_NOTES.md` и рекомендованном сообщении коммита использовать строго нейтральные пользовательские формулировки (`<!-- bump: patch -->`).
+- Во всех файлах, комментариях, текстах сообщений/UI, тестах и `RELEASE_NOTES.md` использовать обычный дефис `-` вместо длинного тире.
 
 ---
 
 ## 1. ЦЕЛЬ И БИЗНЕС-ТРЕБОВАНИЯ
 
-1. **Устранение сдвига `boss_id` vs `key_boss_id` в автодокупе ключей (`workers/boss/summon.py`, `client/api/boss.py`, проверка `web/static/index.html` и `web/static/js/profile_routine.js` / `bosses_prisons.js`):**
-   - Проверить точные `value` всех 6 чекбоксов автодокупа ключей в `web/static/index.html` и их обработку на фронтенде и бэкенде (`boss_auto_buy_keys_ids`):
-     - `Сизый` (`boss_id = 2`) -> требует ключи от `Кирпич` (`key_boss_id = 1`, `3 / 9 руб.`)
-     - `Махно` (`boss_id = 3`) -> требует ключи от `Сизый` (`key_boss_id = 2`, `6 / 18 руб.`)
-     - `Лютый` (`boss_id = 4`) -> требует ключи от `Махно` (`key_boss_id = 3`, `18 / 54 руб.`)
-     - `Циклоп` (`boss_id = 10`) -> требует ключи от `Палыч` (`key_boss_id = 9`, `3 / 9 бум.`)
-     - `Раиса` (`boss_id = 11`) -> требует ключи от `Циклоп` (`key_boss_id = 10`, `6 / 6 бум.`)
-     - `Бес` (`boss_id = 12`) -> требует ключи от `Раиса` (`key_boss_id = 11`, `18 / 54 бум.`)
-   - Привести проверку белого списка в `workers/boss/summon.py` (`_maybe_auto_buy_keys_for_boss`) строго к **ID целевого призываемого босса (`boss_id`)**, а сам запрос покупки ключей (`POST /api/boss/buy-keys`) выполнять строго с **`key_boss_id`** (ID босса-донора, чей ключ нужен для призыва `boss_id`, сверив с `parsed_js/bundle.js`!).
-   - Убедиться, что при выборе в UI галочки **«Махно»** (`selected_ids = [3]`):
-     - бот докупает ключи `key_boss_id = 2` (от Сизого) за `6` руб./шт. (`18` руб. за 3 шт.) и призывает **Махно (`boss_id = 3`)** до достижения его суточного лимита `7/7`;
-     - для **Лютого (`boss_id = 4`)** при невыбранной галочке `4` в логе четко возвращается `boss_not_in_buy_whitelist` без единого запроса покупки ключей и без призыва Лютого.
-   - Проверить все существующие тесты (`tests/test_boss_worker.py`, `tests/test_boss_keys_and_stashed_gear.py`, `tests/test_boss_auto_buy_keys_fix.py`), чтобы ни один тест не закреплял ошибочное сопоставление `key_boss_id in selected_ids`.
+1. **Переработка Telegram-бота: только приветствие и кнопка «Открыть Общак» (`bot/handlers.py`, `main.py`):**
+   - Полностью убрать/отключить из роутера бота обработчики устаревших команд `/status`, `/logs`, `/run`, `/pause`, `/resume` и соответствующие inline-кнопки/callback-обработчики (`status`, `run`, `pause`, `resume`, `logs`).
+   - Снять ограничение `AdminOnlyFilter` с команды `/start` (если оно стоит на роутере - перенести или убрать, чтобы любой новый пользователь мог нажать «Старт» и открыть приложение).
+   - Сформировать чистое, емкое и дружелюбное HTML-приветствие по `/start` (с обращением по имени `first_name` пользователя, если доступно), из которого за 3 секунды понятно, что это за продукт:
+     - что бот автоматизирует рутину в игре «Тюряга» 24/7 даже в офлайне и служит удобным WebApp-клиентом;
+     - краткий структурированный список ключевых возможностей:
+       - **Боссы** - очередь, пресеты, рукопашка, докуп ключей и сбор наград;
+       - **Ходки и мастера** - автослив энергии (день/ночь) и умные подогревы;
+       - **Делюги и события** - бизнесы, туалетка, календарь, Меняла и авто-взаимодействия;
+       - **Игры и Зарубы** - Катала, Покер, Фартовый и Колесо с защитой валют;
+       - **Кореша и Примерочная** - фильтры заявок, тату, шмот, хаты и лента дропов;
+     - понятный призыв к действию: открыть приложение кнопкой ниже.
+   - Прикрепить к приветственному сообщению **единственную inline-кнопку**:
+     - текст: `Открыть Общак` (строго без старого названия `Открыть WebApp`);
+     - действие: `WebAppInfo(url=webapp_url)` (если `WEBAPP_URL` не настроен - безопасный fallback без падения).
+   - При старте бота (`main.py` / `setup_bot_commands` в `bot/handlers.py`):
+     - через `bot.set_my_commands(...)` оставить в меню команд Telegram только `/start` (`Запустить Общак Бот`), чтобы старые `/status`, `/logs`, `/run`, `/pause`, `/resume` исчезли из подсказок Telegram;
+     - через `bot.set_chat_menu_button(...)` (если задан `WEBAPP_URL`) программно выставлять нижнюю нативную кнопку меню Telegram `MenuButtonWebApp(text="Открыть Общак", web_app=WebAppInfo(url=webapp_url))` (в `try/except`, чтобы не ломать запуск при сетевой ошибке).
 
-2. **Устранение `HTTP 429` на `/api/boss/buy-keys` (`client/api/boss.py`, `workers/boss/summon.py`):**
-   - Проверить в `parsed_js/bundle.js` точный формат тела запроса `POST /api/boss/buy-keys` (поля `bossId` / `keyBossId`, `count` / `amount` / `quantity`).
-   - Если игровой API поддерживает покупку `missing_keys` за **один запрос** - передавать нужное количество сразу в одном запросе (уменьшая число запросов в 3 раза).
-   - Если игровой API покупает строго по 1 ключу за запрос - добавить человекоподобную паузу `0.9-1.3с` между запросами покупки ключей + мягкий retry при `429` (до 2 повторов с паузой `2.0-3.5с`, соблюдая `Retry-After` если есть). При неисчерпаемом `429` ставить только короткий `_TEMP_BUY_COOLDOWN` (НЕ записывать в суточный `boss_buy_blocklist`!).
-
-3. **Устранение спама ошибок `boss_melee_hit` на перезарядке (`workers/boss/melee.py`):**
-   - Проверить логику определения готовности и обработки отказов рукопашных ударов (`punchChest`, `kickBalls`, `pokeEyes`, `kneeEar`) в `workers/boss/melee.py`.
-   - Привести сопоставление ключей ударов к строго регистронезависимому виду (`weapon_key.lower()`), чтобы `kneeear` / `kickballs` / `pokeeyes` / `punchchest` из ответов игры всегда сопоставлялись с `kneeEar` / `kickBalls` / `pokeEyes` / `punchChest`.
-   - Добавить парсинг текста ответа игры вида `Перезарядка <weapon> (осталось: HH:MM:SS)` (как при `200 OK` с `success: false`, так и при `400 Bad Request`) и немедленно сохранять вычисленный `ready_at` в локальный КД-кэш аккаунта, чтобы воркер НЕ долбил этот удар каждые 2 минуты до истечения таймера.
-
-4. **Исправление `client/api/raids.py` (`GET /api/guild/recruitment/list`):**
-   - В `client/api/raids.py` при разборе ответа `/api/guild/recruitment/list` корректно обрабатывать `isinstance(data, list)` напрямую, а для `dict` искать ключи `items` / `guilds` / `list` / `data`, полностью убрав warning `'list' object has no attribute 'get'`.
-
-5. **Полировка телеметрии и Markdown-слепка (`core/admin_telemetry.py`, `core/admin_snapshot.py`):**
-   - В `core/admin_telemetry.py`:
-     - кэшировать `psutil.Process(os.getpid())` в модульной переменной и прогревать первый замер `cpu_percent(None)` (для процесса и хоста), чтобы `CPU процесса` и `Загрузка CPU` показывали реальные проценты вместо `0.0%`;
-     - корректно вычислять и отдавать `vms_mb` из `mem.vms / (1024 * 1024)` (убрать `-` в `RAM RSS/VMS`).
-   - В `core/admin_snapshot.py`:
-     - в `## 4. Состояние модулей планировщика` подставлять реальный `interval_sec` (из `ModuleRegistry` / `APScheduler`) и форматировать `Последний запуск` в `HH:MM:SS DD.MM.YYYY МСК`;
-     - в `## 5. Предохранители` выводить список заблокированных боссов `boss_buy_blocklist` в отдельном подсписке строго ПОСЛЕ таблицы (например, `### Детали блок-листа докупки ключей`), чтобы Markdown-таблица всегда оставалась валидной.
+2. **Бесшовное и стильное оформление Telegram WebApp (`web/static/index.html`, `web/static/app.js`, `web/static/theme_concrete_copper.css`, `web/static/styles.css`):**
+   - Проверить точный базовый цвет фона темы «Бетон и Медь» в `web/static/theme_concrete_copper.css` (например, `#0e0d0c` / `#121110` - взять реальный hex из `--bg-base` / `body`).
+   - **Устранение синих верхнего и нижнего полей Telegram (и на Desktop, и на Mobile):**
+     - Добавить в `<head>` файла `web/static/index.html` сразу после подключения `telegram-web-app.js` компактный ранний синхронный `<script>` (выполняется до рендера DOM, исключая синюю вспышку), который:
+       1. вызывает `tg.ready()` и `tg.expand()`;
+       2. задает `tg.setHeaderColor(BG_HEX)` (красит верхнюю полосу `ОБЩАК БОТ` из синей в точный графитово-бетонный цвет приложения);
+       3. задает `tg.setBackgroundColor(BG_HEX)` (красит фон подложки и overscroll);
+       4. вызывает `if (typeof tg.setBottomBarColor === 'function') tg.setBottomBarColor(BG_HEX)` (красит нижнюю полосу `@obwak_bot` из синей в точный цвет приложения);
+       5. вызывает `if (typeof tg.disableVerticalSwipes === 'function') tg.disableVerticalSwipes()` (убирает случайное смахивание Mini App при прокрутке вверх);
+       6. на мобильных клиентах при поддержке `tg.requestFullscreen` и наличии `safeAreaInset` НЕ ломает верстку - проанализировать безопасное поведение (рекомендуется на старте использовать `expand()` + точное совпадение цветов `Header/Background/BottomBar`, так как в Telegram Desktop верхний и нижний бар являются нативной рамкой модального окна, а перекраска в единый `#hex` полностью «растворяет» синие границы и делает окно монолитным без наезда системных кнопок на HUD!).
+     - Продублировать применение цветов в `web/static/app.js` при инициализации и в подписке `tg.onEvent('themeChanged', applyTelegramChromeColors)`, чтобы при смене системной темы Telegram синий цвет не возвращался.
+     - Обновить `<meta name="theme-color" content="<EXACT_BG_HEX>">` и `viewport-fit=cover` в `web/static/index.html`.
+   - **Визуальная полировка стыковки и скролла («Бетон и Медь»):**
+     - В `web/static/theme_concrete_copper.css` / `web/static/styles.css`:
+       - сделать верхний HUD (`header` / `.top-hud`) визуально слитым с перекрашенной шапкой Telegram: единый глубокий фоновый цвет без резкой верхней рамки, тонкая нижняя медная линия-разделитель с мягким свечением (`rgba(217, 119, 54, 0.22)`), аккуратный `backdrop-filter: blur(10px)` при прокрутке;
+       - добавить учет `env(safe-area-inset-top)` / `var(--tg-content-safe-area-inset-top, 0px)` и `env(safe-area-inset-bottom)` / `var(--tg-safe-area-inset-bottom, 0px)` для идеального отступа снизу и сверху;
+       - стилизовать полосу прокрутки (`::-webkit-scrollbar` и `scrollbar-width: thin; scrollbar-color`) в тон темного бетона с тонким медным/графитовым ползунком (4-6px), чтобы убрать грубый светло-серый системный скроллбар справа (как на скриншоте десктопного WebApp);
+       - убрать `overscroll-behavior-y: none` / `background-color` на `html, body` с точным совпадением `BG_HEX`, чтобы при потягивании страницы не просвечивал синий или белый фон.
+   - Синхронно обновить версии ассетов:
+     - `ASSET_VERSION = "20261202_06"` в `web/static/app.js`, `web/static/index.html`, `core/version.py`;
+     - `ASSET_CACHE_NAME = "prisonbot-assets-v64"` в `web/static/sw.js`.
 
 ---
 
 ## 2. КОНФИГУРАЦИЯ
 
-### Создаваемые / обновляемые тестовые файлы
-- `tests/test_boss_auto_buy_keys_fix.py` - добавить жесткие регрессионные тесты:
-  - выбран только Махно (`boss_auto_buy_keys_ids=[3]`) -> при `0/3` ключей от Сизого (`key_boss_id=2`) бот докупает ключи именно `key_boss_id=2` для **Махно (`boss_id=3`)** и призывает Махно, а **Лютого (`boss_id=4`)** пропускает с причиной `boss_not_in_buy_whitelist`;
-  - аналогичная проверка таблицы соответствия для всех 6 боссов (`2->1`, `3->2`, `4->3`, `10->9`, `11->10`, `12->11`);
-  - проверка отсутствия спама `boss_melee_hit` после ответа `Перезарядка kneeear (осталось: 07:20:00)`;
-  - проверка парсинга `list`-ответа в `client/api/raids.py`;
-  - проверка валидности Markdown-таблиц и наличия `vms_mb` / `interval_sec` в `admin_snapshot.py`.
-
 ### Изменяемые файлы
-- `workers/boss/summon.py` - исправление проверки `boss_id in selected_ids` вместо `key_boss_id in selected_ids`, покупка `key_boss_id` с защитой от `429`.
-- `client/api/boss.py` - проверка/поддержка пакетной или аккуратной покупки ключей `/api/boss/buy-keys` по контракту `parsed_js/bundle.js` + ретрай при `429`.
-- `workers/boss/melee.py` - регистронезависимая нормализация ключей ударов и парсинг КД `осталось: HH:MM:SS` из отказов сервера.
-- `client/api/raids.py` - безопасная обработка `list` в ответе `/api/guild/recruitment/list`.
-- `core/admin_telemetry.py`, `core/admin_snapshot.py` - кэширование `psutil.Process` для реальных CPU/VMS, формат времени и интервалов модулей, валидная таблица предохранителей.
-- `web/static/index.html` / `web/static/js/*` - **ТОЛЬКО если** аудит покажет, что `value` чекбоксов в HTML не совпадает с целевыми `boss_id` (`2, 3, 4, 10, 11, 12`) (в этом случае синхронно поднять `ASSET_VERSION` и `sw.js`; иначе НЕ трогать!).
+- `bot/handlers.py` - замена `/start` на чистое приветственное сообщение для всех пользователей с одной кнопкой `Открыть Общак`, удаление/отключение старых команд (`/status`, `/logs`, `/run`, `/pause`, `/resume`) и их callback-кнопок, функция настройки `set_my_commands` и `MenuButtonWebApp`.
+- `main.py` - вызов настройки команд и кнопки меню бота при запуске Telegram-бота (если еще не вызывается).
+- `web/static/index.html` - ранний inline-скрипт синхронизации цветов Telegram WebApp (`setHeaderColor`, `setBackgroundColor`, `setBottomBarColor`, `disableVerticalSwipes`), `<meta name="theme-color">`, `viewport-fit=cover`, бамп `?v=20261202_06`.
+- `web/static/app.js` - `applyTelegramChromeColors()` при инициализации и на `themeChanged`, бамп `ASSET_VERSION = "20261202_06"`.
+- `web/static/theme_concrete_copper.css` и/или `web/static/styles.css` - бесшовная стыковка верхнего HUD, `safe-area` отступы, единый фон `html/body` и кастомный тонкий темный скроллбар.
+- `web/static/sw.js`, `core/version.py` - синхронное обновление `prisonbot-assets-v64` и `ASSET_VERSION = "20261202_06"`.
+- `tests/test_bot_handlers.py` - обновление тестов под новый многопользовательский `/start`, единственную кнопку `Открыть Общак` и отсутствие старых команд.
+- Актуализация ожиданий `ASSET_VERSION` / SW cache в `tests/test_asset_cache.py`, `tests/test_improvements_v2.py`, `tests/test_phase2d_frontend_modules.py`, `tests/test_pre_phase2_fixes.py`, `tests/test_ui_theme.py`, `tests/test_web_endpoints.py`, `tests/test_post_launch_fixes.py`.
 - `RELEASE_NOTES.md` - нейтральная заметка (`<!-- bump: patch -->`).
 
 ---
 
 ## 3. ЛОГИКА / АРХИТЕКТУРА
 
-### 3.1. Точное сопоставление «Целевой босс -> Ключ для покупки»
+### 3.1. Шаблон приветственного сообщения по `/start` (`bot/handlers.py`)
 ```python
-# Пользователь в UI выбирает ЦЕЛЕВОГО босса, которого хочет фармить с автодокупом:
-# boss_id=2 (Сизый)  -> покупаем ключи key_boss_id=1 (от Кирпича)  | 3 руб/ключ, 9 руб за 3
-# boss_id=3 (Махно)  -> покупаем ключи key_boss_id=2 (от Сизого)   | 6 руб/ключ, 18 руб за 3
-# boss_id=4 (Лютый)  -> покупаем ключи key_boss_id=3 (от Махно)    | 18 руб/ключ, 54 руб за 3
-# boss_id=10 (Циклоп)-> покупаем ключи key_boss_id=9 (от Палыча)   | 3 бум/ключ, 9 бум за 3
-# boss_id=11 (Раиса) -> покупаем ключи key_boss_id=10 (от Циклопа) | 6 бум/ключ, 6 бум за 1
-# boss_id=12 (Бес)   -> покупаем ключи key_boss_id=11 (от Раисы)   | 18 бум/ключ, 54 бум за 3
-```
-1. В `workers/boss/summon.py`:
-   - Белый список из настроек (`boss_auto_buy_keys_ids`) проверяется строго по **`boss_id`** (целевому боссу из очереди).
-   - Для вызова API покупки ключей и подсчета цены используется `key_boss_id` (из `boss_meta["requiredKeyBossId"]` или таблицы маппинга).
-   - В логе покупки явно указывать обоих: `Автодокуп ключей для босса ID={boss_id} ({boss_name}): покупаем {missing_keys} шт. ключа key_boss_id={key_boss_id} за {total_cost} {currency}`.
+def build_welcome_text(first_name: Optional[str] = None) -> str:
+    safe_name = html.escape((first_name or "").strip())
+    greeting = f"<b>{safe_name}, привет! Это Общак Бот</b>" if safe_name else "<b>Привет! Это Общак Бот</b>"
+    return (
+        f"{greeting}\n\n"
+        "Автоматизация и удобный WebApp-клиент для Тюряги - работает 24/7, даже когда ты не в сети.\n\n"
+        "<b>Что умеет бот:</b>\n"
+        "- <b>Боссы</b> - очередь, пресеты, рукопашка, докуп ключей и сбор наград\n"
+        "- <b>Ходки и мастера</b> - автослив энергии (день/ночь) и умные подогревы\n"
+        "- <b>Делюги и события</b> - бизнесы, туалетка, календарь, Меняла и авто-взаимодействия\n"
+        "- <b>Игры и Зарубы</b> - Катала, Покер, Фартовый и Колесо с защитой валют\n"
+        "- <b>Кореша и Примерочная</b> - фильтры заявок, тату, шмот, хаты и лента дропов\n\n"
+        "Нажми кнопку ниже, чтобы открыть приложение."
+    )
 
-### 3.2. Парсинг КД рукопашки из отказа сервера (`workers/boss/melee.py`)
-- При получении `{"success": false, "message": "Перезарядка kneeear (осталось: 07:20:00)"}` извлекать регуляркой `(\d{1,2}):(\d{2}):(\d{2})` остаток секунд (`h*3600 + m*60 + s`), вычислять `ready_at = now + rem_sec` и сохранять в per-account КД-словарь по нормализованному имени `weapon.lower()`.
-- Перед каждой попыткой удара проверять этот локальный КД-словарь - если `now < ready_at`, пропускать удар без сетевого запроса и без записи ошибки в `ActionLog`.
+
+def build_welcome_keyboard(webapp_url: str) -> Optional[InlineKeyboardMarkup]:
+    url = (webapp_url or "").strip()
+    if not url:
+        return None
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [InlineKeyboardButton(text="Открыть Общак", web_app=WebAppInfo(url=url))]
+        ]
+    )
+```
+
+### 3.2. Бесшовная синхронизация Telegram WebApp Chrome (`index.html` + `app.js`)
+```javascript
+(function syncTelegramChrome() {
+  var bgHex = "#111010"; // Подставить точный базовый hex из theme_concrete_copper.css!
+  var tg = window.Telegram && window.Telegram.WebApp;
+  if (!tg) return;
+  try { tg.ready(); } catch (_) {}
+  try { tg.expand(); } catch (_) {}
+  try { if (typeof tg.setHeaderColor === "function") tg.setHeaderColor(bgHex); } catch (_) {}
+  try { if (typeof tg.setBackgroundColor === "function") tg.setBackgroundColor(bgHex); } catch (_) {}
+  try { if (typeof tg.setBottomBarColor === "function") tg.setBottomBarColor(bgHex); } catch (_) {}
+  try { if (typeof tg.disableVerticalSwipes === "function") tg.disableVerticalSwipes(); } catch (_) {}
+})();
+```
 
 ### 3.3. Обновление `RELEASE_NOTES.md`
 ```markdown
 <!-- bump: patch -->
-Исправлено сопоставление боссов при автодокупе ключей, устранены лишние повторные попытки рукопашных ударов на перезарядке и улучшена стабильность покупок ключей.
+Обновлено приветственное меню бота и улучшено бесшовное оформление окна мини-приложения в фирменной темной палитре.
 ```
 
 ---
 
 ## 4. ТЕСТИРОВАНИЕ
 
-1. Проверить в `tests/test_boss_auto_buy_keys_fix.py`:
-   - При `boss_auto_buy_keys_ids = [3]` (выбран только Махно) и очереди `[Кирпич 7/7, Сизый 2/7 (0/3), Махно 5/7 (0/3), Лютый 2/7 (0/3), Палыч 0/7]`:
-     - Сизый пропускается с `boss_not_in_buy_whitelist`;
-     - для **Махно (`ID=3`)** покупаются ключи `key_boss_id=2` (3 шт. за 18 руб.) и вызывается `start_attack(boss_id=3, mode="pacansky")`;
-     - **Лютый (`ID=4`)** и **Палыч** не призываются, а если Махно уже `7/7`, Лютый пропускается с `boss_not_in_buy_whitelist` без попытки покупки ключей!
-   - Проверка retry/backoff при `HTTP 429` на `/api/boss/buy-keys` (без добавления в суточный `boss_buy_blocklist`).
-   - Проверка `melee.py`: после ответа `Перезарядка kneeear (осталось: 07:20:00)` на следующем тике удар `kneeEar` пропускается локально без повторного `POST /api/boss/use-weapon`.
-   - Проверка `client/api/raids.py`: ответ `[{"guildId": 1, "name": "Test"}]` (тип `list`) парсится без warning/ошибки.
-   - Проверка `core/admin_telemetry.py` и `core/admin_snapshot.py`: валидная таблица предохранителей (без разрыва строк), заполненные `vms_mb` и `interval_sec`.
-2. Прогнать `node --check` для всех измененных JS-файлов и полный `python -m pytest -q tests/` на PostgreSQL 18.7 -> `0 failed`, `0 errors`.
+1. **Тесты бота (`tests/test_bot_handlers.py`):**
+   - Вызов `/start` от **обычного пользователя** (не `ADMIN_TG_ID`) -> бот успешно отвечает приветственным текстом с именем пользователя и **ровно одной кнопкой** `Открыть Общак` (`web_app.url == WEBAPP_URL`).
+   - В тексте приветствия отсутствуют упоминания старых команд (`/status`, `/logs`, `/run`, `/pause`, `/resume`) и фраза `Открыть WebApp`.
+   - Устаревшие команды (`/status`, `/logs`, `/run`, `/pause`, `/resume`) и callback-кнопки больше не зарегистрированы на роутере бота (не выполняют никаких действий).
+   - Проверка `setup_bot_ui(bot, webapp_url)`: выставляет в `set_my_commands` только `/start` и настраивает `MenuButtonWebApp(text="Открыть Общак", ...)`.
+2. **Тесты WebApp и темы (`tests/test_ui_theme.py`, `tests/test_phase2d_frontend_modules.py`, `tests/test_asset_cache.py`):**
+   - Проверить, что в `web/static/index.html` и `web/static/app.js` присутствуют вызовы `setHeaderColor`, `setBackgroundColor`, `setBottomBarColor`, единый `<meta name="theme-color">` и `viewport-fit=cover`.
+   - Проверить, что `tests/test_ui_theme.py` (запрет Emoji, пустых кнопок и консистентность палитры) проходит без ошибок.
+   - `node --check` для `web/static/app.js`, всех `web/static/js/*.js`, `web/static/sw.js` и `web/static/admin/admin.js` -> код `0`.
+3. **Полный регрессионный прогон на PostgreSQL 18.7:**
+   - `python -m pytest -q tests/` -> `0 failed`, `0 errors`, без висячих схем `t_*` и таблиц в `public`.
 
 ---
 
 ## 5. ПОРЯДОК РЕАЛИЗАЦИИ ДЛЯ АГЕНТА
 
-- [ ] **Шаг 1. Аудит UI и бэкенда автодокупа ключей + контракта `/api/boss/buy-keys` в `parsed_js/bundle.js`**:
-  - Проверить точные значения чекбоксов `boss_auto_buy_keys_ids` в `web/static/index.html` и JS.
-  - Проверить `workers/boss/summon.py` и `client/api/boss.py`, подтвердить точное место сдвига `boss_id` vs `key_boss_id` и контракт `POST /api/boss/buy-keys` (поддержка `count` в одном запросе или поштучно).
-- [ ] **Шаг 2. Исправление автодокупа ключей и защиты от 429**:
-  - Исправить проверку белого списка строго по целевому `boss_id` (при покупке ключа `key_boss_id`) в `workers/boss/summon.py` и `client/api/boss.py`.
-  - Добавить пакетную покупку (если поддерживает API) или паузу + retry с backoff при `429`.
-- [ ] **Шаг 3. Фикс КД рукопашки, `client/api/raids.py` и полировка телеметрии/слепка**:
-  - Устранить повторные удары по оружию на КД в `workers/boss/melee.py` (case-insensitive + парсинг `осталось: HH:MM:SS`).
-  - Починить разбор `list` в `client/api/raids.py`.
-  - Доработать `core/admin_telemetry.py` (кэш `psutil.Process` для CPU/VMS) и `core/admin_snapshot.py` (интервалы, МСК-время, валидная Markdown-таблица предохранителей).
+- [ ] **Шаг 1. Аудит `bot/handlers.py`, `bot/filters.py`, `main.py` и `web/static/theme_concrete_copper.css`**:
+  - Выявить точный базовый hex-цвет фона темы «Бетон и Медь» и текущую структуру роутера бота.
+- [ ] **Шаг 2. Переработка Telegram-бота (`bot/handlers.py`, `main.py`)**:
+  - Отключить старые команды (`/status`, `/logs`, `/run`, `/pause`, `/resume`) и старые inline-кнопки.
+  - Открыть `/start` для всех пользователей с чистым приветственным экраном и единственной кнопкой `Открыть Общак`.
+  - Настроить `set_my_commands` (только `/start`) и `set_chat_menu_button` (`Открыть Общак`) при запуске бота.
+- [ ] **Шаг 3. Бесшовное оформление WebApp и бамп ассетов (`web/static/*`, `core/version.py`)**:
+  - Внедрить синхронную перекраску `Header`, `Background` и `BottomBar` Telegram в точный цвет темы «Бетон и Медь» + `disableVerticalSwipes()` + подписку на `themeChanged`.
+  - Отполировать верхний HUD, `safe-area` и темный тонкий скроллбар (строго без Emoji в клиентском HTML/JS!).
+  - Синхронно обновить `ASSET_VERSION = "20261202_06"` (`app.js`, `index.html`, `core/version.py`) и `prisonbot-assets-v64` (`sw.js`).
 - [ ] **Шаг 4. Тесты, `RELEASE_NOTES.md` и финальная верификация**:
-  - Дополнить `tests/test_boss_auto_buy_keys_fix.py` и при необходимости актуализировать затронутые тесты боссов.
-  - Обновить `RELEASE_NOTES.md` (`<!-- bump: patch -->`), не трогая `version.json`.
-  - Прогнать целевые тесты и полный `python -m pytest -q tests/` на PostgreSQL 18.7 (`0 failed`, `0 errors`).
-  - Очистить `__pycache__` и `.pytest_cache`, убедиться в чистоте БД `prisonbot_test` и `git status --short` (`git commit` и `git push` НЕ делать!).
-  - В итоговом отчете привести: подтвержденную причину сдвига Махно/Лютый, точную таблицу маппинга всех 6 боссов, контракт `/api/boss/buy-keys`, фиксы `melee.py` / `raids.py` / телеметрии, результаты тестов и рекомендованное **нейтральное русскоязычное commit-сообщение**.
+  - Обновить `tests/test_bot_handlers.py` и тесты версий ассетов, обновить `RELEASE_NOTES.md` (`<!-- bump: patch -->`), не трогая `version.json`.
+  - Прогнать `node --check`, целевые тесты и полный `python -m pytest -q tests/` на PostgreSQL 18.7 (`0 failed`, `0 errors`).
+  - Очистить `__pycache__` и `.pytest_cache`, убедиться в чистоте `prisonbot_test` и `git status --short` (`git commit` и `git push` НЕ делать!).
+  - В итоговом отчете привести: итоговый текст `/start`, список отключенных старых команд, точный hex бесшовной интеграции Telegram Chrome, результаты тестов и рекомендованное **нейтральное русскоязычное commit-сообщение**.
 
 ### Команды верификации
 
 ```bash
+node --check web/static/app.js
+for f in web/static/js/*.js; do node --check "$f"; done
+node --check web/static/sw.js
 node --check web/static/admin/admin.js
-python -m pytest -v tests/test_boss_auto_buy_keys_fix.py tests/test_boss_keys_and_stashed_gear.py tests/test_boss_worker.py tests/test_raids_api.py tests/test_admin_snapshot_and_guard_formatting.py tests/test_admin_improvements_v3.py
+python -m pytest -v tests/test_bot_handlers.py tests/test_ui_theme.py tests/test_asset_cache.py tests/test_phase2d_frontend_modules.py tests/test_web_endpoints.py
 python -m pytest -q tests/
 git status --short
 ```
