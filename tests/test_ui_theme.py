@@ -54,7 +54,7 @@ def test_ui_theme_css_strictly_isolated():
 
 def test_sw_version_updated():
     sw = Path("web/static/sw.js").read_text(encoding="utf-8")
-    assert "prisonbot-assets-v65" in sw
+    assert "prisonbot-assets-v66" in sw
     assert "SKIP_WAITING" in sw
 
 
@@ -72,11 +72,19 @@ def test_seamless_telegram_chrome_and_scrollbar():
     assert "isMobileTelegramPlatform" in index_html
     assert "isMobileTelegramPlatform" in app_js
     assert "themeChanged" in app_js
+    assert "viewportChanged" in app_js
+    assert "syncTelegramViewport" in app_js
     assert "scrollbar-width: thin" in theme_css
     assert "overflow-x: clip;" in theme_css
     assert "overflow-x: clip;" in styles_css
     assert "overscroll-behavior-y: none" not in theme_css
     assert "overscroll-behavior-y: none" not in styles_css
+    assert "white-space: normal;" in styles_css
+    assert "white-space: normal;" in theme_css
+    assert "max-width: 100%;" in styles_css
+    assert "max-width: 100%;" in theme_css
+    assert "flex-shrink: 0;" in styles_css
+    assert "flex-shrink: 0;" in theme_css
 
 
 def test_ui_theme_js_runtime_switching():

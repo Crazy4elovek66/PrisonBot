@@ -4,7 +4,7 @@
  */
 
 const API_BASE = "/api/v1";
-const ASSET_VERSION = "20261203_01";
+const ASSET_VERSION = "20261203_02";
 
 function escapeHtml(str) {
   if (str === null || str === undefined) return "";
@@ -363,16 +363,38 @@ function isMobileTelegramPlatform(webApp) {
   return platform === "ios" || platform === "android" || platform === "android_x";
 }
 
+function syncTelegramViewport() {
+  const webApp = window.Telegram?.WebApp;
+  const root = document.documentElement;
+  if (!webApp || !root) return;
+  if (typeof webApp.viewportHeight === "number" && webApp.viewportHeight > 0) {
+    root.style.setProperty("--tg-viewport-height", `${webApp.viewportHeight}px`);
+  }
+  if (typeof webApp.viewportStableHeight === "number" && webApp.viewportStableHeight > 0) {
+    root.style.setProperty("--tg-viewport-stable-height", `${webApp.viewportStableHeight}px`);
+  }
+}
+
+if (typeof window !== "undefined") {
+  window.addEventListener("resize", syncTelegramViewport);
+}
+
 if (tg) {
   try {
     tg.ready();
     tg.expand();
     applyTelegramChromeColors();
+    syncTelegramViewport();
+    if (typeof requestAnimationFrame === "function") {
+      requestAnimationFrame(() => syncTelegramViewport());
+    }
+    setTimeout(syncTelegramViewport, 80);
     if (isMobileTelegramPlatform(tg) && typeof tg.disableVerticalSwipes === "function") {
       tg.disableVerticalSwipes();
     }
     if (typeof tg.onEvent === "function") {
       tg.onEvent("themeChanged", applyTelegramChromeColors);
+      tg.onEvent("viewportChanged", syncTelegramViewport);
     }
     if (tg.enableClosingConfirmation) {
       tg.enableClosingConfirmation();

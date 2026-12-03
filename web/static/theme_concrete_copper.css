@@ -704,8 +704,26 @@ html[data-theme="concrete-copper"] .btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
-  line-height: 1.2;
+  gap: 8px;
+  max-width: 100%;
+  box-sizing: border-box;
+  white-space: normal;
+  height: auto;
+  min-height: 38px;
+  line-height: 1.3;
+  text-align: center;
+  overflow-wrap: break-word;
+}
+
+html[data-theme="concrete-copper"] .btn.btn-sm {
+  min-height: 30px;
+}
+
+html[data-theme="concrete-copper"] .btn svg,
+html[data-theme="concrete-copper"] .btn .icon,
+html[data-theme="concrete-copper"] .btn .ui-svg-icon,
+html[data-theme="concrete-copper"] .btn .btn-icon {
+  flex-shrink: 0;
 }
 
 /* Модальные окна и тосты */

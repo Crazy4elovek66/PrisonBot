@@ -600,7 +600,9 @@ html[data-active-sec="settings"] .section-pane:not(#sec-settings) {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
+  gap: 8px;
+  max-width: 100%;
+  box-sizing: border-box;
   font-weight: 600;
   font-size: 13px;
   padding: 8px 14px;
@@ -608,7 +610,19 @@ html[data-active-sec="settings"] .section-pane:not(#sec-settings) {
   border: 1px solid transparent;
   cursor: pointer;
   transition: all 0.15s ease;
-  white-space: nowrap;
+  white-space: normal;
+  height: auto;
+  min-height: 38px;
+  line-height: 1.3;
+  text-align: center;
+  overflow-wrap: break-word;
+}
+
+.btn svg,
+.btn .icon,
+.btn .ui-svg-icon,
+.btn .btn-icon {
+  flex-shrink: 0;
 }
 
 .btn:active {
@@ -647,6 +661,7 @@ html[data-active-sec="settings"] .section-pane:not(#sec-settings) {
   font-size: 11px;
   padding: 5px 10px;
   border-radius: 6px;
+  min-height: 30px;
 }
 
 .btn:disabled {
