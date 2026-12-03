@@ -4,7 +4,7 @@
  */
 
 const API_BASE = "/api/v1";
-const ASSET_VERSION = "20261202_06";
+const ASSET_VERSION = "20261203_01";
 
 function escapeHtml(str) {
   if (str === null || str === undefined) return "";
@@ -358,12 +358,17 @@ function applyTelegramChromeColors() {
   } catch (_) {}
 }
 
+function isMobileTelegramPlatform(webApp) {
+  const platform = String((webApp && webApp.platform) || "").toLowerCase();
+  return platform === "ios" || platform === "android" || platform === "android_x";
+}
+
 if (tg) {
   try {
     tg.ready();
     tg.expand();
     applyTelegramChromeColors();
-    if (typeof tg.disableVerticalSwipes === "function") {
+    if (isMobileTelegramPlatform(tg) && typeof tg.disableVerticalSwipes === "function") {
       tg.disableVerticalSwipes();
     }
     if (typeof tg.onEvent === "function") {

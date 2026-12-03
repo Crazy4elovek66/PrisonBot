@@ -54,7 +54,7 @@ def test_ui_theme_css_strictly_isolated():
 
 def test_sw_version_updated():
     sw = Path("web/static/sw.js").read_text(encoding="utf-8")
-    assert "prisonbot-assets-v64" in sw
+    assert "prisonbot-assets-v65" in sw
     assert "SKIP_WAITING" in sw
 
 
@@ -62,15 +62,21 @@ def test_seamless_telegram_chrome_and_scrollbar():
     index_html = Path("web/static/index.html").read_text(encoding="utf-8")
     app_js = Path("web/static/app.js").read_text(encoding="utf-8")
     theme_css = Path("web/static/theme_concrete_copper.css").read_text(encoding="utf-8")
+    styles_css = Path("web/static/styles.css").read_text(encoding="utf-8")
 
     assert '<meta name="theme-color" content="#0e0e0f">' in index_html
     assert "viewport-fit=cover" in index_html
     for token in ("setHeaderColor", "setBackgroundColor", "setBottomBarColor", "disableVerticalSwipes"):
         assert token in index_html
         assert token in app_js
+    assert "isMobileTelegramPlatform" in index_html
+    assert "isMobileTelegramPlatform" in app_js
     assert "themeChanged" in app_js
     assert "scrollbar-width: thin" in theme_css
-    assert "overscroll-behavior-y: none" in theme_css
+    assert "overflow-x: clip;" in theme_css
+    assert "overflow-x: clip;" in styles_css
+    assert "overscroll-behavior-y: none" not in theme_css
+    assert "overscroll-behavior-y: none" not in styles_css
 
 
 def test_ui_theme_js_runtime_switching():

@@ -66,10 +66,13 @@ html[data-theme="concrete-copper"] {
   --destructive: #c93b3b;
 }
 
-/* Базовый фон с процедурной бетонной микротекстурой (напрямую на body без лишнего stacking context) */
+/* Базовый фон с процедурной бетонной микротекстурой (единый viewport-скролл без двойного контейнера) */
 html[data-theme="concrete-copper"] {
   background-color: #0e0e0f;
-  overscroll-behavior-y: none;
+  overflow-x: clip;
+  overflow-y: auto;
+  height: auto;
+  min-height: 100%;
   scrollbar-width: thin;
   scrollbar-color: #3a342f #0e0e0f;
 }
@@ -78,7 +81,10 @@ html[data-theme="concrete-copper"] body {
   background-color: var(--cc-bg);
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='160' height='160' filter='url(%23n)' opacity='0.04'/%3E%3C/svg%3E");
   color: var(--cc-text);
-  overscroll-behavior-y: none;
+  overflow-x: clip;
+  overflow-y: visible;
+  height: auto;
+  min-height: 100%;
   padding-bottom: calc(16px + max(env(safe-area-inset-bottom, 0px), var(--tg-safe-area-inset-bottom, 0px)));
 }
 
