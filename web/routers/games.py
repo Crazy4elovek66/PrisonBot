@@ -61,6 +61,47 @@ from web.deps import (
 logger = logging.getLogger(__name__)
 router = APIRouter()
 
+async def _sync_after_inventory_mutation(account_id: int, refresh_poker: bool = True) -> None:
+    """Обновляет баланс и фишки покера в StateHub и сбрасывает кэш /state после мутаций инвентаря."""
+    hub = _get_hub(account_id)
+    hub.invalidate_slice(account_id, "state")
+    hub.invalidate_slice(account_id, "profile")
+    _flight_cache.invalidate("state", "profile")
+
+    rt = get_runtime(account_id)
+    if refresh_poker:
+        try:
+            from client.api.poker import PokerAPI
+            p_api = getattr(rt, "poker_api", None)
+            if p_api is None:
+                hc = _get_game_http_client(account_id)
+                if hc is not None:
+                    p_api = PokerAPI(hc)
+            if p_api is not None and hasattr(p_api, "get_state"):
+                p_st = await p_api.get_state()
+                if isinstance(p_st, dict):
+                    _update_game_resources_hub(
+                        account_id,
+                        {
+                            "poker_chips": int(p_st.get("chips") or 0),
+                            "poker_level": int(p_st.get("level") or 0),
+                        },
+                    )
+        except Exception as pe:
+            logger.debug("Post-mutation poker refresh failed: %s", pe)
+
+    p_cli = getattr(rt, "player_api", None)
+    db_eng = getattr(rt, "db_engine", None)
+    if p_cli is not None and db_eng is not None and hasattr(p_cli, "get_me"):
+        try:
+            me = await p_cli.get_me()
+            if isinstance(me, dict) and me:
+                from core.database import save_player_snapshot
+                await save_player_snapshot(db_eng, account_id, me)
+        except Exception as me_err:
+            logger.debug("Post-mutation player snapshot refresh failed: %s", me_err)
+
+
 @router.get("/poker/state")
 async def get_poker_state(account_id: int = 1) -> Dict[str, Any]:
     from client.api.poker import PokerAPI, POKER_COMBO_META
@@ -121,6 +162,7 @@ async def post_poker_play(payload: Dict[str, Any] = Body(default_factory=dict), 
     )
     if res.get("success"):
         _update_game_resources_hub(account_id, {"poker_chips": int(res.get("chips_left") or 0)})
+        await _sync_after_inventory_mutation(account_id, refresh_poker=False)
         _get_hub(account_id).notify_mutation(account_id, "poker_played", reason="manual_poker")
     return {"success": bool(res.get("success")), "result": res}
 
@@ -130,7 +172,10 @@ async def post_poker_box_open(payload: Dict[str, Any] = Body(...), account_id: i
     from client.api.poker import PokerAPI
     case_id = int(payload.get("caseId") or 1)
     poker_api = getattr(get_runtime(account_id), "poker_api", None) or PokerAPI(_get_game_http_client(account_id))
-    return {"success": True, "result": await poker_api.open_box(case_id)}
+    res = await poker_api.open_box(case_id)
+    await _sync_after_inventory_mutation(account_id, refresh_poker=True)
+    _get_hub(account_id).notify_mutation(account_id, "poker_box_opened", reason="manual_poker_box")
+    return {"success": True, "result": res}
 
 
 @router.get("/fartovy/state")
@@ -386,6 +431,7 @@ async def post_menyala_promo_claim(
         hub = _get_hub(account_id)
         hub.set_domain_data(account_id, "menyala", updated)
         hub.update_slice(account_id, "menyala", updated)
+        await _sync_after_inventory_mutation(account_id, refresh_poker=True)
         hub.notify_mutation(account_id, "menyala_changed", reason="manual_menyala_promo")
         return {"success": True, "result": res, "state": updated, **updated}
     except HTTPException:
@@ -436,6 +482,7 @@ async def post_menyala_exchange(
         hub = _get_hub(account_id)
         hub.set_domain_data(account_id, "menyala", updated)
         hub.update_slice(account_id, "menyala", updated)
+        await _sync_after_inventory_mutation(account_id, refresh_poker=True)
         hub.notify_mutation(account_id, "menyala_changed", reason="manual_menyala_exchange")
         return {"success": True, "result": res, "state": updated, **updated}
     except HTTPException:

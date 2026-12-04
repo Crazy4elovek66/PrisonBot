@@ -38,6 +38,8 @@ class Account(Base):
     expires_at = Column(DateTime, nullable=True)
     waitlist_joined_at = Column(DateTime, nullable=True)
     waitlist_notified_at = Column(DateTime, nullable=True)
+    terms_accepted_at = Column(DateTime, nullable=True)
+    terms_version = Column(String(32), nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
 
     __table_args__ = (

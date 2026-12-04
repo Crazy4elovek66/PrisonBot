@@ -129,15 +129,53 @@ async def get_state(
     hub = _get_hub(account_id)
     tag = _hub_source_tag(account_id)
     if not force:
-        warm = hub.get_slice(account_id, "state", max_age_seconds=30.0, source_tag=tag)
+        warm = hub.get_slice(account_id, "state", max_age_seconds=15.0, source_tag=tag)
         if warm is not None:
             cached = dict(warm.data)
             cached["is_admin"] = bool(is_admin)
             return cached
 
-    engine = get_runtime(account_id).db_engine
+    rt = get_runtime(account_id)
+    engine = rt.db_engine
 
+    # Мягкая живая досинхронизация ресурсов и фишек покера при force=True или раз в 20с
+    live_sync_entry = None if force else hub.get_slice(account_id, "state_live_sync", max_age_seconds=20.0, source_tag=tag)
+    if live_sync_entry is None:
+        hub.update_slice(account_id, "state_live_sync", {"ts": time.time()}, source_tag=tag)
+        p_api = getattr(rt, "player_api", None)
+        if p_api is not None and engine is not None and hasattr(p_api, "get_me"):
+            try:
+                me_data = await p_api.get_me()
+                if isinstance(me_data, dict) and me_data:
+                    await save_player_snapshot(engine, account_id, me_data)
+            except Exception as me_err:
+                logger.debug("Live player snapshot refresh in get_state skipped: %s", me_err)
+        pk_api = getattr(rt, "poker_api", None)
+        if pk_api is not None and hasattr(pk_api, "get_state"):
+            try:
+                pk_st = await pk_api.get_state()
+                if isinstance(pk_st, dict) and "chips" in pk_st:
+                    _update_game_resources_hub(
+                        account_id,
+                        {
+                            "poker_chips": int(pk_st.get("chips") or 0),
+                            "poker_level": int(pk_st.get("level") or 0),
+                        },
+                    )
+            except Exception as pk_err:
+                logger.debug("Live poker refresh in get_state skipped: %s", pk_err)
+
+    acc_terms_at = None
+    acc_terms_ver = None
     async with get_session(engine) as session:
+        acc_row = (
+            await session.execute(
+                select(Account.terms_accepted_at, Account.terms_version).where(Account.id == account_id)
+            )
+        ).first()
+        if acc_row is not None:
+            acc_terms_at, acc_terms_ver = acc_row[0], acc_row[1]
+
         # 1. Последний снимок игрока
         snap_stmt = select(PlayerSnapshot).where(PlayerSnapshot.account_id == account_id).order_by(PlayerSnapshot.id.desc()).limit(1)
         snap_res = await session.execute(snap_stmt)
@@ -272,9 +310,16 @@ async def get_state(
     ver_info = get_version_info()
     asset_ver = get_client_asset_version()
     sync_meta = hub.get_domains_telemetry(account_id)
+    from core.config import settings as _cfg_settings
+    terms_ver = str(getattr(_cfg_settings, "CURRENT_TERMS_VERSION", "v1") or "v1")
+    terms_required = bool(acc_terms_at is None)
+
     payload = {
         "success": True,
         "server_now_ts": round(get_game_now_ts(), 3),
+        "terms_required": terms_required,
+        "terms_version": acc_terms_ver or terms_ver,
+        "terms_accepted_at": acc_terms_at.isoformat() if acc_terms_at else None,
         "asset_version": asset_ver,
         "app_version": {
             "version": ver_info.get("version", "3.0.0"),
@@ -304,6 +349,39 @@ async def get_state(
     }
     hub.update_slice(account_id, "state", payload, source_tag=tag)
     return {**payload, "is_admin": bool(is_admin)}
+
+
+@router.post("/auth/accept-terms")
+async def accept_terms(
+    payload: Dict[str, Any] = Body(default_factory=dict),
+    account_id: int = 1,
+) -> Dict[str, Any]:
+    """Фиксирует принятие пользовательского соглашения для текущего аккаунта."""
+    from core.config import settings as _cfg_settings
+    engine = get_runtime(account_id).db_engine
+    if not engine:
+        raise HTTPException(status_code=503, detail="Database engine not initialized")
+    terms_ver = str(
+        (payload or {}).get("version") or getattr(_cfg_settings, "CURRENT_TERMS_VERSION", "v1") or "v1"
+    ).strip()[:32]
+    now_dt = datetime.utcnow()
+    async with get_session(engine) as session:
+        await session.execute(
+            update(Account)
+            .where(Account.id == account_id)
+            .values(terms_accepted_at=now_dt, terms_version=terms_ver)
+        )
+        await session.commit()
+
+    hub = _get_hub(account_id)
+    hub.invalidate_slice(account_id, "state")
+    _flight_cache.invalidate("state")
+    return {
+        "success": True,
+        "terms_required": False,
+        "terms_version": terms_ver,
+        "terms_accepted_at": now_dt.isoformat(),
+    }
 
 
 @router.get("/version")

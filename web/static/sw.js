@@ -1,4 +1,4 @@
-const ASSET_CACHE_NAME = "prisonbot-assets-v69";
+const ASSET_CACHE_NAME = "prisonbot-assets-v70";
 
 function isImmutableAssetRequest(url) {
   const path = url.pathname || "";

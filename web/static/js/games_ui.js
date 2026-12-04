@@ -698,7 +698,7 @@ function renderMenyalaState(data) {
           showToast(`Набор «${title}» получен!`, "success");
           if (res && res.state) renderMenyalaState(res.state);
           else await loadMenyalaState();
-          refreshState();
+          refreshState(true);
         } catch (err) {
           showToast(`Ошибка Менялы: ${err.message}`, "error");
           btn.disabled = false;
@@ -751,7 +751,7 @@ function renderMenyalaState(data) {
           showToast("Обмен выполнен!", "success");
           if (res && res.state) renderMenyalaState(res.state);
           else await loadMenyalaState();
-          refreshState();
+          refreshState(true);
         } catch (err) {
           showToast(`Ошибка обмена: ${err.message}`, "error");
         }
@@ -770,6 +770,32 @@ async function loadMenyalaState() {
 }
 
 document.getElementById("btn-refresh-menyala")?.addEventListener("click", loadMenyalaState);
+
+let _pokerInFlight = false;
+let _menyalaInFlight = false;
+
+if (typeof window !== "undefined") {
+  window.addEventListener("obwak:state-updated", (ev) => {
+    const st = ev && ev.detail ? ev.detail : null;
+    if (!st) return;
+    if (st.game_resources) {
+      renderHomeGameResources(st.game_resources);
+      renderRoutineGameBadges(st.game_resources);
+    }
+    if (typeof document !== "undefined" && !document.hidden) {
+      const pokerSec = document.getElementById("sec-poker");
+      if (pokerSec && pokerSec.classList.contains("active") && !_pokerInFlight) {
+        _pokerInFlight = true;
+        loadPokerState().finally(() => { _pokerInFlight = false; });
+      }
+      const menyalaSec = document.getElementById("sec-menyala");
+      if (menyalaSec && menyalaSec.classList.contains("active") && !_menyalaInFlight) {
+        _menyalaInFlight = true;
+        loadMenyalaState().finally(() => { _menyalaInFlight = false; });
+      }
+    }
+  });
+}
 
 if (typeof module !== "undefined" && module.exports) {
   module.exports = {

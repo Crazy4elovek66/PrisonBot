@@ -612,7 +612,8 @@ class SocialWorker:
         except Exception as e:
             logger.debug("get_all_friend_profiles error: %s", e)
 
-        if not current_friend_ids and hasattr(self.api, "get_all_friend_ids"):
+        # Всегда дополняем список ID друзей через get_all_friend_ids(), чтобы не терять новых друзей при неполной пагинации профилей
+        if hasattr(self.api, "get_all_friend_ids"):
             try:
                 ids_res = await self.api.get_all_friend_ids()
                 if isinstance(ids_res, (set, list)):

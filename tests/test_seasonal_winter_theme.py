@@ -113,7 +113,12 @@ def test_winter_theme_isolation_admin_only_toggle_and_snow_controller():
     for selector_token in (".drawer", ".drawer-header", ".drawer-item", ".drawer-footer", "#btn-logout-token", ".cc-barbed-wire"):
         assert selector_token in winter_css
 
-    assert "seasonal-snow-canvas" in snow_js
+    assert "seasonal-snow-layer" in snow_js
+    assert "winter-flake" in snow_js
+    assert "requestAnimationFrame" not in snow_js
     assert "visibilitychange" in snow_js
     assert "prefers-reduced-motion: reduce" in snow_js
-    assert "pointer-events:none" in snow_js.replace(" ", "")
+    assert "#seasonal-snow-layer" in winter_css
+    assert "translate3d(" in winter_css
+    assert "pointer-events: none;" in winter_css
+    assert ".terms-modal-card" in winter_css

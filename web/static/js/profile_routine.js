@@ -118,9 +118,52 @@ document.getElementById("version-changelog-modal")?.addEventListener("click", (e
   }
 });
 
+function syncAllVisibleCounters(data) {
+  if (!data || typeof data !== "object") return;
+  const snap = data.snapshot;
+  if (snap && typeof snap === "object") {
+    if (snap.cigarettes !== undefined) setTextIfChanged(document.getElementById("cur-cigs"), formatNum(snap.cigarettes));
+    if (snap.sugar !== undefined) setTextIfChanged(document.getElementById("cur-sugar"), formatNum(snap.sugar));
+    if (snap.rubles !== undefined) setTextIfChanged(document.getElementById("cur-rubles"), formatNum(snap.rubles));
+    if (snap.paper !== undefined) setTextIfChanged(document.getElementById("cur-paper"), formatNum(snap.paper));
+    if (snap.soap !== undefined) setTextIfChanged(document.getElementById("cur-soap"), formatNum(snap.soap));
+    if (snap.stew !== undefined) setTextIfChanged(document.getElementById("cur-stew"), formatNum(snap.stew));
+    if (snap.energy !== undefined && snap.maxEnergy !== undefined) {
+      const curE = Number(snap.energy || 0);
+      const maxE = Math.max(1, Number(snap.maxEnergy || 50));
+      setTextIfChanged(document.getElementById("stat-energy"), `${curE}/${maxE}`);
+      setTextIfChanged(document.getElementById("prison-stat-energy"), `${curE}/${maxE}`);
+      const pct = Math.min(100, Math.round((curE / maxE) * 100));
+      setWidthIfChanged(document.getElementById("energy-progress-fill"), `${pct}%`);
+      setWidthIfChanged(document.getElementById("prison-energy-progress-fill"), `${pct}%`);
+    }
+  }
+  if (data.game_resources) {
+    if (typeof renderHomeGameResources === "function") renderHomeGameResources(data.game_resources);
+    if (typeof renderRoutineGameBadges === "function") renderRoutineGameBadges(data.game_resources);
+  }
+}
+
+function syncTermsModal(data) {
+  if (typeof document === "undefined") return;
+  const overlay = document.getElementById("terms-modal-overlay");
+  if (!overlay) return;
+  const required = Boolean(data && data.terms_required);
+  if (required) {
+    overlay.classList.add("is-open");
+    overlay.setAttribute("aria-hidden", "false");
+    document.body?.classList?.add("modal-open");
+  } else {
+    overlay.classList.remove("is-open");
+    overlay.setAttribute("aria-hidden", "true");
+    document.body?.classList?.remove("modal-open");
+  }
+}
+
 function applyStateData(data) {
   if (!data || !data.success) return;
   liveSlices.data.state = data;
+  syncTermsModal(data);
   if (data.app_version) {
     renderAppVersionBadge(data.app_version);
   }
@@ -201,6 +244,12 @@ function applyStateData(data) {
   if (data.asset_version) {
     checkUiAssetVersion(data.asset_version);
   }
+  syncAllVisibleCounters(data);
+  if (typeof window !== "undefined" && typeof CustomEvent === "function") {
+    try {
+      window.dispatchEvent(new CustomEvent("obwak:state-updated", { detail: data }));
+    } catch (_) {}
+  }
 }
 
 let _dismissedAssetVersion = null;
@@ -270,15 +319,66 @@ function openSleepSettings() {
   }, 60);
 }
 
-async function refreshState() {
-  try {
-    const data = await apiFetch("/state");
-    applyStateData(data);
-    if (!liveSlices.data.monthly) {
-      loadMonthlyState();
+let _refreshStateInFlight = null;
+let _lastFocusForceRefreshMs = 0;
+
+async function refreshState(forceSync = false) {
+  if (_refreshStateInFlight && !forceSync) {
+    return _refreshStateInFlight;
+  }
+  const run = (async () => {
+    try {
+      const qs = forceSync ? "/state?force=1" : "/state";
+      const data = await apiFetch(qs);
+      applyStateData(data);
+      if (!liveSlices.data.monthly) {
+        loadMonthlyState();
+      }
+      return data;
+    } catch (err) {
+      console.warn("refreshState error:", err);
+      return null;
+    } finally {
+      _refreshStateInFlight = null;
     }
-  } catch (err) {
-    console.warn("refreshState error:", err);
+  })();
+  _refreshStateInFlight = run;
+  return run;
+}
+
+if (typeof document !== "undefined" && typeof window !== "undefined") {
+  const _onResumeSync = () => {
+    if (document.hidden) return;
+    const now = Date.now();
+    if (now - _lastFocusForceRefreshMs < 10000) return;
+    _lastFocusForceRefreshMs = now;
+    refreshState(true);
+  };
+  document.addEventListener("visibilitychange", _onResumeSync);
+  window.addEventListener("focus", _onResumeSync);
+
+  const _termsChk = document.getElementById("terms-accept-checkbox");
+  const _termsBtn = document.getElementById("btn-accept-terms");
+  if (_termsChk && _termsBtn) {
+    _termsChk.addEventListener("change", () => {
+      _termsBtn.disabled = !_termsChk.checked;
+    });
+    _termsBtn.addEventListener("click", async () => {
+      if (!_termsChk.checked) return;
+      _termsBtn.disabled = true;
+      try {
+        await apiFetch("/auth/accept-terms", {
+          method: "POST",
+          body: JSON.stringify({ version: "v1" }),
+        });
+        syncTermsModal({ terms_required: false });
+        if (typeof showToast === "function") showToast("Соглашение принято", "success");
+        await refreshState(true);
+      } catch (err) {
+        _termsBtn.disabled = false;
+        if (typeof showToast === "function") showToast(`Ошибка: ${err.message}`, "error");
+      }
+    });
   }
 }
 

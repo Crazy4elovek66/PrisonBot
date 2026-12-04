@@ -105,6 +105,7 @@ class Settings(BaseSettings):
     REGISTRATION_MODE: str = "open"  # "open" | "closed" | "invite_only"
     MAX_ACTIVE_USER_SLOTS: int = 10
     WAITLIST_ENABLED: bool = True
+    CURRENT_TERMS_VERSION: str = "v1"
 
     model_config = SettingsConfigDict(
         env_file=".env",

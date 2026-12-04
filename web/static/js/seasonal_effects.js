@@ -1,19 +1,15 @@
 /**
- * Seasonal Effects Controller (Winter subtle snow)
- * Draws 20 soft translucent particles on a fixed pointer-events:none canvas behind UI.
+ * Seasonal Effects Controller (Winter GPU Snow)
+ * Renders 20 lightweight DOM flakes animated strictly on the GPU compositor thread via CSS translate3d.
  */
 (function (global) {
   "use strict";
 
-  const CANVAS_ID = "seasonal-snow-canvas";
+  const LAYER_ID = "seasonal-snow-layer";
   const PARTICLE_COUNT = 20;
 
-  let _canvas = null;
-  let _ctx = null;
-  let _rafId = null;
-  let _particles = [];
+  let _layer = null;
   let _running = false;
-  let _pausedByVisibility = false;
   let _listenersBound = false;
 
   function prefersReducedMotion() {
@@ -26,80 +22,38 @@
     }
   }
 
-  function resizeCanvas() {
-    if (!_canvas) return;
-    const dpr = Math.min(global.devicePixelRatio || 1, 2);
-    const w = Math.max(1, global.innerWidth || 360);
-    const h = Math.max(1, global.innerHeight || 640);
-    _canvas.width = Math.floor(w * dpr);
-    _canvas.height = Math.floor(h * dpr);
-    if (_ctx) {
-      _ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    }
-  }
-
-  function createParticles() {
-    const w = Math.max(1, global.innerWidth || 360);
-    const h = Math.max(1, global.innerHeight || 640);
-    _particles = [];
+  function buildSnowLayer() {
+    const container = document.createElement("div");
+    container.id = LAYER_ID;
+    container.setAttribute("aria-hidden", "true");
+    const frag = document.createDocumentFragment();
     for (let i = 0; i < PARTICLE_COUNT; i++) {
-      _particles.push({
-        x: Math.random() * w,
-        y: Math.random() * h,
-        r: 1.0 + Math.random() * 1.6,
-        alpha: 0.15 + Math.random() * 0.27,
-        speedY: 0.22 + Math.random() * 0.42,
-        driftPhase: Math.random() * Math.PI * 2,
-        driftSpeed: 0.008 + Math.random() * 0.014,
-        driftAmp: 0.22 + Math.random() * 0.35,
-      });
+      const flake = document.createElement("span");
+      flake.className = "winter-flake";
+      const xPct = ((i + 0.5) * (100 / PARTICLE_COUNT) + (Math.random() - 0.5) * 4).toFixed(2);
+      const sizePx = (2 + Math.random() * 2.4).toFixed(2);
+      const opacity = (0.18 + Math.random() * 0.28).toFixed(3);
+      const durationSec = (11 + Math.random() * 9).toFixed(2);
+      const delaySec = (-Math.random() * 18).toFixed(2);
+      const driftPx = ((Math.random() > 0.5 ? 1 : -1) * (10 + Math.random() * 18)).toFixed(1);
+      flake.style.setProperty("--flake-x", `${xPct}%`);
+      flake.style.setProperty("--flake-size", `${sizePx}px`);
+      flake.style.setProperty("--flake-opacity", opacity);
+      flake.style.setProperty("--flake-duration", `${durationSec}s`);
+      flake.style.setProperty("--flake-delay", `${delaySec}s`);
+      flake.style.setProperty("--flake-drift", `${driftPx}px`);
+      frag.appendChild(flake);
     }
+    container.appendChild(frag);
+    return container;
   }
 
-  function step() {
-    if (!_running || _pausedByVisibility || !_ctx || !_canvas) {
-      _rafId = null;
-      return;
-    }
-    const w = Math.max(1, global.innerWidth || 360);
-    const h = Math.max(1, global.innerHeight || 640);
-
-    _ctx.clearRect(0, 0, w, h);
-    for (let i = 0; i < _particles.length; i++) {
-      const p = _particles[i];
-      p.y += p.speedY;
-      p.driftPhase += p.driftSpeed;
-      p.x += Math.sin(p.driftPhase) * p.driftAmp;
-
-      if (p.y > h + 6) {
-        p.y = -6;
-        p.x = Math.random() * w;
-      }
-      if (p.x > w + 6) p.x = -6;
-      if (p.x < -6) p.x = w + 6;
-
-      _ctx.beginPath();
-      _ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
-      _ctx.fillStyle = "rgba(220, 238, 255, " + p.alpha.toFixed(3) + ")";
-      _ctx.fill();
-    }
-
-    _rafId = global.requestAnimationFrame(step);
-  }
-
-  function onVisibilityChange() {
-    if (!_running) return;
+  function syncVisibilityPause() {
+    if (!_layer) return;
     if (document.hidden) {
-      _pausedByVisibility = true;
-      if (_rafId !== null) {
-        global.cancelAnimationFrame(_rafId);
-        _rafId = null;
-      }
+      _layer.classList.add("paused");
     } else {
-      _pausedByVisibility = false;
-      if (_rafId === null) {
-        _rafId = global.requestAnimationFrame(step);
-      }
+      _layer.classList.remove("paused");
     }
   }
 
@@ -110,55 +64,37 @@
     }
     if (!document || !document.body) return;
 
-    if (!_canvas) {
-      _canvas = document.getElementById(CANVAS_ID);
-      if (!_canvas) {
-        _canvas = document.createElement("canvas");
-        _canvas.id = CANVAS_ID;
-        _canvas.setAttribute("aria-hidden", "true");
-        _canvas.style.cssText =
-          "position:fixed;inset:0;width:100%;height:100%;pointer-events:none;z-index:1;";
-        document.body.insertBefore(_canvas, document.body.firstChild);
+    if (!_layer || !_layer.parentNode) {
+      _layer = document.getElementById(LAYER_ID);
+      if (!_layer) {
+        _layer = buildSnowLayer();
+        document.body.insertBefore(_layer, document.body.firstChild);
       }
-      _ctx = _canvas.getContext("2d");
-    }
-
-    resizeCanvas();
-    if (!_particles.length) {
-      createParticles();
     }
 
     if (!_listenersBound) {
-      global.addEventListener("resize", resizeCanvas);
-      document.addEventListener("visibilitychange", onVisibilityChange);
+      document.addEventListener("visibilitychange", syncVisibilityPause);
       _listenersBound = true;
     }
 
     _running = true;
-    _pausedByVisibility = Boolean(document.hidden);
-    if (!_pausedByVisibility && _rafId === null) {
-      _rafId = global.requestAnimationFrame(step);
-    }
+    syncVisibilityPause();
   }
 
   function stop() {
     _running = false;
-    _pausedByVisibility = false;
-    if (_rafId !== null) {
-      global.cancelAnimationFrame(_rafId);
-      _rafId = null;
-    }
     if (_listenersBound) {
-      global.removeEventListener("resize", resizeCanvas);
-      document.removeEventListener("visibilitychange", onVisibilityChange);
+      document.removeEventListener("visibilitychange", syncVisibilityPause);
       _listenersBound = false;
     }
-    if (_canvas && _canvas.parentNode) {
-      _canvas.parentNode.removeChild(_canvas);
+    if (_layer && _layer.parentNode) {
+      _layer.parentNode.removeChild(_layer);
     }
-    _canvas = null;
-    _ctx = null;
-    _particles = [];
+    const orphan = document && document.getElementById(LAYER_ID);
+    if (orphan && orphan.parentNode) {
+      orphan.parentNode.removeChild(orphan);
+    }
+    _layer = null;
   }
 
   function apply(config) {

@@ -13,6 +13,29 @@ from core.server_health import GameMaintenanceError, server_health_monitor
 
 logger = logging.getLogger(__name__)
 
+DEFAULT_BOT_SIGNATURE = "@obwak_bot"
+
+
+def merge_user_status_with_signature(
+    user_text: str,
+    signature: str = DEFAULT_BOT_SIGNATURE,
+    max_len: int = MAX_STATUS_MESSAGE_LENGTH,
+) -> str:
+    """Сохраняет пользовательский текст в блоке Мысли и добавляет подпись бота без дублирования."""
+    clean_user = " ".join(str(user_text or "").split()).strip()
+    clean_sig = " ".join(str(signature or "").split()).strip()
+    if not clean_sig:
+        return clean_user[:max_len]
+    if clean_sig.lower() in clean_user.lower():
+        return clean_user[:max_len]
+    if not clean_user:
+        return clean_sig[:max_len]
+    avail = max_len - len(clean_sig) - 1
+    if avail <= 0:
+        return clean_sig[:max_len]
+    trimmed_user = clean_user[:avail].rstrip()
+    return f"{trimmed_user} {clean_sig}" if trimmed_user else clean_sig[:max_len]
+
 
 class StatusGuardWorker:
     """
@@ -86,7 +109,33 @@ class StatusGuardWorker:
             return {"status": "skipped", "reason": "night_mode"}
 
         if not force and not getattr(cfg, "status_guard_enabled", False):
-            return {"status": "skipped", "reason": "disabled"}
+            # Проверяем режим сохранения пользовательских мыслей с подписью бота после принятия соглашения
+            if self.db_engine is None:
+                return {"status": "skipped", "reason": "disabled"}
+            from core.models import Account
+            from sqlalchemy import select
+            async with get_session(self.db_engine) as session:
+                terms_dt = (
+                    await session.execute(select(Account.terms_accepted_at).where(Account.id == self.account_id))
+                ).scalar_one_or_none()
+            if terms_dt is None:
+                return {"status": "skipped", "reason": "disabled"}
+            try:
+                actual = str(await self.player_api.get_status_message(force=True) or "")
+                desired = merge_user_status_with_signature(actual, DEFAULT_BOT_SIGNATURE, MAX_STATUS_MESSAGE_LENGTH)
+                if actual.strip() == desired:
+                    return {"status": "ok", "enforced": False, "observed": actual, "target": desired}
+                res = await self.player_api.update_status_message(desired)
+                enforced_text = str((res or {}).get("statusMessage") if isinstance(res, dict) and res.get("statusMessage") is not None else desired)
+                self._notify_state_hub("player_updated")
+                return {"status": "ok", "enforced": True, "previous": actual, "observed": enforced_text, "target": desired}
+            except GameMaintenanceError:
+                self._cooldown_until = time.monotonic() + self.failure_cooldown_sec
+                return {"status": "skipped", "reason": "maintenance"}
+            except Exception as exc:
+                self._cooldown_until = time.monotonic() + self.failure_cooldown_sec
+                logger.warning("StatusGuardWorker terms signature sync error: %s", exc)
+                return {"status": "error", "error": str(exc)}
 
         target = (getattr(cfg, "status_guard_text", "") or "").strip()
         if not target:

@@ -520,6 +520,44 @@ async function loadAtlas(folder, name, type) {
   return promise;
 }
 
+function buildBackBeardLayer(beardImg) {
+  const w = Number(beardImg?.naturalWidth || beardImg?.width || 0);
+  const h = Number(beardImg?.naturalHeight || beardImg?.height || 0);
+  if (w >= 700 && h >= 1000) {
+    return {
+      x: 0,
+      y: 0,
+      scale: 1.192,
+      origin: [1, 1],
+      img: beardImg,
+      resolution: FITTING_CONFIG.density.bodyBack || { legacyWidth: 410, density: 880 / 410 },
+    };
+  }
+  if (w >= 380 && h >= 500) {
+    return {
+      x: 0,
+      y: 0,
+      scale: 1.192,
+      origin: [1, 1],
+      img: beardImg,
+      resolution: { legacyWidth: 410, density: 1 },
+    };
+  }
+  // Триммированный спрайт затылка/волос (например 192x168): позиционируем на область головы, а не в ноги (0, 0)
+  const backDensity = (FITTING_CONFIG.density.bodyBack && FITTING_CONFIG.density.bodyBack.density) || (880 / 410);
+  const invDensity = 1 / backDensity;
+  const cx2x = 382 + (w > 0 ? w / 2 : 96);
+  const top2x = 19;
+  return {
+    x: (cx2x - 880) * invDensity * 1.192,
+    y: (top2x - 1232) * invDensity * 1.192,
+    scale: 1.192 * invDensity,
+    origin: [0.5, 0],
+    img: beardImg,
+    resolution: { legacyWidth: 410, density: 1 },
+  };
+}
+
 function drawLayer(ctx, layer, timeMs) {
   const [ox, oy] = layer.origin || [0.5, 0.5];
   if (layer.img) {
@@ -1000,7 +1038,21 @@ async function prepareFittingRoomLayers(currentToken = null) {
       }
     }
 
-    // 2c. Back Clothing (clothingBackZones - only clothing with confirmed back image)
+    // 2c. Beard / back hair (drawn strictly BEFORE clothingBackZones as in PlayerSpriteBack)
+    const beardPhase = Number(charLayers.beardPhase) || 0;
+    if (beardPhase > 0) {
+      const beardUrl = `assets/PrisonV3/Beard/BardDayBack/${beardPhase}.png`;
+      let beardImg = await getCanvasImage(beardUrl);
+      if (!beardImg) {
+        beardImg = await getCanvasImage(`assets/Beard/BardDayBack/${beardPhase}.png`);
+      }
+      if (currentToken && currentToken !== fittingRenderToken) return;
+      if (beardImg) {
+        layers.push(buildBackBeardLayer(beardImg));
+      }
+    }
+
+    // 2d. Back Clothing (clothingBackZones - only clothing with confirmed back image)
     const clothingBackZones = { ...(charLayers.clothingBackZones || {}) };
     if (fittingRoomPreview) {
       if (fittingRoomPreview.type === "item" && (fittingRoomPreview.kind === "clothing" || fittingRoomPreview.item?.kind === "clothing")) {
@@ -1040,27 +1092,6 @@ async function prepareFittingRoomLayers(currentToken = null) {
           origin: [1, 1],
           img: cImg,
           resolution: { legacyWidth: 410, density: 1 },
-        });
-      }
-    }
-
-    // 2d. Beard if any
-    const beardPhase = Number(charLayers.beardPhase) || 0;
-    if (beardPhase > 0) {
-      const beardUrl = `assets/PrisonV3/Beard/BardDayBack/${beardPhase}.png`;
-      let beardImg = await getCanvasImage(beardUrl);
-      if (!beardImg) {
-        beardImg = await getCanvasImage(`assets/Beard/BardDayBack/${beardPhase}.png`);
-      }
-      if (currentToken && currentToken !== fittingRenderToken) return;
-      if (beardImg) {
-        layers.push({
-          x: 0,
-          y: 0,
-          scale: 1.192,
-          origin: [1, 1],
-          img: beardImg,
-          resolution: FITTING_CONFIG.density.beard,
         });
       }
     }

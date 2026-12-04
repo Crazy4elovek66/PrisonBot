@@ -239,3 +239,66 @@ html[data-theme="concrete-copper"][data-season="winter"] .tg-notify-module-row {
   background: #0f141c;
   border-color: rgba(168, 206, 236, 0.12);
 }
+
+/* GPU-composited winter snow layer (independent of JS main thread and network polling) */
+html[data-season="winter"] #seasonal-snow-layer {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 1;
+  overflow: hidden;
+  contain: strict;
+}
+
+html[data-season="winter"] #seasonal-snow-layer.paused .winter-flake {
+  animation-play-state: paused;
+}
+
+html[data-season="winter"] .winter-flake {
+  position: absolute;
+  top: -12px;
+  left: var(--flake-x, 50%);
+  width: var(--flake-size, 3px);
+  height: var(--flake-size, 3px);
+  border-radius: 50%;
+  background: rgba(220, 238, 255, var(--flake-opacity, 0.3));
+  will-change: transform;
+  animation: winter-snow-fall var(--flake-duration, 14s) linear var(--flake-delay, 0s) infinite;
+}
+
+@keyframes winter-snow-fall {
+  0% {
+    transform: translate3d(0, -10px, 0);
+  }
+  50% {
+    transform: translate3d(var(--flake-drift, 18px), 52vh, 0);
+  }
+  100% {
+    transform: translate3d(0, 105vh, 0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html[data-season="winter"] #seasonal-snow-layer {
+    display: none;
+  }
+}
+
+/* Winter theme adaptation for Terms of Use modal */
+html[data-theme="concrete-copper"][data-season="winter"] .terms-modal-card {
+  background: linear-gradient(180deg, #131924 0%, #0d1118 100%);
+  border-color: rgba(168, 206, 236, 0.24);
+  box-shadow: 0 20px 54px rgba(0, 0, 0, 0.72), inset 0 1px 0 rgba(210, 236, 255, 0.14);
+}
+
+html[data-theme="concrete-copper"][data-season="winter"] .terms-modal-badge {
+  background: rgba(125, 184, 232, 0.14);
+  border-color: rgba(168, 206, 236, 0.28);
+  color: #bce0ff;
+}
+
+html[data-theme="concrete-copper"][data-season="winter"] .terms-checkbox-row {
+  background: #0f141d;
+  border-color: rgba(168, 206, 236, 0.16);
+}
+

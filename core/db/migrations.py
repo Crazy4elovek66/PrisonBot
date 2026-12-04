@@ -279,6 +279,8 @@ def _migrate_accounts(connection) -> None:
         ("expires_at", "DATETIME"),
         ("waitlist_joined_at", "DATETIME"),
         ("waitlist_notified_at", "DATETIME"),
+        ("terms_accepted_at", "DATETIME"),
+        ("terms_version", "VARCHAR(32)"),
     ]
 
     for col_name, col_type in col_defs:

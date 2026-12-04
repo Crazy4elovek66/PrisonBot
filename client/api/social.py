@@ -1098,7 +1098,24 @@ class SocialAPI:
                 if isinstance(p, dict) and p.get("userId") is not None:
                     all_profiles.append(p)
 
-            if len(items) < page_size:
+            total_hint = None
+            has_more_hint = None
+            if isinstance(res, dict):
+                raw_tot = res.get("total") or res.get("totalCount") or res.get("count")
+                if raw_tot is not None:
+                    try:
+                        total_hint = int(raw_tot)
+                    except (TypeError, ValueError):
+                        total_hint = None
+                if "hasMore" in res:
+                    has_more_hint = bool(res.get("hasMore"))
+
+            if has_more_hint is False:
+                break
+            if total_hint is not None:
+                if len(all_profiles) >= total_hint:
+                    break
+            elif len(items) < page_size:
                 break
 
             await asyncio.sleep(0.15)

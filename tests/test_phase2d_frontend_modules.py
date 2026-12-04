@@ -55,9 +55,9 @@ def test_phase2d_index_html_script_order_and_versions():
     sw_js = (STATIC_DIR / "sw.js").read_text(encoding="utf-8")
 
     asset_ver = get_client_asset_version()
-    assert asset_ver == "20261203_05"
+    assert asset_ver == "20261204_01"
     assert f'const ASSET_VERSION = "{asset_ver}";' in app_js
-    assert "prisonbot-assets-v69" in sw_js
+    assert "prisonbot-assets-v70" in sw_js
 
     scripts = re.findall(r'<script\s+src="([^"]+)"\s*></script>', index_html)
     expected_app = f"app.js?v={asset_ver}"

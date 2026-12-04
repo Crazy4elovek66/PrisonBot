@@ -1335,6 +1335,25 @@ async def get_friends_summary(account_id: int = 1, force: bool = Query(False)) -
             if total_friends == 0 and latest_snap is not None:
                 total_friends = int(latest_snap.friends_count)
 
+            # Быстрая досинхронизация ID друзей при открытии вкладки «Кореша» (если прошло >= 60с и не срабатывал полный sync)
+            social_api_inst = getattr(get_runtime(account_id), "social_api", None)
+            if not need_sync and social_api_inst is not None and hasattr(social_api_inst, "get_all_friend_ids"):
+                fast_sync_entry = hub.get_slice(account_id, "friends_ids_fast_sync", max_age_seconds=60.0, source_tag=tag)
+                if fast_sync_entry is None:
+                    try:
+                        live_ids = await social_api_inst.get_all_friend_ids()
+                        if isinstance(live_ids, (set, list)) and live_ids:
+                            live_int_ids = {int(x) for x in live_ids if x is not None}
+                            hub.update_slice(account_id, "friends_ids_fast_sync", {"count": len(live_int_ids)}, source_tag=tag)
+                            if live_int_ids:
+                                await reconcile_friend_requests_with_friends(
+                                    account_id=account_id,
+                                    friend_ids=live_int_ids,
+                                    engine=engine,
+                                )
+                    except Exception as fs_err:
+                        logger.debug("Fast friend IDs reconcile in get_friends_summary skipped: %s", fs_err)
+
             # 3. Поиск снимка за 24ч
             snap_24h_stmt = select(FriendsCountSnapshot).where(
                 FriendsCountSnapshot.account_id == account_id,
