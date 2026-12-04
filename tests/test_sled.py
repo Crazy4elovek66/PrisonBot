@@ -372,3 +372,107 @@ def test_sled_frontend_files_and_icons():
     proc = subprocess.run(["node"], input=node_script, capture_output=True, text=True, timeout=15)
     assert proc.returncode == 0, f"Node VM smoke test failed: {proc.stderr}\n{proc.stdout}"
     assert "SLED_VM_OK" in proc.stdout
+
+
+@pytest.mark.asyncio
+async def test_sled_warm_and_stale_state_hub_cache(monkeypatch):
+    """
+    Регрессия на AttributeError ('DomainState' object has no attribute 'is_stale'):
+    1. Прогретый свежий кэш StateHub отдается без вызова SledAPI (HTTP 200) и с актуальным таймером дыхалки.
+    2. Устаревший кэш (истекший TTL или dirty=True) и ?force=true вызывают SledAPI и обновляют StateHub.
+    3. POST /api/v1/sled/race и PATCH /api/v1/sled/config поверх прогретого StateHub работают строго per-account.
+    """
+    import time as _time
+    from web.deps import _get_hub
+
+    engine = await create_test_pg_engine()
+    await init_db(engine)
+    now_ts = int(datetime.now(timezone.utc).timestamp())
+
+    try:
+        async with get_session(engine) as session:
+            a1 = Account(id=1, phone="+79990002201", nickname="Warm1", role="admin", owner_tg_id=437225657)
+            a2 = Account(id=2, phone="+79990002202", nickname="Warm2", role="user", owner_tg_id=333444555)
+            session.add_all([a1, a2])
+            await session.flush()
+            session.add_all([SessionData(account_id=1, access_token="wt1"), SessionData(account_id=2, access_token="wt2")])
+            await session.commit()
+
+        await get_or_create_config(1, engine)
+        await get_or_create_config(2, engine)
+
+        api1 = MagicMock(spec=SledAPI)
+        api1.get_state = AsyncMock(return_value=_sample_live_state(breath=55, breath_at=now_ts))
+        api1.get_config = AsyncMock(return_value=_sample_live_config())
+        api1.start_race = AsyncMock(return_value={"race": {"seq": 77, "startedAtMs": now_ts * 1000, "boostUntilMs": 0, "opponents": []}, "breath": 45, "breathAt": now_ts})
+        api1.select_boost = AsyncMock(return_value={"boost": 2})
+        api1.finish_race = AsyncMock(return_value={"seq": 77, "outcome": "win", "points": 7000, "level": 10, "details": 999, "tokens": {"pacan": 220, "blatnoy": 60, "avtoritet": 0, "ponty": 0}, "breath": 45, "breathAt": now_ts, "reward": {"points": 50, "details": 10, "tokens": {"pacan": 30}}})
+
+        api2 = MagicMock(spec=SledAPI)
+        api2.get_state = AsyncMock(return_value=_sample_live_state(breath=88, breath_at=now_ts))
+        api2.get_config = AsyncMock(return_value=_sample_live_config())
+
+        rt1 = runtime_registry.get_or_create(1)
+        rt2 = runtime_registry.get_or_create(2)
+        orig_rt1 = (rt1.db_engine, getattr(rt1, "sled_api", None), getattr(rt1, "sled_worker", None))
+        orig_rt2 = (rt2.db_engine, getattr(rt2, "sled_api", None), getattr(rt2, "sled_worker", None))
+        rt1.db_engine = engine
+        rt2.db_engine = engine
+        rt1.sled_api = api1
+        rt2.sled_api = api2
+        rt1.sled_worker = SledWorker(account_id=1, sled_api=api1, db_engine=engine, state_hub=_get_hub(1), inter_race_delay_sec=0.0)
+        rt2.sled_worker = SledWorker(account_id=2, sled_api=api2, db_engine=engine, state_hub=_get_hub(2), inter_race_delay_sec=0.0)
+
+        # Прогреваем свежий кэш StateHub для обоих аккаунтов
+        warm1 = parse_sled_state(_sample_live_state(breath=141, breath_at=now_ts - 50), _sample_live_config(), now_utc=datetime.fromtimestamp(now_ts, tz=timezone.utc))
+        warm2 = parse_sled_state(_sample_live_state(breath=12, breath_at=now_ts - 10), _sample_live_config(), now_utc=datetime.fromtimestamp(now_ts, tz=timezone.utc))
+        hub1 = _get_hub(1)
+        hub2 = _get_hub(2)
+        hub1.set_domain_data(1, "sled", warm1)
+        hub2.set_domain_data(2, "sled", warm2)
+
+        monkeypatch.setattr(settings, "WEB_ADMIN_TOKEN", "warm_cache_tok")
+        headers = {"X-Admin-Token": "warm_cache_tok"}
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            # 1. Свежий прогретый кэш -> HTTP 200 без вызова SledAPI
+            g1 = await client.get("/api/v1/sled/state?account_id=1", headers=headers)
+            g2 = await client.get("/api/v1/sled/state?account_id=2", headers=headers)
+            assert g1.status_code == 200 and g2.status_code == 200
+            assert g1.json()["breath"]["current"] == 141
+            assert g2.json()["breath"]["current"] == 12
+            assert api1.get_state.await_count == 0
+            assert api2.get_state.await_count == 0
+
+            # 2. Устаревший кэш -> вызывает SledAPI и обновляет StateHub
+            dom1 = hub1.get_domain_state(1, "sled")
+            dom1.monotonic_ts = _time.monotonic() - 120.0
+            g1_stale = await client.get("/api/v1/sled/state?account_id=1", headers=headers)
+            assert g1_stale.status_code == 200
+            assert g1_stale.json()["breath"]["current"] == 55
+            assert api1.get_state.await_count == 1
+
+            # 3. ?force=true при свежем кэше -> вызывает SledAPI
+            g2_force = await client.get("/api/v1/sled/state?account_id=2&force=true", headers=headers)
+            assert g2_force.status_code == 200
+            assert g2_force.json()["breath"]["current"] == 88
+            assert api2.get_state.await_count == 1
+
+            # 4. PATCH /config и POST /race поверх прогретого кэша изолированы по account_id
+            pc = await client.patch("/api/v1/sled/config?account_id=1", json={"sled_push_power": "strong", "auto_sled_enabled": False}, headers=headers)
+            assert pc.status_code == 200
+            assert pc.json()["sled_push_power"] == "strong"
+
+            rc = await client.post("/api/v1/sled/race?account_id=1", json={}, headers=headers)
+            assert rc.status_code == 200
+            assert rc.json()["tokens"] == 280  # 220 + 60
+            assert rc.json()["breath"]["current"] == 45
+            # Аккаунт #2 остался со своим кэшем (88) и дефолтной силой (normal)
+            g2_after = await client.get("/api/v1/sled/state?account_id=2", headers=headers)
+            assert g2_after.status_code == 200
+            assert g2_after.json()["breath"]["current"] == 88
+            assert g2_after.json()["sled_push_power"] == "normal"
+    finally:
+        rt1.db_engine, rt1.sled_api, rt1.sled_worker = orig_rt1
+        rt2.db_engine, rt2.sled_api, rt2.sled_worker = orig_rt2
+        await dispose_test_pg_engine(engine)

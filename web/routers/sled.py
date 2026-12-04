@@ -6,8 +6,10 @@ Per-account веб-API модуля «Санки» (/api/v1/sled/*).
 from __future__ import annotations
 
 import asyncio
+import copy
 from datetime import datetime
 import logging
+import time
 from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, Body, HTTPException
@@ -58,6 +60,62 @@ def _get_sled_worker(account_id: int, sled_api: SledAPI) -> SledWorker:
     )
 
 
+def _is_domain_fresh(dom: Any) -> bool:
+    """Проверяет актуальность DomainState по реальным полям (data, dirty, monotonic_ts, stale_after_sec)."""
+    if dom is None or not isinstance(getattr(dom, "data", None), dict) or not dom.data:
+        return False
+    if bool(getattr(dom, "dirty", False)):
+        return False
+    mono_ts = float(getattr(dom, "monotonic_ts", 0.0) or 0.0)
+    if mono_ts <= 0.0:
+        return False
+    ttl = float(getattr(dom, "stale_after_sec", 60.0) or 60.0)
+    return (time.monotonic() - mono_ts) < ttl
+
+
+def _refresh_cached_breath(cached_parsed: Dict[str, Any]) -> Dict[str, Any]:
+    """Пересчитывает текущую дыхалку и таймер до +1 на текущий момент now_ts при чтении из кэша."""
+    out = copy.deepcopy(cached_parsed)
+    now_ts = int(time.time())
+    out["server_now_ts"] = now_ts
+    if not out.get("active"):
+        return out
+    breath = out.get("breath")
+    if not isinstance(breath, dict):
+        return out
+
+    cur_b = max(0, int(breath.get("current") or 0))
+    max_b = max(1, int(breath.get("max") or 200))
+    interval_sec = max(1, int(breath.get("regen_interval_sec") or 144))
+    next_at = breath.get("next_regen_at_ts")
+
+    if cur_b >= max_b:
+        breath["next_regen_in_sec"] = 0
+        breath["next_regen_at_ts"] = None
+        breath["full_at_ts"] = None
+        return out
+
+    if next_at is not None:
+        next_at_i = int(next_at)
+        if now_ts >= next_at_i:
+            extra = ((now_ts - next_at_i) // interval_sec) + 1
+            cur_b = min(max_b, cur_b + extra)
+            breath["current"] = cur_b
+            if cur_b >= max_b:
+                breath["next_regen_in_sec"] = 0
+                breath["next_regen_at_ts"] = None
+                breath["full_at_ts"] = None
+            else:
+                new_next_at = next_at_i + extra * interval_sec
+                breath["next_regen_at_ts"] = new_next_at
+                breath["next_regen_in_sec"] = max(1, new_next_at - now_ts)
+                breath["full_at_ts"] = new_next_at + (max_b - cur_b - 1) * interval_sec
+        else:
+            breath["next_regen_in_sec"] = max(1, next_at_i - now_ts)
+            breath["full_at_ts"] = next_at_i + (max_b - cur_b - 1) * interval_sec
+    return out
+
+
 @router.get("/sled/state")
 async def get_sled_state(force: bool = False, account_id: int = 1) -> Dict[str, Any]:
     """Возвращает состояние события «Санки» для текущего account_id (из StateHub или свежее из игры)."""
@@ -68,8 +126,8 @@ async def get_sled_state(force: bool = False, account_id: int = 1) -> Dict[str, 
     parsed: Optional[Dict[str, Any]] = None
     if not force:
         dom = hub.get_domain_state(account_id, "sled")
-        if dom is not None and isinstance(dom.data, dict) and dom.data and not dom.is_stale():
-            parsed = dict(dom.data)
+        if _is_domain_fresh(dom):
+            parsed = _refresh_cached_breath(dom.data)
 
     if parsed is None:
         s_api = _get_sled_api(account_id)
