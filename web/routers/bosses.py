@@ -419,8 +419,15 @@ async def get_boss_presets(account_id: int = 1) -> Dict[str, Any]:
                 {
                     "id": p.id,
                     "name": p.name,
-                    "items": p.items or [],
-                    "totalSteps": sum(max(1, int(it.get("count") or 1)) for it in (p.items or []) if isinstance(it, dict)),
+                    "items": [
+                        it for it in (p.items or [])
+                        if not (isinstance(it, dict) and int(it.get("bossId") or it.get("boss_id") or it.get("id") or 0) == 1)
+                    ],
+                    "totalSteps": sum(
+                        max(1, int(it.get("count") or 1))
+                        for it in (p.items or [])
+                        if isinstance(it, dict) and int(it.get("bossId") or it.get("boss_id") or it.get("id") or 0) != 1
+                    ),
                     "daily_enabled": bool(p.daily_enabled),
                     "schedule_time_msk": p.schedule_time_msk,
                     "last_run_date_msk": p.last_run_date_msk,
@@ -457,7 +464,7 @@ async def create_boss_preset(payload: Dict[str, Any] = Body(...), account_id: in
         if not isinstance(itm, dict):
             continue
         bid = itm.get("bossId") or itm.get("boss_id")
-        if not bid:
+        if not bid or int(bid) == 1:
             continue
         cleaned_items.append({
             "bossId": int(bid),

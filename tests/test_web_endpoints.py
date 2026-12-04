@@ -191,7 +191,7 @@ def test_resolve_app_asset_url_idempotency_and_sw_v7():
     sw = (root / "web" / "static" / "sw.js").read_text(encoding="utf-8")
 
     # Проверка sw.js
-    assert "prisonbot-assets-v73" in sw
+    assert "prisonbot-assets-v74" in sw
     assert "skipWaiting" in sw
     assert "clients.claim" in sw
     assert "isCacheableAssetResponse" in sw
@@ -199,20 +199,20 @@ def test_resolve_app_asset_url_idempotency_and_sw_v7():
 
     # Синхронность версий в index.html, app.js и sw.js
     index_html = (root / "web" / "static" / "index.html").read_text(encoding="utf-8")
-    assert 'const ASSET_VERSION = "20261204_04";' in js
+    assert 'const ASSET_VERSION = "20261204_05";' in js
     assert "Ночной режим (только боссы)" in index_html
     assert "katala-free-status-badge" in index_html
     for icon_name in ("cigarettes.webp", "rubles.webp", "sugar.webp", "soap.webp"):
-        assert f"/static/assets/icons/{icon_name}?v=20261204_04" in index_html
+        assert f"/static/assets/icons/{icon_name}?v=20261204_05" in index_html
 
     # Проверка меню навигации и блока активного боя в index.html
     for expected_snippet in (
-        'src="assets/icons/boss.webp?v=20261204_04"',
-        'src="assets/icons/room_reward.webp?v=20261204_04"',
-        'src="assets/icons/complect.webp?v=20261204_04"',
-        'src="assets/icons/podogrev.webp?v=20261204_04"',
-        'src="assets/icons/authority.webp?v=20261204_04"',
-        'id="boss-title"><img class="boss-battle-icon" src="assets/icons/boss.webp?v=20261204_04"',
+        'src="assets/icons/boss.webp?v=20261204_05"',
+        'src="assets/icons/room_reward.webp?v=20261204_05"',
+        'src="assets/icons/complect.webp?v=20261204_05"',
+        'src="assets/icons/podogrev.webp?v=20261204_05"',
+        'src="assets/icons/authority.webp?v=20261204_05"',
+        'id="boss-title"><img class="boss-battle-icon" src="assets/icons/boss.webp?v=20261204_05"',
     ):
         assert expected_snippet in index_html
     assert "⚔️ Поиск активного рейда" not in index_html
@@ -1215,7 +1215,7 @@ for (const _p of {json.dumps(js_paths)}) {{
 }}
 
 const sampleCatalog = [
-  {{ id: 1, name: 'Кирпич', categoryId: 1, sortOrder: 0, modes: {{ pacansky: {{ hp: 500 }}, blotnoy: {{ hp: 1000 }}, avtoritetny: {{ hp: 2000 }} }} }},
+  {{ id: 59, name: 'Кирпич', categoryId: 4, sortOrder: 0, modes: {{ pacansky: {{ hp: 500 }}, blotnoy: {{ hp: 1000 }}, avtoritetny: {{ hp: 2000 }} }} }},
   {{ id: 2, name: 'Сизый', categoryId: 1, sortOrder: 1, modes: {{ pacansky: {{ hp: 1000 }}, blotnoy: {{ hp: 2000 }}, avtoritetny: {{ hp: 5000 }} }} }},
   {{ id: 3, name: 'Махно', categoryId: 1, sortOrder: 2, modes: {{ pacansky: {{ hp: 2000 }}, blotnoy: {{ hp: 4000 }}, avtoritetny: {{ hp: 10000 }} }} }},
   {{ id: 4, name: 'Лютый', categoryId: 1, sortOrder: 3, modes: {{ pacansky: {{ hp: 5000 }}, blotnoy: {{ hp: 10000 }}, avtoritetny: {{ hp: 25000 }} }} }},
@@ -1223,7 +1223,7 @@ const sampleCatalog = [
   {{ id: 6, name: 'Воркута', categoryId: 3, sortOrder: 5, modes: {{ pacansky: {{ hp: 20000 }} }} }},
 ];
 const sampleTargets = [
-  {{ bossId: 1, mode: 'pacansky', limit: 7, enabled: true, priority: 0 }},
+  {{ bossId: 59, mode: 'pacansky', limit: 7, enabled: true, priority: 0 }},
   {{ bossId: 2, mode: 'avtoritetny', limit: 7, enabled: true, priority: 1 }},
   {{ bossId: 3, mode: 'avtoritetny', limit: 7, enabled: true, priority: 2 }},
   {{ bossId: 4, mode: 'avtoritetny', limit: 7, enabled: true, priority: 3 }},
@@ -1236,7 +1236,7 @@ vm.runInContext(`
   bossCatalogMap = new Map(bossCatalog.map(b => [String(b.id), b.name]));
   botConfig = {{ boss_targets: ${{JSON.stringify(sampleTargets)}} }};
   bossTargetsWorkingCopy = normalizeBossTargetsWorkingCopy(botConfig.boss_targets);
-  bossPresets = [{{ id: 10, name: 'Фарм', items: [{{ bossId: 1, mode: 'pacansky', count: 1 }}], is_running: false }}];
+  bossPresets = [{{ id: 10, name: 'Фарм', items: [{{ bossId: 59, mode: 'pacansky', count: 1 }}], is_running: false }}];
   updateBossQueueUI(botConfig.boss_targets);
   renderBossMenuList();
   renderBossPresets();
@@ -1266,7 +1266,7 @@ if (elements['boss-menu-list'].children.length !== 1) throw new Error('expected 
 const lyutyyCard = elements['boss-menu-list'].children[0];
 lyutyyCard.querySelector('.btn-boss-up').click();
 const reorderedIds = vm.runInContext('bossTargetsWorkingCopy.map(t => t.bossId)', sandbox);
-if (JSON.stringify(Array.from(reorderedIds)) !== '[1,2,4,3,5,6]') {{
+if (JSON.stringify(Array.from(reorderedIds)) !== '[59,2,4,3,5,6]') {{
   throw new Error('unexpected reorder: ' + JSON.stringify(reorderedIds));
 }}
 console.log('JS_RUNTIME_SMOKE_OK');

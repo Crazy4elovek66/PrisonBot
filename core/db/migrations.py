@@ -294,6 +294,53 @@ def _migrate_accounts(connection) -> None:
             ddl_type = _sql_type(connection, col_type)
             connection.execute(text(f"ALTER TABLE accounts ADD COLUMN {col_name} {ddl_type};"))
 
+
+def _migrate_cleanup_obsolete_boss_targets(connection) -> None:
+    """Удаляет устаревший boss_id=1 (старый Кирпич [Пац]) из сохраненных очередей и пресетов всех аккаунтов."""
+    import json
+    from core.db.config_repo import normalize_boss_targets
+
+    bot_cfg_cols = _get_columns(connection, "bot_configs") or set()
+    if "boss_targets" in bot_cfg_cols:
+        rows = connection.execute(text("SELECT id, boss_targets FROM bot_configs WHERE boss_targets IS NOT NULL")).fetchall()
+        for row_id, raw_val in rows:
+            parsed = raw_val
+            if isinstance(raw_val, str):
+                try:
+                    parsed = json.loads(raw_val)
+                except Exception:
+                    continue
+            if not isinstance(parsed, list):
+                continue
+            cleaned = normalize_boss_targets(parsed)
+            if len(cleaned) != len(parsed):
+                connection.execute(
+                    text("UPDATE bot_configs SET boss_targets = :val WHERE id = :id"),
+                    {"val": json.dumps(cleaned, ensure_ascii=False), "id": row_id},
+                )
+
+    preset_cols = _get_columns(connection, "boss_presets") or set()
+    if "items" in preset_cols:
+        p_rows = connection.execute(text("SELECT id, items FROM boss_presets WHERE items IS NOT NULL")).fetchall()
+        for p_id, raw_items in p_rows:
+            parsed_items = raw_items
+            if isinstance(raw_items, str):
+                try:
+                    parsed_items = json.loads(raw_items)
+                except Exception:
+                    continue
+            if not isinstance(parsed_items, list):
+                continue
+            filtered = [
+                it for it in parsed_items
+                if not (isinstance(it, dict) and int(it.get("bossId") or it.get("boss_id") or it.get("id") or 0) == 1)
+            ]
+            if len(filtered) != len(parsed_items):
+                connection.execute(
+                    text("UPDATE boss_presets SET items = :val WHERE id = :id"),
+                    {"val": json.dumps(filtered, ensure_ascii=False), "id": p_id},
+                )
+
     connection.execute(text("CREATE INDEX IF NOT EXISTS ix_accounts_owner_tg_id ON accounts (owner_tg_id);"))
     connection.execute(
         text("CREATE INDEX IF NOT EXISTS ix_accounts_status_priority ON accounts (status, priority_score, waitlist_joined_at);")

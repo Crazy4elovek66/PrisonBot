@@ -905,7 +905,7 @@ async def test_boss_api_get_all_bosses():
 
     sizy = next(b for b in all_bosses if b["id"] == 2)
     assert sizy["name"] == "Сизый"
-    assert sizy["baseHp"] == 10000
+    assert sizy["baseHp"] == 1500
     assert sizy["requiredKeyBossId"] is None
     assert sizy["requiredKeysCount"] == 0
 

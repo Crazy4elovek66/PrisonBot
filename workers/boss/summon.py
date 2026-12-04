@@ -54,6 +54,8 @@ class BossSummonMixin:
                 b_id = int(raw_id)
             except (ValueError, TypeError):
                 return None
+            if b_id <= 0 or b_id == 1:
+                return None
             raw_limit = item.get("limit") if item.get("limit") is not None else item.get("daily_limit")
             try:
                 limit_val = max(1, min(50, int(raw_limit if raw_limit is not None else 7)))

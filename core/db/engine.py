@@ -22,6 +22,7 @@ from core.db.migrations import (
     _migrate_tracked_candidates,
     _migrate_sent_friend_requests,
     _migrate_boss_presets,
+    _migrate_cleanup_obsolete_boss_targets,
 )
 
 logger = logging.getLogger(__name__)
@@ -123,6 +124,7 @@ async def init_db(engine: Optional[AsyncEngine] = None) -> None:
         await conn.run_sync(_migrate_tracked_candidates)
         await conn.run_sync(_migrate_sent_friend_requests)
         await conn.run_sync(_migrate_boss_presets)
+        await conn.run_sync(_migrate_cleanup_obsolete_boss_targets)
         await conn.execute(
             text(
                 """

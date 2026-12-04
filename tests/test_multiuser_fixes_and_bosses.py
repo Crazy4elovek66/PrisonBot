@@ -245,3 +245,103 @@ async def test_multiuser_daily_deltas_isolation_and_energy_preservation():
         assert snap2.max_energy == 50
     finally:
         await dispose_test_pg_engine(engine)
+
+
+@pytest.mark.asyncio
+async def test_obsolete_kirpich_removed_from_rotation_queues_for_all_accounts():
+    from pathlib import Path
+    import httpx
+    from core.database import normalize_boss_targets
+    from core.models import BossPreset
+    from client.http_client import GameHttpClient
+
+    # 1. normalize_boss_targets removes bossId=1 and preserves order/modes of remaining bosses
+    cleaned = normalize_boss_targets([
+        {"bossId": 1, "name": "Кирпич", "mode": "pacansky", "limit": 7, "enabled": True},
+        {"bossId": 2, "name": "Сизый", "mode": "blotnoy", "limit": 7, "enabled": True},
+        {"bossId": 3, "name": "Махно", "mode": "pacansky", "limit": 7, "enabled": True},
+    ])
+    assert [x["bossId"] for x in cleaned] == [2, 3]
+    assert [x["mode"] for x in cleaned] == ["blotnoy", "pacansky"]
+    assert [x["priority"] for x in cleaned] == [0, 1]
+
+    # 2. Startup migration cleans existing DB rows across all accounts (bot_configs & boss_presets)
+    engine = await create_test_pg_engine()
+    try:
+        await init_db(engine)
+        async with get_session(engine) as session:
+            session.add(Account(id=1, nickname="Acc1", phone="+79990000011", status="active", is_active=True))
+            session.add(Account(id=2, nickname="Acc2", phone="+79990000012", status="active", is_active=True))
+            await session.flush()
+            session.add(BotConfig(
+                account_id=1,
+                boss_targets=[
+                    {"bossId": 1, "mode": "pacansky", "limit": 7, "enabled": True},
+                    {"bossId": 2, "mode": "blotnoy", "limit": 7, "enabled": True},
+                    {"bossId": 3, "mode": "pacansky", "limit": 7, "enabled": True},
+                ],
+            ))
+            session.add(BotConfig(
+                account_id=2,
+                boss_targets=[
+                    {"bossId": 1, "mode": "pacansky", "limit": 7, "enabled": True},
+                    {"bossId": 4, "mode": "avtoritetny", "limit": 7, "enabled": True},
+                ],
+            ))
+            session.add(BossPreset(
+                account_id=2,
+                name="P1",
+                items=[
+                    {"bossId": 1, "bossName": "Кирпич", "mode": "pacansky", "count": 1},
+                    {"bossId": 2, "bossName": "Сизый", "mode": "blotnoy", "count": 2},
+                ],
+            ))
+            await session.commit()
+
+        # Re-run init_db (idempotent migration)
+        await init_db(engine)
+
+        async with get_session(engine) as session:
+            c1 = (await session.execute(select(BotConfig).where(BotConfig.account_id == 1))).scalar_one()
+            c2 = (await session.execute(select(BotConfig).where(BotConfig.account_id == 2))).scalar_one()
+            p2 = (await session.execute(select(BossPreset).where(BossPreset.account_id == 2))).scalar_one()
+            assert [x["bossId"] for x in c1.boss_targets] == [2, 3]
+            assert c1.boss_targets[0]["mode"] == "blotnoy"
+            assert [x["bossId"] for x in c2.boss_targets] == [4]
+            assert [x["bossId"] for x in p2.items] == [2]
+    finally:
+        await dispose_test_pg_engine(engine)
+
+    # 3. Live /api/boss/list HP overrides static 0 (and never falls back to 500)
+    def mock_handler(request: httpx.Request):
+        cat = request.url.params.get("categoryId")
+        if cat == "4":
+            return httpx.Response(200, json={
+                "bosses": [
+                    {
+                        "id": 59,
+                        "name": "Кирпич",
+                        "categoryId": 4,
+                        "baseHp": 250000000,
+                        "battleModes": {
+                            "pacansky": {"hp": 250000000},
+                            "blotnoy": {"hp": 750000000},
+                        },
+                    }
+                ]
+            })
+        return httpx.Response(200, json={"bosses": []})
+
+    mock_client = httpx.AsyncClient(transport=httpx.MockTransport(mock_handler), base_url="https://test.local")
+    mock_auth = MagicMock()
+    mock_auth.get_valid_token = AsyncMock(return_value="tok")
+    http_client = GameHttpClient(auth_provider=mock_auth, custom_client=mock_client)
+    boss_api = BossAPI(http_client=http_client)
+    all_b = await boss_api.get_all_bosses()
+    kirpich = next(b for b in all_b if b["id"] == 59)
+    assert kirpich["baseHp"] == 250000000
+    assert kirpich["modes"]["pacansky"]["hp"] == 250000000
+    assert kirpich["modes"]["blotnoy"]["hp"] == 750000000
+
+    js_presets = (Path(__file__).resolve().parent.parent / "web" / "static" / "js" / "boss_menu_presets.js").read_text(encoding="utf-8")
+    assert "|| 500" not in js_presets

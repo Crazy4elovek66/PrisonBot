@@ -49,13 +49,15 @@ def normalize_boss_mode(mode: Any, default: str = "pacansky") -> str:
 def normalize_boss_targets(raw_targets: Any) -> List[Dict[str, Any]]:
     """
     Нормализует и дедуплицирует очередь целей боссов.
-    Гарантирует единый контракт элементов и синхронизированный монотонный priority (0..N-1).
+    Удаляет устаревшие записи (boss_id == 1 - старый Кирпич, перенесенный в «Засекречено»)
+    и гарантирует единый контракт элементов и синхронизированный монотонный priority (0..N-1).
     """
     if not isinstance(raw_targets, list):
         return []
 
     normalized: List[Dict[str, Any]] = []
     seen_ids: set[int] = set()
+    obsolete_ids = {1}
 
     for item in raw_targets:
         if isinstance(item, dict):
@@ -72,7 +74,7 @@ def normalize_boss_targets(raw_targets: Any) -> List[Dict[str, Any]]:
                 boss_id = int(raw_id)
             except (ValueError, TypeError):
                 continue
-            if boss_id in seen_ids:
+            if boss_id <= 0 or boss_id in obsolete_ids or boss_id in seen_ids:
                 continue
             seen_ids.add(boss_id)
 
@@ -96,7 +98,7 @@ def normalize_boss_targets(raw_targets: Any) -> List[Dict[str, Any]]:
             normalized.append(entry)
         elif isinstance(item, (int, str)) and str(item).strip().isdigit():
             boss_id = int(str(item).strip())
-            if boss_id in seen_ids:
+            if boss_id <= 0 or boss_id in obsolete_ids or boss_id in seen_ids:
                 continue
             seen_ids.add(boss_id)
             normalized.append({

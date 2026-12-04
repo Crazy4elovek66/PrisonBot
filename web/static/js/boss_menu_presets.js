@@ -33,7 +33,13 @@ function getBossDisplayName(target) {
 }
 
 function getEnabledBossQueue(targets) {
-  return Array.isArray(targets) ? targets.filter(t => t && t.enabled !== false) : [];
+  return Array.isArray(targets)
+    ? targets.filter(t => {
+        if (!t || t.enabled === false) return false;
+        const rawId = t.bossId !== undefined ? t.bossId : (t.boss_id !== undefined ? t.boss_id : t.id);
+        return Number(rawId) !== 1;
+      })
+    : [];
 }
 
 function normalizeBossTargetsWorkingCopy(targets) {
@@ -480,7 +486,8 @@ function renderBossMenuList() {
       : (b.availableKeys !== undefined && b.availableKeys !== null ? b.availableKeys : 0);
 
     const modeData = (b.modes && b.modes[currentMode]) || (b.modes && b.modes.pacansky) || {};
-    const currentHp = modeData.hp || b.baseHp || b.hp || 500;
+    const currentHp = Number(modeData.hp || b.baseHp || b.hp || 0);
+    const currentHpText = currentHp > 0 ? formatNum(currentHp) : "-";
 
     const isLocked = Boolean(b.isLocked);
     const item = document.createElement("div");
@@ -501,7 +508,7 @@ function renderBossMenuList() {
             </div>
             ${isLocked && b.unlockReason ? `<div class="boss-locked-reason"><span>${typeof renderUiIcon === 'function' ? renderUiIcon('alert', 14) : ''}</span> <span>${b.unlockReason}</span></div>` : ''}
             <div style="font-size: 11px; color: var(--muted-foreground); margin-top: 2px;">
-              <span>HP: <b class="boss-hp-val" style="color: #f87171;">${formatNum(currentHp)}</b></span>
+              <span>HP: <b class="boss-hp-val" style="color: #f87171;">${currentHpText}</b></span>
               <span style="margin: 0 4px;">•</span>
               <span>Ключи: <b style="color: ${heldKeys >= keyReq || keyReq === 0 ? '#34d399' : '#fbbf24'};">${keyReq > 0 ? (heldKeys + '/' + keyReq + (keyBoss ? ' (от ' + keyBoss + ')' : '')) : `Бесплатно · ${dailyWins} / ${b.dailyLimit || 7} сегодня`}</b></span>
             </div>
@@ -579,9 +586,9 @@ function renderBossMenuList() {
         item.querySelectorAll(".boss-mode-pill").forEach(m => m.classList.remove("active"));
         pBtn.classList.add("active");
 
-        const newModeHp = (b.modes && b.modes[newMode] && b.modes[newMode].hp) || b.hp || 500;
+        const newModeHp = Number((b.modes && b.modes[newMode] && b.modes[newMode].hp) || b.baseHp || b.hp || 0);
         const hpEl = item.querySelector(".boss-hp-val");
-        if (hpEl) hpEl.textContent = formatNum(newModeHp);
+        if (hpEl) hpEl.textContent = newModeHp > 0 ? formatNum(newModeHp) : "-";
 
         const dropEl = item.querySelector(".boss-drop-block");
         if (dropEl) {
@@ -803,7 +810,8 @@ function renderSingleBossAttackList() {
     if (currentMode === "odin" && !hasOdin) currentMode = "pacansky";
 
     const modeData = (b.modes && b.modes[currentMode]) || (b.modes && b.modes.pacansky) || {};
-    const currentHp = modeData.hp || b.baseHp || b.hp || 500;
+    const currentHp = Number(modeData.hp || b.baseHp || b.hp || 0);
+    const currentHpText = currentHp > 0 ? formatNum(currentHp) : "-";
 
     const dailyWinsMap = bossPlayerStats.dailyWins || {};
     const keysMap = bossPlayerStats.keys || {};
@@ -840,7 +848,7 @@ function renderSingleBossAttackList() {
           </div>
         </div>
         <div style="text-align: right;">
-          <div style="font-size: 13px; font-weight: 700; color: #f87171;"class="boss-hp-display"> ${formatNum(currentHp)}</div>
+          <div style="font-size: 13px; font-weight: 700; color: #f87171;"class="boss-hp-display"> ${currentHpText}</div>
           <div style="font-size: 10px; color: var(--muted-foreground);" class="boss-keys-info">
             ${keyReq > 0 ? `Ключи: <b style="color: ${heldKeys >= keyReq ? '#34d399' : '#f87171'};">${heldKeys}/${keyReq}</b>` : `<span style="color: #34d399;">Бесплатно · ${dailyWins} / ${b.dailyLimit || 7} сегодня</span>`}
           </div>

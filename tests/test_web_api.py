@@ -181,7 +181,7 @@ async def test_patch_config_live_update(web_setup):
         "auto_boss_summon": True,
         "prison_target_id": 5,
         "prison_prefer_night": True,
-        "boss_targets": [{"bossId": 1, "mode": "blotnoy", "enabled": True}],
+        "boss_targets": [{"bossId": 2, "mode": "blotnoy", "enabled": True}],
         "is_paused": True,
     }
 
@@ -3358,7 +3358,7 @@ async def test_patch_config_boss_targets_normalizes_reorders_and_wakes_scheduler
             "auto_boss_enabled": True,
             "boss_targets": [
                 {"bossId": 4, "name": "Лютый", "mode": "authority", "daily_limit": 5},
-                {"bossId": 1, "name": "Кирпич", "mode": "pacansky", "limit": 7},
+                {"bossId": 2, "name": "Сизый", "mode": "pacansky", "limit": 7},
             ],
         }
         r1 = await client.patch("/api/v1/config", json=payload, headers=headers)
@@ -3369,7 +3369,7 @@ async def test_patch_config_boss_targets_normalizes_reorders_and_wakes_scheduler
         assert d1["config_updated_at"] is not None
 
         targets = d1["config"]["boss_targets"]
-        assert [t["bossId"] for t in targets] == [4, 1]
+        assert [t["bossId"] for t in targets] == [4, 2]
         assert [t["priority"] for t in targets] == [0, 1]
         assert targets[0]["mode"] == "avtoritetny"
         assert targets[0]["limit"] == 5
@@ -3379,7 +3379,7 @@ async def test_patch_config_boss_targets_normalizes_reorders_and_wakes_scheduler
         r_get = await client.get("/api/v1/config", headers=headers)
         assert r_get.status_code == 200
         got_targets = r_get.json()["config"]["boss_targets"]
-        assert [t["bossId"] for t in got_targets] == [4, 1]
+        assert [t["bossId"] for t in got_targets] == [4, 2]
         assert [t["priority"] for t in got_targets] == [0, 1]
     finally:
         bot_context.scheduler_controller = orig_ctrl

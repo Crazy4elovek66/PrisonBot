@@ -54,7 +54,7 @@ def test_ui_theme_css_strictly_isolated():
 
 def test_sw_version_updated():
     sw = Path("web/static/sw.js").read_text(encoding="utf-8")
-    assert "prisonbot-assets-v73" in sw
+    assert "prisonbot-assets-v74" in sw
     assert "SKIP_WAITING" in sw
 
 

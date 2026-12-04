@@ -255,8 +255,8 @@ def test_new_routine_icons_rgba_transparent_and_referenced():
         assert img.getpixel((img.width - 1, img.height - 1))[3] == 0
 
     index_html = (ROOT / "web" / "static" / "index.html").read_text(encoding="utf-8")
-    assert "spit_balanda.webp?v=20261204_04" in index_html
-    assert "throw_yeast.webp?v=20261204_04" in index_html
+    assert "spit_balanda.webp?v=20261204_05" in index_html
+    assert "throw_yeast.webp?v=20261204_05" in index_html
 
 
 @pytest.mark.asyncio
@@ -276,7 +276,7 @@ async def test_boss_queue_jit_keys_and_anti_drain_circuit_breaker(tmp_path):
                 boss_auto_buy_keys=True,
                 boss_auto_buy_keys_ids="[3]",
                 boss_targets=[
-                    {"bossId": 1, "mode": "pacansky", "limit": 7},
+                    {"bossId": 59, "mode": "pacansky", "limit": 7},
                     {"bossId": 3, "mode": "pacansky", "limit": 7},
                 ],
             )
@@ -304,12 +304,12 @@ async def test_boss_queue_jit_keys_and_anti_drain_circuit_breaker(tmp_path):
         mock_boss_api.get_bootstrap = AsyncMock(return_value={"state": "none", "playerStats": {"keys": {"1": 2}}})
         mock_boss_api.get_all_bosses = AsyncMock(
             return_value=[
-                {"id": 1, "name": "Кирпич", "requiredKeyBossId": 1, "requiredKeysCount": 1, "dailyWins": 2, "dailyLimit": 7},
+                {"id": 59, "name": "Кирпич", "requiredKeyBossId": 59, "requiredKeysCount": 1, "dailyWins": 2, "dailyLimit": 7},
                 {"id": 2, "name": "Сизый", "requiredKeyBossId": 2, "requiredKeysCount": 1, "dailyWins": 0, "dailyLimit": 7},
             ]
         )
         summoned, _, _ = await worker._try_summon_next_boss(
-            bootstrap={"state": "none", "playerStats": {"keys": {"1": 2}}},
+            bootstrap={"state": "none", "playerStats": {"keys": {"59": 2}}},
             config=None,
             prisons_data={"prisons": []},
             active_preset=None,
@@ -318,19 +318,19 @@ async def test_boss_queue_jit_keys_and_anti_drain_circuit_breaker(tmp_path):
         )
         assert summoned is True
         assert mock_boss_api.buy_key.await_count == 0
-        mock_boss_api.start_battle.assert_awaited_once_with(boss_id=1, mode="pacansky")
+        mock_boss_api.start_battle.assert_awaited_once_with(boss_id=59, mode="pacansky")
 
         # 2. dailyWins=2/7, missingKeysCount=3 on buyable boss 3 -> buys exactly 3 keys and immediately calls start_battle
         mock_boss_api.buy_key.reset_mock()
         mock_boss_api.start_battle.reset_mock()
         mock_boss_api.get_all_bosses = AsyncMock(
             return_value=[
-                {"id": 1, "name": "Кирпич", "requiredKeyBossId": 1, "requiredKeysCount": 1, "dailyWins": 7, "dailyLimit": 7},
+                {"id": 59, "name": "Кирпич", "requiredKeyBossId": 59, "requiredKeysCount": 1, "dailyWins": 7, "dailyLimit": 7},
                 {"id": 3, "name": "Махно", "requiredKeyBossId": 2, "requiredKeysCount": 3, "dailyWins": 2, "dailyLimit": 7},
             ]
         )
         summoned2, _, _ = await worker._try_summon_next_boss(
-            bootstrap={"state": "none", "playerStats": {"keys": {"1": 0, "2": 0}}},
+            bootstrap={"state": "none", "playerStats": {"keys": {"59": 0, "2": 0}, "dailyWins": {"59": 7, "3": 2}}},
             config=None,
             prisons_data={"prisons": []},
             active_preset=None,
@@ -341,17 +341,17 @@ async def test_boss_queue_jit_keys_and_anti_drain_circuit_breaker(tmp_path):
         assert mock_boss_api.buy_key.await_count == 3
         mock_boss_api.start_battle.assert_awaited_once_with(boss_id=3, mode="pacansky")
 
-        # 3. dailyWins=7/7 on boss 1 -> 0 buys for boss 1, skips to boss 3 (0 buys if has keys)
+        # 3. dailyWins=7/7 on boss 59 -> 0 buys for boss 59, skips to boss 3 (0 buys if has keys)
         mock_boss_api.buy_key.reset_mock()
         mock_boss_api.start_battle.reset_mock()
         mock_boss_api.get_all_bosses = AsyncMock(
             return_value=[
-                {"id": 1, "name": "Кирпич", "requiredKeyBossId": 1, "requiredKeysCount": 1, "dailyWins": 7, "dailyLimit": 7},
+                {"id": 59, "name": "Кирпич", "requiredKeyBossId": 59, "requiredKeysCount": 1, "dailyWins": 7, "dailyLimit": 7},
                 {"id": 3, "name": "Махно", "requiredKeyBossId": 2, "requiredKeysCount": 1, "dailyWins": 1, "dailyLimit": 7},
             ]
         )
         summoned3, _, _ = await worker._try_summon_next_boss(
-            bootstrap={"state": "none", "playerStats": {"keys": {"1": 0, "2": 1}}},
+            bootstrap={"state": "none", "playerStats": {"keys": {"59": 0, "2": 1}, "dailyWins": {"59": 7, "3": 1}}},
             config=None,
             prisons_data={"prisons": []},
             active_preset=None,
@@ -367,12 +367,12 @@ async def test_boss_queue_jit_keys_and_anti_drain_circuit_breaker(tmp_path):
         mock_boss_api.start_battle = AsyncMock(side_effect=RuntimeError("start_rejected"))
         mock_boss_api.get_all_bosses = AsyncMock(
             return_value=[
-                {"id": 1, "name": "Кирпич", "requiredKeyBossId": 1, "requiredKeysCount": 1, "dailyWins": 7, "dailyLimit": 7},
+                {"id": 59, "name": "Кирпич", "requiredKeyBossId": 59, "requiredKeysCount": 1, "dailyWins": 7, "dailyLimit": 7},
                 {"id": 3, "name": "Махно", "requiredKeyBossId": 2, "requiredKeysCount": 1, "dailyWins": 2, "dailyLimit": 7},
             ]
         )
         await worker._try_summon_next_boss(
-            bootstrap={"state": "none", "playerStats": {"keys": {"1": 0, "2": 0}}},
+            bootstrap={"state": "none", "playerStats": {"keys": {"1": 0, "2": 0}, "dailyWins": {"59": 7, "3": 2}}},
             config=None,
             prisons_data={"prisons": []},
             active_preset=None,
@@ -384,7 +384,7 @@ async def test_boss_queue_jit_keys_and_anti_drain_circuit_breaker(tmp_path):
         # Next tick: Circuit Breaker blocks buying again!
         mock_boss_api.buy_key.reset_mock()
         await worker._try_summon_next_boss(
-            bootstrap={"state": "none", "playerStats": {"keys": {"1": 0, "2": 0}}},
+            bootstrap={"state": "none", "playerStats": {"keys": {"1": 0, "2": 0}, "dailyWins": {"59": 7, "3": 2}}},
             config=None,
             prisons_data={"prisons": []},
             active_preset=None,

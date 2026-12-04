@@ -154,8 +154,32 @@ class BossAPI:
 
                 if b_id in bosses_by_id:
                     target = bosses_by_id[b_id]
-                    if "baseHp" in boss_data and boss_data["baseHp"]:
-                        target["baseHp"] = int(boss_data["baseHp"])
+                    live_base_hp = int(boss_data.get("baseHp") or boss_data.get("hp") or 0)
+                    if live_base_hp > 0:
+                        target["baseHp"] = live_base_hp
+                        target["hp"] = live_base_hp
+                    live_modes = boss_data.get("modes") or boss_data.get("battleModes")
+                    if isinstance(live_modes, dict) and live_modes:
+                        merged_modes = dict(target.get("modes") or {})
+                        for mk, mv in live_modes.items():
+                            if isinstance(mv, dict):
+                                cur_m = dict(merged_modes.get(mk) or {})
+                                m_hp = int(mv.get("hp") or mv.get("maxHp") or 0)
+                                if m_hp > 0:
+                                    cur_m["hp"] = m_hp
+                                elif live_base_hp > 0 and int(cur_m.get("hp") or 0) <= 0:
+                                    cur_m["hp"] = int(live_base_hp * BOSS_MODE_MULTIPLIERS.get(mk, 1))
+                                for fk in ("isSolo", "currencies", "items", "rewards"):
+                                    if fk in mv and mv[fk] is not None:
+                                        cur_m[fk] = mv[fk]
+                                merged_modes[mk] = cur_m
+                        target["modes"] = merged_modes
+                    elif live_base_hp > 0 and isinstance(target.get("modes"), dict):
+                        for mk, mv in target["modes"].items():
+                            if isinstance(mv, dict) and int(mv.get("hp") or 0) <= 0:
+                                mv["hp"] = int(live_base_hp * BOSS_MODE_MULTIPLIERS.get(mk, 1))
+                    if isinstance(boss_data.get("battleModes"), list) and boss_data["battleModes"]:
+                        target["battleModes"] = list(boss_data["battleModes"])
                     if "keysRequired" in boss_data:
                         kr = boss_data["keysRequired"] or {}
                         target["requiredKeyBossId"] = kr.get("bossId") if isinstance(kr, dict) else None
