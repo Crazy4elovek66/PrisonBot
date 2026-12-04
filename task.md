@@ -1,105 +1,210 @@
-# ТЕХНИЧЕСКОЕ ЗАДАНИЕ: СОВМЕСТИМОСТЬ `requirements.txt` С PYTHON 3.10 (VPS) И PYTHON 3.11 (CI)
+# ТЕХНИЧЕСКОЕ ЗАДАНИЕ: РЕАЛИЗАЦИЯ МОДУЛЯ И ОТДЕЛЬНОГО ВОРКЕРА СОБЫТИЯ «САНКИ» (ГОРКА / ГАРАЖ) С АВТОСЛИВОМ ДЫХАЛКИ, ВЫБОРОМ СИЛЫ ТОЛЧКА И МНОГОПОЛЬЗОВАТЕЛЬСКОЙ ИЗОЛЯЦИЕЙ
 
-Ты выступаешь в роли Senior DevOps & Backend Python инженера (Python 3.10 / 3.11 / pip / FastAPI / GitHub Actions / Linux x86_64).
+Ты выступаешь в роли Senior Principal Full-Stack & Game Reverse-Engineering инженера (Python / FastAPI / SQLAlchemy 2.0 / PostgreSQL 18 / APScheduler / Vanilla JavaScript / Chrome DevTools MCP / Pytest).
 
-После фиксации жестких версий в `requirements.txt` все `559` тестов в GitHub Actions (Python 3.11) прошли успешно, но шаг деплоя на боевой VPS (`instance303930.waicore.network`) откатился с ошибкой:
-- На VPS в виртуальном окружении установлен **Python 3.10** (Linux `x86_64`), а `fastapi==0.165.0` требует `Requires-Python >= 3.11` (максимальная версия `fastapi` для Python 3.10 - `0.162.5`).
-- Аналогичное ограничение `Requires-Python >= 3.11` может быть и у других пакетов, жестко закрепленных под локальный Python 3.11 (например, `starlette`, `uvicorn`, `pytest`, `pillow`, `cryptography`, `pydantic`, `sqlalchemy` и др.).
+В игре «Тюряга» активно событие **«Санки»** (разделы «Горка» и «Гараж»). Необходимо реализовать полноценный **новый модуль события «Санки»** с собственным отдельным API-клиентом, отдельным воркером, регистрацией в `ModuleRegistry` / `LifecycleManager` / `APScheduler` / `StateHub`, хранением настроек в PostgreSQL 18 и интерфейсом в клиентском WebApp (в обеих темах - «Бетон и Медь» и «Морозная») с полным расчетом на **многопользовательскую работу** платформы **Общак Бот** (`ObwakBot`).
 
-Необходимо подобрать и зафиксировать в `requirements.txt` совместимые диапазоны/версии для **всех** пакетов так, чтобы:
-1. Установка `pip install -r requirements.txt` гарантированно и без конфликтов проходила на **Python 3.10 (Linux x86_64, VPS)**.
-2. Установка и прогон тестов гарантированно проходили на **Python 3.11 (GitHub Actions и локальный ПК)** без возврата ошибки `TypeError: get_logger() takes 1 positional argument...` (конфликт `fastapi` и `opentelemetry-api >= 1.46.0`).
+**Фактическая игровая механика (подтвердить все эндпоинты и поля через Chrome DevTools MCP `--remote-debugging-port=9222`):**
+- В событии есть собственная энергия - **«Дыхалка»** (например, `161/200`), которая восстанавливается со временем (`+1` по таймеру, например `0:02:23`), и тратится на поиск соперников.
+- Один заезд стоит **10 дыхалки** (кнопка «Поехали 10»).
+- При старте заезда идет поиск двух оппонентов («Братан, сейчас кореша подтянутся»).
+- После подбора соперников нужно выбрать **силу толчка санок** (таймер на выбор ~6 сек):
+  - **Слабо** (`+ управление`, `- скорость`);
+  - **Нормально** (баланс);
+  - **Сильно** (`- управление`, `+ скорость`).
+- Итог заезда - победа или поражение; за победу дают больше опыта события, **жетонов** (решетки / очки рейтинга) и **деталек** (шестеренки).
+- В «Гараже» за валюту **«Детальки»** покупаются санки и 4 категории тюнинга; у санок и улучшений есть 4 показателя: **Скорость**, **Надежность**, **Управляемость** и **Прочность** (проверить в живом коде игры, тратится ли прочность при заездах и нужен ли ремонт/защита от нулевой прочности).
 
 **Жесткие ограничения и правила безопасности:**
-- **Не трогать прикладной код и статику:** файлы `web/*`, `workers/*`, `core/*`, `client/*`, `bot/*`, `telegram/*` и `version.json` в этой задаче не изменяются.
-- **Проверка КАЖДОГО пакета под Python 3.10:** категорически запрещено исправить только `fastapi` вслепую и оставить скрытые 3.11-only пины у других библиотек. Обязательно проверить разрешение всего `requirements.txt` под целевой Python 3.10 (`Linux x86_64`) через `pip` в режиме `--dry-run`.
-- **Сохранность контрактов тестов:** сохранить все обязательные пакеты (включая `psutil>=6.0.0`, `httpx[http2]`, `asyncpg`, `pytest` и др.), чтобы проходили `tests/test_ci_workflow.py` и `test_admin_guards_boss_buy_blocklist_details_and_psutil_in_requirements`.
-- **НЕ выполнять** `git commit`, `git push` и ручной SSH/SFTP-деплой на VPS.
-- В `RELEASE_NOTES.md` и рекомендованном сообщении коммита использовать строго нейтральные формулировки (`<!-- bump: patch -->`) без упоминания CI, GitHub Actions, VPS и внутренней инфраструктуры.
-- Во всех файлах, комментариях и `RELEASE_NOTES.md` использовать обычный дефис `-` вместо длинного тире.
+- **Ничего не придумывать по игровой механике и API:** все эндпоинты, HTTP-методы, JSON-тела, WebSocket/polling-механизмы, коды силы толчка, названия полей дыхалки/таймера/жетонов/деталек/опыта/прочности и ассеты извлекать строго из открытого окна Telegram WebApp через Chrome DevTools MCP (`--remote-debugging-port=9222`, инспекция сетевых запросов и актуального игрового JS-бандла).
+- **Многопользовательская изоляция (Multi-User First):**
+  - настройки события (`auto_sled_enabled`, `sled_push_power` и др.), расписание воркера `acc_{account_id}_sled`, срез `StateHub`, кэши, лимиты, SSE-события и действия API обязаны быть строго привязаны к `account_id`;
+  - новый пользователь при онбординге получает безопасные дефолты (автослив по умолчанию `False`, сила толчка `normal`), при добавлении/отключении аккаунта `LifecycleManager` автоматически регистрирует и снимает джобу воркера «Санок».
+- **Fail-Closed защита платных ресурсов:** КАТЕГОРИЧЕСКИ ЗАПРЕЩЕНО автоматически докупать дыхалку (кнопка `+` рядом с дыхалкой), санки или тюнинг за рубли, мыло, сахар или другие платные валюты. Воркер тратит только накопленную бесплатную дыхалку (`>= 10`).
+- **Запрет Emoji в клиентском WebApp UI:** в `web/static/index.html`, `web/static/app.js` и `web/static/js/*.js` строго запрещены символы Emoji и пустые `<button></button>` (`tests/test_ui_theme.py` обязан проходить!). Использовать реальные игровые иконки (сохранить/проксировать в локальные `.webp` / `.png` ассеты, как в остальных модулях).
+- **Сохранность предыдущих фиксов:** НЕ ломать корневой скролл (`overflow-x: clip`), адаптивный перенос кнопок (`white-space: normal`), GPU-снег, `AdminObserver`, `StatusGuard`, вкладку боссов «Засекречено», бесплатного Сизого (`7/сутки`), отображение масок (`zone=2`/`zone=3`), `requirements.txt` (совместимость с Python 3.10 и 3.11) и `test_web_hardening.py`.
+- **НЕ менять** `version.json` вручную, **НЕ выполнять** `git commit`, `git push` и ручной SSH/SFTP-деплой на VPS.
+- В `RELEASE_NOTES.md` и рекомендованном сообщении коммита использовать строго нейтральные пользовательские формулировки (`<!-- bump: minor -->`) без упоминания админ-панели, БД и внутренней архитектуры.
+- Во всех файлах, комментариях, текстах UI, тестах и `RELEASE_NOTES.md` использовать обычный дефис `-` вместо длинного тире.
 
 ---
 
 ## 1. ЦЕЛЬ И БИЗНЕС-ТРЕБОВАНИЯ
 
-### 1.1. Аудит `requirements.txt` на совместимость с Python 3.10 и 3.11
-- Проверить каждый пакет из текущего `requirements.txt` на поддержку `Python 3.10` (Linux `x86_64`) и `Python 3.11`.
-- Использовать симуляцию разрешения зависимостей `pip` под целевую платформу сервера:
-  ```bash
-  python -m pip install --dry-run --ignore-installed --python-version 3.10 --platform manylinux2014_x86_64 --only-binary=:all: -r requirements.txt
-  ```
-  (для pure-Python пакетов или при наличии `sdist`-зависимостей проверить также метаданные `Requires-Python` через `pip` / PyPI JSON, чтобы ни один пакет в файле не требовал `>=3.11`).
+### 1.1. Реверс-инжиниринг контрактов события «Санки» через Chrome DevTools MCP (`--remote-debugging-port=9222`)
+- Подключиться к открытому окну игры на `http://127.0.0.1:9222`, проанализировать загруженный JS-бандл игры и перехватить реальные сетевые запросы при открытии «Горки», «Гаража» и выполнении 1 тестового заезда (если есть `>= 10` дыхалки) или инспекции контроллеров:
+  1. **Состояние события:** точный GET-эндпоинт состояния санок, поля для:
+     - текущей дыхалки (`current`), максимума (`max`), интервала регенерации (в секундах) и точного времени следующего `+1` (или timestamp последнего тика/полного восстановления);
+     - актуального количества **жетонов** (очков/решеток события), **деталек** (шестеренок), уровня события, текущего/нужного опыта события и доступных наград шкалы;
+     - активных санок, их 4 статов (скорость, надежность, управляемость, прочность текущая/максимальная) и доступных санок/тюнинга в гараже;
+     - статуса активности события (активно / завершено / дата окончания).
+  2. **Цикл заезда:** точная последовательность и контракты запросов:
+     - старт поиска соперников (расход `10` дыхалки);
+     - ожидание/получение найденных оппонентов (polling или мгновенный ответ, таймауты);
+     - отправка выбора силы толчка (`weak` / `normal` / `strong` или числовые коды `0/1/2` - снять точно из бандла!);
+     - завершение/получение результата заезда (победа/поражение, полученные жетоны, опыт, детальки, обновленная дыхалка и обновленный баланс жетонов);
+     - обработка незавершенного/зависшего заезда (если при старте воркера уже висит активная сессия заезда - корректно доиграть/завершить ее).
+  3. **Прочность и ограничения:** проверить по коду игры, ломаются ли санки, можно ли ехать при `0/0` (базовые санки без покупки) или при сломанных санках, и есть ли лимит заездов в сутки.
+  4. **Ассеты и иконки:** вытащить/локализовать иконки дыхалки, деталек, жетонов события, скорости, надежности, управляемости, прочности и иконку раздела «Санки» в `web/static/assets/icons/` (формат `.webp`, без Emoji).
 
-### 1.2. Обновление `requirements.txt`
-- Заменить 3.11-only пины на совместимые диапазоны (или маркеры окружения `; python_version < "3.11"` / `; python_version >= "3.11"`, если для какого-то пакета это оптимальнее, но предпочтительнее единые совместимые диапазоны для 3.10 и 3.11):
-  - `fastapi>=0.115.0,<0.162.6` (или точный совместимый верхний порог `<=0.162.5`, чтобы не требовать Python 3.11 на VPS и не конфликтовать с `opentelemetry` на CI);
-  - `opentelemetry-api<1.46.0` (жесткая защита от ломающего релиза `1.46.0` с измененной сигнатурой `get_logger()`);
-  - для всех остальных пакетов (`starlette`, `uvicorn`, `anyio`, `httpx[http2]`, `h2`, `pydantic`, `pydantic-settings`, `sqlalchemy`, `asyncpg`, `greenlet`, `aiogram`, `telethon`, `apscheduler`, `python-dotenv`, `pytest`, `pytest-asyncio`, `jsbeautifier`, `pyyaml`, `pillow`, `cryptography`, `segno`, `psutil`) выставить безопасные диапазоны, проходящие и под Python 3.10 (`manylinux2014_x86_64`), и под Python 3.11.
-- Убедиться, что локальное окружение (`Python 3.11`) проходит `python -m pip check` без конфликтов.
+### 1.2. API-клиент и парсер (`client/api/sled.py`)
+- Создать модуль `client/api/sled.py` (по архитектуре `client/api/zaruby.py`, `client/api/poker.py`, `client/api/fartovy.py`):
+  - `SledAPI(http_client)` - методы получения состояния, старта заезда, выбора силы толчка, завершения/получения итога (строго по реальным маршрутам из MCP DevTools, без платных покупок);
+  - `parse_sled_state(raw_payload, now_utc=None)` - чистый детерминированный парсер состояния, возвращающий:
+    - `active` (bool), `ends_at_ts` (int | None), `server_now_ts` (int);
+    - `breath` (`current`, `max`, `cost_per_race` = 10, `regen_interval_sec`, `next_regen_in_sec`, `next_regen_at_ts`, `full_at_ts`);
+    - `tokens` (актуальное количество жетонов), `parts` (детальки), `level`, `xp`, `xp_need`;
+    - `sled` (название/ID, `speed`, `reliability`, `handling`, `durability`, `max_durability`);
+    - `active_race` (если есть незавершенный заезд);
+    - `last_race` (последний результат, если отдает сервер).
+
+### 1.3. Хранение настроек и миграции (`core/models.py`, `core/db/migrations.py`, `core/db/config_repo.py`)
+- Добавить в `BotConfig` per-account поля:
+  - `auto_sled_enabled: Mapped[bool]` (default `False`) - включение/выключение автослива дыхалки;
+  - `sled_push_power: Mapped[str]` (default `"normal"`, допустимые значения строго `"weak"`, `"normal"`, `"strong"`).
+- Добавить идемпотентную миграцию в `core/db/migrations.py` и зарегистрировать ее в `core/db/engine.py` (совместимую с PostgreSQL 18), чтобы существующие аккаунты получили новые колонки с безопасными дефолтами.
+- В `web/routers/system.py` (`PATCH /api/v1/config` / сериализация конфига) добавить валидацию `sled_push_power in {"weak", "normal", "strong"}`, сохранение обоих полей, пробуждение планировщика для текущего `account_id` при включении `auto_sled_enabled` и инвалидацию среза.
+
+### 1.4. Отдельный воркер `SledWorker` (`workers/sled_worker.py`) и интеграция в планировщик
+- Создать отдельный воркер `workers/sled_worker.py` (по образцу `workers/prison_worker.py` и `workers/zaruby_worker.py`):
+  - строгий учет `is_paused` (Master Kill-Switch), `server_health_monitor.is_maintenance`, `ModuleRegistry.is_enabled("sled")` и `config.auto_sled_enabled`;
+  - получение свежего состояния через `SledAPI`; если событие неактивно (`active == False`) - штатный пропуск без ошибок и публикация состояния в `StateHub`;
+  - **автослив дыхалки при накоплении `>= 10`:** пока `breath.current >= cost_per_race` (10) (с безопасным лимитом итераций за один цикл, например до 20-25 заездов, и человекоподобной небольшой паузой между заездами), воркер выполняет полный цикл заезда:
+    1. старт поиска соперников (или подхват `active_race`);
+    2. выбор силы толчка из `config.sled_push_power` (`weak` / `normal` / `strong`);
+    3. фиксация результата (победа/поражение, полученные жетоны, опыт, детальки);
+    4. **мгновенное обновление актуального количества жетонов, деталек, дыхалки и таймера** после каждого заезда в `StateHub` (`state_hub.set_domain_data(account_id, "sled", ...)` + `state_hub.update_slice(account_id, "sled", ...)`), чтобы UI обновлялся в реальном времени по SSE;
+    5. запись в `ActionLog` (`action_type="sled_race"`) для телеметрии и статистики 24ч;
+    6. динамический расчет следующего точного пробуждения (`on_wakeup_schedule`): если дыхалки `< 10`, запланировать следующий запуск ровно к моменту, когда дыхалка восстановится до `10` (по аналогии с `PrisonWorker`), с защитным минимальным интервалом и jitter.
+- Зарегистрировать модуль `sled` в:
+  - `core/module_registry.py` (название «Санки», интервал, отображение в `/admin` и диагностическом слепке);
+  - `core/runtime_registry.py` (хранение `sled_api` и `sled_worker` per-account);
+  - `core/scheduler.py` и `core/lifecycle_manager.py` (регистрация `acc_{account_id}_sled`, пробуждение, корректное удаление джобы при отключении/удалении аккаунта);
+  - `core/admin_telemetry.py` и `core/admin_snapshot.py` (подсчет действий `sled_race` в статистике 24ч).
+
+### 1.5. Веб-API модуля «Санки» (`web/routers/games.py` или отдельный `web/routers/sled.py`)
+- Добавить авторизованные (strictly per-account `account_id`) эндпоинты:
+  - `GET /api/v1/sled/state` - получение актуального состояния события (из `StateHub` с возможностью `?force=true` для свежего запроса к игровому серверу), включая `breath` с таймером, `tokens` (жетоны), `parts` (детальки), уровень/опыт, статы санок, настройки `auto_sled_enabled` и `sled_push_power`, и статистику последних заездов.
+  - `POST /api/v1/sled/race` - ручной запуск 1 заезда (или серии, с опциональной передачей `push_power` или использованием сохраненной настройки), строго проверяя `breath.current >= 10`, обновляя `StateHub` (жетоны, дыхалка, таймер) и возвращая детальный результат заезда (победа/поражение, `+жетоны`, `+опыт`, `+детальки`, новый баланс жетонов и дыхалки).
+  - `PATCH /api/v1/sled/config` (или через общий `PATCH /api/v1/config` + удобный алиас) - переключение `auto_sled_enabled` и силы толчка `sled_push_power` (`weak` / `normal` / `strong`) для текущего аккаунта с мгновенным сохранением и пробуждением воркера.
+- Подключить срез `sled` в общий ответ `/api/v1/state` (или live-поток SSE `live_sse.js`), чтобы изменения дыхалки и жетонов после каждого заезда автоматически прилетали в открытый интерфейс без ручного обновления страницы.
+
+### 1.6. Клиентский WebApp UI (`web/static/index.html`, `web/static/js/games_ui.js` или `web/static/js/sled.js`, `web/static/app.js`, `web/static/js/live_sse.js`, `web/static/theme_concrete_copper.css`, `web/static/theme_winter.css`)
+- Интегрировать раздел **«Санки»** в навигацию/блок событий (в едином визуальном стиле приложения, для обеих тем - «Бетон и Медь» и «Морозная», строго без Emoji, без пустых кнопок, с `overflow-x: clip` и `white-space: normal`):
+  - **Карточка дыхалки с живым таймером восстановления** (по полной аналогии с энергией персонажа в «Ходках»):
+    - отображение `current / max` (например, `161 / 200`), прогресс-бар и плавно тикающий каждую секунду клиентский таймер `(+1 через MM:SS)` на базе `server_now_ts` / `next_regen_at_ts`;
+    - строгая защита от сброса в `0` при переключении вкладки браузера (`visibilitychange` / `focus`) или частичном SSE-кадре;
+    - корректное отображение состояния `Полная` при `current >= max`.
+  - **Блок ресурсов и прогресса события:**
+    - актуальное количество **жетонов** (автообновление после каждого заезда);
+    - актуальное количество **деталек**;
+    - текущий **уровень и опыт** события;
+    - компактная сводка статов текущих санок (Скорость, Надежность, Управляемость, Прочность).
+  - **Управление автосливом и силой толчка:**
+    - главный тумблер **«Автослив дыхалки (от 10)»** (`auto_sled_enabled`);
+    - трехпозиционный переключатель силы толчка с подсказками:
+      - **Слабо** (`+управление / -скорость`);
+      - **Нормально** (`баланс`);
+      - **Сильно** (`-управление / +скорость`);
+    - кнопка ручного заезда **«Поехали (10 дыхалки)»** (блокируется, если дыхалки `< 10` или идет заезд) и отображение итога последнего заезда (Победа / Поражение, полученные жетоны/детальки/опыт).
+
+### 1.7. Синхронный бамп версий ассетов
+- Проверить текущие `ASSET_VERSION` и `ASSET_CACHE_NAME` и синхронно инкрементировать на `+1` (`ASSET_VERSION = "20261204_07"` в `web/static/app.js`, `web/static/index.html`, `core/version.py` и `ASSET_CACHE_NAME = "prisonbot-assets-v76"` в `web/static/sw.js`), не трогая `version.json`.
 
 ---
 
 ## 2. КОНФИГУРАЦИЯ
 
-### Изменяемые файлы
-- `requirements.txt` - совместимые версии/диапазоны зависимостей для Python 3.10 (VPS) и Python 3.11 (CI / локально), с защитой `opentelemetry-api<1.46.0`.
-- `RELEASE_NOTES.md` - нейтральная заметка (`<!-- bump: patch -->`).
+### Создаваемые и изменяемые файлы
+- `client/api/sled.py` (новый) - API-клиент события «Санки» и детерминированный парсер состояния `parse_sled_state`.
+- `workers/sled_worker.py` (новый) - отдельный многопользовательский воркер автослива дыхалки (`>= 10`) с динамическим пробуждением и обновлением жетонов после каждого заезда.
+- `web/routers/sled.py` (новый, либо интеграция в `web/routers/games.py` + подключение в `web/app.py` и `web/routes.py`) - per-account эндпоинты `/api/v1/sled/*`.
+- `core/models.py`, `core/db/migrations.py`, `core/db/engine.py`, `core/db/config_repo.py` - поля `auto_sled_enabled`, `sled_push_power` в `BotConfig` и идемпотентная миграция для PostgreSQL 18.
+- `core/module_registry.py`, `core/runtime_registry.py`, `core/scheduler.py`, `core/lifecycle_manager.py`, `core/state_hub.py`, `core/admin_telemetry.py`, `core/admin_snapshot.py`, `web/routers/system.py` - регистрация модуля `sled`, per-account планировщик, SSE-срез и телеметрия.
+- `web/static/js/sled.js` (новый) + подключение в `web/static/index.html`, `web/static/app.js`, `web/static/js/live_sse.js`, `web/static/theme_concrete_copper.css`, `web/static/theme_winter.css` - UI события «Санки», живой таймер дыхалки, переключатель силы толчка, автообновление жетонов.
+- `web/static/assets/icons/*` - локальные иконки события «Санки» (без Emoji).
+- `web/static/sw.js`, `core/version.py` - синхронный бамп ассетов (`20261204_07` / `v76`).
+- `tests/test_sled.py` (новый) + обновление `tests/test_ui_theme.py`, `tests/test_asset_cache.py`, `tests/test_phase2b_routers.py` и тестов версий ассетов.
+- `RELEASE_NOTES.md` - нейтральная заметка (`<!-- bump: minor -->`).
 
 ---
 
 ## 3. ЛОГИКА / АРХИТЕКТУРА
 
-### 3.1. Матрица совместимости сред
+### 3.1. Архитектурная схема модуля «Санки» (Multi-User)
 ```text
-Локальный ПК / GitHub Actions (Python 3.11)
-  └── pip install -r requirements.txt
-        ├── fastapi (<0.162.6 или совместимый) + opentelemetry-api<1.46.0 -> 0 ошибок get_logger()
-        └── все тесты (559 passed)
-
-Боевой VPS (Python 3.10, Linux x86_64)
-  └── pip install -r requirements.txt
-        ├── 0 пакетов с Requires-Python >= 3.11
-        └── чистая установка без отката деплоя
+Account #N (изолированный контекст в RuntimeRegistry / LifecycleManager)
+  ├── BotConfig (account_id = N)
+  │     ├── auto_sled_enabled: bool (default False)
+  │     └── sled_push_power: "weak" | "normal" | "strong" (default "normal")
+  ├── SledWorker (job: acc_{N}_sled, модуль "sled" в ModuleRegistry)
+  │     ├── Проверка: !is_paused && !maintenance && module_enabled && auto_sled_enabled
+  │     ├── GET state -> parse_sled_state() -> публикация в StateHub[N]["sled"]
+  │     ├── While breath.current >= 10 (Fail-Closed: 0 платных покупок):
+  │     │     ├── start_race() -> wait/resolve opponents
+  │     │     ├── push(config.sled_push_power) -> finish/result
+  │     │     ├── Обновить жетоны, детальки, дыхалку и таймер в StateHub[N]["sled"] (SSE -> UI)
+  │     │     └── Записать ActionLog(account_id=N, action_type="sled_race")
+  │     └── Если breath.current < 10 -> on_wakeup_schedule(время до 10 дыхалки)
+  └── WebApp UI (web/static/js/sled.js)
+        ├── Живой таймер дыхалки (+1 через MM:SS) без сброса в 0 при visibilitychange
+        ├── Актуальные жетоны, детальки, уровень/опыт, статы санок
+        └── Тумблер автослива + переключатель Слабо / Нормально / Сильно + ручной заезд
 ```
 
 ### 3.2. Обновление `RELEASE_NOTES.md`
 ```markdown
-<!-- bump: patch -->
-Уточнены требования к версиям библиотек для полной совместимости серверного окружения.
+<!-- bump: minor -->
+Добавлен раздел события «Санки» с отображением дыхалки и таймера восстановления, актуального баланса жетонов, выбором силы толчка и автоматическим запуском заездов.
 ```
 
 ---
 
 ## 4. ТЕСТИРОВАНИЕ
 
-1. **Проверка разрешения зависимостей под Python 3.10 (Linux x86_64) и Python 3.11:**
-   - Симуляция `pip install --dry-run` под `--python-version 3.10` завершается с кодом `0` (все пакеты успешно резолвятся без `No matching distribution found` и без конфликтов).
-   - Симуляция `pip install --dry-run` под `--python-version 3.11` завершается с кодом `0` и выбирает `opentelemetry-api < 1.46.0`.
-   - `python -m pip check` -> `No broken requirements found.` (код `0`).
-2. **Целевые тесты и контрольный прогон:**
-   - `python -m pytest -v tests/test_ci_workflow.py tests/test_web_hardening.py tests/test_admin_observer.py tests/test_boss_auto_buy_keys_fix.py tests/test_server_health.py tests/test_zaruby.py` -> `0 failed`, `0 errors`.
-   - Проверить чистоту `prisonbot_test`, очистить `__pycache__` и `.pytest_cache`.
+1. **Новый набор тестов `tests/test_sled.py`:**
+   - **Парсер `parse_sled_state`:** корректный разбор реальной структуры ответа из игры (дыхалка `current/max`, точный `next_regen_in_sec`, жетоны, детальки, уровень/опыт, 4 стата санок).
+   - **Воркер `SledWorker` - автослив при `>= 10` дыхалки:**
+     - при `breath = 25` выполняет ровно `2` заезда (остаток `5`), передает выбранную силу толчка (`weak` / `normal` / `strong`), после каждого заезда обновляет актуальное количество жетонов в `StateHub` и планирует следующее пробуждение к моменту восстановления до `10` дыхалки;
+     - при `breath = 9` не запускает заезд и корректно ставит таймер пробуждения;
+     - при `auto_sled_enabled = False`, `is_paused = True` или `maintenance = True` делает `0` игровых запросов старта заезда;
+     - Fail-Closed: ни при каких условиях не вызывает платные эндпоинты покупки дыхалки/санок.
+   - **Многопользовательская изоляция:** два разных аккаунта (`#1` с `weak` и `auto_sled_enabled=True`, `#2` с `strong` и `auto_sled_enabled=False`) полностью изолированы в БД, `StateHub`, `SledWorker` и HTTP-эндпоинтах `/api/v1/sled/*`.
+   - **API-эндпоинты `/api/v1/sled/state`, `/api/v1/sled/race`, `/api/v1/sled/config`:** авторизация, валидация `sled_push_power` (отклонение невалидных значений `400/422`), сохранение настроек, обновление жетонов и дыхалки после ручного заезда.
+   - **Фронтенд-проверка:** наличие модуля `web/static/js/sled.js`, отсутствие Emoji и пустых кнопок (`tests/test_ui_theme.py`), защита таймера дыхалки от сброса в `0`.
+2. **Проверки JS, харденинга и полный регрессионный прогон на PostgreSQL 18.7:**
+   - `node --check` для `web/static/app.js`, всех `web/static/js/*.js`, `web/static/sw.js` и `web/static/admin/admin.js` -> код `0`.
+   - `python -m pytest -q tests/` -> `0 failed`, `0 errors`, без висячих схем `t_*` и таблиц в `public`.
 
 ---
 
 ## 5. ПОРЯДОК РЕАЛИЗАЦИИ ДЛЯ АГЕНТА
 
-- [ ] **Шаг 1. Проверка всех пакетов `requirements.txt` под Python 3.10 (`Linux x86_64`)**:
-  - Прогнать `pip install --dry-run` под Python 3.10 и выявить полный список пакетов, требующих `Python >= 3.11`.
-- [ ] **Шаг 2. Обновление `requirements.txt` и проверка обеих веток (3.10 и 3.11)**:
-  - Заменить несовместимые пины на совместимые диапазоны (с сохранением `opentelemetry-api<1.46.0` и `psutil>=6.0.0`).
-  - Подтвердить успешный `--dry-run` для Python 3.10 (`manylinux2014_x86_64`), `--dry-run` для Python 3.11 и `python -m pip check`.
-- [ ] **Шаг 3. `RELEASE_NOTES.md` и финальная верификация**:
-  - Обновить `RELEASE_NOTES.md` (`<!-- bump: patch -->`), не трогая прикладной код, статику и `version.json`.
-  - Прогнать целевые тесты, очистить кэши, убедиться в чистоте `prisonbot_test` и `git status --short` (`git commit` и `git push` НЕ делать!).
-  - В итоговом отчете привести: 1) список пакетов, которые требовали `Python >= 3.11`, 2) итоговое содержимое `requirements.txt`, 3) вывод проверки `--dry-run` для 3.10 и 3.11, 4) результаты тестов и рекомендованное **нейтральное русскоязычное commit-сообщение**.
+- [ ] **Шаг 1. Полный реверс-инжиниринг события «Санки» через Chrome DevTools MCP (`--remote-debugging-port=9222`)**:
+  - Подключиться к открытой игре на порту `9222`, извлечь из бандла и/или живой сети точные эндпоинты, JSON-схемы состояния, поиска соперников, выбора силы толчка (`weak`/`normal`/`strong`), завершения заезда, формулу регенерации дыхалки, поля жетонов/деталек/статов санок и ассеты.
+  - Зафиксировать снятые контракты в итоговом отчете.
+- [ ] **Шаг 2. Бэкенд: API-клиент, БД, отдельный воркер и роуты (Multi-User)**:
+  - Реализовать `client/api/sled.py` и `workers/sled_worker.py`.
+  - Добавить поля `auto_sled_enabled`, `sled_push_power` в `core/models.py` и идемпотентную миграцию в `core/db/migrations.py` + `core/db/engine.py`.
+  - Интегрировать модуль `sled` в `ModuleRegistry`, `RuntimeRegistry`, `Scheduler`, `LifecycleManager`, `StateHub`, `admin_telemetry.py`, `admin_snapshot.py` и добавить per-account роуты `/api/v1/sled/*`.
+- [ ] **Шаг 3. Фронтенд (WebApp UI в обеих темах) и синхронный бамп ассетов**:
+  - Локализовать иконки события в `web/static/assets/icons/` (без Emoji!).
+  - Реализовать `web/static/js/sled.js` и разметку/стили в `web/static/index.html`, `web/static/theme_concrete_copper.css`, `web/static/theme_winter.css`, подключить живое обновление через `live_sse.js` и `app.js` (дыхалка с плавным таймером без сброса в `0`, жетоны с обновлением после каждого заезда, тумблер автослива, выбор Слабо/Нормально/Сильно, кнопка ручного заезда).
+  - Синхронно обновить `ASSET_VERSION = "20261204_07"` (`app.js`, `index.html`, `core/version.py`) и `prisonbot-assets-v76` (`sw.js`), обновить `RELEASE_NOTES.md` (`<!-- bump: minor -->`), не трогая `version.json`.
+- [ ] **Шаг 4. Тесты и финальная верификация**:
+  - Написать `tests/test_sled.py` и обновить существующие тесты версий/роутов/UI.
+  - Прогнать `node --check`, целевые тесты и полный `python -m pytest -q tests/` на PostgreSQL 18.7 (`0 failed`, `0 errors`).
+  - Очистить `__pycache__` и `.pytest_cache`, убедиться в чистоте `prisonbot_test` и `git status --short` (`git commit` и `git push` НЕ делать!).
+  - В итоговом отчете указать: 1) точные снятые через MCP DevTools эндпоинты и JSON-контракты события «Санки», 2) описание работы `SledWorker` и таймера дыхалки, 3) результаты тестов и рекомендованное **нейтральное русскоязычное commit-сообщение**.
 
 ### Команды верификации
 
 ```bash
-python -m pip install --dry-run --ignore-installed --python-version 3.10 --platform manylinux2014_x86_64 --only-binary=:all: -r requirements.txt
-python -m pip install --dry-run --ignore-installed --python-version 3.11 --platform manylinux2014_x86_64 --only-binary=:all: -r requirements.txt
-python -m pip check
-python -m pytest -v tests/test_ci_workflow.py tests/test_web_hardening.py tests/test_admin_observer.py tests/test_boss_auto_buy_keys_fix.py tests/test_server_health.py tests/test_zaruby.py
+node --check web/static/app.js
+for f in web/static/js/*.js; do node --check "$f"; done
+node --check web/static/sw.js
+node --check web/static/admin/admin.js
+python -m pytest -v tests/test_sled.py tests/test_ui_theme.py tests/test_asset_cache.py tests/test_phase2b_routers.py tests/test_phase2d_frontend_modules.py tests/test_web_hardening.py
+python -m pytest -q tests/
 git status --short
 ```
