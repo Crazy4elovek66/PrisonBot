@@ -61,6 +61,8 @@ repomix-output*.xml
 *.log
 desktop.ini
 web/static/assets/icons/bot_logo.png
+ref/
+inf/
 
 # Raw dumps & reverse-engineering artifacts
 raw_dump/
