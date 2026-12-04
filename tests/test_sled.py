@@ -252,10 +252,123 @@ async def test_sled_multiuser_isolation_and_http_endpoints(monkeypatch):
 
 
 def test_sled_frontend_files_and_icons():
+    import json
+    import subprocess
+
     js_path = ROOT / "web" / "static" / "js" / "sled.js"
+    app_js_path = ROOT / "web" / "static" / "app.js"
     assert js_path.is_file()
     js_text = js_path.read_text(encoding="utf-8")
+    app_js_text = app_js_path.read_text(encoding="utf-8")
+
+    # 1. В sled.js нет вызовов apiCall и используется apiFetch из app.js
+    assert "apiCall" not in js_text
+    assert "apiFetch(" in js_text
+    assert "async function apiFetch(" in app_js_text
     assert "_updateSledBreathTimerTick" in js_text
     assert "visibilitychange" in js_text
     for icon_name in ("sled_icon.webp", "sled_breath.webp", "sled_details.webp", "sled_token.webp"):
         assert (ROOT / "web" / "static" / "assets" / "icons" / icon_name).is_file()
+
+    # 2. Smoke-тест реального выполнения функций sled.js в Node.js VM с контрактом apiFetch из app.js
+    node_script = f"""
+    const fs = require("fs");
+    const vm = require("vm");
+    const sledCode = fs.readFileSync({json.dumps(str(js_path))}, "utf8");
+    const calls = [];
+    const elements = {{}};
+    const mkEl = (id) => {{
+      if (!elements[id]) {{
+        elements[id] = {{
+          id,
+          textContent: "",
+          innerHTML: "",
+          value: "",
+          checked: false,
+          disabled: false,
+          style: {{}},
+          classList: {{ toggle: () => {{}} }},
+          setAttribute: () => {{}},
+          getAttribute: () => "strong",
+          addEventListener: () => {{}},
+        }};
+      }}
+      return elements[id];
+    }};
+    const powerBtn = mkEl("power-btn-strong");
+    const ctx = {{
+      console: {{ warn: (m, e) => {{ throw e || new Error(m); }}, error: () => {{}} }},
+      Date, Math, Number, String, JSON,
+      document: {{
+        readyState: "complete",
+        visibilityState: "visible",
+        getElementById: (id) => mkEl(id),
+        querySelectorAll: () => [powerBtn],
+        querySelector: () => powerBtn,
+        addEventListener: () => {{}},
+      }},
+      window: {{ addEventListener: () => {{}} }},
+      escapeHtml: (s) => String(s),
+      showToast: () => {{}},
+      apiFetch: async (endpoint, options = {{}}) => {{
+        calls.push({{ endpoint, options }});
+        if (endpoint.startsWith("/sled/state")) {{
+          return {{
+            success: true,
+            active: true,
+            day: 2,
+            server_now_ts: 1796413600,
+            breath: {{ current: 141, max: 200, cost_per_race: 10, regen_interval_sec: 144, next_regen_in_sec: 80 }},
+            tokens: 150,
+            tokens_by_kind: {{ pacan: 90, blatnoy: 60, avtoritet: 0, ponty: 0 }},
+            parts: 970,
+            level: 10,
+            xp: 6650,
+            xp_need: 7500,
+            sled: {{ speed: 105, reliability: 121, handling: 149, durability: 26, max_durability: 60, on_plank: false }},
+            auto_sled_enabled: true,
+            sled_push_power: "normal",
+          }};
+        }}
+        if (endpoint === "/sled/config") {{
+          return {{ success: true, auto_sled_enabled: true, sled_push_power: "strong" }};
+        }}
+        if (endpoint === "/sled/race") {{
+          return {{
+            success: true,
+            active: true,
+            breath: {{ current: 131, max: 200, cost_per_race: 10, regen_interval_sec: 144, next_regen_in_sec: 80 }},
+            tokens: 170,
+            race_result: {{ won: true, outcome: "win", tokens_gained: 20 }},
+          }};
+        }}
+        throw new Error("Unexpected endpoint: " + endpoint);
+      }},
+    }};
+    vm.createContext(ctx);
+    ctx.calls = calls;
+    ctx.elements = elements;
+    const runner = `
+      (async () => {{
+        await loadSledState(false);
+        await updateSledConfig({{ sled_push_power: "strong" }});
+        await triggerManualSledRace();
+        if (calls.length !== 3) throw new Error("Expected 3 apiFetch calls, got " + calls.length);
+        if (elements["sled-tokens-val"].textContent !== "170") throw new Error("Tokens not updated");
+        return "SLED_VM_OK";
+      }})()
+    `;
+    const keepAlive = setTimeout(() => {{ console.error("TIMEOUT"); process.exit(2); }}, 5000);
+    vm.runInContext(sledCode, ctx);
+    vm.runInContext(runner, ctx).then((res) => {{
+      clearTimeout(keepAlive);
+      console.log(res);
+    }}).catch((e) => {{
+      clearTimeout(keepAlive);
+      console.error(e);
+      process.exit(1);
+    }});
+    """
+    proc = subprocess.run(["node"], input=node_script, capture_output=True, text=True, timeout=15)
+    assert proc.returncode == 0, f"Node VM smoke test failed: {proc.stderr}\n{proc.stdout}"
+    assert "SLED_VM_OK" in proc.stdout

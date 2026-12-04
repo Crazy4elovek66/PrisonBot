@@ -199,8 +199,8 @@ function renderSledState(data) {
 
 async function loadSledState(force = false) {
   try {
-    const url = force ? "/api/v1/sled/state?force=true" : "/api/v1/sled/state";
-    const data = await apiCall(url);
+    const url = force ? "/sled/state?force=true" : "/sled/state";
+    const data = await apiFetch(url);
     if (data && data.success) {
       renderSledState(data);
     }
@@ -211,7 +211,10 @@ async function loadSledState(force = false) {
 
 async function updateSledConfig(patch) {
   try {
-    const res = await apiCall("/api/v1/sled/config", "PATCH", patch);
+    const res = await apiFetch("/sled/config", {
+      method: "PATCH",
+      body: JSON.stringify(patch),
+    });
     if (res && res.success) {
       if (res.auto_sled_enabled !== undefined) {
         const autoCb = document.getElementById("cfg-auto_sled_enabled");
@@ -221,6 +224,9 @@ async function updateSledConfig(patch) {
         _renderSledPowerSelector(res.sled_push_power);
       }
       showToast("Настройки события «Санки» сохранены", "success");
+    } else if (res && res.detail) {
+      showToast(String(res.detail), "error");
+      await loadSledState(false);
     }
   } catch (err) {
     showToast(err.message || "Ошибка сохранения настроек", "error");
@@ -239,12 +245,17 @@ async function triggerManualSledRace() {
   try {
     const activeBtn = document.querySelector(".sled-power-btn.is-active");
     const pushPower = activeBtn ? activeBtn.getAttribute("data-power") : "normal";
-    const res = await apiCall("/api/v1/sled/race", "POST", { push_power: pushPower });
+    const res = await apiFetch("/sled/race", {
+      method: "POST",
+      body: JSON.stringify({ push_power: pushPower }),
+    });
     if (res && res.success) {
       renderSledState(res);
       const r = res.race_result || {};
       const msg = r.won ? "Победа в заезде!" : "Заезд завершен";
       showToast(msg, r.won ? "success" : "info");
+    } else if (res && res.detail) {
+      showToast(String(res.detail), "error");
     }
   } catch (err) {
     showToast(err.message || "Не удалось запустить заезд", "error");
