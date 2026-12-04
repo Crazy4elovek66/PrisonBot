@@ -9,6 +9,7 @@ import pytest
 
 from core.config import settings
 from core.db.engine import reset_engine_cache
+from core.server_health import HealthSnapshot, server_health_monitor
 from tests._db_helpers import cleanup_stale_test_schemas, get_test_db_url
 
 _TEST_URL = get_test_db_url()
@@ -34,6 +35,39 @@ def _enforce_test_db_url_session():
     reset_engine_cache()
     yield
     reset_engine_cache()
+
+
+def _reset_health_monitor_state() -> None:
+    """Сбрасывает глобальный server_health_monitor в чистое состояние online."""
+    task = getattr(server_health_monitor, "_watchdog_task", None)
+    if task is not None and not task.done():
+        try:
+            task.cancel()
+        except Exception:
+            pass
+    server_health_monitor._watchdog_task = None
+    server_health_monitor._state = HealthSnapshot()
+    server_health_monitor._failure_timestamps.clear()
+    server_health_monitor._last_probe_mono = 0.0
+    server_health_monitor._last_skip_log_mono = 0.0
+    server_health_monitor.probe_fn = None
+    server_health_monitor.refresh_token_fn = None
+    server_health_monitor.on_maintenance_start = None
+    server_health_monitor.on_maintenance_end = None
+    try:
+        server_health_monitor._wake_event.clear()
+    except Exception:
+        pass
+
+
+@pytest.fixture(autouse=True)
+def _reset_server_health_monitor():
+    """Гарантирует изоляцию глобального server_health_monitor между тестами."""
+    _reset_health_monitor_state()
+    try:
+        yield
+    finally:
+        _reset_health_monitor_state()
 
 
 def pytest_sessionstart(session) -> None:

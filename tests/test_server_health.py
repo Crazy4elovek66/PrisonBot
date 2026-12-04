@@ -177,3 +177,23 @@ async def test_workers_freeze_during_maintenance_without_losing_state(monkeypatc
     assert api_mock.get_bootstrap.await_count == 0
     assert api_mock.init_player.await_count == 0
     assert api_mock.get_enriched_friend_requests.await_count == 0
+
+
+@pytest.mark.asyncio
+async def test_global_server_health_monitor_dirty_maintenance_step1():
+    """Первый тест переводит глобальный server_health_monitor в maintenance без ручного сброса."""
+    from core.server_health import server_health_monitor
+
+    await server_health_monitor.record_failure(status_code=503, body_text="Технические работы")
+    assert server_health_monitor.is_maintenance is True
+    assert server_health_monitor.status == "maintenance"
+
+
+def test_global_server_health_monitor_isolated_step2():
+    """Следующий тест обязан стартовать с чистым состоянием online благодаря conftest.py."""
+    from core.server_health import server_health_monitor
+
+    assert server_health_monitor.is_maintenance is False
+    assert server_health_monitor.status == "online"
+    assert server_health_monitor._failure_timestamps == []
+    assert server_health_monitor.probe_fn is None
