@@ -353,6 +353,7 @@ async def run_bot(once_mode: bool = False) -> None:
         log_level="warning",
         loop="asyncio",
         proxy_headers=False,
+        server_header=False,
         timeout_graceful_shutdown=5,
     )
     web_server = uvicorn.Server(web_config)

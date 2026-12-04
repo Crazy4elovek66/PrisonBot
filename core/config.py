@@ -78,6 +78,8 @@ class Settings(BaseSettings):
     WEBAPP_PUBLIC_URL: str = ""
     WEB_ADMIN_TOKEN: str = "prison_local_admin"
     DEBUG: bool = False
+    EXPOSE_API_DOCS: bool = False
+    STATIC_HOTLINK_PROTECTION: bool = True
     CORS_ORIGINS: str = ""
 
     # Security & Encryption (Phase 1A)

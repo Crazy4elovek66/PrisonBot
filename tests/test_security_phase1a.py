@@ -307,7 +307,7 @@ def test_security_headers_sse_gzip_and_audit_cleanup(monkeypatch):
         root_resp = client.get("/")
         assert root_resp.status_code == 200
         assert root_resp.headers.get("X-Content-Type-Options") == "nosniff"
-        assert root_resp.headers.get("Referrer-Policy") == "no-referrer"
+        assert root_resp.headers.get("Referrer-Policy") == "strict-origin-when-cross-origin"
         assert "X-Frame-Options" not in root_resp.headers
         csp = root_resp.headers.get("Content-Security-Policy", "")
         assert "frame-ancestors" in csp and "telegram.org" in csp

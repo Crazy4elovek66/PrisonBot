@@ -5,10 +5,11 @@ import os
 import re
 from pathlib import Path
 from typing import Optional
+from urllib.parse import unquote, urlparse
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.gzip import GZipMiddleware
-from starlette.responses import HTMLResponse
+from starlette.responses import HTMLResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 
 from core.config import settings
@@ -20,6 +21,43 @@ from web.auth import is_trusted_proxy_ip
 from web.admin_routes import admin_auth_router, admin_router
 
 logger = logging.getLogger(__name__)
+
+_IMAGE_EXTENSIONS = (".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg", ".ico")
+_ALLOWED_REFERER_SUFFIXES = ("telegram.org", "t.me")
+_LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
+
+
+def is_allowed_static_referer(referer: Optional[str], request_host: Optional[str]) -> bool:
+    """Мягкая проверка Referer для защиты статики от хотлинка без поломки мобильных WebView."""
+    if not referer or not referer.strip():
+        return True
+    try:
+        ref_host = (urlparse(referer).hostname or "").strip().lower()
+    except Exception:
+        return True
+    if not ref_host:
+        return True
+    if ref_host in _LOCAL_HOSTS:
+        return True
+    own_host = (request_host or "").split(",")[0].strip().split(":")[0].lower()
+    if own_host and ref_host == own_host:
+        return True
+    for suffix in _ALLOWED_REFERER_SUFFIXES:
+        if ref_host == suffix or ref_host.endswith("." + suffix):
+            return True
+    return False
+
+
+def _is_blocked_static_path(req_path: str) -> bool:
+    """Блокирует скрытые файлы/папки (.*) и source-map (.map) внутри /static/."""
+    decoded = unquote(req_path or "")
+    rel = decoded[len("/static/"):] if decoded.startswith("/static/") else decoded
+    if rel.lower().endswith(".map"):
+        return True
+    for seg in rel.split("/"):
+        if seg.startswith(".") and seg not in ("", ".", ".."):
+            return True
+    return False
 
 
 class SSEAwareGZipMiddleware:
@@ -228,11 +266,16 @@ def create_app() -> FastAPI:
     app = FastAPI(
         title="PrisonBot Web Dashboard",
         version="2.0.0",
-        docs_url="/docs" if settings.DEBUG else None,
-        redoc_url=None,
-        openapi_url="/openapi.json" if settings.DEBUG else None,
+        docs_url="/docs" if settings.EXPOSE_API_DOCS else None,
+        redoc_url="/redoc" if settings.EXPOSE_API_DOCS else None,
+        openapi_url="/openapi.json" if settings.EXPOSE_API_DOCS else None,
         lifespan=lifespan,
     )
+
+    @app.exception_handler(Exception)
+    async def unhandled_exception_handler(request: Request, exc: Exception):
+        logger.exception("Unhandled server exception on %s %s", request.method, request.url.path)
+        return JSONResponse(status_code=500, content={"detail": "Internal server error"})
 
     static_dir = Path(__file__).resolve().parent / "static"
     static_dir.mkdir(parents=True, exist_ok=True)
@@ -386,12 +429,13 @@ def create_app() -> FastAPI:
         "form-action 'self'"
     )
 
-    @app.middleware("http")
-    async def security_headers_middleware(request: Request, call_next):
-        response = await call_next(request)
+    def _apply_security_headers(request: Request, response) -> None:
+        if "server" in response.headers:
+            del response.headers["server"]
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
-        response.headers.setdefault("Referrer-Policy", "no-referrer")
+        response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
         response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+        response.headers.setdefault("X-Robots-Tag", "noindex, nofollow, noarchive")
 
         req_path = request.url.path or ""
         is_admin_path = (
@@ -406,6 +450,24 @@ def create_app() -> FastAPI:
             response.headers.setdefault("Content-Security-Policy", _ADMIN_CSP)
         else:
             response.headers.setdefault("Content-Security-Policy", _WEBAPP_CSP)
+
+    @app.middleware("http")
+    async def security_headers_middleware(request: Request, call_next):
+        req_path = request.url.path or ""
+        if req_path.startswith("/static/"):
+            if _is_blocked_static_path(req_path):
+                resp = JSONResponse(status_code=404, content={"detail": "Not found"})
+                _apply_security_headers(request, resp)
+                return resp
+            if getattr(settings, "STATIC_HOTLINK_PROTECTION", True) and req_path.lower().endswith(_IMAGE_EXTENSIONS):
+                req_host = request.headers.get("x-forwarded-host") or request.headers.get("host")
+                if not is_allowed_static_referer(request.headers.get("referer"), req_host):
+                    resp = JSONResponse(status_code=403, content={"detail": "Forbidden"})
+                    _apply_security_headers(request, resp)
+                    return resp
+
+        response = await call_next(request)
+        _apply_security_headers(request, response)
         return response
 
     # Cache-Control headers: public for /static/assets/*, no-cache for HTML/JS/CSS
@@ -467,6 +529,10 @@ def create_app() -> FastAPI:
         except Exception:
             pass
         return await proxy_game_asset(request=request, path=f"assets/{rest_path}")
+
+    @app.get("/robots.txt", include_in_schema=False)
+    async def serve_robots_txt():
+        return PlainTextResponse("User-agent: *\nDisallow: /\n", media_type="text/plain")
 
     @app.get("/favicon.ico")
     async def serve_favicon():
