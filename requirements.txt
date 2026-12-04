@@ -11,13 +11,13 @@ pytest==9.1.1
 pytest-asyncio==1.4.0
 jsbeautifier==2.0.3
 aiogram==3.29.1
-fastapi==0.165.0
-starlette==1.10.0
-opentelemetry-api==1.45.2
+fastapi>=0.115.0,<0.162.6
+starlette>=0.40.0,<1.8.0
+opentelemetry-api>=1.20.0,<1.46.0
 uvicorn==0.54.0
 anyio==4.13.0
 pyyaml==6.0.3
-greenlet==3.5.5
+greenlet>=3.0.0
 pillow==11.3.0
 psutil>=6.0.0
 cryptography==48.0.0
