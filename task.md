@@ -1,103 +1,105 @@
-# ТЕХНИЧЕСКОЕ ЗАДАНИЕ: ФИКСАЦИЯ СОВМЕСТИМЫХ ВЕРСИЙ ЗАВИСИМОСТЕЙ В `requirements.txt` ДЛЯ CI И ИЗОЛЯЦИЯ `server_health_monitor` В ТЕСТАХ
+# ТЕХНИЧЕСКОЕ ЗАДАНИЕ: СОВМЕСТИМОСТЬ `requirements.txt` С PYTHON 3.10 (VPS) И PYTHON 3.11 (CI)
 
-Ты выступаешь в роли Senior DevOps & Backend Python инженера (Python 3.11 / FastAPI / Starlette / HTTPX / Pytest / GitHub Actions).
+Ты выступаешь в роли Senior DevOps & Backend Python инженера (Python 3.10 / 3.11 / pip / FastAPI / GitHub Actions / Linux x86_64).
 
-Сборка GitHub Actions (`Deploy PrisonBot #78`, шаг `Test & Syntax Check`) завершилась падением (`144 failed, 413 passed`) по двум причинам окружения, не связанным с бизнес-логикой приложения:
-1. **Несовместимое обновление FastAPI / OpenTelemetry на CI-раннере:** из-за отсутствия фиксации версий в `requirements.txt` на раннере установился свежий релиз `fastapi` с модулем `fastapi/telemetry/_api.py`, который вызывает `opentelemetry._logs.get_logger(...)` с 3 позиционными и 1 именованным аргументом, что приводит к массовому `TypeError: get_logger() takes 1 positional argument but 3 positional arguments (and 1 keyword-only argument) were given` во всех тестах `TestClient` (а также к пустому ответу `JSONDecodeError` в `test_unhandled_500_exception_sanitized` и сбою `test_user_lifecycle_cards_and_http_500_event`).
-2. **Каскадное загрязнение глобального `server_health_monitor` между тестами:** после падения `test_server_health_endpoints_and_state_maintenance_field` глобальный `server_health_monitor` остался в состоянии `maintenance`, из-за чего последующий `tests/test_zaruby.py::test_zaruby_worker_run_cycle_publishes_state_and_records_health` пропустил цикл (`assert 'skipped' == 'ok'`).
+После фиксации жестких версий в `requirements.txt` все `559` тестов в GitHub Actions (Python 3.11) прошли успешно, но шаг деплоя на боевой VPS (`instance303930.waicore.network`) откатился с ошибкой:
+- На VPS в виртуальном окружении установлен **Python 3.10** (Linux `x86_64`), а `fastapi==0.165.0` требует `Requires-Python >= 3.11` (максимальная версия `fastapi` для Python 3.10 - `0.162.5`).
+- Аналогичное ограничение `Requires-Python >= 3.11` может быть и у других пакетов, жестко закрепленных под локальный Python 3.11 (например, `starlette`, `uvicorn`, `pytest`, `pillow`, `cryptography`, `pydantic`, `sqlalchemy` и др.).
 
-Необходимо сделать установку зависимостей в CI и на VPS полностью воспроизводимой, зафиксировав проверенные рабочие версии в `requirements.txt`, а также добавить надежный автосброс `server_health_monitor` в `tests/conftest.py`.
+Необходимо подобрать и зафиксировать в `requirements.txt` совместимые диапазоны/версии для **всех** пакетов так, чтобы:
+1. Установка `pip install -r requirements.txt` гарантированно и без конфликтов проходила на **Python 3.10 (Linux x86_64, VPS)**.
+2. Установка и прогон тестов гарантированно проходили на **Python 3.11 (GitHub Actions и локальный ПК)** без возврата ошибки `TypeError: get_logger() takes 1 positional argument...` (конфликт `fastapi` и `opentelemetry-api >= 1.46.0`).
 
 **Жесткие ограничения и правила безопасности:**
-- **Не трогать прикладной код и статику:** файлы `web/static/*`, `web/routers/*`, `workers/*`, `core/version.py` и `version.json` в этой задаче не изменяются.
-- **Сохранность контрактов тестов:** не удалять и не ослаблять существующие проверки (включая `tests/test_ci_workflow.py` и `test_admin_guards_boss_buy_blocklist_details_and_psutil_in_requirements`).
+- **Не трогать прикладной код и статику:** файлы `web/*`, `workers/*`, `core/*`, `client/*`, `bot/*`, `telegram/*` и `version.json` в этой задаче не изменяются.
+- **Проверка КАЖДОГО пакета под Python 3.10:** категорически запрещено исправить только `fastapi` вслепую и оставить скрытые 3.11-only пины у других библиотек. Обязательно проверить разрешение всего `requirements.txt` под целевой Python 3.10 (`Linux x86_64`) через `pip` в режиме `--dry-run`.
+- **Сохранность контрактов тестов:** сохранить все обязательные пакеты (включая `psutil>=6.0.0`, `httpx[http2]`, `asyncpg`, `pytest` и др.), чтобы проходили `tests/test_ci_workflow.py` и `test_admin_guards_boss_buy_blocklist_details_and_psutil_in_requirements`.
 - **НЕ выполнять** `git commit`, `git push` и ручной SSH/SFTP-деплой на VPS.
-- В `RELEASE_NOTES.md` и рекомендованном сообщении коммита использовать строго нейтральные формулировки (`<!-- bump: patch -->`) без упоминания CI, GitHub Actions и внутренней инфраструктуры.
-- Во всех файлах, комментариях, тестах и `RELEASE_NOTES.md` использовать обычный дефис `-` вместо длинного тире.
+- В `RELEASE_NOTES.md` и рекомендованном сообщении коммита использовать строго нейтральные формулировки (`<!-- bump: patch -->`) без упоминания CI, GitHub Actions, VPS и внутренней инфраструктуры.
+- Во всех файлах, комментариях и `RELEASE_NOTES.md` использовать обычный дефис `-` вместо длинного тире.
 
 ---
 
 ## 1. ЦЕЛЬ И БИЗНЕС-ТРЕБОВАНИЯ
 
-### 1.1. Фиксация совместимых версий в `requirements.txt`
-- Снять фактические рабочие версии всех пакетов, перечисленных в `requirements.txt`, из текущей локальной среды Python (где проходят все `557` тестов без ошибок `get_logger()` и `StarletteDeprecationWarning`).
-- Обновить `requirements.txt`:
-  - зафиксировать совместимые версии (точные пины `==` или жесткие верхние границы `<next_breaking>`, гарантированно исключающие ломающий релиз `fastapi` с несовместимым `fastapi/telemetry/_api.py` и `starlette`/`httpx`-несовместимость);
-  - сохранить все необходимые пакеты проекта (включая `psutil`, `asyncpg`, `psycopg` / драйверы PostgreSQL, `pytest`, `httpx`, `Pillow` и др., проверяемые в `tests/test_ci_workflow.py` и других тестах);
-  - проверить через `pip check`, что в локальном окружении нет конфликтов зависимостей.
-- Проверить `.github/workflows/deploy.yml`: убедиться, что шаг установки зависимостей ставит пакеты строго из `requirements.txt` без сторонних конфликтующих флагов или незафиксированных доустановок (при необходимости зафиксировать совместимость и там, не нарушая `tests/test_ci_workflow.py`).
+### 1.1. Аудит `requirements.txt` на совместимость с Python 3.10 и 3.11
+- Проверить каждый пакет из текущего `requirements.txt` на поддержку `Python 3.10` (Linux `x86_64`) и `Python 3.11`.
+- Использовать симуляцию разрешения зависимостей `pip` под целевую платформу сервера:
+  ```bash
+  python -m pip install --dry-run --ignore-installed --python-version 3.10 --platform manylinux2014_x86_64 --only-binary=:all: -r requirements.txt
+  ```
+  (для pure-Python пакетов или при наличии `sdist`-зависимостей проверить также метаданные `Requires-Python` через `pip` / PyPI JSON, чтобы ни один пакет в файле не требовал `>=3.11`).
 
-### 1.2. Автоматический сброс глобального `server_health_monitor` в `tests/conftest.py`
-- В `tests/conftest.py` добавить легкую `autouse=True` фикстуру (например, `_reset_server_health_monitor`), которая перед и после каждого теста приводит глобальный `core.server_health.server_health_monitor` к чистому состоянию `online`:
-  - `server_health_monitor._state = HealthSnapshot()`
-  - `server_health_monitor._failure_timestamps.clear()`
-  - `server_health_monitor._last_probe_mono = 0.0`
-  - `server_health_monitor._last_skip_log_mono = 0.0`
-  - сброс `probe_fn`, `refresh_token_fn`, `on_maintenance_start`, `on_maintenance_end` в `None` и отмена незавершенного `_watchdog_task` (если остался запущен после теста).
-- Убедиться, что фикстура не ломает тесты в `tests/test_server_health.py` и полностью исключает каскадное падение `tests/test_zaruby.py` и других воркеров при сбое любого предыдущего теста.
+### 1.2. Обновление `requirements.txt`
+- Заменить 3.11-only пины на совместимые диапазоны (или маркеры окружения `; python_version < "3.11"` / `; python_version >= "3.11"`, если для какого-то пакета это оптимальнее, но предпочтительнее единые совместимые диапазоны для 3.10 и 3.11):
+  - `fastapi>=0.115.0,<0.162.6` (или точный совместимый верхний порог `<=0.162.5`, чтобы не требовать Python 3.11 на VPS и не конфликтовать с `opentelemetry` на CI);
+  - `opentelemetry-api<1.46.0` (жесткая защита от ломающего релиза `1.46.0` с измененной сигнатурой `get_logger()`);
+  - для всех остальных пакетов (`starlette`, `uvicorn`, `anyio`, `httpx[http2]`, `h2`, `pydantic`, `pydantic-settings`, `sqlalchemy`, `asyncpg`, `greenlet`, `aiogram`, `telethon`, `apscheduler`, `python-dotenv`, `pytest`, `pytest-asyncio`, `jsbeautifier`, `pyyaml`, `pillow`, `cryptography`, `segno`, `psutil`) выставить безопасные диапазоны, проходящие и под Python 3.10 (`manylinux2014_x86_64`), и под Python 3.11.
+- Убедиться, что локальное окружение (`Python 3.11`) проходит `python -m pip check` без конфликтов.
 
 ---
 
 ## 2. КОНФИГУРАЦИЯ
 
 ### Изменяемые файлы
-- `requirements.txt` - фиксация проверенных совместимых версий зависимостей (`fastapi`, `starlette`, `uvicorn`, `httpx` и остальных пакетов проекта).
-- `tests/conftest.py` - `autouse`-фикстура гарантированного сброса `server_health_monitor` между тестами.
-- `.github/workflows/deploy.yml` - только если в ходе аудита обнаружится незафиксированная установка `fastapi`/`starlette`/`httpx` мимо `requirements.txt`.
+- `requirements.txt` - совместимые версии/диапазоны зависимостей для Python 3.10 (VPS) и Python 3.11 (CI / локально), с защитой `opentelemetry-api<1.46.0`.
 - `RELEASE_NOTES.md` - нейтральная заметка (`<!-- bump: patch -->`).
 
 ---
 
 ## 3. ЛОГИКА / АРХИТЕКТУРА
 
-### 3.1. Диагностика и фиксация стека FastAPI
-- Выполнить локально `python -m pip list` / `python -m pip show fastapi starlette uvicorn httpx pydantic sqlalchemy aiogram apscheduler opentelemetry-api` (если установлен), чтобы точно зафиксировать, какие версии работают стабильно.
-- В `requirements.txt` закрепить рабочую версию `fastapi` (и при необходимости `starlette`, `httpx`, `uvicorn`, `anyio`), чтобы `pip install -r requirements.txt` в GitHub Actions и на VPS всегда устанавливал детерминированный совместимый набор библиотек без регрессий `fastapi/telemetry/_api.py`.
+### 3.1. Матрица совместимости сред
+```text
+Локальный ПК / GitHub Actions (Python 3.11)
+  └── pip install -r requirements.txt
+        ├── fastapi (<0.162.6 или совместимый) + opentelemetry-api<1.46.0 -> 0 ошибок get_logger()
+        └── все тесты (559 passed)
+
+Боевой VPS (Python 3.10, Linux x86_64)
+  └── pip install -r requirements.txt
+        ├── 0 пакетов с Requires-Python >= 3.11
+        └── чистая установка без отката деплоя
+```
 
 ### 3.2. Обновление `RELEASE_NOTES.md`
 ```markdown
 <!-- bump: patch -->
-Повышена стабильность сборки и воспроизводимость серверного окружения.
+Уточнены требования к версиям библиотек для полной совместимости серверного окружения.
 ```
 
 ---
 
 ## 4. ТЕСТИРОВАНИЕ
 
-1. **Проверка целостности зависимостей:**
+1. **Проверка разрешения зависимостей под Python 3.10 (Linux x86_64) и Python 3.11:**
+   - Симуляция `pip install --dry-run` под `--python-version 3.10` завершается с кодом `0` (все пакеты успешно резолвятся без `No matching distribution found` и без конфликтов).
+   - Симуляция `pip install --dry-run` под `--python-version 3.11` завершается с кодом `0` и выбирает `opentelemetry-api < 1.46.0`.
    - `python -m pip check` -> `No broken requirements found.` (код `0`).
-2. **Целевые тесты:**
-   - `tests/test_ci_workflow.py`
-   - `tests/test_server_health.py`
-   - `tests/test_zaruby.py`
-   - `tests/test_web_hardening.py`
-   - `tests/test_admin_observer.py`
-   - `tests/test_boss_auto_buy_keys_fix.py`
-   - Дополнительно проверить, что если перевести `server_health_monitor` в `maintenance` в одном тесте, то следующий тест стартует со статусом `online`.
-3. **Полный регрессионный прогон на PostgreSQL 18.7:**
-   - `python -m pytest -q tests/` -> `0 failed`, `0 errors`, без висячих схем `t_*` и таблиц в `public`.
+2. **Целевые тесты и контрольный прогон:**
+   - `python -m pytest -v tests/test_ci_workflow.py tests/test_web_hardening.py tests/test_admin_observer.py tests/test_boss_auto_buy_keys_fix.py tests/test_server_health.py tests/test_zaruby.py` -> `0 failed`, `0 errors`.
+   - Проверить чистоту `prisonbot_test`, очистить `__pycache__` и `.pytest_cache`.
 
 ---
 
 ## 5. ПОРЯДОК РЕАЛИЗАЦИИ ДЛЯ АГЕНТА
 
-- [ ] **Шаг 1. Аудит `requirements.txt`, локальных версий и `.github/workflows/deploy.yml`**:
-  - Проверить текущее содержимое `requirements.txt` и фактические локальные версии установленных пакетов (`fastapi`, `starlette`, `httpx`, `uvicorn` и др.).
-  - Проверить `.github/workflows/deploy.yml` на предмет дополнительных `pip install`, которые могли подтянуть несовместимые пакеты.
-- [ ] **Шаг 2. Фиксация версий и изоляция `server_health_monitor`**:
-  - Зафиксировать рабочие совместимые версии в `requirements.txt` и проверить `python -m pip check`.
-  - Добавить `autouse`-фикстуру сброса `server_health_monitor` в `tests/conftest.py`.
+- [ ] **Шаг 1. Проверка всех пакетов `requirements.txt` под Python 3.10 (`Linux x86_64`)**:
+  - Прогнать `pip install --dry-run` под Python 3.10 и выявить полный список пакетов, требующих `Python >= 3.11`.
+- [ ] **Шаг 2. Обновление `requirements.txt` и проверка обеих веток (3.10 и 3.11)**:
+  - Заменить несовместимые пины на совместимые диапазоны (с сохранением `opentelemetry-api<1.46.0` и `psutil>=6.0.0`).
+  - Подтвердить успешный `--dry-run` для Python 3.10 (`manylinux2014_x86_64`), `--dry-run` для Python 3.11 и `python -m pip check`.
 - [ ] **Шаг 3. `RELEASE_NOTES.md` и финальная верификация**:
-  - Обновить `RELEASE_NOTES.md` (`<!-- bump: patch -->`), не трогая `web/static/*`, `core/version.py` и `version.json`.
-  - Прогнать целевые тесты и полный `python -m pytest -q tests/` на PostgreSQL 18.7 (`0 failed`, `0 errors`).
-  - Очистить `__pycache__` и `.pytest_cache`, убедиться в чистоте `prisonbot_test` и `git status --short` (`git commit` и `git push` НЕ делать!).
-  - В итоговом отчете перечислить зафиксированные версии ключевых пакетов (`fastapi`, `starlette`, `httpx`, `uvicorn` и др.), подтвердить работу сброса `server_health_monitor`, привести результаты тестов и рекомендованное **нейтральное русскоязычное commit-сообщение**.
+  - Обновить `RELEASE_NOTES.md` (`<!-- bump: patch -->`), не трогая прикладной код, статику и `version.json`.
+  - Прогнать целевые тесты, очистить кэши, убедиться в чистоте `prisonbot_test` и `git status --short` (`git commit` и `git push` НЕ делать!).
+  - В итоговом отчете привести: 1) список пакетов, которые требовали `Python >= 3.11`, 2) итоговое содержимое `requirements.txt`, 3) вывод проверки `--dry-run` для 3.10 и 3.11, 4) результаты тестов и рекомендованное **нейтральное русскоязычное commit-сообщение**.
 
 ### Команды верификации
 
 ```bash
+python -m pip install --dry-run --ignore-installed --python-version 3.10 --platform manylinux2014_x86_64 --only-binary=:all: -r requirements.txt
+python -m pip install --dry-run --ignore-installed --python-version 3.11 --platform manylinux2014_x86_64 --only-binary=:all: -r requirements.txt
 python -m pip check
-python -m pytest -v tests/test_ci_workflow.py tests/test_server_health.py tests/test_zaruby.py tests/test_web_hardening.py tests/test_admin_observer.py tests/test_boss_auto_buy_keys_fix.py
-python -m pytest -q tests/
+python -m pytest -v tests/test_ci_workflow.py tests/test_web_hardening.py tests/test_admin_observer.py tests/test_boss_auto_buy_keys_fix.py tests/test_server_health.py tests/test_zaruby.py
 git status --short
 ```
