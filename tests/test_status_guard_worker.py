@@ -61,6 +61,7 @@ async def test_status_guard_worker_lifecycle(tmp_path, monkeypatch):
     db_path = tmp_path / "sg_worker.db"
     engine = await create_test_pg_engine()
     await init_db(engine)
+    await init_db(engine)
 
     async with get_session(engine) as session:
         session.add(Account(id=1, phone="+79990000001", nickname="test"))
@@ -139,6 +140,7 @@ async def test_status_guard_worker_lifecycle(tmp_path, monkeypatch):
 async def test_admin_status_guard_endpoints_and_acl(tmp_path, monkeypatch):
     db_path = tmp_path / "sg_api.db"
     engine = await create_test_pg_engine()
+    await init_db(engine)
     await init_db(engine)
 
     async with get_session(engine) as session:
@@ -320,6 +322,7 @@ async def test_three_level_thoughts_modes_auto_transition_and_api(monkeypatch):
 
     engine = await create_test_pg_engine()
     await init_db(engine)
+    await init_db(engine)
     try:
         async with get_session(engine) as session:
             adm_acc = Account(
@@ -493,5 +496,121 @@ async def test_three_level_thoughts_modes_auto_transition_and_api(monkeypatch):
             assert th_adm["mode"] == "admin"
             assert th_adm["max_user_len"] == 55
             assert len(th_adm["custom_text"]) == 55
+    finally:
+        await dispose_test_pg_engine(engine)
+
+
+@pytest.mark.asyncio
+async def test_admin_status_guard_apply_skips_admin_and_migration_cleans_garbage(monkeypatch):
+    """
+    1. is_account_admin корректно распознаёт int/str owner_tg_id и роли admin/ADMIN/superadmin.
+    2. POST /api/v1/admin/status-guard/apply?account_id=<admin> не вызывает update_status_message.
+    3. _migrate_cleanup_garbage_status_texts сбрасывает 'B'*55 и 'В'*55, сохраняя нормальные мысли.
+    """
+    from datetime import datetime
+    from types import SimpleNamespace
+    from fastapi.testclient import TestClient
+    from sqlalchemy import select, update
+    from core.config import settings
+    from core.db.engine import get_session
+    from core.db.migrations import _migrate_cleanup_garbage_status_texts
+    from core.models import Account, BotConfig
+    from core.runtime_registry import runtime_registry
+    from web.app import create_app
+    from workers.status_guard_worker import is_account_admin
+
+    assert is_account_admin(SimpleNamespace(role="admin", owner_tg_id=None)) is True
+    assert is_account_admin(SimpleNamespace(role="ADMIN", owner_tg_id=None)) is True
+    assert is_account_admin(SimpleNamespace(role="superadmin", owner_tg_id=None)) is True
+    assert is_account_admin(SimpleNamespace(role="user", owner_tg_id=437225657)) is True
+    assert is_account_admin(SimpleNamespace(role="user", owner_tg_id="437225657")) is True
+    assert is_account_admin(SimpleNamespace(role="user", owner_tg_id=123456789)) is False
+
+    engine = await create_test_pg_engine()
+    await init_db(engine)
+    try:
+        async with get_session(engine) as session:
+            adm = Account(
+                phone="+79990009901",
+                nickname="Кодер",
+                role="superadmin",
+                owner_tg_id=437225657,
+                terms_accepted_at=datetime.utcnow(),
+                terms_version="v1",
+            )
+            usr = Account(
+                phone="+79990009902",
+                nickname="Обычный",
+                role="user",
+                owner_tg_id=111222333,
+                terms_accepted_at=datetime.utcnow(),
+                terms_version="v1",
+            )
+            session.add_all([adm, usr])
+            await session.flush()
+            adm_id, usr_id = adm.id, usr.id
+            await session.commit()
+
+        adm_cfg = await get_or_create_config(adm_id, engine)
+        usr_cfg = await get_or_create_config(usr_id, engine)
+        async with get_session(engine) as session:
+            await session.execute(
+                update(BotConfig)
+                .where(BotConfig.account_id == adm_id)
+                .values(
+                    status_guard_text="B" * 55,
+                    thoughts_custom_text="В" * 55,
+                    thoughts_last_seen_text="B" * 55,
+                    status_guard_last_observed="В" * 55,
+                )
+            )
+            await session.execute(
+                update(BotConfig)
+                .where(BotConfig.account_id == usr_id)
+                .values(
+                    status_guard_text="Нормальный статус",
+                    thoughts_custom_text="Моя мысль",
+                    thoughts_last_seen_text="Моя мысль",
+                    status_guard_last_observed="Моя мысль",
+                )
+            )
+            await session.commit()
+
+        async with engine.begin() as conn:
+            await conn.run_sync(_migrate_cleanup_garbage_status_texts)
+
+        async with get_session(engine) as session:
+            adm_after = (await session.execute(select(BotConfig).where(BotConfig.account_id == adm_id))).scalar_one()
+            usr_after = (await session.execute(select(BotConfig).where(BotConfig.account_id == usr_id))).scalar_one()
+            assert adm_after.status_guard_text == ""
+            assert adm_after.thoughts_custom_text == ""
+            assert adm_after.thoughts_last_seen_text in (None, "")
+            assert adm_after.status_guard_last_observed in (None, "")
+            assert usr_after.status_guard_text == "Нормальный статус"
+            assert usr_after.thoughts_custom_text == "Моя мысль"
+            assert usr_after.thoughts_last_seen_text == "Моя мысль"
+            assert usr_after.status_guard_last_observed == "Моя мысль"
+
+        # POST /api/v1/admin/status-guard/apply на админа пропускается без записи в игру
+        monkeypatch.setattr(settings, "WEB_ADMIN_TOKEN", "adm_apply_tok")
+        monkeypatch.setattr(bot_context, "db_engine", engine)
+        adm_api = AsyncMock()
+        adm_api.update_status_message = AsyncMock()
+        monkeypatch.setattr(bot_context, "player_api", adm_api)
+        monkeypatch.setattr(runtime_registry.get_or_create(adm_id), "player_api", adm_api)
+        monkeypatch.setattr(runtime_registry.get_or_create(adm_id), "db_engine", engine)
+
+        with TestClient(create_app()) as client:
+            r_apply = client.post(
+                f"/api/v1/admin/status-guard/apply?account_id={adm_id}",
+                headers={"X-Admin-Token": "adm_apply_tok"},
+                json={"text": "Попытка перезаписи"},
+            )
+            assert r_apply.status_code == 200
+            body = r_apply.json()
+            assert body["success"] is True
+            assert body["skipped"] is True
+            assert body["reason"] == "admin_exempt"
+            adm_api.update_status_message.assert_not_awaited()
     finally:
         await dispose_test_pg_engine(engine)

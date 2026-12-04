@@ -1098,6 +1098,12 @@ async def apply_admin_status_guard(
     engine = _get_engine()
     cfg = await get_or_create_config(account_id, engine)
 
+    from workers.status_guard_worker import is_account_admin
+    async with get_session(engine) as session:
+        acc_obj = (await session.execute(select(Account).where(Account.id == account_id))).scalar_one_or_none()
+    if is_account_admin(acc_obj):
+        return {"success": True, "skipped": True, "reason": "admin_exempt", **_serialize_status_guard(cfg)}
+
     if payload is not None and payload.text is not None:
         target = _clean_status_guard_text(payload.text)
         if len(target) > MAX_STATUS_MESSAGE_LENGTH:

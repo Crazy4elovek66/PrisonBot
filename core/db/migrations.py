@@ -341,6 +341,34 @@ def _migrate_cleanup_obsolete_boss_targets(connection) -> None:
                     {"val": json.dumps(filtered, ensure_ascii=False), "id": p_id},
                 )
 
+
+def _migrate_cleanup_garbage_status_texts(connection) -> None:
+    """Сбрасывает мусорные строки из повторяющихся символов B/В (например 'B'*55) в bot_configs."""
+    import re
+
+    bot_cfg_cols = _get_columns(connection, "bot_configs") or set()
+    target_cols = [
+        c for c in ("status_guard_text", "thoughts_custom_text", "thoughts_last_seen_text", "status_guard_last_observed")
+        if c in bot_cfg_cols
+    ]
+    if not target_cols:
+        return
+
+    garbage_re = re.compile(r"^[BВ]{20,}$")
+    sel_cols = ", ".join(target_cols)
+    rows = connection.execute(text(f"SELECT id, {sel_cols} FROM bot_configs")).fetchall()
+    for row in rows:
+        row_id = row[0]
+        updates = {}
+        for idx, col in enumerate(target_cols, start=1):
+            val = row[idx]
+            if isinstance(val, str) and garbage_re.fullmatch(val.strip()):
+                updates[col] = None if col == "thoughts_last_seen_text" else ""
+        if updates:
+            set_sql = ", ".join(f"{k} = :{k}" for k in updates)
+            updates["id"] = row_id
+            connection.execute(text(f"UPDATE bot_configs SET {set_sql} WHERE id = :id"), updates)
+
     connection.execute(text("CREATE INDEX IF NOT EXISTS ix_accounts_owner_tg_id ON accounts (owner_tg_id);"))
     connection.execute(
         text("CREATE INDEX IF NOT EXISTS ix_accounts_status_priority ON accounts (status, priority_score, waitlist_joined_at);")

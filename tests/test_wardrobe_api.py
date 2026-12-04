@@ -726,3 +726,32 @@ async def test_wardrobe_equip_first_click_auto_recovery(wardrobe_setup):
         assert mock_player.get_wardrobe_inventory.await_count >= 1
     finally:
         bot_context.player_api = old_player
+
+
+def test_mask_and_face_clothing_layers_and_fitting_room_js():
+    """Маски/аксессуары на лице (zone=2 и статичная zone=3) корректно проксируются и не затираются капюшоном при предпросмотре."""
+    from pathlib import Path
+    from web.routes import _build_character_layers
+
+    # 1. _build_character_layers поддерживает как строковые, так и dict-значения в clothingZones
+    layers = _build_character_layers({
+        "clothingZones": {
+            "2": {"clothingId": 318, "imageUrl": "assets/PrisonV3/Clotch/M/5_Zone2.png"},
+            "3": "assets/PrisonV3/Clotch/S/10_Zone3.png",
+        },
+        "clothingFrontIds": {"2": 318, "3": 299},
+        "tattooZones": {},
+    })
+    assert "5_Zone2.png" in layers["clothingZones"]["2"]
+    assert layers["clothingZones"]["2"].startswith("/api/v1/assets/proxy?path=")
+    assert "10_Zone3.png" in layers["clothingZones"]["3"]
+
+    # 2. fitting_room.js: zone=2 (overEyes), staticClothingOffsets[3] ненулевой,
+    #    applyClothingSuppressionRules учитывает previewedZones, buildBackBeardLayer сохранён
+    js_path = Path(__file__).resolve().parents[1] / "web" / "static" / "js" / "fitting_room.js"
+    js_text = js_path.read_text(encoding="utf-8")
+    assert "buildBackBeardLayer" in js_text
+    assert '3: { x: -244, y: -380, scale: 1.183 }' in js_text
+    assert 'overEyes: (z === "1" || z === "2")' in js_text
+    assert 'zone3Layer = { ...offset, img: cImg, overEyes: true }' in js_text
+    assert "function applyClothingSuppressionRules(zonesMap, previewedZones = null)" in js_text

@@ -227,7 +227,12 @@ def _build_character_layers(init_data: Dict[str, Any], cameras_list: Optional[Li
     for z, path_val in clothing_zones.items():
         if not path_val:
             continue
-        c_str = str(path_val).strip()
+        if isinstance(path_val, dict):
+            c_str = str(path_val.get("imageUrl") or path_val.get("url") or "").strip()
+        else:
+            c_str = str(path_val).strip()
+        if not c_str:
+            continue
         clothing_raw_zones[str(z)] = c_str
         if c_str.endswith("/"):
             clean_p = c_str.rstrip("/")

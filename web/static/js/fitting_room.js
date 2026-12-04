@@ -372,7 +372,7 @@ const FITTING_CONFIG = {
   staticClothingOffsets: {
     1: { x: -244, y: -382, scale: 1.183 },
     2: { x: -244, y: -380, scale: 1.183 },
-    3: { x: -200, y: -650, scale: 0 },
+    3: { x: -244, y: -380, scale: 1.183 },
     4: { x: -244, y: -382, scale: 1.183 },
     5: { x: -244, y: -380, scale: 1.183 },
     6: { x: 690, y: 460, scale: 1.183 },
@@ -973,7 +973,7 @@ async function prepareFittingRoomLayers(currentToken = null) {
     { match: "clotch/newboss/2/", hideZones: ["1", "2"] },
     { match: "clotch/newclothmain/13/", hideZones: ["1", "2"] },
   ];
-  function applyClothingSuppressionRules(zonesMap) {
+  function applyClothingSuppressionRules(zonesMap, previewedZones = null) {
     if (!zonesMap || typeof zonesMap !== "object") return zonesMap;
     const hidden = new Set();
     for (const val of Object.values(zonesMap)) {
@@ -995,6 +995,7 @@ async function prepareFittingRoomLayers(currentToken = null) {
       }
     }
     hidden.forEach(z => {
+      if (previewedZones && previewedZones.has(String(z))) return;
       delete zonesMap[z];
     });
     return zonesMap;
@@ -1158,12 +1159,18 @@ async function prepareFittingRoomLayers(currentToken = null) {
 
     // 2d. Clothing & Beard
     const clothingZones = { ...(charLayers.clothingZones || {}) };
+    const previewedClothingZones = new Set();
+    const _normZoneKey = (zVal) => String(zVal ?? "1").replace(/\D+/g, "") || "1";
     if (fittingRoomPreview) {
       if (fittingRoomPreview.type === "item" && (fittingRoomPreview.kind === "clothing" || fittingRoomPreview.item.kind === "clothing")) {
-        clothingZones[String(fittingRoomPreview.item.zone || 1)] = fittingRoomPreview.item.imageUrl || fittingRoomPreview.item.previewUrl || fittingRoomPreview.item.cardPreviewUrl;
+        const zk = _normZoneKey(fittingRoomPreview.item.zone);
+        clothingZones[zk] = fittingRoomPreview.item.imageUrl || fittingRoomPreview.item.previewUrl || fittingRoomPreview.item.cardPreviewUrl;
+        previewedClothingZones.add(zk);
       } else if (fittingRoomPreview.type === "set" && (fittingRoomPreview.kind === "clothing" || fittingRoomPreview.set.kind === "clothing_set")) {
         (fittingRoomPreview.set.parts || []).forEach(p => {
-          clothingZones[String(p.zone || 1)] = p.imageUrl || p.previewUrl || p.cardPreviewUrl;
+          const zk = _normZoneKey(p.zone);
+          clothingZones[zk] = p.imageUrl || p.previewUrl || p.cardPreviewUrl;
+          previewedClothingZones.add(zk);
         });
       } else if (fittingRoomPreview.type === "loot") {
         const itm = fittingRoomPreview.item;
@@ -1193,7 +1200,9 @@ async function prepareFittingRoomLayers(currentToken = null) {
                 }
               }
               if (z && imgU) {
-                clothingZones[String(z)] = imgU;
+                const zk = _normZoneKey(z);
+                clothingZones[zk] = imgU;
+                previewedClothingZones.add(zk);
                 appliedParts += 1;
               }
             }
@@ -1209,12 +1218,16 @@ async function prepareFittingRoomLayers(currentToken = null) {
             const matchedSet = allClothingSets.find(s => normalizeSetName(s.setName) === norm);
             if (matchedSet && Array.isArray(matchedSet.parts)) {
               matchedSet.parts.forEach(p => {
-                clothingZones[String(p.zone || 1)] = p.imageUrl || p.cardPreviewUrl;
+                const zk = _normZoneKey(p.zone);
+                clothingZones[zk] = p.imageUrl || p.cardPreviewUrl;
+                previewedClothingZones.add(zk);
               });
             }
           }
         } else if (itm.kind === "clothing") {
-          clothingZones[String(itm.zone || 1)] = itm.imageUrl || itm.previewUrl;
+          const zk = _normZoneKey(itm.zone);
+          clothingZones[zk] = itm.imageUrl || itm.previewUrl;
+          previewedClothingZones.add(zk);
         }
       }
     }
@@ -1223,8 +1236,8 @@ async function prepareFittingRoomLayers(currentToken = null) {
       clothingZones["6"] = FITTING_CONFIG.defaultKist;
     }
 
-    // Применяем игровое правило перекрытия зон (капюшон скрывает головной убор и очки/маску)
-    applyClothingSuppressionRules(clothingZones);
+    // Применяем игровое правило перекрытия зон (капюшон скрывает головной убор и очки/маску, но не скрывает явно примеряемый предмет)
+    applyClothingSuppressionRules(clothingZones, previewedClothingZones);
 
     // Если в Zone 3 нет активной вещи для рта - рисуем стандартный face.mouth в своем Z-слое
     let zone3Rendered = false;
