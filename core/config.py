@@ -85,7 +85,12 @@ class Settings(BaseSettings):
 
     # Telegram Management Bot
     TG_BOT_TOKEN: str = ""
+    TG_ADMIN_BOT_TOKEN: str = ""
     ADMIN_TG_ID: int = 0
+    ADMIN_OBSERVER_ENABLED: bool = True
+    ADMIN_OBSERVER_ERROR_SPIKE_COUNT: int = 5
+    ADMIN_OBSERVER_ERROR_SPIKE_WINDOW_SEC: int = 300
+    ADMIN_OBSERVER_ERROR_COOLDOWN_SEC: int = 900
 
     # Social & Events Settings
     SOCIAL_INTERVAL_MINUTES: int = 30

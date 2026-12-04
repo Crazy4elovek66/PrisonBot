@@ -391,12 +391,24 @@ async def accept_terms(
     ).strip()[:32]
     now_dt = datetime.utcnow()
     async with get_session(engine) as session:
+        acc_row = (await session.execute(select(Account).where(Account.id == account_id))).scalar_one_or_none()
         await session.execute(
             update(Account)
             .where(Account.id == account_id)
             .values(terms_accepted_at=now_dt, terms_version=terms_ver)
         )
         await session.commit()
+
+    try:
+        from core.admin_observer import notify_terms_accepted
+        notify_terms_accepted(
+            account_id=int(account_id),
+            tg_id=getattr(acc_row, "owner_tg_id", None) if acc_row is not None else None,
+            username=getattr(acc_row, "owner_username", None) if acc_row is not None else None,
+            version=terms_ver,
+        )
+    except Exception:
+        pass
 
     hub = _get_hub(account_id)
     hub.invalidate_slice(account_id, "state")

@@ -1687,6 +1687,15 @@ async def post_admin_account_action(
             await mgr.reload_account(account_id)
 
     actor = await get_admin_actor(request=request) or "admin"
+    try:
+        from core.admin_observer import notify_account_lifecycle
+        notify_account_lifecycle(
+            f"Действие с аккаунтом: {action}",
+            int(account_id),
+            {"Статус": f"{before_status} -> {new_status}", "Актор": actor},
+        )
+    except Exception:
+        pass
     await log_admin_action(
         engine,
         account_id,
@@ -1879,6 +1888,15 @@ async def delete_admin_account(account_id: int, request: Request) -> Dict[str, A
     removed_files = remove_account_session_files(acc_id, snap.get("session_name"))
 
     actor = await get_admin_actor(request=request) or "admin"
+    try:
+        from core.admin_observer import notify_account_lifecycle
+        notify_account_lifecycle(
+            "Удаление аккаунта",
+            acc_id,
+            {"TG ID": snap.get("owner_tg_id"), "Ник": snap.get("nickname"), "Актор": actor},
+        )
+    except Exception:
+        pass
     await log_admin_action(
         engine,
         1,

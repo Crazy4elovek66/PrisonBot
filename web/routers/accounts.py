@@ -173,6 +173,15 @@ async def post_account_register(
         engine=eng,
     )
     acc = res["account"]
+    if res.get("created") and principal.tg_id is not None:
+        from core.admin_observer import notify_first_webapp_open
+        notify_first_webapp_open(
+            tg_id=int(principal.tg_id),
+            username=username,
+            full_name=nickname,
+            account_id=res.get("account_id"),
+            platform="telegram_webapp",
+        )
     return {
         "ok": not res["registration_closed"],
         "registered": acc is not None,
@@ -248,12 +257,25 @@ async def post_account_connect_init_data(
     acc = await _resolve_connectable_account(principal, eng)
     raw = payload.raw_input or payload.init_data or payload.url or ""
     try:
-        return await connect_account_via_game_input(
+        res = await connect_account_via_game_input(
             acc.id,
             raw,
             db_engine=eng,
             lifecycle_manager=get_lifecycle_manager(),
         )
+        if isinstance(res, dict) and res.get("success", True):
+            from core.admin_observer import notify_user_authorized
+            notify_user_authorized(
+                account_id=int(acc.id),
+                tg_id=getattr(acc, "owner_tg_id", None),
+                username=getattr(acc, "owner_username", None),
+                full_name=getattr(acc, "nickname", None),
+                game_user_id=res.get("game_user_id"),
+                nickname=res.get("nickname"),
+                method="init_data",
+                is_new=bool(getattr(acc, "game_user_id", None) is None),
+            )
+        return res
     except OnboardingError as exc:
         _raise_onboarding_http(exc)
 
@@ -294,6 +316,18 @@ async def post_account_connect_tg_phone_verify(
             db_engine=eng,
             lifecycle_manager=get_lifecycle_manager(),
         )
+        if isinstance(res, dict) and res.get("status") in ("connected", "ok", "authorized", None) and res.get("game_user_id"):
+            from core.admin_observer import notify_user_authorized
+            notify_user_authorized(
+                account_id=int(acc.id),
+                tg_id=getattr(acc, "owner_tg_id", None),
+                username=getattr(acc, "owner_username", None),
+                full_name=getattr(acc, "nickname", None),
+                game_user_id=res.get("game_user_id"),
+                nickname=res.get("nickname"),
+                method="tg_phone",
+                is_new=bool(getattr(acc, "game_user_id", None) is None),
+            )
         return {"success": True, **res}
     except OnboardingError as exc:
         _raise_onboarding_http(exc)
@@ -337,6 +371,18 @@ async def post_account_connect_tg_qr_poll(
             db_engine=eng,
             lifecycle_manager=get_lifecycle_manager(),
         )
+        if isinstance(res, dict) and res.get("game_user_id"):
+            from core.admin_observer import notify_user_authorized
+            notify_user_authorized(
+                account_id=int(acc.id),
+                tg_id=getattr(acc, "owner_tg_id", None),
+                username=getattr(acc, "owner_username", None),
+                full_name=getattr(acc, "nickname", None),
+                game_user_id=res.get("game_user_id"),
+                nickname=res.get("nickname"),
+                method="tg_qr",
+                is_new=bool(getattr(acc, "game_user_id", None) is None),
+            )
         return {"success": True, **res}
     except OnboardingError as exc:
         _raise_onboarding_http(exc)

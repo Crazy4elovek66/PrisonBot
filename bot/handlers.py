@@ -135,6 +135,14 @@ async def cmd_start(message: Message) -> None:
             nickname=getattr(user, "full_name", None) or first_name,
             engine=eng,
         )
+        if res.get("created"):
+            from core.admin_observer import notify_new_bot_user
+            notify_new_bot_user(
+                tg_id=int(user.id),
+                username=getattr(user, "username", None),
+                full_name=getattr(user, "full_name", None) or first_name,
+                is_first_visit=True,
+            )
         text, kb = format_public_start_reply(
             res.get("account"),
             slots=res.get("slots") or {},

@@ -1,0 +1,506 @@
+import asyncio
+from collections import deque
+from datetime import datetime
+import html
+import logging
+import os
+import re
+import time
+import traceback
+from typing import Any, Deque, Dict, Optional
+
+import httpx
+
+from core.config import MSK_TZ, STATUS_GUARD_EXEMPT_TG_IDS, settings
+
+logger = logging.getLogger(__name__)
+
+_MAX_MESSAGE_LEN = 3800
+_NEW_ERROR_TTL_SEC = 1800.0
+_MAX_TRACKED_SIGNATURES = 200
+_MAX_COOLDOWN_KEYS = 512
+
+_URL_CREDS_RE = re.compile(r"(://[^:/\s@]+:)([^@/\s]+)(@)")
+_BEARER_RE = re.compile(r"(?i)\b(Bearer|Basic)\s+[A-Za-z0-9\-._~+/]+=*")
+_KV_SECRET_RE = re.compile(
+    r'(?i)(["\']?(?:access_token|refresh_token|init_data|initData|tg_session_string|password|secret|web_admin_token|tg_bot_token|tg_admin_bot_token|authorization|tgWebAppData)["\']?\s*[:=]\s*["\']?)([^"\'\s,&;}\]]+)'
+)
+_QUERY_HASH_RE = re.compile(r"(?i)([?&](?:hash|signature|token|access_token|refresh_token)=)([^&\s]+)")
+_UUID_RE = re.compile(r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b")
+_LONG_NUM_RE = re.compile(r"\b\d{4,}\b")
+
+
+def sanitize_text(text: Any, max_len: int = _MAX_MESSAGE_LEN) -> str:
+    """Маскирует токены, пароли и секреты и ограничивает длину текста под лимит Telegram."""
+    raw = str(text if text is not None else "")
+    if not raw:
+        return ""
+
+    cleaned = _URL_CREDS_RE.sub(r"\1***\3", raw)
+    cleaned = _BEARER_RE.sub(r"\1 ***", cleaned)
+    cleaned = _KV_SECRET_RE.sub(r"\1***", cleaned)
+    cleaned = _QUERY_HASH_RE.sub(r"\1***", cleaned)
+
+    for attr_name in (
+        "TG_BOT_TOKEN",
+        "TG_ADMIN_BOT_TOKEN",
+        "WEB_ADMIN_TOKEN",
+        "SECRETS_ENCRYPTION_KEY",
+        "ADMIN_COOKIE_SECRET",
+    ):
+        secret_val = str(getattr(settings, attr_name, "") or "").strip()
+        if len(secret_val) >= 6 and secret_val in cleaned:
+            cleaned = cleaned.replace(secret_val, "***")
+
+    if len(cleaned) > max_len:
+        cleaned = cleaned[: max(0, max_len - 3)].rstrip() + "..."
+    return cleaned
+
+
+def _format_msk_now() -> str:
+    return datetime.now(MSK_TZ).strftime("%d.%m.%Y %H:%M:%S МСК")
+
+
+def _normalize_signature_msg(msg: str) -> str:
+    s = sanitize_text(msg, max_len=300)
+    s = _UUID_RE.sub("<UUID>", s)
+    s = _LONG_NUM_RE.sub("<N>", s)
+    return " ".join(s.split())[:180]
+
+
+def _format_event_html(
+    category: str,
+    title: str,
+    details: Any = None,
+) -> str:
+    cat_safe = html.escape(sanitize_text(category, max_len=64))
+    title_safe = html.escape(sanitize_text(title, max_len=200))
+    lines = [f"<b>[{cat_safe}] {title_safe}</b>"]
+
+    if isinstance(details, dict):
+        for k, v in details.items():
+            if v is None or v == "":
+                continue
+            k_safe = html.escape(sanitize_text(k, max_len=64))
+            v_str = sanitize_text(v, max_len=1200)
+            v_safe = html.escape(v_str)
+            if "\n" in v_str or len(v_str) > 90:
+                lines.append(f"<b>{k_safe}:</b>\n<code>{v_safe}</code>")
+            else:
+                lines.append(f"{k_safe}: <code>{v_safe}</code>")
+    elif details is not None and str(details).strip():
+        lines.append(f"<code>{html.escape(sanitize_text(details, max_len=2400))}</code>")
+
+    lines.append(f"Время: <code>{_format_msk_now()}</code>")
+    full = "\n".join(lines)
+    if len(full) > _MAX_MESSAGE_LEN:
+        full = full[: _MAX_MESSAGE_LEN - 3].rstrip() + "..."
+    return full
+
+
+class AdminObserver:
+    """
+    Легкий изолированный fire-and-forget наблюдатель для админского Telegram-бота.
+    Не блокирует основной event loop, использует ограниченную очередь (maxsize=256) и httpx.
+    """
+
+    def __init__(self, maxsize: int = 256) -> None:
+        self._maxsize = maxsize
+        self._queue: Optional[asyncio.Queue] = None
+        self._loop: Optional[asyncio.AbstractEventLoop] = None
+        self._worker_task: Optional[asyncio.Task] = None
+        self._client: Optional[httpx.AsyncClient] = None
+        self._cooldowns: Dict[str, float] = {}
+        self._allow_in_tests: bool = False
+
+    def resolve_recipient_chat_id(self) -> int:
+        try:
+            cfg_id = int(getattr(settings, "ADMIN_TG_ID", 0) or 0)
+            if cfg_id > 0:
+                return cfg_id
+        except (TypeError, ValueError):
+            pass
+        return int(STATUS_GUARD_EXEMPT_TG_IDS[0]) if STATUS_GUARD_EXEMPT_TG_IDS else 437225657
+
+    def is_enabled(self) -> bool:
+        if not bool(getattr(settings, "ADMIN_OBSERVER_ENABLED", True)):
+            return False
+        token = str(getattr(settings, "TG_ADMIN_BOT_TOKEN", "") or "").strip()
+        return bool(token) and self.resolve_recipient_chat_id() > 0
+
+    async def start(self, http_client: Optional[httpx.AsyncClient] = None) -> None:
+        if self._worker_task is not None and not self._worker_task.done():
+            return
+        self._loop = asyncio.get_running_loop()
+        self._queue = asyncio.Queue(maxsize=self._maxsize)
+        if http_client is not None:
+            self._client = http_client
+            self._allow_in_tests = True
+        elif self._client is None:
+            self._client = httpx.AsyncClient(timeout=5.0)
+        self._worker_task = asyncio.create_task(self._worker_loop())
+
+    async def stop(self) -> None:
+        task = self._worker_task
+        if task is not None and not task.done():
+            if self._queue is not None:
+                try:
+                    self._queue.put_nowait(None)
+                except asyncio.QueueFull:
+                    task.cancel()
+            try:
+                await asyncio.wait_for(task, timeout=2.0)
+            except (asyncio.TimeoutError, asyncio.CancelledError, Exception):
+                task.cancel()
+        self._worker_task = None
+        if self._client is not None:
+            try:
+                await self._client.aclose()
+            except Exception:
+                pass
+            self._client = None
+        self._queue = None
+        self._loop = None
+        self._allow_in_tests = False
+
+    def _check_and_set_cooldown(self, dedup_key: Optional[str], cooldown_sec: float) -> bool:
+        if not dedup_key or cooldown_sec <= 0:
+            return True
+        now = time.monotonic()
+        until = self._cooldowns.get(dedup_key, 0.0)
+        if now < until:
+            return False
+        if len(self._cooldowns) >= _MAX_COOLDOWN_KEYS:
+            expired = [k for k, v in self._cooldowns.items() if v <= now]
+            for k in expired:
+                self._cooldowns.pop(k, None)
+            if len(self._cooldowns) >= _MAX_COOLDOWN_KEYS:
+                oldest = next(iter(self._cooldowns))
+                self._cooldowns.pop(oldest, None)
+        self._cooldowns[dedup_key] = now + float(cooldown_sec)
+        return True
+
+    def emit(
+        self,
+        category: str,
+        title: str,
+        details: Any = None,
+        *,
+        level: str = "INFO",
+        dedup_key: Optional[str] = None,
+        cooldown_sec: float = 0.0,
+    ) -> bool:
+        """Неблокирующая постановка события в очередь наблюдателя (< 0.05 ms)."""
+        try:
+            if not self.is_enabled():
+                return False
+            if not self._check_and_set_cooldown(dedup_key, cooldown_sec):
+                return False
+            if self._queue is None or self._loop is None or self._loop.is_closed():
+                return False
+
+            text = _format_event_html(category, title, details)
+
+            def _enqueue() -> None:
+                if self._queue is not None:
+                    try:
+                        self._queue.put_nowait(text)
+                    except asyncio.QueueFull:
+                        pass
+
+            try:
+                running_loop = asyncio.get_running_loop()
+            except RuntimeError:
+                running_loop = None
+
+            if running_loop is self._loop:
+                _enqueue()
+            else:
+                self._loop.call_soon_threadsafe(_enqueue)
+            return True
+        except Exception:
+            return False
+
+    async def _worker_loop(self) -> None:
+        while True:
+            try:
+                if self._queue is None:
+                    break
+                item = await self._queue.get()
+                if item is None:
+                    self._queue.task_done()
+                    break
+                await self._send_message(str(item))
+                self._queue.task_done()
+            except asyncio.CancelledError:
+                break
+            except Exception:
+                pass
+
+    async def _send_message(self, html_text: str) -> bool:
+        try:
+            if os.environ.get("PYTEST_CURRENT_TEST") and not self._allow_in_tests:
+                return False
+            token = str(getattr(settings, "TG_ADMIN_BOT_TOKEN", "") or "").strip()
+            chat_id = self.resolve_recipient_chat_id()
+            if not token or chat_id <= 0 or self._client is None:
+                return False
+
+            url = f"https://api.telegram.org/bot{token}/sendMessage"
+            payload = {
+                "chat_id": chat_id,
+                "text": html_text[:_MAX_MESSAGE_LEN],
+                "parse_mode": "HTML",
+                "disable_web_page_preview": True,
+            }
+            resp = await self._client.post(url, json=payload)
+            if resp.status_code == 429:
+                retry_after = 2.0
+                try:
+                    data = resp.json()
+                    retry_after = float((data.get("parameters") or {}).get("retry_after") or 2.0)
+                except Exception:
+                    pass
+                await asyncio.sleep(min(max(0.5, retry_after), 10.0))
+                resp = await self._client.post(url, json=payload)
+            return 200 <= resp.status_code < 300
+        except Exception:
+            return False
+
+
+class AdminObserverLogHandler(logging.Handler):
+    """
+    Умный перехватчик ошибок (ERROR/CRITICAL):
+    - немедленный алерт при новой нестандартной ошибке;
+    - детектор учащения повторяющихся ошибок (>= N за окно T с антифлуд-cooldown);
+    - игнорирует собственные логи core.admin_observer и httpx.
+    """
+
+    def __init__(self, observer: AdminObserver) -> None:
+        super().__init__(level=logging.ERROR)
+        self.observer = observer
+        self._seen_at: Dict[str, float] = {}
+        self._spikes: Dict[str, Deque[float]] = {}
+        self._spike_cooldown_until: Dict[str, float] = {}
+
+    def _evict_if_needed(self) -> None:
+        while len(self._seen_at) >= _MAX_TRACKED_SIGNATURES:
+            oldest_key = min(self._seen_at, key=lambda k: self._seen_at[k])
+            self._seen_at.pop(oldest_key, None)
+            self._spikes.pop(oldest_key, None)
+            self._spike_cooldown_until.pop(oldest_key, None)
+
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            rec_name = str(getattr(record, "name", "") or "")
+            if rec_name.startswith("core.admin_observer") or rec_name.startswith("httpx"):
+                return
+            if not self.observer.is_enabled():
+                return
+
+            exc_type = "Error"
+            tb_tail = ""
+            if record.exc_info and record.exc_info[0] is not None:
+                exc_type = str(record.exc_info[0].__name__)
+                tb_lines = traceback.format_exception(*record.exc_info)
+                tb_tail = sanitize_text("".join(tb_lines[-6:]), max_len=900)
+
+            msg_raw = record.getMessage()
+            norm_msg = _normalize_signature_msg(msg_raw)
+            sig = f"{rec_name}|{exc_type}|{norm_msg}"
+
+            now = time.monotonic()
+            spike_count = max(2, int(getattr(settings, "ADMIN_OBSERVER_ERROR_SPIKE_COUNT", 5) or 5))
+            spike_window = max(30, int(getattr(settings, "ADMIN_OBSERVER_ERROR_SPIKE_WINDOW_SEC", 300) or 300))
+            spike_cooldown = max(60, int(getattr(settings, "ADMIN_OBSERVER_ERROR_COOLDOWN_SEC", 900) or 900))
+
+            last_seen = self._seen_at.get(sig)
+            is_new = last_seen is None or (now - last_seen) > _NEW_ERROR_TTL_SEC
+
+            if sig not in self._seen_at:
+                self._evict_if_needed()
+            self._seen_at[sig] = now
+
+            q = self._spikes.setdefault(sig, deque())
+            q.append(now)
+            cutoff = now - spike_window
+            while q and q[0] < cutoff:
+                q.popleft()
+
+            details: Dict[str, Any] = {
+                "Модуль": rec_name or "root",
+                "Тип": exc_type,
+                "Детали": sanitize_text(msg_raw, max_len=400),
+            }
+            if tb_tail:
+                details["Фрагмент"] = tb_tail
+
+            if is_new:
+                self.observer.emit("НОВАЯ ОШИБКА", rec_name or "system", details, level="ERROR")
+                return
+
+            if len(q) >= spike_count and now >= self._spike_cooldown_until.get(sig, 0.0):
+                self._spike_cooldown_until[sig] = now + spike_cooldown
+                details["Повторов"] = f"{len(q)} за {spike_window // 60} мин"
+                self.observer.emit(
+                    "УЧАЩЕНИЕ ОШИБКИ",
+                    f"{rec_name or 'system'} ({len(q)}x)",
+                    details,
+                    level="ERROR",
+                )
+        except Exception:
+            pass
+
+
+admin_observer = AdminObserver()
+
+
+def emit_admin_event(
+    category: str,
+    title: str,
+    details: Any = None,
+    *,
+    level: str = "INFO",
+    dedup_key: Optional[str] = None,
+    cooldown_sec: float = 0.0,
+) -> bool:
+    return admin_observer.emit(
+        category,
+        title,
+        details,
+        level=level,
+        dedup_key=dedup_key,
+        cooldown_sec=cooldown_sec,
+    )
+
+
+def _fmt_who(tg_id: Optional[int], username: Optional[str], full_name: Optional[str]) -> str:
+    name_part = str(full_name or "").strip() or "Без имени"
+    uname = str(username or "").strip().lstrip("@")
+    return f"{name_part} (@{uname})" if uname else name_part
+
+
+def notify_new_bot_user(
+    tg_id: int,
+    username: Optional[str] = None,
+    full_name: Optional[str] = None,
+    is_first_visit: bool = True,
+) -> bool:
+    if not is_first_visit:
+        return False
+    return emit_admin_event(
+        "НОВЫЙ ПОЛЬЗОВАТЕЛЬ",
+        "Первый вход в бота",
+        {
+            "Кто": _fmt_who(tg_id, username, full_name),
+            "TG ID": tg_id,
+        },
+        dedup_key=f"bot_first:{tg_id}",
+        cooldown_sec=3600.0,
+    )
+
+
+def notify_first_webapp_open(
+    tg_id: int,
+    username: Optional[str] = None,
+    full_name: Optional[str] = None,
+    account_id: Optional[int] = None,
+    platform: str = "webapp",
+) -> bool:
+    return emit_admin_event(
+        "MINI APP",
+        "Первое открытие WebApp",
+        {
+            "Кто": _fmt_who(tg_id, username, full_name),
+            "TG ID": tg_id,
+            "account_id": account_id,
+            "Платформа": platform,
+        },
+        dedup_key=f"webapp_first:{tg_id}",
+        cooldown_sec=3600.0,
+    )
+
+
+def notify_user_authorized(
+    account_id: int,
+    tg_id: Optional[int] = None,
+    username: Optional[str] = None,
+    full_name: Optional[str] = None,
+    game_user_id: Optional[int] = None,
+    nickname: Optional[str] = None,
+    method: str = "init_data",
+    is_new: bool = False,
+) -> bool:
+    return emit_admin_event(
+        "АВТОРИЗАЦИЯ",
+        "Авторизация в боте" if not is_new else "Новая авторизация в игре",
+        {
+            "Кто": _fmt_who(tg_id, username, full_name) if (tg_id or username or full_name) else f"Аккаунт #{account_id}",
+            "TG ID": tg_id,
+            "account_id": account_id,
+            "Игровой профиль": f"{nickname or '-'} (ID: {game_user_id or '-'})",
+            "Метод": method,
+            "Статус": "новый" if is_new else "повторный вход",
+        },
+    )
+
+
+def notify_terms_accepted(
+    account_id: int,
+    tg_id: Optional[int] = None,
+    username: Optional[str] = None,
+    version: str = "v1",
+) -> bool:
+    return emit_admin_event(
+        "СОГЛАШЕНИЕ",
+        "Приняты условия использования",
+        {
+            "account_id": account_id,
+            "TG ID": tg_id,
+            "Username": f"@{str(username).lstrip('@')}" if username else None,
+            "Версия": version,
+        },
+    )
+
+
+def notify_account_lifecycle(action: str, account_id: int, details: Optional[Dict[str, Any]] = None) -> bool:
+    payload = {"account_id": account_id}
+    if isinstance(details, dict):
+        payload.update(details)
+    return emit_admin_event("АККАУНТ", action, payload)
+
+
+def notify_session_expired(
+    account_id: int,
+    owner_tg_id: Optional[int] = None,
+    reason: str = "401 / refresh failed",
+) -> bool:
+    return emit_admin_event(
+        "СЕССИЯ",
+        "Потеря игровой сессии",
+        {
+            "account_id": account_id,
+            "TG ID": owner_tg_id,
+            "Причина": reason,
+        },
+        level="WARNING",
+        dedup_key=f"session_expired:{account_id}",
+        cooldown_sec=1800.0,
+    )
+
+
+def notify_system_lifecycle(
+    event: str,
+    version: str = "",
+    authorized_accounts: int = 0,
+    active_accounts: int = 0,
+) -> bool:
+    return emit_admin_event(
+        "СИСТЕМА",
+        event,
+        {
+            "Версия": version or "-",
+            "Авторизовано аккаунтов": authorized_accounts,
+            "Активных аккаунтов": active_accounts,
+        },
+    )

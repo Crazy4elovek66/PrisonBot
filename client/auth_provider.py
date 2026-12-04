@@ -265,6 +265,11 @@ class AuthProvider:
         if (now - last_ts) < _EXPIRY_NOTIFY_COOLDOWN_SEC:
             return
         _EXPIRY_NOTIFY_LAST_TS[int(self.account_id)] = now
+        try:
+            from core.admin_observer import notify_session_expired
+            notify_session_expired(int(self.account_id), owner_tg_id=owner_tg_id, reason="401 / refresh failed")
+        except Exception:
+            pass
         if not owner_tg_id:
             return
 

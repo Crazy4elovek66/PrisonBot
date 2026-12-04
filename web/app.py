@@ -3,6 +3,7 @@ import asyncio
 import logging
 import os
 import re
+import traceback
 from pathlib import Path
 from typing import Optional
 from urllib.parse import unquote, urlparse
@@ -83,6 +84,17 @@ class SSEAwareGZipMiddleware:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     from bot.handlers import bot_context
+    from core.admin_observer import AdminObserverLogHandler, admin_observer, emit_admin_event, notify_system_lifecycle, sanitize_text
+
+    _obs_log_handler: Optional[AdminObserverLogHandler] = None
+    try:
+        await admin_observer.start()
+        root_logger = logging.getLogger()
+        if not any(isinstance(h, AdminObserverLogHandler) for h in root_logger.handlers):
+            _obs_log_handler = AdminObserverLogHandler(admin_observer)
+            root_logger.addHandler(_obs_log_handler)
+    except Exception:
+        pass
 
     engine = getattr(bot_context, "db_engine", None) or get_engine()
     await init_db(engine)
@@ -113,6 +125,17 @@ async def lifespan(app: FastAPI):
         logger.warning("Could not reset stale running boss presets on boot: %s", se)
 
     from bot.handlers import bot_context
+    from core.admin_observer import AdminObserverLogHandler, admin_observer, emit_admin_event, notify_system_lifecycle, sanitize_text
+
+    _obs_log_handler: Optional[AdminObserverLogHandler] = None
+    try:
+        await admin_observer.start()
+        root_logger = logging.getLogger()
+        if not any(isinstance(h, AdminObserverLogHandler) for h in root_logger.handlers):
+            _obs_log_handler = AdminObserverLogHandler(admin_observer)
+            root_logger.addHandler(_obs_log_handler)
+    except Exception:
+        pass
     if bot_context.db_engine is None:
         bot_context.db_engine = engine
     if getattr(bot_context, "state_hub", None) is None:
@@ -226,8 +249,23 @@ async def lifespan(app: FastAPI):
             logger.warning("Could not auto-initialize bot_context in web dashboard: %s", e)
 
     try:
+        if not os.environ.get("PYTEST_CURRENT_TEST"):
+            from core.version import get_version_info
+            ver = str((get_version_info() or {}).get("version") or "")
+            notify_system_lifecycle("Система запущена", version=ver)
         yield
     finally:
+        if not os.environ.get("PYTEST_CURRENT_TEST"):
+            notify_system_lifecycle("Система остановлена")
+        if _obs_log_handler is not None:
+            try:
+                logging.getLogger().removeHandler(_obs_log_handler)
+            except Exception:
+                pass
+        try:
+            await admin_observer.stop()
+        except Exception:
+            pass
         if standalone_warmup_task is not None and not standalone_warmup_task.done():
             standalone_warmup_task.cancel()
             try:
@@ -275,6 +313,17 @@ def create_app() -> FastAPI:
     @app.exception_handler(Exception)
     async def unhandled_exception_handler(request: Request, exc: Exception):
         logger.exception("Unhandled server exception on %s %s", request.method, request.url.path)
+        try:
+            from core.admin_observer import emit_admin_event, sanitize_text
+            tb_tail = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__)[-6:])
+            emit_admin_event(
+                "HTTP 500",
+                f"{request.method} {sanitize_text(request.url.path, max_len=160)}",
+                {"Тип": type(exc).__name__, "Фрагмент": sanitize_text(tb_tail, max_len=900)},
+                level="ERROR",
+            )
+        except Exception:
+            pass
         return JSONResponse(status_code=500, content={"detail": "Internal server error"})
 
     static_dir = Path(__file__).resolve().parent / "static"
