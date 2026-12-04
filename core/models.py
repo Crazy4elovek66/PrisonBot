@@ -223,6 +223,9 @@ class BotConfig(Base):
     thoughts_custom_text = Column(String(128), default="", nullable=False)
     thoughts_short_signature = Column(String(64), default="", nullable=False)
     thoughts_full_phrase = Column(String(64), default="", nullable=False)
+    thoughts_last_seen_text = Column(String(128), nullable=True)
+    thoughts_last_checked_at = Column(DateTime, nullable=True)
+    thoughts_last_applied_at = Column(DateTime, nullable=True)
 
     # Admin Control Plane
     admin_disabled_modules = Column(JSON, default=list, nullable=False)

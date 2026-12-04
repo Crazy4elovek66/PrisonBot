@@ -845,7 +845,11 @@ async def get_admin_status_guard(account_id: int = 1) -> Dict[str, Any]:
     enabled_accounts = 0
     customized_accounts = 0
     applied_accounts = 0
+    users_list: List[Dict[str, Any]] = []
     try:
+        from sqlalchemy import or_
+        from workers.status_guard_worker import build_thoughts_payload, is_account_admin
+
         async with get_session(engine) as session:
             total_accounts = int((await session.scalar(select(func.count(Account.id)))) or 0)
             cfgs = (await session.execute(select(BotConfig))).scalars().all()
@@ -858,6 +862,70 @@ async def get_admin_status_guard(account_id: int = 1) -> Dict[str, Any]:
                     customized_accounts += 1
                 if getattr(c, "status_guard_last_enforced_at", None) is not None:
                     applied_accounts += 1
+
+            # Один оптимизированный SQL-запрос только по авторизованным аккаунтам (без запросов к игровому API)
+            auth_stmt = (
+                select(Account, BotConfig)
+                .join(SessionData, SessionData.account_id == Account.id)
+                .outerjoin(BotConfig, BotConfig.account_id == Account.id)
+                .where(
+                    or_(
+                        (SessionData.access_token.isnot(None) & (SessionData.access_token != "")),
+                        (SessionData.refresh_token.isnot(None) & (SessionData.refresh_token != "")),
+                        (SessionData.init_data.isnot(None) & (SessionData.init_data != "")),
+                    )
+                )
+            )
+            auth_rows = (await session.execute(auth_stmt)).all()
+            for acc_row, cfg_row in auth_rows:
+                is_adm = is_account_admin(acc_row)
+                is_paused = bool(getattr(cfg_row, "is_paused", False)) if cfg_row is not None else False
+                if cfg_row is not None:
+                    th_payload = build_thoughts_payload(cfg_row, is_admin=is_adm)
+                    raw_mode = th_payload.get("mode", "full")
+                    mode_val = "admin" if is_adm else ("signature" if raw_mode == "custom" else "full")
+                    if getattr(cfg_row, "status_guard_enabled", False) and str(getattr(cfg_row, "status_guard_text", "") or "").strip():
+                        target_th = str(cfg_row.status_guard_text).strip()
+                    else:
+                        target_th = str(th_payload.get("effective_preview") or "")
+                    seen_th = getattr(cfg_row, "thoughts_last_seen_text", None)
+                    if seen_th is None:
+                        obs_fallback = str(getattr(cfg_row, "status_guard_last_observed", "") or "")
+                        seen_th = obs_fallback if obs_fallback else None
+                    chk_dt = getattr(cfg_row, "thoughts_last_checked_at", None)
+                    app_dt = getattr(cfg_row, "thoughts_last_applied_at", None) or getattr(cfg_row, "status_guard_last_enforced_at", None)
+                else:
+                    mode_val = "admin" if is_adm else "full"
+                    target_th = ""
+                    seen_th = None
+                    chk_dt = None
+                    app_dt = None
+
+                is_synced = bool(
+                    seen_th is not None
+                    and target_th
+                    and " ".join(str(seen_th).split()).strip() == " ".join(str(target_th).split()).strip()
+                )
+                disp_name = acc_row.nickname or acc_row.owner_username or f"#{acc_row.id}"
+                users_list.append({
+                    "account_id": int(acc_row.id),
+                    "display_name": str(disp_name),
+                    "game_user_id": str(acc_row.game_user_id) if acc_row.game_user_id is not None else None,
+                    "owner_tg_id": acc_row.owner_tg_id,
+                    "is_admin": is_adm,
+                    "is_paused": is_paused,
+                    "mode": mode_val,
+                    "current_thought": seen_th,
+                    "target_thought": target_th,
+                    "is_synced": is_synced,
+                    "last_checked_at": (chk_dt.isoformat() + "Z") if chk_dt else None,
+                    "last_applied_at": (app_dt.isoformat() + "Z") if app_dt else None,
+                    "_chk_ts": chk_dt.timestamp() if chk_dt else -1.0,
+                })
+
+            users_list.sort(key=lambda u: (u["is_paused"], -u["_chk_ts"], u["account_id"]))
+            for u in users_list:
+                u.pop("_chk_ts", None)
     except Exception:
         pass
 
@@ -867,6 +935,8 @@ async def get_admin_status_guard(account_id: int = 1) -> Dict[str, Any]:
         "enabled_accounts": enabled_accounts,
         "customized_accounts": customized_accounts,
         "applied_accounts": applied_accounts,
+        "authorized_accounts": len(users_list),
+        "users": users_list,
         **_serialize_status_guard(cfg),
     }
 

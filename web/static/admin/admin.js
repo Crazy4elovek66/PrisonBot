@@ -313,6 +313,72 @@ function renderStatusGuard(data) {
     const app = Number(data.applied_accounts || 0);
     sumPill.textContent = `Пользователей с измененными мыслями: ${cust} из ${tot} (вкл: ${en}, применено: ${app})`;
   }
+
+  if (Array.isArray(data.users)) {
+    renderStatusGuardUsersTable(data.users, data.authorized_accounts);
+  }
+}
+
+function renderStatusGuardUsersTable(users, authCount) {
+  const countEl = document.getElementById("sg-users-auth-count");
+  const tbody = document.getElementById("sg-users-tbody");
+  const list = Array.isArray(users) ? users : [];
+  if (countEl) {
+    const n = authCount !== undefined && authCount !== null ? Number(authCount) : list.length;
+    countEl.textContent = `Авторизовано: ${n}`;
+  }
+  if (!tbody) return;
+  if (!list.length) {
+    tbody.innerHTML = '<tr><td colspan="5" class="admin-sg-empty">Нет авторизованных пользователей</td></tr>';
+    return;
+  }
+
+  const modeLabels = {
+    admin: "Админ",
+    signature: "Подпись",
+    full: "Полная фраза",
+  };
+
+  tbody.innerHTML = list.map((u) => {
+    const nameHtml = escapeHtml(String(u.display_name || `#${u.account_id || "?"}`));
+    const subParts = [];
+    if (u.game_user_id) subParts.push(`ID: ${escapeHtml(String(u.game_user_id))}`);
+    if (u.owner_tg_id) subParts.push(`TG: ${escapeHtml(String(u.owner_tg_id))}`);
+    const subLine = subParts.length ? `<div class="admin-sg-user-sub">${subParts.join(" | ")}</div>` : "";
+    const admBadge = u.is_admin ? ' <span class="admin-sg-mode-badge is-admin">Админ</span>' : "";
+
+    const modeKey = String(u.mode || "full");
+    const modeLabel = escapeHtml(modeLabels[modeKey] || modeKey);
+    const pausedTag = u.is_paused ? ' <span class="admin-sg-paused-tag">Пауза</span>' : "";
+
+    const hasCur = u.current_thought !== null && u.current_thought !== undefined && String(u.current_thought) !== "";
+    const curHtml = hasCur
+      ? `<span class="admin-sg-thought-text">${escapeHtml(String(u.current_thought))}</span>`
+      : '<span class="admin-sg-muted">Ожидает проверки</span>';
+
+    const targetText = u.target_thought ? escapeHtml(String(u.target_thought)) : "-";
+    let syncBadge = '<span class="admin-sg-sync-badge is-pending">Ожидает</span>';
+    if (hasCur) {
+      syncBadge = u.is_synced
+        ? '<span class="admin-sg-sync-badge is-synced">Совпадает</span>'
+        : '<span class="admin-sg-sync-badge is-diff">Отличается</span>';
+    }
+
+    const checkedStr = u.last_checked_at ? escapeHtml(fmtMsk(u.last_checked_at)) : "-";
+    const appliedStr = u.last_applied_at
+      ? `<div class="admin-sg-user-sub" title="Последнее применение">Прим.: ${escapeHtml(fmtMsk(u.last_applied_at))}</div>`
+      : "";
+
+    return `
+      <tr>
+        <td><div class="admin-sg-user-name">${nameHtml}${admBadge}</div>${subLine}</td>
+        <td><span class="admin-sg-mode-badge is-${escapeHtml(modeKey)}">${modeLabel}</span>${pausedTag}</td>
+        <td>${curHtml}</td>
+        <td><div class="admin-sg-thought-text">${targetText}</div><div style="margin-top:4px;">${syncBadge}</div></td>
+        <td><div>${checkedStr}</div>${appliedStr}</td>
+      </tr>
+    `;
+  }).join("");
 }
 
 async function loadStatusGuardSummary() {

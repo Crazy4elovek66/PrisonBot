@@ -537,6 +537,20 @@ async def update_thoughts(payload: Dict[str, Any] = Body(...), account_id: int =
             p_api = rt.player_api
             if hasattr(p_api, "update_status_message"):
                 await p_api.update_status_message(thoughts_data["effective_preview"])
+                now_ap = datetime.utcnow()
+                async with get_session(engine) as session:
+                    await session.execute(
+                        update(BotConfig)
+                        .where(BotConfig.account_id == account_id)
+                        .values(
+                            status_guard_last_observed=thoughts_data["effective_preview"][:128],
+                            status_guard_last_enforced_at=now_ap,
+                            thoughts_last_seen_text=thoughts_data["effective_preview"][:128],
+                            thoughts_last_checked_at=now_ap,
+                            thoughts_last_applied_at=now_ap,
+                        )
+                    )
+                    await session.commit()
                 apply_result = {"status": "ok", "enforced": True}
         except Exception as p_err:
             apply_result = {"status": "deferred", "reason": str(p_err)}

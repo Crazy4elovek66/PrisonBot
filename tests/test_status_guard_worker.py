@@ -364,12 +364,17 @@ async def test_three_level_thoughts_modes_auto_transition_and_api(monkeypatch):
         assert res_u1["target"] in FULL_THOUGHT_PHRASES
         assert len(res_u1["target"]) <= 55
 
-        # Идемпотентность: при совпадении статуса в игре set_status не вызывается
+        # Идемпотентность: при совпадении статуса в игре set_status не вызывается, но пассивные поля обновляются
         usr_api.update_status_message.reset_mock()
         usr_api.get_status_message = AsyncMock(return_value=res_u1["target"])
         res_u_same = await usr_worker.run_cycle()
         assert res_u_same["status"] == "ok" and res_u_same["enforced"] is False
         usr_api.update_status_message.assert_not_awaited()
+        async with get_session(engine) as session:
+            u_cfg = await get_or_create_config(usr_id, engine)
+            assert u_cfg.thoughts_last_seen_text == res_u1["target"]
+            assert u_cfg.thoughts_last_checked_at is not None
+            assert u_cfg.thoughts_last_applied_at is not None
 
         # Защита от лишних записей: write_cooldown откладывает повторную запись раньше 60с
         usr_api.get_status_message = AsyncMock(return_value="Пишу в игре сам")

@@ -413,12 +413,17 @@ class StatusGuardWorker:
 
             # Строгая идемпотентность: при совпадении статуса set_status не вызывается
             if observed_trimmed == target:
-                if observed_trimmed != last_observed and self.db_engine is not None:
+                if self.db_engine is not None:
+                    now_chk = datetime.utcnow()
                     async with get_session(self.db_engine) as session:
                         await session.execute(
                             update(BotConfig)
                             .where(BotConfig.account_id == self.account_id)
-                            .values(status_guard_last_observed=actual[:128])
+                            .values(
+                                status_guard_last_observed=actual[:128],
+                                thoughts_last_seen_text=actual[:128],
+                                thoughts_last_checked_at=now_chk,
+                            )
                         )
                         await session.commit()
                 self._consecutive_errors = 0
@@ -458,6 +463,9 @@ class StatusGuardWorker:
                         .values(
                             status_guard_last_observed=enforced_text[:128],
                             status_guard_last_enforced_at=enforced_at,
+                            thoughts_last_seen_text=enforced_text[:128],
+                            thoughts_last_checked_at=enforced_at,
+                            thoughts_last_applied_at=enforced_at,
                         )
                     )
                     session.add(

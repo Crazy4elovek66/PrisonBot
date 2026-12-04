@@ -286,6 +286,32 @@
             </div>
           </div>
         </div>
+
+        <div class="admin-card" id="admin-status-guard-users-card" style="margin-top: 14px;">
+          <div class="admin-card-head">
+            <div>
+              <h2 class="admin-card-title">Актуальные мысли авторизованных пользователей</h2>
+              <p class="admin-card-sub">Обновляется автоматически фоновым воркером без доп. запросов к игре</p>
+            </div>
+            <div id="sg-users-auth-count" class="admin-pill">Авторизовано: 0</div>
+          </div>
+          <div class="admin-table-wrap">
+            <table class="admin-sg-users-table" id="sg-users-table">
+              <thead>
+                <tr>
+                  <th>Пользователь</th>
+                  <th>Режим</th>
+                  <th>Актуальная мысль в игре</th>
+                  <th>Целевая мысль</th>
+                  <th>Проверка</th>
+                </tr>
+              </thead>
+              <tbody id="sg-users-tbody">
+                <tr><td colspan="5" class="admin-sg-empty">Нет авторизованных пользователей</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
       </section>
 
       <!-- Вкладка: Пользователи и слоты -->

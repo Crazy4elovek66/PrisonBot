@@ -328,3 +328,101 @@ async def test_module_registry_24h_counters_from_real_action_types(tmp_path, mon
     finally:
         bot_context.db_engine = orig_engine
         await dispose_test_pg_engine(engine)
+
+
+@pytest.mark.asyncio
+async def test_admin_status_guard_users_table_db_only_and_rbac(monkeypatch):
+    from datetime import datetime, timedelta
+    from pathlib import Path
+    from core.models import SessionData
+
+    engine = await create_test_pg_engine()
+    await init_db(engine)
+    now = datetime.utcnow()
+    async with get_session(engine) as session:
+        a1 = Account(id=1, phone="+79990000101", nickname="AuthAdmin", game_user_id=101, owner_tg_id=501, role="superadmin")
+        a2 = Account(id=2, phone="+79990000102", nickname="AuthUser", game_user_id=102, owner_tg_id=502, role="user")
+        a3 = Account(id=3, phone="+79990000103", nickname="UnauthUser", game_user_id=103, owner_tg_id=503, role="user")
+        session.add_all([a1, a2, a3])
+        await session.flush()
+
+        # Только a1 и a2 авторизованы (имеют токены в SessionData)
+        session.add_all([
+            SessionData(account_id=1, access_token="tok_1"),
+            SessionData(account_id=2, refresh_token="ref_2"),
+            SessionData(account_id=3, access_token=None, refresh_token=None, init_data=None),
+        ])
+        session.add_all([
+            BotConfig(
+                account_id=1,
+                thoughts_custom_text="Личный админский",
+                thoughts_last_seen_text="Личный админский",
+                thoughts_last_checked_at=now - timedelta(minutes=1),
+                thoughts_last_applied_at=now - timedelta(minutes=2),
+            ),
+            BotConfig(
+                account_id=2,
+                thoughts_custom_text="Фармлю",
+                thoughts_short_signature="Качает @obwak_bot",
+                thoughts_full_phrase="Хата качается сама, я отдыхаю @obwak_bot",
+                thoughts_last_seen_text="Фармлю | Качает @obwak_bot",
+                thoughts_last_checked_at=now,
+                thoughts_last_applied_at=now - timedelta(minutes=5),
+            ),
+            BotConfig(
+                account_id=3,
+                thoughts_last_seen_text="Не должен попасть",
+            ),
+        ])
+        await session.commit()
+
+    monkeypatch.setattr(settings, "WEB_ADMIN_TOKEN", "sg_users_tok")
+    orig_engine = bot_context.db_engine
+    orig_player_api = bot_context.player_api
+    # Гарантируем, что игровой API НЕ вызывается при открытии /api/v1/admin/status-guard
+    fake_api = MagicMock()
+    fake_api.get_status_message = AsyncMock(side_effect=AssertionError("Game API must not be called"))
+    fake_api.get_me = AsyncMock(side_effect=AssertionError("Game API must not be called"))
+    bot_context.db_engine = engine
+    bot_context.player_api = fake_api
+    try:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            r_unauth = await client.get("/api/v1/admin/status-guard")
+            assert r_unauth.status_code in (401, 403)
+
+            r_ok = await client.get("/api/v1/admin/status-guard", headers={"X-Admin-Token": "sg_users_tok"})
+            assert r_ok.status_code == 200
+            data = r_ok.json()
+            assert data["authorized_accounts"] == 2
+            users = data["users"]
+            assert [u["account_id"] for u in users] == [2, 1]
+
+            u2, u1 = users[0], users[1]
+            assert u2["display_name"] == "AuthUser"
+            assert u2["mode"] == "signature"
+            assert u2["current_thought"] == "Фармлю | Качает @obwak_bot"
+            assert u2["target_thought"] == "Фармлю | Качает @obwak_bot"
+            assert u2["is_synced"] is True
+            assert u2["last_checked_at"] is not None
+
+            assert u1["display_name"] == "AuthAdmin"
+            assert u1["is_admin"] is True
+            assert u1["mode"] == "admin"
+            assert u1["is_synced"] is True
+
+        fake_api.get_status_message.assert_not_awaited()
+        fake_api.get_me.assert_not_awaited()
+    finally:
+        bot_context.db_engine = orig_engine
+        bot_context.player_api = orig_player_api
+        await dispose_test_pg_engine(engine)
+
+    root = Path(__file__).resolve().parent.parent
+    admin_html = (root / "web" / "static" / "admin" / "index.html").read_text(encoding="utf-8")
+    admin_js = (root / "web" / "static" / "admin" / "admin.js").read_text(encoding="utf-8")
+    assert 'id="admin-status-guard-users-card"' in admin_html
+    assert 'id="sg-users-table"' in admin_html
+    assert 'id="sg-users-tbody"' in admin_html
+    assert "renderStatusGuardUsersTable" in admin_js
+    assert "escapeHtml" in admin_js
