@@ -1,113 +1,161 @@
-# ТЕХНИЧЕСКОЕ ЗАДАНИЕ: ИСПРАВЛЕНИЕ `ReferenceError: escapeHtml` В ТАБЛИЦЕ `/admin` И ПОЛНОЕ ИСКЛЮЧЕНИЕ АДМИНА ИЗ АВТОЗАМЕНЫ МЫСЛЕЙ
+# ТЕХНИЧЕСКОЕ ЗАДАНИЕ: ИЗОЛИРОВАННЫЙ МОДУЛЬ-НАБЛЮДАТЕЛЬ ДЛЯ АДМИНСКОГО TELEGRAM-БОТА (`TG_ADMIN_BOT_TOKEN`)
 
-Ты выступаешь в роли Senior Principal Full-Stack инженера (Python / FastAPI / SQLAlchemy 2.0 / PostgreSQL 18 / Vanilla JavaScript / Pytest).
+Ты выступаешь в роли Senior Principal Backend & Observability инженера (Python / FastAPI / Aiogram 3 / SQLAlchemy 2.0 / PostgreSQL 18 / Asyncio / Logging / Pytest).
 
-Необходимо выполнить два точечных исправления для системы «Мыслей» (`StatusGuard`) и админ-панели `/admin`:
-1. **Исправить ошибку рендера таблицы пользователей в `/admin` (`ReferenceError: escapeHtml is not defined`):** на вкладке «Мысль персонажа» в `web/static/admin/admin.js` внутри `renderStatusGuardUsersTable` вызывается несуществующая функция `escapeHtml`, из-за чего бейдж показывает `Авторизовано: 2`, а сама таблица падает до отрисовки и остается на заглушке `Нет авторизованных пользователей`.
-2. **Полностью исключить аккаунт администратора из автоматической замены мыслей:** даже когда глобальный рубильник `StatusGuard` в `/admin` **включен**, воркер `StatusGuardWorker` не должен ни при каких обстоятельствах перезаписывать мысли администратора (роль `admin`/`superadmin` или `owner_tg_id == 437225657`).
+Необходимо реализовать легкий, полностью изолированный событийный модуль-наблюдатель (`core/admin_observer.py`), который в реальном времени отправляет диагностические и операционные уведомления владельцу системы через отдельного админского Telegram-бота (`TG_ADMIN_BOT_TOKEN` из `.env`, получатель - `ADMIN_TG_ID` с fallback `437225657`):
+1. **Жизненный цикл пользователей и идентификация («кто начал пользоваться ботом»):**
+   - первое обращение нового пользователя в Telegram-бота (`/start` или первое сообщение);
+   - первое открытие Telegram Mini App (WebApp) новым пользователем;
+   - авторизация / привязка / переавторизация игрового аккаунта (с указанием TG ID, `@username`, имени, `account_id`, игрового ID/ника и метода входа);
+   - принятие пользовательского соглашения (`accept-terms`);
+   - добавление, удаление, блокировка, приостановка аккаунта/слота и критическая потеря игровой сессии (`refresh` failed / `401`).
+2. **Удаленная диагностика ошибок, всплесков и состояния системы:**
+   - старт и остановка сервера (версия, число авторизованных и активных аккаунтов);
+   - умный перехватчик ошибок `logging.Handler` (`ERROR` / `CRITICAL`) с немедленным алертом при появлении **новой нестандартной ошибки**, детектором **учащения повторяющихся ошибок** (`>= 5` за `5` минут) и антифлуд-cooldown (`15` минут на сигнатуру);
+   - перехват необработанных `HTTP 500` в `web/app.py` (метод, путь без секретов, тип ошибки, компактный traceback);
+   - сбои фоновых воркеров и планировщика.
 
-**Жесткие ограничения и правила безопасности:**
-- **Клиентский Mini App НЕ трогать** (если нет необходимости менять клиентский JS/CSS - `web/static/index.html`, `web/static/app.js`, `web/static/js/*.js`, `web/static/sw.js`, `core/version.py` и `version.json` не изменять).
-- **Нулевая дополнительная нагрузка на игровое API:** никаких лишних HTTP-запросов к игре.
+**КРИТИЧЕСКИ ВАЖНОЕ ТРЕБОВАНИЕ - НУЛЕВАЯ НАГРУЗКА И ПОЛНАЯ ОТКАЗОУСТОЙЧИВОСТЬ:**
+- **Архитектура fire-and-forget (`asyncio.Queue`):** основной код (обработчики Telegram, FastAPI, воркеры, логгер) никогда не ждет отправки HTTP-запроса во второго бота. Вызов `emit_admin_event(...)` кладет задачу в ограниченную in-memory очередь (`maxsize=256`, `put_nowait`) за микросекунды и мгновенно возвращает управление.
+- **Один легкий фоновый отправитель (`httpx.AsyncClient`):** без запуска второго `aiogram.Dispatcher`/polling-цикла - отправка идет напрямую через Telegram Bot API `sendMessage` с коротким таймаутом (`5.0` сек), защитой от `429` (`retry_after`) и жестким `try/except` на каждом шаге. Сбой сети, невалидный или пустой `TG_ADMIN_BOT_TOKEN` физически не могут повлиять на работу основного бота, WebApp или БД.
+- **Нулевая нагрузка на игровое API и БД:** события перехватываются строго в уже существующих точках кода (без дополнительных периодических поллингов БД и без единого запроса к серверам игры).
+- **Строгая санитизация секретов:** перед отправкой любого диагностического сообщения или traceback обязательно вырезать/маскировать токены, пароли, `Authorization`, `Bearer`, `init_data`, `access_token`, `refresh_token`, `TG_BOT_TOKEN`, `TG_ADMIN_BOT_TOKEN`, `WEB_ADMIN_TOKEN`.
+- **Клиентский Mini App и `version.json` НЕ трогать:** файлы `web/static/*`, `core/version.py` и `version.json` в этой задаче не изменяются.
 - **НЕ выполнять** `git commit`, `git push` и ручной SSH/SFTP-деплой на VPS.
-- В `RELEASE_NOTES.md` и рекомендованном сообщении коммита использовать строго нейтральные пользовательские формулировки (`<!-- bump: patch -->`) без упоминания админ-панели, БД и внутренней архитектуры.
-- Во всех файлах, комментариях, текстах UI, тестах и `RELEASE_NOTES.md` использовать обычный дефис `-` вместо длинного тире.
+- В `RELEASE_NOTES.md` и рекомендованном сообщении коммита использовать строго нейтральные формулировки (`<!-- bump: patch -->`) без упоминания админ-бота, токенов и внутренней архитектуры.
+- Во всех файлах, комментариях, тестах и `RELEASE_NOTES.md` использовать обычный дефис `-` вместо длинного тире.
 
 ---
 
 ## 1. ЦЕЛЬ И БИЗНЕС-ТРЕБОВАНИЯ
 
-### 1.1. Исправление `ReferenceError: escapeHtml is not defined` в `web/static/admin/admin.js`
-- Проверить в `web/static/admin/admin.js`, какой хелпер экранирования HTML уже существует в файле (например, `esc`, `escHtml` и т.п.), либо определить надежную функцию `escapeHtml(value)` в верхней области видимости `admin.js`:
-  ```javascript
-  function escapeHtml(value) {
-    return String(value ?? "")
-      .replace(/&/g, "&amp;")
-      .replace(/</g, "&lt;")
-      .replace(/>/g, "&gt;")
-      .replace(/"/g, "&quot;")
-      .replace(/'/g, "&#39;");
-  }
-  ```
-- Проверить весь `web/static/admin/admin.js` на наличие других неопределенных функций в `renderStatusGuardUsersTable` и `renderStatusGuard`.
-- Добавить автоматический smoke-тест (через `node`), проверяющий, что `renderStatusGuardUsersTable` без ошибок рендерит массив пользователей (включая `null`-поля и спецсимволы `<script>`) и не бросает `ReferenceError`.
+### 1.1. Конфигурация (`core/config.py`)
+- Добавить в `Settings`:
+  - `TG_ADMIN_BOT_TOKEN: str = ""` (читается из `.env`, уже прописана пользователем);
+  - `ADMIN_OBSERVER_ENABLED: bool = True` (автоматически активно только если `TG_ADMIN_BOT_TOKEN` непустой);
+  - `ADMIN_OBSERVER_ERROR_SPIKE_COUNT: int = 5` (порог учащения одной ошибки);
+  - `ADMIN_OBSERVER_ERROR_SPIKE_WINDOW_SEC: int = 300` (окно 5 минут);
+  - `ADMIN_OBSERVER_ERROR_COOLDOWN_SEC: int = 900` (антифлуд-пауза 15 минут на одну сигнатуру ошибки);
+  - получатель алертов: `ADMIN_TG_ID` из конфига, а если он не задан - fallback `437225657` (`STATUS_GUARD_EXEMPT_TG_IDS[0]`).
 
-### 1.2. Полное исключение администратора из автозамены мыслей (`core/config.py`, `workers/status_guard_worker.py`, `web/admin_routes.py`, `web/routers/system.py`)
-- **Надежное определение администратора (`core/config.py`, `workers/status_guard_worker.py`):**
-  - В `core/config.py` добавить константу защищенных Telegram ID администратора, например:
-    ```python
-    STATUS_GUARD_EXEMPT_TG_IDS: tuple[int, ...] = (437225657,)
-    ```
-  - В `is_account_admin(account)` проверять:
-    - `account.role` в `{"admin", "superadmin"}`, ИЛИ
-    - `account.owner_tg_id == settings.ADMIN_TG_ID` (если `ADMIN_TG_ID` задан), ИЛИ
-    - `account.owner_tg_id in STATUS_GUARD_EXEMPT_TG_IDS` (`437225657`).
-- **Поведение `StatusGuardWorker` для аккаунта администратора:**
-  - Когда глобальный рубильник `StatusGuard` **включен**, для любого аккаунта, проходящего проверку `is_account_admin(account) == True`:
-    - воркер **НИКОГДА не вызывает** `update_status_message` (0 записей в игру - мысли администратора никогда не перетираются и не заменяются);
-    - при наличии свежего среза профиля в `StateHub` (без лишних HTTP-запросов) воркер может пассивно обновить `thoughts_last_seen_text` и `thoughts_last_checked_at` в БД, чтобы в таблице `/admin` отображалась актуальная мысль админа из игры, после чего возвращает `{"status": "skipped", "reason": "admin_exempt"}`.
-- **Поведение WebApp API (`web/routers/system.py`) и `/admin` (`web/admin_routes.py`, `web/static/admin/admin.js`):**
-  - В `GET /api/v1/state`, `GET /api/v1/config` и `PATCH /api/v1/thoughts`: для администратора по-прежнему доступны все `55` символов без добавления пользовательских подписей, при этом `PATCH /api/v1/thoughts` отправляет в игру чистый текст, который админ сам ввел (если админ захотел поменять мысль вручную через настройки).
-  - В `GET /api/v1/admin/status-guard` и таблице `#sg-users-table` в `/admin`:
-    - для аккаунта администратора передавать признак `is_admin: true` (и `exempt: true`);
-    - в столбце статуса/целевой мысли таблицы отображать аккуратный бейдж **`Исключен (Админ)`** (не помечать как `Отличается`), а в столбце «Актуальная мысль в игре» показывать текущую мысль админа из игры (если известна).
+### 1.2. Ядро наблюдателя (`core/admin_observer.py`)
+- Реализовать singleton-сервис `AdminObserver` с методами:
+  - `start()` / `stop()` - запуск и мягкое завершение одной фоновой корутины-отправителя в `main.py` / lifespan `web/app.py`;
+  - `emit(category: str, title: str, details: dict | str | None = None, *, level: str = "INFO", dedup_key: str | None = None, cooldown_sec: float = 0.0)` - неблокирующая постановка сообщения в `asyncio.Queue` (безопасна при вызове из синхронного контекста, другого потока или при отсутствии запущенного event loop);
+  - `sanitize_text(text: str) -> str` - очистка от секретов и обрезка сообщения под лимит Telegram (`<= 3800` символов) с безопасным экранированием HTML (`html.escape`) для `parse_mode="HTML"`.
+- **Умный перехватчик ошибок (`AdminObserverLogHandler(logging.Handler)`):**
+  - Вешается на корневой логгер (`logging.getLogger()`) на уровне `logging.ERROR`.
+  - Игнорирует собственные логи `core.admin_observer` (защита от бесконечной рекурсии!).
+  - Вычисляет нормализованную сигнатуру ошибки `(record.name, exc_type_name, normalized_msg)` (заменяя длинные числа/ID/UUID на `<N>`, чтобы одинаковые сбои по разным ID группировались вместе).
+  - Логика отправки:
+    1. **Новая / нестандартная ошибка** (сигнатура не встречалась за последние `30` минут): немедленная отправка диагностического алерта с полями `Модуль`, `Тип`, `Сообщение`, `Traceback` (последние 6 строк, санитизированные).
+    2. **Учащение повторяющейся ошибки:** хранится компактный `deque` таймстемпов (макс. 200 уникальных сигнатур в памяти, без утечки RAM). Если за последние `5` минут накопилось `>= 5` повторов и истек `cooldown` (`15` минут) -> отправляется алерт `Учащение ошибки (N раз за 5 мин)` с актуальным контекстом.
+    3. Обычные единичные повторы внутри `cooldown` молча учитываются в счетчике без спама в Telegram.
+
+### 1.3. Подключение точек наблюдения (без доп. нагрузки на БД и игру)
+- **Telegram-бот (`bot/handlers.py`):**
+  - При обработке `/start` (и первого входящего сообщения) от нового пользователя (определяется по факту первого создания записи пользователя/аккаунта или отсутствия пользователя до обработки) вызывать `notify_new_bot_user(tg_id, username, full_name, is_first_visit=True)`.
+- **WebApp и авторизация (`web/routers/auth.py`, `web/routers/system.py` и связанные точки входа):**
+  - **Первое открытие WebApp:** при первом входе нового `tg_id` через `Telegram initData` фиксировать событие `Первое открытие WebApp` (`TG ID`, `@username`, имя, `account_id`, платформа).
+  - **Авторизация игрового аккаунта:** при успешной привязке/входе в игру (любой метод: ссылка, токен, WebApp) отправлять карточку `Авторизация в боте` (`TG ID`, `@username`, имя, `account_id`, игровой ник / `game_user_id`, метод входа, новый или повторный вход).
+  - **Принятие соглашения (`POST /api/v1/auth/accept-terms`):** уведомлять о принятии условий пользователем (`TG ID`, `@username`, `account_id`, версия).
+  - **Добавление / удаление / блокировка аккаунта (`web/admin_routes.py` / сервис аккаунтов):** отправлять краткое уведомление о событии.
+  - **Потеря игровой сессии (`401` / refresh failed в клиенте/воркерах):** отправлять диагностический алерт с `cooldown` (например, `30` минут на аккаунт), чтобы сразу знать, у кого слетел токен.
+- **Системные события и `HTTP 500` (`main.py`, `web/app.py`, `core/scheduler.py`):**
+  - При старте системы (`main.py` / `web/app.py` startup) отправлять компактную сводку `Система запущена` (версия из `version.json`, число авторизованных аккаунтов) и при корректной остановке - `Система остановлена`.
+  - В глобальном `@app.exception_handler(Exception)` в `web/app.py` отправлять диагностический алерт `HTTP 500` (метод, `request.url.path`, тип исключения, санитизированный traceback).
+
+### 1.4. Формат сообщений в админ-боте
+- Четкая, лаконичная структура (HTML-разметка с `<b>` и `<code>`, без лишней воды), удобная для быстрого чтения с телефона:
+  ```text
+  [НОВЫЙ ПОЛЬЗОВАТЕЛЬ] Первый вход в бота
+  Кто: Иван (@ivan_test)
+  TG ID: 123456789
+  Время: 04.12.2026 13:20:05 МСК
+  ```
+  ```text
+  [НОВАЯ ОШИБКА] workers.raids
+  Тип: TimeoutError
+  Детали: Request timed out on /api/guild/members
+  Фрагмент: ...
+  ```
 
 ---
 
 ## 2. КОНФИГУРАЦИЯ
 
+### Создаваемые файлы
+- `core/admin_observer.py` - класс `AdminObserver`, `AdminObserverLogHandler`, `sanitize_text`, дедупликация/spike-детектор ошибок, удобные хелперы `emit_admin_event`, `notify_new_bot_user`, `notify_first_webapp_open`, `notify_user_authorized`, `notify_session_expired`, `notify_system_lifecycle`.
+- `tests/test_admin_observer.py` - полный набор юнит- и интеграционных тестов наблюдателя (строго с моком HTTP, без реальных вызовов Telegram API).
+
 ### Изменяемые файлы
-- `web/static/admin/admin.js` (и при необходимости `web/static/admin/admin.css`) - определение/исправление `escapeHtml` и отображение бейджа `Исключен (Админ)` в `renderStatusGuardUsersTable`.
-- `core/config.py` - константа `STATUS_GUARD_EXEMPT_TG_IDS = (437225657,)`.
-- `workers/status_guard_worker.py` - проверка `STATUS_GUARD_EXEMPT_TG_IDS` в `is_account_admin` и жесткий пропуск `update_status_message` (`admin_exempt`) для админского аккаунта даже при включенном рубильнике.
-- `web/admin_routes.py` - пометка `exempt: true` для админского аккаунта в `GET /api/v1/admin/status-guard`.
-- `tests/test_status_guard_worker.py`, `tests/test_admin_panel.py` - тесты на исключение админа (`437225657` и `role="admin"`) при включенном рубильнике и проверка рендера `renderStatusGuardUsersTable` без `ReferenceError`.
+- `core/config.py` - добавление `TG_ADMIN_BOT_TOKEN` и порогов наблюдателя.
+- `main.py` и `web/app.py` - запуск/остановка `AdminObserver`, подключение `AdminObserverLogHandler`, алерт на `HTTP 500` и старт/стоп системы.
+- `bot/handlers.py` - событие первого обращения нового пользователя в бота.
+- `web/routers/system.py` (и роутер авторизации/аккаунтов) - события первого открытия WebApp, авторизации в игре, принятия соглашения, удаления/блокировки и потери сессии.
 - `RELEASE_NOTES.md` - нейтральная заметка (`<!-- bump: patch -->`).
 
 ---
 
 ## 3. ЛОГИКА / АРХИТЕКТУРА
 
-### 3.1. Обновление `RELEASE_NOTES.md`
+### 3.1. Поток данных с полной изоляцией от основного приложения
+```text
+[bot/handlers | web/routers | web/app 500 | logging ERROR]
+        │  emit_admin_event() -> queue.put_nowait() (< 0.05 ms, non-blocking)
+        ▼
+[asyncio.Queue(maxsize=256)]
+        │  одна легкая фоновая корутина (try/except + timeout=5s)
+        ▼
+[Telegram Bot API: TG_ADMIN_BOT_TOKEN -> ADMIN_TG_ID (437225657)]
+```
+- В тестовой среде (`pytest`) реальные HTTP-запросы к Telegram API не отправляются (автоматическое отключение отправки при пустом токене или моке транспорта).
+
+### 3.2. Обновление `RELEASE_NOTES.md`
 ```markdown
 <!-- bump: patch -->
-Уточнены правила исключений для фоновой синхронизации мыслей профиля и исправлено отображение сводной таблицы статусов.
+Улучшена внутренняя диагностика системных событий и отслеживание стабильности фоновых сервисов без влияния на производительность.
 ```
 
 ---
 
 ## 4. ТЕСТИРОВАНИЕ
 
-1. **Тесты исключения администратора (`tests/test_status_guard_worker.py`):**
-   - При глобально включенном `StatusGuard` (`enabled=True`) для аккаунта с `owner_tg_id=437225657` (даже если `role="user"`) и для аккаунта с `role="admin"`:
-     - `StatusGuardWorker` совершает **0 вызовов** `update_status_message` и возвращает `reason == "admin_exempt"`;
-     - для обычного пользователя (`owner_tg_id != 437225657`, `role="user"`) при том же включенном рубильнике 3-уровневая замена/подпись работает штатно.
-2. **Тесты таблицы `/admin` (`tests/test_admin_panel.py`):**
-   - `GET /api/v1/admin/status-guard` возвращает `users` с `exempt == True` для админа и `exempt == False` для обычного пользователя.
-   - Smoke-проверка `web/static/admin/admin.js` через `node`: вызов `renderStatusGuardUsersTable` с тестовыми данными (включая `null` и HTML-символы `<b>test</b>`) отрабатывает без `ReferenceError`, экранирует HTML и выводит статус `Исключен (Админ)`.
-3. **Проверка синтаксиса JS и полный регрессионный прогон на PostgreSQL 18.7:**
-   - `node --check web/static/admin/admin.js` -> код `0`.
+1. **Новые целевые тесты (`tests/test_admin_observer.py`):**
+   - **Отказоустойчивость:** при пустом `TG_ADMIN_BOT_TOKEN` или при сетевой ошибке/таймауте `httpx` вызов `emit_admin_event` не бросает исключений и не блокирует вызывающий код.
+   - **Санитизация секретов:** `sanitize_text` гарантированно маскирует `Bearer ...`, `access_token`, `refresh_token`, `init_data`, `TG_ADMIN_BOT_TOKEN` и пароли в URL.
+   - **Новая ошибка и детектор учащения (`AdminObserverLogHandler`):**
+     - первая уникальная ошибка уровня `ERROR` вызывает немедленную отправку 1 алерта;
+     - 2-й, 3-й, 4-й повторы той же сигнатуры внутри окна подавляются (нет спама);
+     - на 5-м повторе за 5 минут отправляется 1 алерт об учащении ошибки;
+     - 6-й повтор сразу после этого подавляется `cooldown`-ом;
+     - собственные логи `core.admin_observer` игнорируются (нет рекурсии).
+   - **Пользовательские события:** проверка корректного формирования карточек для первого `/start`, первого открытия WebApp, авторизации в игре (с указанием `@username`, `TG ID`, имени, `account_id`) и `HTTP 500`.
+2. **Полный регрессионный прогон на PostgreSQL 18.7:**
    - `python -m pytest -q tests/` -> `0 failed`, `0 errors`, без висячих схем `t_*` и таблиц в `public`.
 
 ---
 
 ## 5. ПОРЯДОК РЕАЛИЗАЦИИ ДЛЯ АГЕНТА
 
-- [ ] **Шаг 1. Исправить `escapeHtml` в `web/static/admin/admin.js`**:
-  - Проверить все вызовы `escapeHtml` в `web/static/admin/admin.js`, добавить функцию `escapeHtml` и добавить бейдж `Исключен (Админ)` для `exempt`-строк.
-- [ ] **Шаг 2. Исключить аккаунт администратора (`437225657` + роль `admin`/`superadmin`) из автозамены**:
-  - Добавить `STATUS_GUARD_EXEMPT_TG_IDS = (437225657,)` в `core/config.py`, обновить `is_account_admin` и `StatusGuardWorker` (`0` вызовов `update_status_message` при `is_account_admin`), обновить `web/admin_routes.py`.
-- [ ] **Шаг 3. Тесты, `RELEASE_NOTES.md` и финальная верификация**:
-  - Обновить `tests/test_status_guard_worker.py`, `tests/test_admin_panel.py` и `RELEASE_NOTES.md` (`<!-- bump: patch -->`), не трогая `version.json` и клиентский Mini App.
-  - Прогнать `node --check web/static/admin/admin.js`, целевые тесты и полный `python -m pytest -q tests/` на PostgreSQL 18.7 (`0 failed`, `0 errors`).
+- [ ] **Шаг 1. Аудит точек входа пользователей и логирования**:
+  - Проверить `core/config.py`, `main.py`, `web/app.py`, `bot/handlers.py` и роутеры авторизации/аккаунтов, чтобы точно определить места первого визита в бот, первого открытия WebApp, игровой авторизации и потери сессии без лишних запросов к БД.
+- [ ] **Шаг 2. Реализация `core/admin_observer.py`**:
+  - Добавить `TG_ADMIN_BOT_TOKEN` и параметры наблюдателя в `core/config.py`.
+  - Реализовать `AdminObserver` (`asyncio.Queue`, легкий `httpx` отправитель с `timeout=5s` и `try/except`, `sanitize_text`, `AdminObserverLogHandler` с дедупликацией, детектором всплесков и защитой от рекурсии).
+- [ ] **Шаг 3. Интеграция событий**:
+  - Подключить старт/стоп наблюдателя и `AdminObserverLogHandler` в `main.py` / `web/app.py`, а также перехват `HTTP 500`.
+  - Подключить неблокирующие вызовы событий для первого `/start`, первого открытия WebApp, авторизации в игре, принятия соглашения, удаления/блокировки и потери сессии.
+- [ ] **Шаг 4. Тесты, `RELEASE_NOTES.md` и финальная верификация**:
+  - Написать `tests/test_admin_observer.py`, обновить `RELEASE_NOTES.md` (`<!-- bump: patch -->`), не трогая `web/static/*`, `core/version.py` и `version.json`.
+  - Прогнать целевые тесты и полный `python -m pytest -q tests/` на PostgreSQL 18.7 (`0 failed`, `0 errors`).
   - Очистить `__pycache__` и `.pytest_cache`, убедиться в чистоте `prisonbot_test` и `git status --short` (`git commit` и `git push` НЕ делать!).
-  - В итоговом отчете подтвердить исправление `escapeHtml`, исключение `437225657` / `admin` из автозамены, привести результаты тестов и рекомендованное **нейтральное русскоязычное commit-сообщение**.
+  - В итоговом отчете перечислить все подключенные события и пороги антифлуда/диагностики, подтвердить отсутствие влияния на производительность и привести рекомендованное **нейтральное русскоязычное commit-сообщение**.
 
 ### Команды верификации
 
 ```bash
-node --check web/static/admin/admin.js
-python -m pytest -v tests/test_status_guard_worker.py tests/test_admin_panel.py tests/test_web_hardening.py
+python -m pytest -v tests/test_admin_observer.py tests/test_web_hardening.py tests/test_admin_panel.py tests/test_status_guard_worker.py
 python -m pytest -q tests/
 git status --short
 ```
