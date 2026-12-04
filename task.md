@@ -1,16 +1,16 @@
-# ТЕХНИЧЕСКОЕ ЗАДАНИЕ: ИСПРАВЛЕНИЕ ОТОБРАЖЕНИЯ МАСОК И ШМОТА НА ЛИЦЕ (НОС) И УСТРАНЕНИЕ БАГА С ЗАМЕНОЙ МЫСЛЕЙ АДМИНА НА `BBBB...`
+# ТЕХНИЧЕСКОЕ ЗАДАНИЕ: РУЧНОЕ ПРИМЕНЕНИЕ МЫСЛИ АДМИНА ИЗ `/admin` И ЕДИНЫЙ АКТУАЛЬНЫЙ ИСТОЧНИК ДАННЫХ ДЛЯ «В ИГРЕ СЕЙЧАС» И ТАБЛИЦЫ ПОЛЬЗОВАТЕЛЕЙ
 
-Ты выступаешь в роли Senior Principal Full-Stack инженера (Python / FastAPI / SQLAlchemy 2.0 / PostgreSQL 18 / HTML5 / CSS3 / Vanilla JavaScript / Chrome DevTools MCP / Pytest).
+Ты выступаешь в роли Senior Principal Full-Stack инженера (Python / FastAPI / SQLAlchemy 2.0 / PostgreSQL 18 / Vanilla JavaScript / Pytest).
 
-Необходимо устранить две критичные проблемы в **Общак Бот** (`ObwakBot`) с учетом многопользовательского режима работы платформы:
-1. **Починить отображение масок и всего шмота на лице (зона «Нос» / лицо):** сейчас предметы одежды, надеваемые на лицо/нос (маски, очки, повязки и т.д.), вообще не отображаются на персонаже (ни в профиле/гардеробе, ни в «Примерочной»).
-2. **Найти и устранить баг с заменой мыслей на сплошные `BBBB...` (55 символов `B`) у админа (`Кодер`, аккаунт `#1`, `TG: 437225657`):** у второго аккаунта (`wick_mode`) мысли работают корректно (`Все по красоте и на автомате @obwak_bot`), а у админского аккаунта `#1` в самой игре и в `/admin` («В игре сейчас») оказываются 55 символов `B` (`BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB`). Необходимо найти точную причину попадания `BBBB...` в игру, полностью исключить любые фоновые перезаписи мыслей админа и очистить поврежденные значения в БД.
+В системе **Общак Бот** (`ObwakBot`) админский аккаунт всего один (`#1 Кодер`, `TG: 437225657`, `role="admin"`). Необходимо доработать раздел «Мысль персонажа (StatusGuard)» в `/admin` и фоновый мониторинг так, чтобы:
+1. **Администратор мог вручную менять свою мысль прямо из панели `/admin`** (кнопкой «Применить сейчас» для админского аккаунта), **не затрагивая и не нарушая трехуровневую логику** для всех остальных пользователей и **не включая фоновую автозамену** для самого админа (фоновый `StatusGuardWorker` по-прежнему никогда не перезаписывает мысль админа автоматически).
+2. **Верхнее поле «В игре сейчас» и строка админа в нижней таблице «Актуальные мысли авторизованных пользователей» брали данные строго из одного источника** и всегда показывали актуальную мысль из игры и свежее время проверки (устранить рассинхрон, когда наверху `BBBB...`, а в таблице старая фраза с зависшим временем проверки).
 
 **Жесткие ограничения и правила безопасности:**
-- **Ничего не придумывать по слоям и координатам шмота:** точный ID зоны «Нос»/лицо, порядок наложения слоев (`z-order`), координаты, масштаб и якоря (`origin`) обязательно сверить по оригинальному коду игры (`parsed_js/bundle.js`), референсному архиву (`reference_archive/pro_prison_bot`) и при необходимости через Chrome DevTools MCP (`--remote-debugging-port=9222`).
-- **Многопользовательская изоляция:** все исправления рендеринга и `StatusGuardWorker` обязаны корректно работать для любого числа аккаунтов без пересечений.
-- **Сохранность предыдущих фиксов:** НЕ ломать исправленный задний вид в «Примерочной» (`buildBackBeardLayer`), GPU-снег, корневой скролл (`overflow-x: clip`), `white-space: normal`, окно пользовательского соглашения, `AdminObserver`, `test_ui_theme.py` (запрет Emoji и пустых кнопок) и `test_web_hardening.py`.
-- **НЕ менять** `version.json` вручную, **НЕ выполнять** `git commit`, `git push` и ручной SSH/SFTP-деплой на VPS.
+- **Клиентский Mini App и `version.json` НЕ трогать:** файлы `web/static/index.html`, `web/static/app.js`, `web/static/js/*.js`, `web/static/sw.js`, `core/version.py` и `version.json` в этой задаче не изменяются.
+- **Полная сохранность логики для обычных пользователей:** трехуровневая система мыслей (кастомный текст + подпись `@obwak_bot`, пустая мысль -> рекламная фраза, глобальный рубильник `status_guard_global`) для всех не-админских аккаунтов должна работать строго без изменений.
+- **Нулевая фоновая перезапись админа:** автоматический цикл `StatusGuardWorker` по-прежнему совершает **0 вызовов** `update_status_message` для админского аккаунта (`admin_exempt`), но при этом актуализирует наблюдаемую мысль админа для таблицы `/admin`.
+- **НЕ выполнять** `git commit`, `git push` и ручной SSH/SFTP-деплой на VPS.
 - В `RELEASE_NOTES.md` и рекомендованном сообщении коммита использовать строго нейтральные пользовательские формулировки (`<!-- bump: patch -->`) без упоминания админ-панели, БД и внутренней архитектуры.
 - Во всех файлах, комментариях, текстах UI, тестах и `RELEASE_NOTES.md` использовать обычный дефис `-` вместо длинного тире.
 
@@ -18,106 +18,114 @@
 
 ## 1. ЦЕЛЬ И БИЗНЕС-ТРЕБОВАНИЯ
 
-### 1.1. Отображение масок и всего шмота на лице (зона «Нос» / лицо)
-- **Полный аудит рендеринга зон одежды (`parsed_js/bundle.js`, `reference_archive/pro_prison_bot`, `web/routers/profile.py`, `web/routers/wardrobe.py`, `web/static/js/fitting_room.js`, `web/static/js/wardrobe.js`, `web/static/js/profile_routine.js`):**
-  - Найти в `parsed_js/bundle.js` и `storage/tattoo_clothing_cache.json` точный номер зоны (`zone`) для масок и аксессуаров на лице/носу (а также проверить все остальные зоны одежды: голова, глаза/очки, нос/маска, шея, торс, руки, ноги, обувь и др.).
-  - Выявить точную причину, почему шмот этой зоны сейчас не отображается:
-    1. отсутствует ли номер этой зоны в списке отрисовываемых зон на бэкенде (`_build_character_layers` в `web/routers/profile.py`) или на фронтенде (`web/static/js/fitting_room.js`, `clothingFrontZones` / `clothingBackZones` / `ZONE_ORDER`);
-    2. перекрывается ли слой маски/носа другими слоями (например, рисуется *под* головой, глазами, бородой `Beard` или капюшоном вместо *поверх* них);
-    3. не теряется ли `imageUrl` или неверно ли вычисляется позиция/масштаб/прокси-путь для предметов этой зоны;
-    4. корректно ли передается и применяется эта зона при примерке одного предмета, примерке всего комплекта и отображении надетой экипировки персонажа на главном экране / в гардеробе / в «Примерочной».
-- **Исправление рендеринга во всех экранах:**
-  - Восстановить корректное отображение масок и всех предметов зоны «Нос»/лицо (и любых других пропущенных лицевых зон, если они выявятся в аудите) в точном соответствии с `z-order`, координатами и масштабом из `parsed_js/bundle.js`:
-    - на главном экране / превью персонажа;
-    - в «Гардеробе»;
-    - в «Примерочной» (как при примерке отдельной маски/предмета, так и при примерке полного комплекта, и при повороте персонажа, если у зоны есть задний слой - не сломав фикс `buildBackBeardLayer`).
+### 1.1. Ручное применение мысли администратора из `/admin` (`web/admin_routes.py`, `web/static/admin/admin.js`)
+- **Аудит и доработка `POST /api/v1/admin/status-guard/apply` (`apply_admin_status_guard`):**
+  - Эндпоинт вызывается вручную самим администратором по нажатию кнопки **«Применить сейчас»** в `/admin`.
+  - Разделить фоновую автозамену (`StatusGuardWorker`, где админ строго `admin_exempt`) и явное ручное применение из `/admin`:
+    - при ручном вызове `POST /api/v1/admin/status-guard/apply` находить единственный админский аккаунт (по переданному `account_id` или по `is_account_admin` / `owner_tg_id=437225657` с fallback `account_id=1`);
+    - брать целевой текст из тела запроса (если передан `text`) или из `BotConfig.status_guard_text` админского аккаунта, очищать от HTML-тегов и проверять длину (`<= 55` символов, без добавления пользовательских подписей);
+    - отправлять текст в игру через `player_api.update_status_message(target_text)` **строго для админского аккаунта**, не трогая конфиги и мысли обычных пользователей;
+    - после успешного ответа игры синхронно обновлять в `BotConfig` админского аккаунта единый набор полей наблюдения и применения:
+      - `thoughts_last_seen_text = applied_text`
+      - `status_guard_last_observed = applied_text`
+      - `thoughts_last_checked_at = now_utc`
+      - `thoughts_last_applied_at = now_utc`
+      - `status_guard_last_applied_at = now_utc`
+    - обновить срез в `StateHub` (если он есть в памяти), чтобы и профиль, и `/admin` сразу видели новый текст.
+- **Сохранение настроек (`POST / PATCH /api/v1/admin/status-guard`):**
+  - При сохранении поля «Целевой текст мысли» обновлять `status_guard_text` **только** у админского аккаунта; глобальные параметры (`enabled`, `interval_min`) синхронно применять для всех аккаунтов и перепланировщика, не затрагивая `thoughts_custom_text` обычных пользователей.
 
-### 1.2. Аудит и устранение бага с заменой мыслей админа на `BBBB...` (55 символов `B`)
-- **Расследование первопричины (почему именно у админа `#1 Кодер` в игре 55 символов `B`, а у `#3 wick_mode` всё работает нормально):**
-  - Провести глобальный поиск по всему репозиторию (`workers/`, `web/`, `core/`, `client/`, `tests/`) по всем вызовам `update_status_message` и `/api/player/set-status`, а также по строкам `"B" * 55` / `BBBB` / `status_guard_text` / `thoughts_custom_text`.
-  - Проверить все ветки `workers/status_guard_worker.py`, `web/admin_routes.py` и `web/routers/system.py`:
-    1. проверить, почему сработала запись статуса на админском аккаунте `#1` (`owner_tg_id=437225657`, `role="admin"`), несмотря на исключение админа: проверить типы (`int` vs `str` vs `None` у `owner_tg_id`), регистр `role`, а также места, где `is_account_admin` мог не проверяться (например, устаревшая ветка с `status_guard_text`, `apply_now` в `/admin`, `enforce_all` и т.д.);
-    2. проверить, откуда взялась сама строка из 55 букв `B` (попала ли она в `bot_configs.status_guard_text` / `thoughts_custom_text` / `thoughts_last_seen_text` из-за бага кодировки, формы в `/admin`, миграции или утечки тестовых данных в БД).
-- **Полное исправление и защита админа:**
-  - Усилить `is_account_admin(account)` в `workers/status_guard_worker.py`:
-    - безопасно приводить `owner_tg_id` к `int` (исключая промах из-за `str` / `int`);
-    - проверять `str(getattr(account, "role", "") or "").lower() in {"admin", "superadmin"}` ИЛИ `owner_tg_id_int in STATUS_GUARD_EXEMPT_TG_IDS` (`437225657`) ИЛИ `owner_tg_id_int == settings.ADMIN_TG_ID`.
-  - Гарантировать, что **ни один фоновый цикл** `StatusGuardWorker` и **ни одно массовое действие** в `/admin` (включая «Применить сейчас» для всех) **никогда не вызывает** `update_status_message` для исключенного админского аккаунта (если админ захочет поменять свою мысль, он делает это вручную в игре или через личное поле «Мысли в профиле» в «Настройках»).
-  - Добавить идемпотентную очистку/миграцию в `core/db/migrations.py`, которая проверяет `bot_configs` на наличие мусорной строки-плейсхолдера из повторяющихся символов `B` (`"B" * 55` или `re.fullmatch(r"B{20,}", val)`) в полях `status_guard_text`, `thoughts_custom_text`, `thoughts_last_seen_text` и безопасно сбрасывает такие поврежденные значения в `""` / `None`.
-  - Проверить и исправить поле «В игре сейчас» в `/admin` (`GET /api/v1/admin/status-guard`), чтобы оно отображало реальный статус (и не подхватывало устаревший/мусорный текст).
-
-### 1.3. Синхронный бамп версий ассетов
-- Обновить `ASSET_VERSION = "20261204_06"` в `web/static/app.js`, `web/static/index.html` и `core/version.py`.
-- Обновить `ASSET_CACHE_NAME = "prisonbot-assets-v75"` в `web/static/sw.js`.
+### 1.2. Единый источник данных для «В игре сейчас» и таблицы пользователей (`web/admin_routes.py`, `workers/status_guard_worker.py`, `web/static/admin/admin.js`)
+- **Единый источник чтения (`GET /api/v1/admin/status-guard`):**
+  - Ввести единую вспомогательную функцию извлечения актуальной наблюдаемой мысли для аккаунта (например, `_resolve_observed_status(cfg)`), которая берет `thoughts_last_seen_text` (с fallback на `status_guard_last_observed`, если основное поле еще пустое).
+  - Поле верхнего блока **`last_observed`** («В игре сейчас») и поле **`in_game_text` / `last_seen_text`** в строке админа внутри массива `users` обязаны формироваться из **одного и того же значения** и одного и того же времени проверки (`thoughts_last_checked_at`).
+- **Синхронизация при кнопке «Считать из игры» (`POST /api/v1/admin/status-guard/read` или аналогичный эндпоинт):**
+  - При чтении статуса админа из игры синхронно записывать считанный текст сразу в оба поля (`thoughts_last_seen_text` и `status_guard_last_observed`) и обновлять `thoughts_last_checked_at = now_utc`.
+- **Актуальное пассивное чтение для админа в `workers/status_guard_worker.py`:**
+  - В ветке `if is_account_admin(account):` воркер по-прежнему **НИКОГДА не вызывает** `update_status_message` (0 записей в игру).
+  - Но для того чтобы строка админа в таблице `/admin` и поле «В игре сейчас» всегда показывали реальное состояние в игре и свежее время проверки:
+    1. сначала проверять свежий срез в `StateHub` (если там есть актуальный `statusMessage` - брать его без HTTP-запросов к игре);
+    2. если в `StateHub` поля `statusMessage` нет, выполнять один безопасный read-only вызов `player_api.get_status_message()` (только чтение, строго без `update_status_message`) и сохранять результат в `thoughts_last_seen_text`, `status_guard_last_observed` и `thoughts_last_checked_at = now_utc`;
+    3. возвращать `{"status": "skipped", "reason": "admin_exempt", "observed": observed_text}`.
+- **Синхронное обновление UI в `web/static/admin/admin.js`:**
+  - После нажатия «Применить сейчас» (с передачей текущего значения из поля «Целевой текст мысли», если админ его отредактировал) или «Считать из игры» немедленно вызывать `loadStatusGuardSummary()`, чтобы и верхний блок «В игре сейчас», и время «Последнее восстановление», и строка админа в таблице обновлялись синхронно за одно действие.
+  - В таблице пользователей для админа отображать актуальный бейдж (например, `Автозамена откл. (Админ)` или `Исключен (Админ)`), актуальную мысль из игры и свежее время проверки.
 
 ---
 
 ## 2. КОНФИГУРАЦИЯ
 
-### Изменяемые файлы (ориентировочно по результатам аудита)
-- `web/static/js/fitting_room.js`, `web/static/js/wardrobe.js`, `web/static/js/profile_routine.js` - добавление/исправление отрисовки зоны масок/носа (лицо) в правильном `z-order` и координатах.
-- `web/routers/profile.py`, `web/routers/wardrobe.py`, `client/api/player.py` - проверка включения и передачи зоны масок/носа в слои персонажа и экипировку.
-- `workers/status_guard_worker.py`, `web/admin_routes.py`, `web/routers/system.py`, `core/db/migrations.py` - устранение причины записи `BBBB...`, жесткая защита `is_account_admin` во всех путях записи статуса, идемпотентная очистка мусорных `B{20,}` в БД.
-- `web/static/app.js`, `web/static/index.html`, `web/static/sw.js`, `core/version.py` - синхронный бамп до `ASSET_VERSION = "20261204_06"` и `prisonbot-assets-v75`.
-- Тесты: `tests/test_wardrobe_api.py`, `tests/test_status_guard_worker.py`, `tests/test_admin_panel.py`, `tests/test_ui_theme.py` и тесты версий ассетов.
+### Изменяемые файлы
+- `web/admin_routes.py` - разрешение ручного применения мысли админа в `POST /api/v1/admin/status-guard/apply`, синхронное обновление `thoughts_last_seen_text` + `status_guard_last_observed` + `thoughts_last_checked_at` при применении и чтении, единый источник истины для `last_observed` и `users` в `GET /api/v1/admin/status-guard`.
+- `workers/status_guard_worker.py` - пассивное обновление `thoughts_last_seen_text`, `status_guard_last_observed` и `thoughts_last_checked_at` для админа (из `StateHub` или read-only `get_status_message()`) при строгом запрете `update_status_message`.
+- `web/static/admin/admin.js` - синхронное обновление верхнего блока и таблицы после «Применить сейчас» и «Считать из игры», передача актуального текста при нажатии «Применить сейчас».
+- `tests/test_status_guard_worker.py`, `tests/test_admin_panel.py` - тесты на ручное применение мысли админа из `/admin`, изоляцию обычных пользователей, пассивное обновление наблюдаемого статуса админа в воркере и равенство «В игре сейчас» и строки таблицы.
 - `RELEASE_NOTES.md` - нейтральная заметка (`<!-- bump: patch -->`).
 
 ---
 
 ## 3. ЛОГИКА / АРХИТЕКТУРА
 
-### 3.1. Проверка слоев одежды на лице (нос/маски)
-- Сверить по `parsed_js/bundle.js` (класс `PlayerSprite` / `setClothing` / `clothingZones` / `zIndex`) точное место зоны масок/носа относительно:
-  - базы тела и головы;
-  - бороды (`Beard` / `BardDay`);
-  - глаз (`EyesAnim`);
-  - верхней одежды / капюшона / головных уборов.
-- Убедиться, что при отрисовке на `<canvas>` в `web/static/js/fitting_room.js` и в DOM-слоях профиля маска/шмот на носу всегда попадает в правильный слой и не отбрасывается фильтром зон.
+### 3.1. Разделение фонового воркера и ручного применения админа
+```text
+[StatusGuardWorker (фон)]
+  ├── Обычный пользователь -> 3-уровневая логика (если global_enabled == True)
+  └── Админ (#1, 437225657) -> 0 записей в игру (admin_exempt), но обновляет
+                               thoughts_last_seen_text + status_guard_last_observed + thoughts_last_checked_at
+
+[Панель /admin -> Кнопка «Применить сейчас»]
+  └── Явное ручное действие -> update_status_message(text) ТОЛЬКО для админа (#1)
+                               -> обновляет thoughts_last_seen_text + status_guard_last_observed + timestamps
+                               -> обычные пользователи не затрагиваются
+
+[GET /api/v1/admin/status-guard]
+  ├── Верхнее поле «В игре сейчас» (last_observed) ──┐
+  └── Строка админа в таблице users (in_game_text) ──┴── один и тот же источник (thoughts_last_seen_text)
+```
 
 ### 3.2. Обновление `RELEASE_NOTES.md`
 ```markdown
 <!-- bump: patch -->
-Исправлено отображение масок и аксессуаров на лице персонажа в профиле, гардеробе и примерочной, а также улучшена надежность фоновой синхронизации мыслей профиля.
+Улучшена синхронизация отображения актуальной мысли профиля и ручного обновления статуса.
 ```
 
 ---
 
 ## 4. ТЕСТИРОВАНИЕ
 
-1. **Тесты отображения масок / зоны «Нос» (`tests/test_wardrobe_api.py` и/или `tests/test_multiuser_fixes_and_bosses.py`):**
-   - Проверка бэкенда (`_build_character_layers` / API гардероба): предмет одежды из зоны «Нос»/маска попадает в результирующие слои персонажа с корректным `z-index` (выше лица/бороды) и валидным URL ассета.
-   - Проверка фронтенда (`web/static/js/fitting_room.js` через `node` или статический/VM-тест): зона «Нос»/маска включена в порядок отрисовки переднего вида и отрисовывается поверх головы/бороды, при этом задний вид (`buildBackBeardLayer`) не сломан.
-2. **Тесты `StatusGuardWorker` и `/admin` (`tests/test_status_guard_worker.py`, `tests/test_admin_panel.py`):**
-   - Аккаунт админа (`owner_tg_id=437225657` как `int` или `str`, либо `role="admin"` / `"ADMIN"` / `"superadmin"`) гарантированно пропускается (`0` вызовов `update_status_message`) как в фоновом `StatusGuardWorker`, так и при массовом применении из `/admin` (`apply_now`), даже если в БД лежит непустой `status_guard_text`.
-   - Идемпотентная очистка БД сбрасывает мусорную строку `"B" * 55` из `bot_configs`, не затрагивая валидные пользовательские мысли (`Все по красоте и на автомате @obwak_bot`).
-3. **Проверка JS, UI и полный регрессионный прогон на PostgreSQL 18.7:**
-   - `node --check` для `web/static/app.js`, всех `web/static/js/*.js`, `web/static/sw.js` и `web/static/admin/admin.js` -> код `0`.
+1. **Тесты в `tests/test_status_guard_worker.py` и `tests/test_admin_panel.py`:**
+   - **Фоновый `StatusGuardWorker` для админа:** при включенном глобальном рубильнике воркер делает **0 вызовов** `update_status_message` для админа (`owner_tg_id=437225657` / `role="admin"`), но при этом обновляет в БД `thoughts_last_seen_text`, `status_guard_last_observed` и `thoughts_last_checked_at` актуальной строкой из `StateHub` или `get_status_message()`.
+   - **Ручное применение из `/admin` (`POST /api/v1/admin/status-guard/apply`):**
+     - вызывает `update_status_message` ровно 1 раз строго для админского аккаунта с целевым текстом (без подписей обычных пользователей);
+     - синхронно обновляет `thoughts_last_seen_text`, `status_guard_last_observed` и `thoughts_last_checked_at`;
+     - не изменяет `thoughts_custom_text` и статус обычных пользователей;
+     - последующий `GET /api/v1/admin/status-guard` возвращает идентичный текст в верхнем поле `last_observed` («В игре сейчас») и в строке админа массива `users`.
+   - **Кнопка «Считать из игры»:** обновляет одновременно `last_observed` и `thoughts_last_seen_text` / `thoughts_last_checked_at` админа.
+2. **Проверка JS и полный регрессионный прогон на PostgreSQL 18.7:**
+   - `node --check web/static/admin/admin.js` -> код `0`.
    - `python -m pytest -q tests/` -> `0 failed`, `0 errors`, без висячих схем `t_*` и таблиц в `public`.
 
 ---
 
 ## 5. ПОРЯДОК РЕАЛИЗАЦИИ ДЛЯ АГЕНТА
 
-- [ ] **Шаг 1. Аудит зоны «Нос»/масок и источника `BBBB...`**:
-  - По `parsed_js/bundle.js` и `storage/tattoo_clothing_cache.json` определить точный ID зоны масок/носа, координаты и `z-order`; найти причину, почему эта зона не рисуется в профиле/гардеробе/примерочной.
-  - Провести аудит всех вызовов `update_status_message` и полей `status_guard_*` / `thoughts_*`, выяснить точную причину появления `BBBB...` у админа `#1`.
-- [ ] **Шаг 2. Исправление рендеринга масок/носа и защиты `StatusGuard`**:
-  - Починить отображение масок и всего лицевого шмота (зона «Нос» и смежные зоны лица) на бэкенде (`profile.py` / `wardrobe.py`) и фронтенде (`fitting_room.js` / `wardrobe.js` / `profile_routine.js`).
-  - Усилить `is_account_admin`, закрыть все обходные пути перезаписи статуса админа, добавить очистку поврежденных значений `B{20,}` в `core/db/migrations.py`.
-- [ ] **Шаг 3. Синхронный бамп ассетов, тесты и финальная верификация**:
-  - Синхронно обновить `ASSET_VERSION = "20261204_06"` (`app.js`, `index.html`, `core/version.py`) и `prisonbot-assets-v75` (`sw.js`), обновить `RELEASE_NOTES.md` (`<!-- bump: patch -->`), не трогая `version.json`.
-  - Добавить регрессионные тесты по обеим проблемам, прогнать `node --check`, целевые тесты и полный `python -m pytest -q tests/` на PostgreSQL 18.7 (`0 failed`, `0 errors`).
+- [ ] **Шаг 1. Единый источник данных и ручное применение для админа в `web/admin_routes.py`**:
+  - Разрешить явное ручное применение мысли для админского аккаунта в `POST /api/v1/admin/status-guard/apply` (строго для админа, не затрагивая обычных пользователей).
+  - Синхронизировать поля `thoughts_last_seen_text`, `status_guard_last_observed` и `thoughts_last_checked_at` при применении, чтении «Считать из игры» и выдаче `GET /api/v1/admin/status-guard` (верхнее поле и строка админа в таблице всегда равны).
+- [ ] **Шаг 2. Актуальное пассивное чтение для админа в `workers/status_guard_worker.py`**:
+  - В ветке `admin_exempt` сохранить строгий запрет на `update_status_message` (`0` записей), но обновлять `thoughts_last_seen_text`, `status_guard_last_observed` и `thoughts_last_checked_at` из `StateHub` или read-only `get_status_message()`.
+- [ ] **Шаг 3. Обновление `web/static/admin/admin.js`, тесты и финальная верификация**:
+  - Убедиться, что кнопки «Применить сейчас» и «Считать из игры» в `web/static/admin/admin.js` сразу обновляют и верхний блок, и таблицу пользователей.
+  - Обновить `tests/test_status_guard_worker.py`, `tests/test_admin_panel.py` и `RELEASE_NOTES.md` (`<!-- bump: patch -->`), не трогая клиентский Mini App и `version.json`.
+  - Прогнать `node --check web/static/admin/admin.js`, целевые тесты и полный `python -m pytest -q tests/` на PostgreSQL 18.7 (`0 failed`, `0 errors`).
   - Очистить `__pycache__` и `.pytest_cache`, убедиться в чистоте `prisonbot_test` и `git status --short` (`git commit` и `git push` НЕ делать!).
-  - В итоговом отчете обязательно указать: 1) какой номер зоны и почему не отображался для масок/носа, и как это исправлено; 2) **точную причину появления 55 символов `B`** у админа `#1` и как гарантировано, что это больше не повторится; 3) результаты тестов и рекомендованное **нейтральное русскоязычное commit-сообщение**.
+  - В итоговом отчете подтвердить: 1) ручное применение мысли админа из `/admin` без влияния на обычных пользователей, 2) единый источник истины для «В игре сейчас» и таблицы пользователей, 3) результаты тестов и рекомендованное **нейтральное русскоязычное commit-сообщение**.
 
 ### Команды верификации
 
 ```bash
-node --check web/static/app.js
-for f in web/static/js/*.js; do node --check "$f"; done
-node --check web/static/sw.js
 node --check web/static/admin/admin.js
-python -m pytest -v tests/test_wardrobe_api.py tests/test_status_guard_worker.py tests/test_admin_panel.py tests/test_ui_theme.py tests/test_asset_cache.py tests/test_web_hardening.py
+python -m pytest -v tests/test_status_guard_worker.py tests/test_admin_panel.py tests/test_web_hardening.py
 python -m pytest -q tests/
 git status --short
 ```
