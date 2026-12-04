@@ -1,0 +1,261 @@
+"""Тесты модуля события «Санки» (client/api/sled.py, workers/sled_worker.py, web/routers/sled.py, UI)."""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
+
+import httpx
+import pytest
+
+from client.api.sled import SLED_BOOST_IDS, SledAPI, parse_sled_state
+from core.config import settings
+from core.database import get_or_create_config, get_session, init_db
+from core.models import Account, SessionData
+from core.runtime_registry import runtime_registry
+from core.server_health import server_health_monitor
+from core.state_hub import LiveStateHub
+from tests._db_helpers import create_test_pg_engine, dispose_test_pg_engine
+from web.app import app
+from workers.sled_worker import SledWorker
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def _sample_live_state(breath: int = 141, breath_at: int = 1796413459, race: dict | None = None) -> dict:
+    return {
+        "runId": 24,
+        "phase": "active",
+        "startsAt": 1796288758,
+        "activeUntil": 1796806800,
+        "claimUntil": 1796893200,
+        "day": 2,
+        "points": 6650,
+        "level": 10,
+        "breath": breath,
+        "breathAt": breath_at,
+        "details": 970,
+        "sled": {
+            "parts": [5, 6, 7, 8],
+            "durability": 26,
+            "maxDurability": 60,
+            "stats": {"speed": 105, "reliability": 121, "handling": 149},
+        },
+        "tokens": {"pacan": 90, "blatnoy": 60, "avtoritet": 0, "ponty": 0},
+        "streak": 2,
+        "lastBoost": 2,
+        "race": race,
+    }
+
+
+def _sample_live_config() -> dict:
+    return {
+        "breath": {"max": 200, "restoreSecondsPerPoint": 144, "raceCost": 10},
+        "race": {"boostWindowSeconds": 5, "startCutoffSeconds": 10, "defaultBoost": 1},
+        "levels": [{"level": 10, "minPoints": 5000}, {"level": 11, "minPoints": 7500}],
+        "boosts": [
+            {"boostId": 1, "name": "Слабый", "speed": -40, "reliability": 40, "handling": 0},
+            {"boostId": 2, "name": "Средний", "speed": 1, "reliability": 0, "handling": 0},
+            {"boostId": 3, "name": "Сильный", "speed": 40, "reliability": 0, "handling": -40},
+        ],
+    }
+
+
+def test_parse_sled_state_real_payload_and_breath_regen():
+    now_dt = datetime.fromtimestamp(1796413459 + 200, tz=timezone.utc)  # +200с -> +1 дыхалка (144с), осталось 88с
+    parsed = parse_sled_state(_sample_live_state(breath=141, breath_at=1796413459), _sample_live_config(), now_utc=now_dt)
+
+    assert parsed["active"] is True
+    assert parsed["day"] == 2
+    assert parsed["breath"]["current"] == 142
+    assert parsed["breath"]["max"] == 200
+    assert parsed["breath"]["cost_per_race"] == 10
+    assert parsed["breath"]["regen_interval_sec"] == 144
+    assert parsed["breath"]["next_regen_in_sec"] == 88
+    assert parsed["tokens"] == 150
+    assert parsed["tokens_by_kind"] == {"pacan": 90, "blatnoy": 60, "avtoritet": 0, "ponty": 0}
+    assert parsed["parts"] == 970
+    assert parsed["level"] == 10
+    assert parsed["xp"] == 6650
+    assert parsed["xp_need"] == 7500
+    assert parsed["sled"]["speed"] == 105
+    assert parsed["sled"]["reliability"] == 121
+    assert parsed["sled"]["handling"] == 149
+    assert parsed["sled"]["durability"] == 26
+    assert parsed["sled"]["max_durability"] == 60
+    assert parsed["sled"]["on_plank"] is False
+
+
+@pytest.mark.asyncio
+async def test_sled_worker_auto_drain_push_power_wakeup_and_fail_closed():
+    now_ts = int(datetime.now(timezone.utc).timestamp())
+    hub = LiveStateHub()
+    wakeups: list[tuple[str, datetime]] = []
+
+    # Имитируем старт с 25 дыхалки -> 2 заезда, остаток 5 -> wakeup до 10 дыхалки
+    breath_box = {"val": 25}
+    tokens_box = {"pacan": 100}
+
+    async def fake_start():
+        breath_box["val"] -= 10
+        return {"race": {"seq": 1, "startedAtMs": now_ts * 1000, "boostUntilMs": 0, "opponents": []}, "breath": breath_box["val"], "breathAt": now_ts}
+
+    async def fake_boost(power):
+        return {"boost": SLED_BOOST_IDS.get(power, 2)}
+
+    async def fake_finish():
+        tokens_box["pacan"] += 20
+        return {
+            "seq": 1,
+            "outcome": "win",
+            "points": 6700,
+            "level": 10,
+            "details": 975,
+            "tokens": {"pacan": tokens_box["pacan"], "blatnoy": 60, "avtoritet": 0, "ponty": 0},
+            "breath": breath_box["val"],
+            "breathAt": now_ts,
+            "reward": {"points": 50, "details": 5, "tokens": {"pacan": 20}},
+        }
+
+    api = MagicMock(spec=SledAPI)
+    api.get_state = AsyncMock(side_effect=lambda: _sample_live_state(breath=breath_box["val"], breath_at=now_ts))
+    api.get_config = AsyncMock(return_value=_sample_live_config())
+    api.start_race = AsyncMock(side_effect=fake_start)
+    api.select_boost = AsyncMock(side_effect=fake_boost)
+    api.finish_race = AsyncMock(side_effect=fake_finish)
+
+    worker = SledWorker(
+        account_id=1,
+        sled_api=api,
+        db_engine=None,
+        on_wakeup_schedule=lambda name, dt: wakeups.append((name, dt)),
+        state_hub=hub,
+        inter_race_delay_sec=0.0,
+    )
+    cfg = SimpleNamespace(is_paused=False, auto_sled_enabled=True, sled_push_power="strong")
+
+    res = await worker.run_cycle(config=cfg)
+    assert res["status"] == "ok"
+    assert res["races_done"] == 2
+    assert breath_box["val"] == 5
+    assert api.start_race.await_count == 2
+    api.select_boost.assert_awaited_with("strong")
+    assert len(wakeups) == 1 and wakeups[0][0] == "sled"
+    dom = hub.get_domain_state(1, "sled")
+    assert dom is not None and dom.data["tokens"] == 200  # 100+20+20+60
+
+    # breath = 9 -> 0 заездов, только wakeup
+    api.start_race.reset_mock()
+    breath_box["val"] = 9
+    wakeups.clear()
+    res_low = await worker.run_cycle(config=cfg)
+    assert res_low["races_done"] == 0
+    assert api.start_race.await_count == 0
+    assert len(wakeups) == 1
+
+    # auto_sled_enabled=False, is_paused=True, maintenance=True -> 0 запросов
+    breath_box["val"] = 50
+    api.get_state.reset_mock()
+    assert (await worker.run_cycle(config=SimpleNamespace(is_paused=False, auto_sled_enabled=False, sled_push_power="weak")))["reason"] == "disabled"
+    assert (await worker.run_cycle(config=SimpleNamespace(is_paused=True, auto_sled_enabled=True, sled_push_power="weak")))["reason"] == "paused"
+    server_health_monitor._state.is_maintenance = True
+    assert (await worker.run_cycle(config=cfg))["reason"] == "maintenance"
+    server_health_monitor._state.is_maintenance = False
+    assert api.get_state.await_count == 0
+
+    # Fail-Closed: никаких методов покупки в SledAPI нет
+    for forbidden in ("buy_energy", "buy_sled", "buy_part", "repair_sled", "open_chest"):
+        assert not hasattr(SledAPI, forbidden)
+
+
+@pytest.mark.asyncio
+async def test_sled_multiuser_isolation_and_http_endpoints(monkeypatch):
+    engine = await create_test_pg_engine()
+    await init_db(engine)
+    now_ts = int(datetime.now(timezone.utc).timestamp())
+
+    try:
+        async with get_session(engine) as session:
+            a1 = Account(id=1, phone="+79990001101", nickname="User1", role="admin", owner_tg_id=437225657)
+            a2 = Account(id=2, phone="+79990001102", nickname="User2", role="user", owner_tg_id=222333444)
+            session.add_all([a1, a2])
+            await session.flush()
+            session.add_all([SessionData(account_id=1, access_token="t1"), SessionData(account_id=2, access_token="t2")])
+            await session.commit()
+
+        await get_or_create_config(1, engine)
+        await get_or_create_config(2, engine)
+
+        api1 = MagicMock(spec=SledAPI)
+        api1.get_state = AsyncMock(return_value=_sample_live_state(breath=30, breath_at=now_ts))
+        api1.get_config = AsyncMock(return_value=_sample_live_config())
+        api1.start_race = AsyncMock(return_value={"race": {"seq": 10, "startedAtMs": now_ts * 1000, "boostUntilMs": 0, "opponents": []}, "breath": 20, "breathAt": now_ts})
+        api1.select_boost = AsyncMock(return_value={"boost": 1})
+        api1.finish_race = AsyncMock(return_value={"seq": 10, "outcome": "win", "points": 6700, "level": 10, "details": 980, "tokens": {"pacan": 115, "blatnoy": 60, "avtoritet": 0, "ponty": 0}, "breath": 20, "breathAt": now_ts, "reward": {"points": 50, "details": 10, "tokens": {"pacan": 25}}})
+
+        api2 = MagicMock(spec=SledAPI)
+        api2.get_state = AsyncMock(return_value=_sample_live_state(breath=5, breath_at=now_ts))
+        api2.get_config = AsyncMock(return_value=_sample_live_config())
+
+        rt1 = runtime_registry.get_or_create(1)
+        rt2 = runtime_registry.get_or_create(2)
+        orig_rt1 = (rt1.db_engine, getattr(rt1, "sled_api", None), getattr(rt1, "sled_worker", None))
+        orig_rt2 = (rt2.db_engine, getattr(rt2, "sled_api", None), getattr(rt2, "sled_worker", None))
+        rt1.db_engine = engine
+        rt2.db_engine = engine
+        rt1.sled_api = api1
+        rt2.sled_api = api2
+        rt1.sled_worker = SledWorker(account_id=1, sled_api=api1, db_engine=engine, state_hub=LiveStateHub(), inter_race_delay_sec=0.0)
+        rt2.sled_worker = SledWorker(account_id=2, sled_api=api2, db_engine=engine, state_hub=LiveStateHub(), inter_race_delay_sec=0.0)
+
+        monkeypatch.setattr(settings, "WEB_ADMIN_TOKEN", "sled_test_tok")
+        headers = {"X-Admin-Token": "sled_test_tok"}
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            # 1. Настройки аккаунта 1 и аккаунта 2 изолированы
+            p1 = await client.patch("/api/v1/sled/config?account_id=1", json={"auto_sled_enabled": False, "sled_push_power": "weak"}, headers=headers)
+            assert p1.status_code == 200
+            assert p1.json()["auto_sled_enabled"] is False
+            assert p1.json()["sled_push_power"] == "weak"
+
+            p2 = await client.patch("/api/v1/sled/config?account_id=2", json={"auto_sled_enabled": False, "sled_push_power": "strong"}, headers=headers)
+            assert p2.status_code == 200
+            assert p2.json()["auto_sled_enabled"] is False
+            assert p2.json()["sled_push_power"] == "strong"
+
+            # Валидация невалидной силы толчка -> 422
+            bad = await client.patch("/api/v1/sled/config?account_id=1", json={"sled_push_power": "turbo"}, headers=headers)
+            assert bad.status_code == 422
+
+            # 2. Состояние обоих аккаунтов независимо
+            s1 = await client.get("/api/v1/sled/state?account_id=1&force=true", headers=headers)
+            s2 = await client.get("/api/v1/sled/state?account_id=2&force=true", headers=headers)
+            assert s1.status_code == 200 and s2.status_code == 200
+            assert s1.json()["breath"]["current"] == 30 and s1.json()["sled_push_power"] == "weak"
+            assert s2.json()["breath"]["current"] == 5 and s2.json()["sled_push_power"] == "strong"
+
+            # 3. Ручной заезд для аккаунта 1 успешен, для аккаунта 2 (breath=5) -> 400
+            r1 = await client.post("/api/v1/sled/race?account_id=1", json={}, headers=headers)
+            assert r1.status_code == 200
+            assert r1.json()["race_result"]["won"] is True
+            assert r1.json()["tokens"] == 175
+            assert r1.json()["breath"]["current"] == 20
+
+            r2 = await client.post("/api/v1/sled/race?account_id=2", json={}, headers=headers)
+            assert r2.status_code == 400
+    finally:
+        rt1.db_engine, rt1.sled_api, rt1.sled_worker = orig_rt1
+        rt2.db_engine, rt2.sled_api, rt2.sled_worker = orig_rt2
+        await dispose_test_pg_engine(engine)
+
+
+def test_sled_frontend_files_and_icons():
+    js_path = ROOT / "web" / "static" / "js" / "sled.js"
+    assert js_path.is_file()
+    js_text = js_path.read_text(encoding="utf-8")
+    assert "_updateSledBreathTimerTick" in js_text
+    assert "visibilitychange" in js_text
+    for icon_name in ("sled_icon.webp", "sled_breath.webp", "sled_details.webp", "sled_token.webp"):
+        assert (ROOT / "web" / "static" / "assets" / "icons" / icon_name).is_file()

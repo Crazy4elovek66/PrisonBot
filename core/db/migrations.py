@@ -81,6 +81,8 @@ def _migrate_bot_configs(connection) -> None:
         ("auto_fartovy_enabled", "BOOLEAN DEFAULT 0 NOT NULL"),
         ("auto_zaruby_enabled", "BOOLEAN DEFAULT 0 NOT NULL"),
         ("auto_zaruby_tier", "VARCHAR(32) DEFAULT 'pacan' NOT NULL"),
+        ("auto_sled_enabled", "BOOLEAN DEFAULT 0 NOT NULL"),
+        ("sled_push_power", "VARCHAR(16) DEFAULT 'normal' NOT NULL"),
         ("outreach_criteria", "JSON DEFAULT '{}' NOT NULL"),
         ("boss_auto_buy_keys", "BOOLEAN DEFAULT 0 NOT NULL"),
         ("boss_auto_buy_keys_ids", "TEXT DEFAULT '[]' NOT NULL"),

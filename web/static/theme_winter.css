@@ -312,3 +312,13 @@ html[data-theme="concrete-copper"][data-season="winter"] .thoughts-custom-input:
   border-color: rgba(168, 206, 236, 0.45);
 }
 
+
+/* --- SLED EVENT ("САНКИ") - WINTER THEME OVERRIDES --- */
+html[data-theme="winter"] .sled-breath-card {
+  border-color: rgba(125, 211, 252, 0.32);
+  background: rgba(15, 28, 46, 0.55);
+}
+html[data-theme="winter"] .sled-power-btn.is-active {
+  border-color: #7dd3fc;
+  background: rgba(56, 189, 248, 0.22);
+}

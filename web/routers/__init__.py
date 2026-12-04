@@ -8,6 +8,7 @@ from web.routers.games import router as games_router
 from web.routers.notifications import router as notifications_router
 from web.routers.prisons import router as prisons_router
 from web.routers.profile import router as profile_router
+from web.routers.sled import router as sled_router
 from web.routers.social import public_subrouter as social_public_router
 from web.routers.social import router as social_router
 from web.routers.system import public_subrouter as system_public_router
@@ -30,6 +31,7 @@ def include_all_routers(api_router: APIRouter, public_router: APIRouter) -> None
     api_router.include_router(prisons_router)
     api_router.include_router(wardrobe_router)
     api_router.include_router(games_router)
+    api_router.include_router(sled_router)
     api_router.include_router(social_router)
 
 

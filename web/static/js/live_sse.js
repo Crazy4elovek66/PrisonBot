@@ -57,6 +57,8 @@ const liveSyncClient = (() => {
       renderActivePlayersRadarFromData(data);
     } else if (slice === "zaruby" && typeof renderZarubyState === "function") {
       renderZarubyState({ success: true, state: data });
+    } else if (slice === "sled" && typeof renderSledState === "function") {
+      renderSledState({ success: true, state: data });
     } else if (slice === "menyala" && typeof renderMenyalaState === "function") {
       renderMenyalaState(data);
     } else if (slice === "game_resources" && typeof renderHomeGameResources === "function") {
@@ -155,6 +157,12 @@ const liveSyncClient = (() => {
         scheduleDomainRefetch("zaruby", () => loadZarubyState());
       }
     }
+    if (activeDomains.includes("sled") && typeof loadSledState === "function") {
+      const secSled = document.getElementById("sec-sled");
+      if (secSled && secSled.classList.contains("active")) {
+        scheduleDomainRefetch("sled", () => loadSledState());
+      }
+    }
     if (activeDomains.includes("menyala") && typeof loadMenyalaState === "function") {
       scheduleDomainRefetch("menyala", () => loadMenyalaState());
     }
@@ -174,6 +182,8 @@ const liveSyncClient = (() => {
       loadNotifications(currentCatFilter);
     } else if (secId === "sec-zaruby" && typeof loadZarubyState === "function") {
       loadZarubyState();
+    } else if (secId === "sec-sled" && typeof loadSledState === "function") {
+      loadSledState();
     } else if (secId === "sec-bosses" && typeof loadBoss === "function") {
       loadBoss();
     } else if (secId === "sec-prisons" && typeof loadPrisons === "function") {
@@ -392,6 +402,7 @@ function tickAllTimers() {
   updateToiletPaperTimer();
   if (typeof updateFartovyCountdownDom === "function") updateFartovyCountdownDom();
   if (typeof _updateZarubyTimerTick === "function") _updateZarubyTimerTick();
+  if (typeof _updateSledBreathTimerTick === "function") _updateSledBreathTimerTick();
   if (typeof _updateMenyalaTimerDom === "function") _updateMenyalaTimerDom();
 }
 
@@ -499,6 +510,7 @@ window.addEventListener("DOMContentLoaded", async () => {
   if (typeof loadFartovyState === "function") loadFartovyState();
   if (typeof loadWheelState === "function") loadWheelState();
   if (typeof loadZarubyState === "function") loadZarubyState();
+  if (typeof loadSledState === "function") loadSledState();
 
   // Prioritize loading active section data first
   if (savedSec === "wardrobe") {
@@ -517,6 +529,8 @@ window.addEventListener("DOMContentLoaded", async () => {
     await loadWheelState();
   } else if (savedSec === "zaruby" && typeof loadZarubyState === "function") {
     await loadZarubyState();
+  } else if (savedSec === "sled" && typeof loadSledState === "function") {
+    await loadSledState();
   } else if (savedSec === "friends") {
     await Promise.all([loadFriendsSummary(), loadFriendRequests(), loadFriendsAudit()]);
   } else if (savedSec === "raids") {

@@ -23,6 +23,7 @@ DOMAIN_TTL_SEC: Dict[str, float] = {
     "fartovy": 60.0,
     "wheel": 120.0,
     "zaruby": 90.0,
+    "sled": 60.0,
     "social": 120.0,
     "menyala": 60.0,
     "notifications": 30.0,
@@ -44,6 +45,8 @@ MUTATION_DEPENDENCIES: Dict[str, Tuple[str, ...]] = {
     "zarub_updated": ("player", "zaruby"),
     "zarub_started": ("player", "zaruby"),
     "zarub_claimed": ("player", "zaruby"),
+    "sled_updated": ("player", "sled"),
+    "sled_race": ("player", "sled"),
     "social_changed": ("social", "player", "zaruby"),
     "menyala_changed": ("player", "menyala"),
     "routine_action": ("player", "zaruby"),
@@ -139,6 +142,7 @@ class LiveStateHub:
         "notifications",
         "config",
         "zaruby",
+        "sled",
         "menyala",
     )
 

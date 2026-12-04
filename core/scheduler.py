@@ -69,6 +69,7 @@ class SchedulerController:
         self.poker_worker: Optional[Any] = None
         self.fartovy_worker: Optional[Any] = None
         self.zaruby_worker: Optional[Any] = None
+        self.sled_worker: Optional[Any] = None
         self.status_guard_worker: Optional[Any] = None
         self._immediate_status_guard_task: Optional[asyncio.Task] = None
         self._last_ui_connect_refresh_mono: float = 0.0
@@ -124,6 +125,7 @@ class SchedulerController:
                     "poker": self.poker_worker,
                     "fartovy": self.fartovy_worker,
                     "zaruby": self.zaruby_worker,
+                    "sled": self.sled_worker,
                     "boss": self.boss_worker,
                     "prison": self.prison_worker,
                     "routine": self.routine_worker,
@@ -799,6 +801,7 @@ def register_account_jobs(
     poker_worker = getattr(controller, "poker_worker", None)
     fartovy_worker = getattr(controller, "fartovy_worker", None)
     zaruby_worker = getattr(controller, "zaruby_worker", None)
+    sled_worker = getattr(controller, "sled_worker", None)
     status_guard_worker = getattr(controller, "status_guard_worker", None)
     friend_outreach_worker = getattr(controller, "friend_outreach_worker", None)
     routine_worker = controller.routine_worker
@@ -825,6 +828,13 @@ def register_account_jobs(
         _add_interval_job(
             f"acc_{acc_id}_zaruby",
             module_registry.wrap_job("zaruby", zaruby_worker.run_cycle, account_id=acc_id),
+            minutes=4,
+        )
+    if sled_worker is not None:
+        sled_worker.on_wakeup_schedule = controller.schedule_wakeup
+        _add_interval_job(
+            f"acc_{acc_id}_sled",
+            module_registry.wrap_job("sled", sled_worker.run_cycle, account_id=acc_id),
             minutes=4,
         )
     if status_guard_worker is not None:
@@ -991,6 +1001,7 @@ def create_scheduler(
     poker_worker: Optional[Any] = None,
     fartovy_worker: Optional[Any] = None,
     zaruby_worker: Optional[Any] = None,
+    sled_worker: Optional[Any] = None,
     friend_outreach_worker: Optional[Any] = None,
     status_guard_worker: Optional[Any] = None,
     routine_interval_minutes: Optional[int] = None,
@@ -1013,6 +1024,7 @@ def create_scheduler(
     controller.poker_worker = poker_worker
     controller.fartovy_worker = fartovy_worker
     controller.zaruby_worker = zaruby_worker
+    controller.sled_worker = sled_worker
     controller.friend_outreach_worker = friend_outreach_worker
     controller.status_guard_worker = status_guard_worker
 

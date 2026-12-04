@@ -614,6 +614,7 @@ async def update_config(payload: Dict[str, Any] = Body(...), account_id: int = 1
         "friend_cleanup_inactive_days", "friend_cleanup_daily_limit", "friend_cleanup_trigger_threshold",
         "auto_podogrev_send", "auto_katala", "auto_biceps", "auto_spit_balanda", "auto_throw_yeast", "auto_monthly_tasks",
         "auto_poker_enabled", "auto_fartovy_enabled", "auto_zaruby_enabled", "auto_zaruby_tier",
+        "auto_sled_enabled", "sled_push_power",
         "tg_notifications_enabled", "tg_notify_modules",
     }
 
@@ -673,6 +674,14 @@ async def update_config(payload: Dict[str, Any] = Body(...), account_id: int = 1
         is_enb = bool(updates["auto_boss_enabled"])
         updates["auto_boss_hits"] = is_enb
         updates["auto_boss_summon"] = is_enb
+
+    if "sled_push_power" in updates:
+        raw_sp = str(updates["sled_push_power"] or "").strip().lower()
+        if raw_sp not in ("weak", "normal", "strong"):
+            raise HTTPException(status_code=422, detail="sled_push_power must be 'weak', 'normal', or 'strong'")
+        updates["sled_push_power"] = raw_sp
+    if "auto_sled_enabled" in updates:
+        updates["auto_sled_enabled"] = bool(updates["auto_sled_enabled"])
 
     if "kolsik_currency" in updates:
         val = str(updates["kolsik_currency"]).lower().strip()
@@ -889,6 +898,11 @@ async def update_config(payload: Dict[str, Any] = Body(...), account_id: int = 1
                 ctrl.trigger_routine_now()
             elif get_runtime(account_id).routine_worker is not None:
                 asyncio.create_task(get_runtime(account_id).routine_worker.run_cycle())
+        if updates.get("auto_sled_enabled"):
+            if ctrl is not None and hasattr(ctrl, "schedule_wakeup"):
+                ctrl.schedule_wakeup("sled", datetime.utcnow())
+            elif getattr(get_runtime(account_id), "sled_worker", None) is not None:
+                asyncio.create_task(get_runtime(account_id).sled_worker.run_cycle())
         if should_wake_social_reqs:
             if ctrl is not None and hasattr(ctrl, "trigger_social_requests_now"):
                 ctrl.trigger_social_requests_now()

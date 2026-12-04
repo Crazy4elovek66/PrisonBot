@@ -84,7 +84,7 @@ async def test_admin_auth_cookie_logout_bruteforce_and_acl(tmp_path, monkeypatch
 
             r_ov = await client.get("/api/v1/admin/overview")
             assert r_ov.status_code == 200
-            assert len(r_ov.json()["modules"]) == 9
+            assert len(r_ov.json()["modules"]) == 10
 
             # 4. Logout clears cookie -> subsequent /overview returns 403
             r_out = await client.post("/api/v1/admin/auth/logout")
@@ -147,7 +147,7 @@ async def test_module_registry_master_switch_guards_and_audit(tmp_path, monkeypa
             keys = {m["key"] for m in r_ov.json()["modules"]}
             assert keys == {
                 "routine", "boss", "prison", "social", "friend_outreach",
-                "poker", "fartovy", "zaruby", "status_guard",
+                "poker", "fartovy", "zaruby", "sled", "status_guard",
             }
 
             # 2. Toggle routine off -> preserves auto_business, skips ModuleRegistry.run_managed

@@ -6410,3 +6410,184 @@ svg.ui-svg-icon {
   gap: 3px;
   vertical-align: middle;
 }
+
+/* --- SLED EVENT ("САНКИ") --- */
+.sled-breath-card {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(0, 0, 0, 0.25);
+}
+.sled-breath-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.sled-breath-title-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+}
+.sled-breath-numbers {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+.sled-breath-timer {
+  font-size: 12px;
+  color: var(--muted-foreground);
+  font-family: monospace;
+}
+.sled-progress-track {
+  margin-top: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+}
+.sled-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #38bdf8, #22d3ee);
+  transition: width 0.25s ease;
+}
+.sled-resources-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 10px;
+}
+.sled-res-box {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(0, 0, 0, 0.2);
+}
+.sled-res-label {
+  font-size: 11px;
+  color: var(--muted-foreground);
+}
+.sled-res-val {
+  font-size: 16px;
+  font-weight: 700;
+}
+.sled-res-sub {
+  font-size: 11px;
+  color: var(--muted-foreground);
+  margin-top: 2px;
+}
+.sled-stats-row {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+  margin-top: 10px;
+}
+.sled-stat-pill {
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 11px;
+  color: var(--muted-foreground);
+}
+.sled-stat-pill b {
+  font-size: 13px;
+  color: var(--foreground);
+}
+.sled-controls-block {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+.sled-toggle-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+}
+.sled-ctrl-title {
+  font-size: 13px;
+  font-weight: 600;
+}
+.sled-ctrl-sub {
+  font-size: 11px;
+  color: var(--muted-foreground);
+  margin-top: 2px;
+}
+.sled-power-block {
+  margin-top: 12px;
+}
+.sled-power-group {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+.sled-power-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  padding: 8px 6px;
+  white-space: normal;
+  text-align: center;
+}
+.sled-power-btn.is-active {
+  border-color: #d4a04a;
+  background: rgba(212, 160, 74, 0.2);
+}
+.sled-pwr-name {
+  font-weight: 600;
+  font-size: 12px;
+}
+.sled-pwr-hint {
+  font-size: 10px;
+  opacity: 0.8;
+}
+.sled-actions-row {
+  margin-top: 12px;
+  display: flex;
+  gap: 8px;
+}
+.sled-last-race-box {
+  margin-top: 10px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  font-size: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+}
+.sled-last-race-box.is-win {
+  border-color: rgba(34, 197, 94, 0.45);
+  background: rgba(34, 197, 94, 0.1);
+}
+.sled-last-race-box.is-lose {
+  border-color: rgba(239, 68, 68, 0.4);
+  background: rgba(239, 68, 68, 0.1);
+}
+.sled-last-race-title {
+  font-weight: 600;
+}
+.sled-last-race-sub {
+  font-size: 11px;
+  color: var(--muted-foreground);
+  margin-top: 2px;
+}
+@media (max-width: 520px) {
+  .sled-resources-grid {
+    grid-template-columns: 1fr;
+  }
+  .sled-stats-row {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

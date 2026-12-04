@@ -143,6 +143,18 @@ MODULE_DEFINITIONS: List[ModuleDefinition] = [
         worker_attr="zaruby_worker",
     ),
     ModuleDefinition(
+        key="sled",
+        name="Санки",
+        category="events",
+        description="Автослив дыхалки в событии Санки и выбор силы толчка",
+        job_id_tpl="acc_{acc_id}_sled",
+        config_fields=["auto_sled_enabled"],
+        interval_configurable=True,
+        default_interval_minutes=4.0,
+        action_log_prefixes=["sled_race", "sled"],
+        worker_attr="sled_worker",
+    ),
+    ModuleDefinition(
         key="status_guard",
         name="Контроль мысли",
         category="admin",

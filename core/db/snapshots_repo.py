@@ -42,7 +42,7 @@ def clear_last_known_resources(account_id: int) -> None:
 
 _DROP_NOTIFICATION_CATEGORIES = {
     "boss", "bosses", "prison", "prisons", "business",
-    "katala", "wheel", "poker", "fartovy", "daily", "monthly", "zaruby",
+    "katala", "wheel", "poker", "fartovy", "daily", "monthly", "zaruby", "sled",
 }
 
 

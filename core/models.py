@@ -179,6 +179,8 @@ class BotConfig(Base):
     fartovy_goat_bonus_notified = Column(Boolean, default=False, nullable=False)
     auto_zaruby_enabled = Column(Boolean, default=False, nullable=False)
     auto_zaruby_tier = Column(String(32), default="pacan", nullable=False)
+    auto_sled_enabled = Column(Boolean, default=False, nullable=False)
+    sled_push_power = Column(String(16), default="normal", nullable=False)
     last_notified_menyala_cycle = Column(String(64), default="", nullable=False)
 
     # Friend Filters

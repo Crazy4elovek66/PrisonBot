@@ -1588,3 +1588,13 @@ html[data-theme="concrete-copper"] .thoughts-actions-row {
   margin-top: 10px;
 }
 
+
+/* --- SLED EVENT ("САНКИ") --- */
+html[data-theme="concrete-copper"] .sled-breath-card {
+  border-color: rgba(212, 160, 74, 0.3);
+  background: rgba(25, 22, 20, 0.58);
+}
+html[data-theme="concrete-copper"] .sled-power-btn.is-active {
+  border-color: #d4a04a;
+  background: rgba(212, 160, 74, 0.22);
+}

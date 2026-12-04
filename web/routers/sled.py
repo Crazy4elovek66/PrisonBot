@@ -1,0 +1,208 @@
+"""
+Per-account веб-API модуля «Санки» (/api/v1/sled/*).
+Строго изолирован по account_id через TenantScopedAPIRoute и RuntimeRegistry.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import datetime
+import logging
+from typing import Any, Dict, Optional
+
+from fastapi import APIRouter, Body, HTTPException
+from sqlalchemy import select
+
+from client.api.sled import (
+    SledAPI,
+    VALID_SLED_PUSH_POWERS,
+    normalize_sled_push_power,
+    parse_sled_state,
+)
+from core.database import get_or_create_config, get_session
+from core.models import BotConfig
+from web.deps import (
+    _flight_cache,
+    _get_game_http_client,
+    _get_hub,
+    _hub_source_tag,
+    get_runtime,
+)
+from workers.sled_worker import SledWorker
+
+logger = logging.getLogger(__name__)
+router = APIRouter()
+
+
+def _get_sled_api(account_id: int) -> SledAPI:
+    rt = get_runtime(account_id)
+    api = getattr(rt, "sled_api", None)
+    if api is not None:
+        return api
+    hc = _get_game_http_client(account_id)
+    if hc is None:
+        raise HTTPException(status_code=503, detail="SledAPI not available")
+    return SledAPI(hc)
+
+
+def _get_sled_worker(account_id: int, sled_api: SledAPI) -> SledWorker:
+    rt = get_runtime(account_id)
+    worker = getattr(rt, "sled_worker", None)
+    if worker is not None:
+        return worker
+    return SledWorker(
+        account_id=account_id,
+        sled_api=sled_api,
+        db_engine=getattr(rt, "db_engine", None),
+        state_hub=_get_hub(account_id),
+    )
+
+
+@router.get("/sled/state")
+async def get_sled_state(force: bool = False, account_id: int = 1) -> Dict[str, Any]:
+    """Возвращает состояние события «Санки» для текущего account_id (из StateHub или свежее из игры)."""
+    rt = get_runtime(account_id)
+    cfg = await get_or_create_config(account_id, rt.db_engine) if rt.db_engine is not None else None
+    hub = _get_hub(account_id)
+
+    parsed: Optional[Dict[str, Any]] = None
+    if not force:
+        dom = hub.get_domain_state(account_id, "sled")
+        if dom is not None and isinstance(dom.data, dict) and dom.data and not dom.is_stale():
+            parsed = dict(dom.data)
+
+    if parsed is None:
+        s_api = _get_sled_api(account_id)
+        worker = _get_sled_worker(account_id, s_api)
+        raw_state = await s_api.get_state()
+        cfg_payload = await worker._ensure_event_config(raw_state)
+        parsed = parse_sled_state(
+            raw_state,
+            config_payload=cfg_payload,
+            last_race=getattr(worker, "_last_race_summary", None),
+        )
+        worker._publish_state(parsed, reason="sled_updated")
+
+    return {
+        "success": True,
+        "account_id": account_id,
+        "auto_sled_enabled": bool(getattr(cfg, "auto_sled_enabled", False)) if cfg is not None else False,
+        "sled_push_power": normalize_sled_push_power(getattr(cfg, "sled_push_power", "normal")) if cfg is not None else "normal",
+        **parsed,
+    }
+
+
+@router.post("/sled/race")
+async def post_sled_race(
+    payload: Dict[str, Any] = Body(default_factory=dict),
+    account_id: int = 1,
+) -> Dict[str, Any]:
+    """Ручной запуск 1 заезда в событии «Санки» (требует >= 10 дыхалки, без платных покупок)."""
+    rt = get_runtime(account_id)
+    cfg = await get_or_create_config(account_id, rt.db_engine) if rt.db_engine is not None else None
+    s_api = _get_sled_api(account_id)
+    worker = _get_sled_worker(account_id, s_api)
+
+    raw_power = payload.get("push_power") if isinstance(payload, dict) else None
+    if raw_power is not None:
+        raw_norm = str(raw_power).strip().lower()
+        if raw_norm not in VALID_SLED_PUSH_POWERS:
+            raise HTTPException(status_code=422, detail="sled_push_power must be 'weak', 'normal', or 'strong'")
+        push_power = raw_norm
+    else:
+        push_power = normalize_sled_push_power(getattr(cfg, "sled_push_power", "normal")) if cfg is not None else "normal"
+
+    async with worker._lock:
+        raw_state = await s_api.get_state()
+        cfg_payload = await worker._ensure_event_config(raw_state)
+        parsed_before = parse_sled_state(raw_state, config_payload=cfg_payload)
+        if not parsed_before["active"]:
+            raise HTTPException(status_code=400, detail="Событие «Санки» сейчас неактивно")
+
+        cost = max(1, int(parsed_before["breath"]["cost_per_race"] or 10))
+        if parsed_before.get("active_race") is None and parsed_before["breath"]["current"] < cost:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Недостаточно дыхалки: нужно {cost}, сейчас {parsed_before['breath']['current']}",
+            )
+
+        _, parsed_after, summary = await worker.execute_single_race(raw_state, push_power=push_power)
+
+    return {
+        "success": True,
+        "account_id": account_id,
+        "push_power": push_power,
+        "race_result": summary,
+        "auto_sled_enabled": bool(getattr(cfg, "auto_sled_enabled", False)) if cfg is not None else False,
+        "sled_push_power": normalize_sled_push_power(getattr(cfg, "sled_push_power", "normal")) if cfg is not None else "normal",
+        **parsed_after,
+    }
+
+
+@router.patch("/sled/config")
+async def patch_sled_config(
+    payload: Dict[str, Any] = Body(...),
+    account_id: int = 1,
+) -> Dict[str, Any]:
+    """Обновляет настройки события «Санки» (auto_sled_enabled, sled_push_power) для текущего account_id."""
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=400, detail="Invalid payload")
+
+    rt = get_runtime(account_id)
+    engine = rt.db_engine
+    if engine is None:
+        raise HTTPException(status_code=503, detail="Database not available")
+
+    updates: Dict[str, Any] = {}
+    if "auto_sled_enabled" in payload:
+        updates["auto_sled_enabled"] = bool(payload["auto_sled_enabled"])
+
+    if "sled_push_power" in payload:
+        raw_power = str(payload["sled_push_power"] or "").strip().lower()
+        if raw_power not in VALID_SLED_PUSH_POWERS:
+            raise HTTPException(
+                status_code=422,
+                detail="sled_push_power must be 'weak', 'normal', or 'strong'",
+            )
+        updates["sled_push_power"] = raw_power
+
+    if not updates:
+        raise HTTPException(status_code=400, detail="No valid fields to update")
+
+    async with get_session(engine) as session:
+        cfg = (await session.execute(select(BotConfig).where(BotConfig.account_id == account_id))).scalar_one_or_none()
+        if cfg is None:
+            cfg = BotConfig(account_id=account_id)
+            session.add(cfg)
+        for k, v in updates.items():
+            setattr(cfg, k, v)
+        cfg.updated_at = datetime.utcnow()
+        await session.commit()
+        await session.refresh(cfg)
+        res_enabled = bool(getattr(cfg, "auto_sled_enabled", False))
+        res_power = normalize_sled_push_power(getattr(cfg, "sled_push_power", "normal"))
+        is_paused = bool(getattr(cfg, "is_paused", False))
+
+    _flight_cache.invalidate("state", "config")
+    hub = _get_hub(account_id)
+    hub.invalidate_slice(account_id, "config")
+    hub.emit_change(
+        account_id,
+        ["config"],
+        patch={"config": {"auto_sled_enabled": res_enabled, "sled_push_power": res_power}},
+        reason="sled_config_update",
+    )
+
+    if updates.get("auto_sled_enabled") is True and not is_paused:
+        ctrl = getattr(rt, "scheduler_controller", None)
+        if ctrl is not None and hasattr(ctrl, "schedule_wakeup"):
+            ctrl.schedule_wakeup("sled", datetime.utcnow())
+        elif getattr(rt, "sled_worker", None) is not None:
+            asyncio.create_task(rt.sled_worker.run_cycle())
+
+    return {
+        "success": True,
+        "account_id": account_id,
+        "auto_sled_enabled": res_enabled,
+        "sled_push_power": res_power,
+    }

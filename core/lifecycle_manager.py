@@ -18,6 +18,7 @@ from client.api.raids import RaidsAPI
 from client.api.social import SocialAPI
 from client.api.wheel import WheelAPI
 from client.api.zaruby import ZarubyAPI
+from client.api.sled import SledAPI
 from client.auth_provider import AuthProvider
 from client.http_client import GameHttpClient
 from core.config import settings
@@ -45,6 +46,7 @@ from workers.routine_worker import RoutineWorker
 from workers.social_worker import SocialWorker
 from workers.status_guard_worker import StatusGuardWorker
 from workers.zaruby_worker import ZarubyWorker
+from workers.sled_worker import SledWorker
 
 logger = logging.getLogger(__name__)
 
@@ -129,6 +131,7 @@ class AccountLifecycleManager:
         fartovy_api = FartovyAPI(http_client=http_client)
         wheel_api = WheelAPI(http_client=http_client)
         zaruby_api = ZarubyAPI(http_client=http_client)
+        sled_api = SledAPI(http_client=http_client)
 
         routine_worker = RoutineWorker(
             account_id=acc.id,
@@ -196,6 +199,13 @@ class AccountLifecycleManager:
             notifier=notifier,
             state_hub=self.state_hub,
         )
+        sled_worker = SledWorker(
+            account_id=acc.id,
+            sled_api=sled_api,
+            db_engine=self.db_engine,
+            notifier=notifier,
+            state_hub=self.state_hub,
+        )
         status_guard_worker = StatusGuardWorker(
             account_id=acc.id,
             player_api=player_api,
@@ -217,6 +227,7 @@ class AccountLifecycleManager:
         controller.poker_worker = poker_worker
         controller.fartovy_worker = fartovy_worker
         controller.zaruby_worker = zaruby_worker
+        controller.sled_worker = sled_worker
         controller.friend_outreach_worker = friend_outreach_worker
         controller.status_guard_worker = status_guard_worker
 
@@ -257,10 +268,12 @@ class AccountLifecycleManager:
         runtime.fartovy_api = fartovy_api
         runtime.wheel_api = wheel_api
         runtime.zaruby_api = zaruby_api
+        runtime.sled_api = sled_api
         runtime.friend_outreach_worker = friend_outreach_worker
         runtime.poker_worker = poker_worker
         runtime.fartovy_worker = fartovy_worker
         runtime.zaruby_worker = zaruby_worker
+        runtime.sled_worker = sled_worker
         runtime.status_guard_worker = status_guard_worker
         runtime.module_registry = module_registry
         runtime.server_health = server_health_monitor

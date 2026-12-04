@@ -4,7 +4,7 @@
  */
 
 const API_BASE = "/api/v1";
-const ASSET_VERSION = "20261204_06";
+const ASSET_VERSION = "20261204_07";
 
 function escapeHtml(str) {
   if (str === null || str === undefined) return "";
@@ -709,6 +709,7 @@ const sectionTitles = {
   fartovy: "Фартовый",
   wheel: "Колесо фортуны",
   zaruby: "Зарубы",
+  sled: "Санки",
   friends: "Кореша (Заявки в друзья)",
   raids: "Рейды и Новости",
   notifications: "Центр уведомлений",
@@ -857,11 +858,13 @@ function switchSection(secName) {
     else loadBauls();
     loadKatalaStatus();
     if (typeof loadZarubyState === "function") loadZarubyState();
+    if (typeof loadSledState === "function") loadSledState();
   }
   if (secName === "poker" && typeof loadPokerState === "function") loadPokerState();
   if (secName === "fartovy" && typeof loadFartovyState === "function") loadFartovyState();
   if (secName === "wheel" && typeof loadWheelState === "function") loadWheelState();
   if (secName === "zaruby" && typeof loadZarubyState === "function") loadZarubyState();
+  if (secName === "sled" && typeof loadSledState === "function") loadSledState();
   if (secName === "friends") {
     if (liveSlices.data.friends) renderFriendsSummaryData(liveSlices.data.friends);
     else loadFriendsSummary();

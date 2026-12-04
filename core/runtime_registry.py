@@ -37,6 +37,7 @@ class AccountRuntime:
         self.fartovy_api: Optional[Any] = None
         self.wheel_api: Optional[Any] = None
         self.zaruby_api: Optional[Any] = None
+        self.sled_api: Optional[Any] = None
 
         self.routine_worker = routine_worker
         self.boss_worker = boss_worker
@@ -46,6 +47,7 @@ class AccountRuntime:
         self.poker_worker: Optional[Any] = None
         self.fartovy_worker: Optional[Any] = None
         self.zaruby_worker: Optional[Any] = None
+        self.sled_worker: Optional[Any] = None
         self.status_guard_worker: Optional[Any] = None
 
         self.module_registry: Optional[Any] = None

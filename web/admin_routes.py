@@ -487,6 +487,7 @@ async def get_admin_overview(account_id: int = 1) -> Dict[str, Any]:
         "poker": getattr(bot_context, "poker_worker", None),
         "fartovy": getattr(bot_context, "fartovy_worker", None),
         "zaruby": getattr(bot_context, "zaruby_worker", None),
+        "sled": getattr(bot_context, "sled_worker", None),
         "status_guard": getattr(bot_context, "status_guard_worker", None),
     }
     modules = await module_registry.get_modules_snapshot(
@@ -1347,6 +1348,7 @@ async def export_admin_snapshot(
         "poker": getattr(bot_context, "poker_worker", None),
         "fartovy": getattr(bot_context, "fartovy_worker", None),
         "zaruby": getattr(bot_context, "zaruby_worker", None),
+        "sled": getattr(bot_context, "sled_worker", None),
         "status_guard": getattr(bot_context, "status_guard_worker", None),
     }
     modules = await module_registry.get_modules_snapshot(
