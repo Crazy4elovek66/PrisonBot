@@ -306,7 +306,10 @@ function renderStatusGuard(data) {
   if (enEl) enEl.checked = Boolean(data.enabled);
   if (txtEl && document.activeElement !== txtEl) txtEl.value = String(data.text || "");
   if (ivEl && document.activeElement !== ivEl) ivEl.value = String(data.intervalMinutes || 3);
-  if (obsEl) obsEl.textContent = data.lastObserved ? String(data.lastObserved) : "-";
+  const observedVal = data.lastObserved !== undefined && data.lastObserved !== null
+    ? data.lastObserved
+    : (data.last_observed || "");
+  if (obsEl) obsEl.textContent = observedVal ? String(observedVal) : "-";
   if (enfEl) enfEl.textContent = fmtMsk(data.lastEnforcedAt);
   if (cntEl && txtEl) cntEl.textContent = `${txtEl.value.length} / ${data.maxLength || 55}`;
 
@@ -719,6 +722,7 @@ function initAdminUi() {
     try {
       const res = await adminFetch("/status-guard/sync", { method: "POST" });
       renderStatusGuard(res);
+      await loadStatusGuardSummary();
       showAdminToast("Мысль считана из игры");
     } catch (err) {
       showAdminToast(err.message, "err");
@@ -733,6 +737,7 @@ function initAdminUi() {
         body: JSON.stringify({ text }),
       });
       renderStatusGuard(res);
+      await loadStatusGuardSummary();
       showAdminToast("Мысль применена в игре");
     } catch (err) {
       showAdminToast(err.message, "err");

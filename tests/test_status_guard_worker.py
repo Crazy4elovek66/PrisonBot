@@ -392,14 +392,20 @@ async def test_three_level_thoughts_modes_auto_transition_and_api(monkeypatch):
             await session.commit()
         await set_global_status_guard_enabled(True, engine=engine, sync_all_configs=True)
 
-        # 2. Админский аккаунт (role="superadmin") и аккаунт с owner_tg_id=437225657 -> полностью исключены (admin_exempt, 0 записей)
+        # 2. Админский аккаунт (role="superadmin") и аккаунт с owner_tg_id=437225657 -> 0 записей в игру (admin_exempt),
+        # но пассивное чтение обновляет thoughts_last_seen_text, status_guard_last_observed и thoughts_last_checked_at
         adm_api = AsyncMock()
         adm_api.get_status_message = AsyncMock(return_value="Личная мысль админа")
         adm_api.update_status_message = AsyncMock()
         adm_worker = StatusGuardWorker(account_id=adm_id, player_api=adm_api, db_engine=engine, write_cooldown_sec=0.0)
         res_adm = await adm_worker.run_cycle()
-        assert res_adm == {"status": "skipped", "reason": "admin_exempt"}
+        assert res_adm["status"] == "skipped" and res_adm["reason"] == "admin_exempt"
+        assert res_adm["observed"] == "Личная мысль админа"
         adm_api.update_status_message.assert_not_awaited()
+        adm_cfg_after = await get_or_create_config(adm_id, engine)
+        assert adm_cfg_after.thoughts_last_seen_text == "Личная мысль админа"
+        assert adm_cfg_after.status_guard_last_observed == "Личная мысль админа"
+        assert adm_cfg_after.thoughts_last_checked_at is not None
 
         async with get_session(engine) as session:
             tg_adm = Account(
@@ -416,9 +422,11 @@ async def test_three_level_thoughts_modes_auto_transition_and_api(monkeypatch):
             await session.commit()
         await get_or_create_config(tg_adm_id, engine)
         tg_adm_api = AsyncMock()
+        tg_adm_api.get_status_message = AsyncMock(return_value="Мысль TG-админа")
         tg_adm_api.update_status_message = AsyncMock()
         res_tg_adm = await StatusGuardWorker(account_id=tg_adm_id, player_api=tg_adm_api, db_engine=engine).run_cycle()
-        assert res_tg_adm == {"status": "skipped", "reason": "admin_exempt"}
+        assert res_tg_adm["status"] == "skipped" and res_tg_adm["reason"] == "admin_exempt"
+        assert res_tg_adm["observed"] == "Мысль TG-админа"
         tg_adm_api.update_status_message.assert_not_awaited()
 
         # 3. Обычный аккаунт с пустым текстом -> Уровень 3 (полная фраза из пула)
@@ -501,11 +509,13 @@ async def test_three_level_thoughts_modes_auto_transition_and_api(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_admin_status_guard_apply_skips_admin_and_migration_cleans_garbage(monkeypatch):
+async def test_admin_status_guard_manual_apply_and_migration_cleans_garbage(monkeypatch):
     """
-    1. is_account_admin корректно распознаёт int/str owner_tg_id и роли admin/ADMIN/superadmin.
-    2. POST /api/v1/admin/status-guard/apply?account_id=<admin> не вызывает update_status_message.
-    3. _migrate_cleanup_garbage_status_texts сбрасывает 'B'*55 и 'В'*55, сохраняя нормальные мысли.
+    1. is_account_admin корректно распознает int/str owner_tg_id и роли admin/ADMIN/superadmin.
+    2. _migrate_cleanup_garbage_status_texts сбрасывает 'B'*55 и 'В'*55, сохраняя нормальные мысли.
+    3. POST /api/v1/admin/status-guard/apply вручную применяет мысль админа (без влияния на обычных пользователей)
+       и синхронизирует верхнее поле last_observed с таблицей users.
+    4. POST /api/v1/admin/status-guard/sync обновляет last_observed и thoughts_last_seen_text / thoughts_last_checked_at.
     """
     from datetime import datetime
     from types import SimpleNamespace
@@ -514,7 +524,7 @@ async def test_admin_status_guard_apply_skips_admin_and_migration_cleans_garbage
     from core.config import settings
     from core.db.engine import get_session
     from core.db.migrations import _migrate_cleanup_garbage_status_texts
-    from core.models import Account, BotConfig
+    from core.models import Account, BotConfig, SessionData
     from core.runtime_registry import runtime_registry
     from web.app import create_app
     from workers.status_guard_worker import is_account_admin
@@ -533,7 +543,7 @@ async def test_admin_status_guard_apply_skips_admin_and_migration_cleans_garbage
             adm = Account(
                 phone="+79990009901",
                 nickname="Кодер",
-                role="superadmin",
+                role="admin",
                 owner_tg_id=437225657,
                 terms_accepted_at=datetime.utcnow(),
                 terms_version="v1",
@@ -549,10 +559,14 @@ async def test_admin_status_guard_apply_skips_admin_and_migration_cleans_garbage
             session.add_all([adm, usr])
             await session.flush()
             adm_id, usr_id = adm.id, usr.id
+            session.add_all([
+                SessionData(account_id=adm_id, access_token="adm_tok"),
+                SessionData(account_id=usr_id, access_token="usr_tok"),
+            ])
             await session.commit()
 
-        adm_cfg = await get_or_create_config(adm_id, engine)
-        usr_cfg = await get_or_create_config(usr_id, engine)
+        await get_or_create_config(adm_id, engine)
+        await get_or_create_config(usr_id, engine)
         async with get_session(engine) as session:
             await session.execute(
                 update(BotConfig)
@@ -591,12 +605,14 @@ async def test_admin_status_guard_apply_skips_admin_and_migration_cleans_garbage
             assert usr_after.thoughts_last_seen_text == "Моя мысль"
             assert usr_after.status_guard_last_observed == "Моя мысль"
 
-        # POST /api/v1/admin/status-guard/apply на админа пропускается без записи в игру
+        # POST /api/v1/admin/status-guard/apply вручную применяет мысль админа и синхронизирует /admin
         monkeypatch.setattr(settings, "WEB_ADMIN_TOKEN", "adm_apply_tok")
         monkeypatch.setattr(bot_context, "db_engine", engine)
         adm_api = AsyncMock()
-        adm_api.update_status_message = AsyncMock()
+        adm_api.update_status_message = AsyncMock(side_effect=lambda t: {"success": True, "statusMessage": t})
+        adm_api.get_status_message = AsyncMock(return_value="Считано из игры вручную")
         monkeypatch.setattr(bot_context, "player_api", adm_api)
+        monkeypatch.setattr(bot_context, "status_guard_worker", None)
         monkeypatch.setattr(runtime_registry.get_or_create(adm_id), "player_api", adm_api)
         monkeypatch.setattr(runtime_registry.get_or_create(adm_id), "db_engine", engine)
 
@@ -604,13 +620,53 @@ async def test_admin_status_guard_apply_skips_admin_and_migration_cleans_garbage
             r_apply = client.post(
                 f"/api/v1/admin/status-guard/apply?account_id={adm_id}",
                 headers={"X-Admin-Token": "adm_apply_tok"},
-                json={"text": "Попытка перезаписи"},
+                json={"text": "Ручная мысль админа"},
             )
             assert r_apply.status_code == 200
             body = r_apply.json()
             assert body["success"] is True
-            assert body["skipped"] is True
-            assert body["reason"] == "admin_exempt"
-            adm_api.update_status_message.assert_not_awaited()
+            assert body["applied"] == "Ручная мысль админа"
+            assert body["lastObserved"] == "Ручная мысль админа"
+            assert body["last_observed"] == "Ручная мысль админа"
+            adm_api.update_status_message.assert_awaited_once_with("Ручная мысль админа")
+
+            # Обычный пользователь не затронут
+            usr_check = await get_or_create_config(usr_id, engine)
+            assert usr_check.thoughts_custom_text == "Моя мысль"
+            assert usr_check.status_guard_text == "Нормальный статус"
+
+            # GET /api/v1/admin/status-guard возвращает одинаковый текст в last_observed и строке админа в users
+            r_get = client.get(
+                f"/api/v1/admin/status-guard?account_id={adm_id}",
+                headers={"X-Admin-Token": "adm_apply_tok"},
+            )
+            assert r_get.status_code == 200
+            sg_json = r_get.json()
+            adm_row = next(u for u in sg_json["users"] if u["account_id"] == adm_id)
+            assert sg_json["last_observed"] == "Ручная мысль админа"
+            assert sg_json["lastObserved"] == "Ручная мысль админа"
+            assert adm_row["current_thought"] == "Ручная мысль админа"
+            assert adm_row["in_game_text"] == "Ручная мысль админа"
+            assert adm_row["last_checked_at"] is not None
+
+            # Кнопка «Считать из игры» синхронно обновляет оба блока
+            r_sync = client.post(
+                f"/api/v1/admin/status-guard/sync?account_id={adm_id}",
+                headers={"X-Admin-Token": "adm_apply_tok"},
+            )
+            assert r_sync.status_code == 200
+            assert r_sync.json()["observed"] == "Считано из игры вручную"
+            assert r_sync.json()["lastObserved"] == "Считано из игры вручную"
+
+            r_get2 = client.get(
+                f"/api/v1/admin/status-guard?account_id={adm_id}",
+                headers={"X-Admin-Token": "adm_apply_tok"},
+            )
+            assert r_get2.status_code == 200
+            sg_json2 = r_get2.json()
+            adm_row2 = next(u for u in sg_json2["users"] if u["account_id"] == adm_id)
+            assert sg_json2["last_observed"] == "Считано из игры вручную"
+            assert adm_row2["current_thought"] == "Считано из игры вручную"
+            assert adm_row2["in_game_text"] == "Считано из игры вручную"
     finally:
         await dispose_test_pg_engine(engine)

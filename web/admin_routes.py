@@ -100,18 +100,112 @@ def _clean_status_guard_text(raw: str) -> str:
     return re.sub(r"<.*?>", "", str(raw or "")).replace("\r", " ").replace("\n", " ").strip()
 
 
+def _resolve_observed_status(cfg: Optional[BotConfig]) -> Optional[str]:
+    """Единый источник актуальной наблюдаемой мысли персонажа для верхнего блока и таблицы /admin."""
+    if cfg is None:
+        return None
+    seen = getattr(cfg, "thoughts_last_seen_text", None)
+    if seen is not None:
+        return str(seen)
+    obs = getattr(cfg, "status_guard_last_observed", None)
+    if obs is not None and str(obs) != "":
+        return str(obs)
+    return None
+
+
 def _serialize_status_guard(cfg: BotConfig) -> Dict[str, Any]:
     from client.api.player import MAX_STATUS_MESSAGE_LENGTH
 
-    last_enforced = getattr(cfg, "status_guard_last_enforced_at", None)
+    observed = _resolve_observed_status(cfg)
+    last_enforced = getattr(cfg, "thoughts_last_applied_at", None) or getattr(cfg, "status_guard_last_enforced_at", None)
+    last_checked = getattr(cfg, "thoughts_last_checked_at", None)
     return {
         "enabled": bool(getattr(cfg, "status_guard_enabled", False)),
         "text": str(getattr(cfg, "status_guard_text", "") or ""),
         "intervalMinutes": int(getattr(cfg, "status_guard_interval_minutes", 3) or 3),
-        "lastObserved": str(getattr(cfg, "status_guard_last_observed", "") or ""),
+        "lastObserved": observed if observed is not None else "",
+        "last_observed": observed,
         "lastEnforcedAt": last_enforced.isoformat() if last_enforced else None,
+        "lastCheckedAt": (last_checked.isoformat() + "Z") if last_checked else None,
         "maxLength": MAX_STATUS_MESSAGE_LENGTH,
     }
+
+
+async def _resolve_admin_account(engine: Any, requested_account_id: int = 1) -> tuple[int, Optional[Account]]:
+    """Находит единственный админский аккаунт (по requested_account_id или по is_account_admin / owner_tg_id)."""
+    from workers.status_guard_worker import is_account_admin
+
+    req_id = int(requested_account_id or 1)
+    async with get_session(engine) as session:
+        req_acc = (await session.execute(select(Account).where(Account.id == req_id))).scalar_one_or_none()
+        if req_acc is not None and is_account_admin(req_acc):
+            return int(req_acc.id), req_acc
+
+        all_accs = (await session.execute(select(Account).order_by(Account.id.asc()))).scalars().all()
+        admin_accs = [a for a in all_accs if is_account_admin(a)]
+        if admin_accs:
+            # Приоритет аккаунту владельца 437225657, иначе первый по id
+            for a in admin_accs:
+                try:
+                    if a.owner_tg_id is not None and int(a.owner_tg_id) == 437225657:
+                        return int(a.id), a
+                except (TypeError, ValueError):
+                    pass
+            return int(admin_accs[0].id), admin_accs[0]
+    return req_id, req_acc
+
+
+def _get_account_player_api(account_id: int) -> Any:
+    try:
+        from core.runtime_registry import runtime_registry
+        rt = runtime_registry.get(account_id)
+        if rt is not None and getattr(rt, "player_api", None) is not None:
+            return rt.player_api
+    except Exception:
+        pass
+    return getattr(bot_context, "player_api", None)
+
+
+def _get_account_sg_worker(account_id: int) -> Any:
+    try:
+        from core.runtime_registry import runtime_registry
+        rt = runtime_registry.get(account_id)
+        if rt is not None and getattr(rt, "status_guard_worker", None) is not None:
+            return rt.status_guard_worker
+    except Exception:
+        pass
+    return getattr(bot_context, "status_guard_worker", None)
+
+
+def _update_state_hub_status(account_id: int, status_text: str) -> None:
+    """Обновляет срез profile в StateHub (если есть в памяти), чтобы профиль и /admin сразу видели новый текст."""
+    hubs = []
+    try:
+        from core.runtime_registry import runtime_registry
+        rt = runtime_registry.get(account_id)
+        if rt is not None and getattr(rt, "state_hub", None) is not None:
+            hubs.append(rt.state_hub)
+    except Exception:
+        pass
+    ctx_hub = getattr(bot_context, "state_hub", None)
+    if ctx_hub is not None and ctx_hub not in hubs:
+        hubs.append(ctx_hub)
+    try:
+        from core.state_hub import state_hub as global_hub
+        if global_hub is not None and global_hub not in hubs:
+            hubs.append(global_hub)
+    except Exception:
+        pass
+
+    for hub in hubs:
+        try:
+            if hasattr(hub, "get_slice"):
+                sl = hub.get_slice(account_id, "profile")
+                if sl is not None and isinstance(sl.data, dict):
+                    sl.data["statusMessage"] = status_text
+        except Exception:
+            pass
+    _notify_hub(account_id, "player_updated", ["player", "state"])
 
 
 def _invalidate_web_cache() -> None:
@@ -839,7 +933,8 @@ async def get_admin_user_actions_audit(
 async def get_admin_status_guard(account_id: int = 1) -> Dict[str, Any]:
     """Возвращает настройки и состояние авто-контроля мысли персонажа + статистику по всем аккаунтам."""
     engine = _get_engine()
-    cfg = await get_or_create_config(account_id, engine)
+    target_account_id, _ = await _resolve_admin_account(engine, account_id)
+    cfg = await get_or_create_config(target_account_id, engine)
 
     total_accounts = 0
     enabled_accounts = 0
@@ -891,10 +986,7 @@ async def get_admin_status_guard(account_id: int = 1) -> Dict[str, Any]:
                         target_th = str(cfg_row.status_guard_text).strip()
                     else:
                         target_th = str(th_payload.get("effective_preview") or "")
-                    seen_th = getattr(cfg_row, "thoughts_last_seen_text", None)
-                    if seen_th is None:
-                        obs_fallback = str(getattr(cfg_row, "status_guard_last_observed", "") or "")
-                        seen_th = obs_fallback if obs_fallback else None
+                    seen_th = _resolve_observed_status(cfg_row)
                     chk_dt = getattr(cfg_row, "thoughts_last_checked_at", None)
                     app_dt = getattr(cfg_row, "thoughts_last_applied_at", None) or getattr(cfg_row, "status_guard_last_enforced_at", None)
                 else:
@@ -921,6 +1013,7 @@ async def get_admin_status_guard(account_id: int = 1) -> Dict[str, Any]:
                     "guard_enabled": global_enabled,
                     "mode": mode_val,
                     "current_thought": seen_th,
+                    "in_game_text": seen_th,
                     "target_thought": target_th,
                     "is_synced": is_synced,
                     "last_checked_at": (chk_dt.isoformat() + "Z") if chk_dt else None,
@@ -959,7 +1052,8 @@ async def update_admin_status_guard(
     from client.api.player import MAX_STATUS_MESSAGE_LENGTH
 
     engine = _get_engine()
-    prev_cfg = await get_or_create_config(account_id, engine)
+    target_account_id, _ = await _resolve_admin_account(engine, account_id)
+    prev_cfg = await get_or_create_config(target_account_id, engine)
     before = _serialize_status_guard(prev_cfg)
     updates: Dict[str, Any] = {}
 
@@ -997,7 +1091,7 @@ async def update_admin_status_guard(
         async with get_session(engine) as session:
             await session.execute(
                 update(BotConfig)
-                .where(BotConfig.account_id == account_id)
+                .where(BotConfig.account_id == target_account_id)
                 .values(**updates)
             )
             if "status_guard_interval_minutes" in updates:
@@ -1005,7 +1099,7 @@ async def update_admin_status_guard(
                     update(BotConfig).values(status_guard_interval_minutes=updates["status_guard_interval_minutes"])
                 )
 
-    cfg = await get_or_create_config(account_id, engine)
+    cfg = await get_or_create_config(target_account_id, engine)
     ctrl = getattr(bot_context, "scheduler_controller", None)
     if "status_guard_interval_minutes" in updates:
         new_sg_iv = int(cfg.status_guard_interval_minutes)
@@ -1033,7 +1127,7 @@ async def update_admin_status_guard(
     actor = await get_admin_actor(request=request) or "admin"
     await log_admin_action(
         engine,
-        account_id,
+        target_account_id,
         actor,
         "status_guard_update",
         target="status_guard",
@@ -1044,7 +1138,7 @@ async def update_admin_status_guard(
     _invalidate_web_cache()
     try:
         from core.state_hub import state_hub as _global_hub
-        _global_hub.invalidate_slice(account_id, "state")
+        _global_hub.invalidate_slice(target_account_id, "state")
     except Exception:
         pass
     return {"success": True, **_serialize_status_guard(cfg)}
@@ -1054,33 +1148,43 @@ async def update_admin_status_guard(
 async def sync_admin_status_guard(request: Request, account_id: int = 1) -> Dict[str, Any]:
     """Считывает актуальную мысль персонажа из игры (только админ)."""
     engine = _get_engine()
-    await get_or_create_config(account_id, engine)
+    target_account_id, _ = await _resolve_admin_account(engine, account_id)
+    await get_or_create_config(target_account_id, engine)
 
-    worker = getattr(bot_context, "status_guard_worker", None)
-    player_api = getattr(bot_context, "player_api", None)
+    worker = _get_account_sg_worker(target_account_id)
+    player_api = _get_account_player_api(target_account_id)
 
-    if worker is not None:
-        observed = await worker.sync_from_game()
+    now_dt = datetime.utcnow()
+    if worker is not None and int(getattr(worker, "account_id", target_account_id)) == target_account_id:
+        observed = str(await worker.sync_from_game() or "")
     elif player_api is not None:
         observed = str(await player_api.get_status_message(force=True) or "")
-        async with get_session(engine) as session:
-            await session.execute(
-                update(BotConfig)
-                .where(BotConfig.account_id == account_id)
-                .values(status_guard_last_observed=observed[:128])
-            )
     else:
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="PlayerAPI недоступен")
 
-    cfg = await get_or_create_config(account_id, engine)
+    obs_clean = observed[:128]
+    async with get_session(engine) as session:
+        await session.execute(
+            update(BotConfig)
+            .where(BotConfig.account_id == target_account_id)
+            .values(
+                thoughts_last_seen_text=obs_clean,
+                status_guard_last_observed=obs_clean,
+                thoughts_last_checked_at=now_dt,
+            )
+        )
+        await session.commit()
+
+    _update_state_hub_status(target_account_id, observed)
+    cfg = await get_or_create_config(target_account_id, engine)
     actor = await get_admin_actor(request=request) or "admin"
     await log_admin_action(
         engine,
-        account_id,
+        target_account_id,
         actor,
         "status_guard_sync",
         target="status_guard",
-        after={"observed": observed[:128]},
+        after={"observed": obs_clean},
         ip_address=get_client_ip(request),
     )
     return {"success": True, "observed": observed, **_serialize_status_guard(cfg)}
@@ -1092,17 +1196,13 @@ async def apply_admin_status_guard(
     payload: Optional[StatusGuardApplyPayload] = Body(default=None),
     account_id: int = 1,
 ) -> Dict[str, Any]:
-    """Принудительно применяет целевую мысль персонажа в игре прямо сейчас (только админ)."""
+    """Принудительно применяет целевую мысль админского аккаунта в игре вручную из /admin."""
     from client.api.player import MAX_STATUS_MESSAGE_LENGTH
 
     engine = _get_engine()
-    cfg = await get_or_create_config(account_id, engine)
+    target_account_id, _ = await _resolve_admin_account(engine, account_id)
 
-    from workers.status_guard_worker import is_account_admin
-    async with get_session(engine) as session:
-        acc_obj = (await session.execute(select(Account).where(Account.id == account_id))).scalar_one_or_none()
-    if is_account_admin(acc_obj):
-        return {"success": True, "skipped": True, "reason": "admin_exempt", **_serialize_status_guard(cfg)}
+    cfg = await get_or_create_config(target_account_id, engine)
 
     if payload is not None and payload.text is not None:
         target = _clean_status_guard_text(payload.text)
@@ -1114,7 +1214,7 @@ async def apply_admin_status_guard(
         async with get_session(engine) as session:
             await session.execute(
                 update(BotConfig)
-                .where(BotConfig.account_id == account_id)
+                .where(BotConfig.account_id == target_account_id)
                 .values(status_guard_text=target)
             )
     else:
@@ -1126,7 +1226,7 @@ async def apply_admin_status_guard(
             detail="Укажите текст мысли персонажа",
         )
 
-    player_api = getattr(bot_context, "player_api", None)
+    player_api = _get_account_player_api(target_account_id)
     if player_api is None:
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="PlayerAPI недоступен")
 
@@ -1138,19 +1238,23 @@ async def apply_admin_status_guard(
         )
 
     applied_text = str(res.get("statusMessage") if isinstance(res, dict) and res.get("statusMessage") is not None else target)
+    applied_clean = applied_text[:128]
     now_dt = datetime.utcnow()
     async with get_session(engine) as session:
         await session.execute(
             update(BotConfig)
-            .where(BotConfig.account_id == account_id)
+            .where(BotConfig.account_id == target_account_id)
             .values(
-                status_guard_last_observed=applied_text[:128],
+                thoughts_last_seen_text=applied_clean,
+                status_guard_last_observed=applied_clean,
+                thoughts_last_checked_at=now_dt,
+                thoughts_last_applied_at=now_dt,
                 status_guard_last_enforced_at=now_dt,
             )
         )
         session.add(
             ActionLog(
-                account_id=account_id,
+                account_id=target_account_id,
                 action_type="status_guard_enforce",
                 endpoint="/api/player/set-status",
                 status_code=200,
@@ -1159,16 +1263,16 @@ async def apply_admin_status_guard(
             )
         )
 
-    _notify_hub(account_id, "player_updated", ["player", "state"])
-    cfg = await get_or_create_config(account_id, engine)
+    _update_state_hub_status(target_account_id, applied_text)
+    cfg = await get_or_create_config(target_account_id, engine)
     actor = await get_admin_actor(request=request) or "admin"
     await log_admin_action(
         engine,
-        account_id,
+        target_account_id,
         actor,
         "status_guard_apply",
         target="status_guard",
-        after={"applied": applied_text[:128]},
+        after={"applied": applied_clean},
         ip_address=get_client_ip(request),
     )
     return {"success": True, "applied": applied_text, **_serialize_status_guard(cfg)}

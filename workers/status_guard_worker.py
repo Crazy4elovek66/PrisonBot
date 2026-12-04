@@ -283,11 +283,16 @@ class StatusGuardWorker:
                 raise GameMaintenanceError("Game server is in maintenance")
             actual = await self.player_api.get_status_message(force=True)
             observed = str(actual or "")[:128]
+            now_chk = datetime.utcnow()
             async with get_session(self.db_engine) as session:
                 await session.execute(
                     update(BotConfig)
                     .where(BotConfig.account_id == self.account_id)
-                    .values(status_guard_last_observed=observed)
+                    .values(
+                        thoughts_last_seen_text=observed,
+                        status_guard_last_observed=observed,
+                        thoughts_last_checked_at=now_chk,
+                    )
                 )
                 await session.commit()
             return str(actual or "")
@@ -345,20 +350,29 @@ class StatusGuardWorker:
                     await session.execute(select(Account).where(Account.id == self.account_id))
                 ).scalar_one_or_none()
         if is_account_admin(acc_row):
-            cached = self._get_fresh_cached_status()
-            if cached is not None and self.db_engine is not None:
+            observed_text: Optional[str] = self._get_fresh_cached_status()
+            if observed_text is None and self.player_api is not None:
+                try:
+                    raw_actual = await self.player_api.get_status_message(force=True)
+                    if raw_actual is not None:
+                        observed_text = str(raw_actual)
+                except Exception as exc:
+                    logger.debug("StatusGuardWorker admin read-only status fetch failed: %s", exc)
+            if observed_text is not None and self.db_engine is not None:
                 now_chk = datetime.utcnow()
+                obs_clean = str(observed_text)[:128]
                 async with get_session(self.db_engine) as session:
                     await session.execute(
                         update(BotConfig)
                         .where(BotConfig.account_id == self.account_id)
                         .values(
-                            thoughts_last_seen_text=str(cached)[:128],
+                            thoughts_last_seen_text=obs_clean,
+                            status_guard_last_observed=obs_clean,
                             thoughts_last_checked_at=now_chk,
                         )
                     )
                     await session.commit()
-            return {"status": "skipped", "reason": "admin_exempt"}
+            return {"status": "skipped", "reason": "admin_exempt", "observed": observed_text}
 
         # Явный админский override текста на этом аккаунте (status_guard_text)
         explicit_sg_text = str(getattr(cfg, "status_guard_text", "") or "").strip()
