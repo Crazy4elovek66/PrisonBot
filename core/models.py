@@ -220,6 +220,9 @@ class BotConfig(Base):
     status_guard_interval_minutes = Column(Integer, default=10, nullable=False)
     status_guard_last_observed = Column(String(128), default="", nullable=False)
     status_guard_last_enforced_at = Column(DateTime, nullable=True)
+    thoughts_custom_text = Column(String(128), default="", nullable=False)
+    thoughts_short_signature = Column(String(64), default="", nullable=False)
+    thoughts_full_phrase = Column(String(64), default="", nullable=False)
 
     # Admin Control Plane
     admin_disabled_modules = Column(JSON, default=list, nullable=False)

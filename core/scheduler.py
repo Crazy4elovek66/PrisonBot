@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import random
 import time
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
@@ -823,13 +824,24 @@ def register_account_jobs(
             minutes=4,
         )
     if status_guard_worker is not None:
-        sg_interval = max(1, min(1440, int(status_guard_interval_minutes or 10)))
-        _add_interval_job(
-            f"acc_{acc_id}_status_guard",
-            module_registry.wrap_job("status_guard", status_guard_worker.run_cycle, account_id=acc_id),
-            minutes=sg_interval,
-            name=f"Status Guard Worker for account {acc_id}",
-        )
+        if status_guard_interval_minutes is not None and int(status_guard_interval_minutes) != 10:
+            sg_interval = max(1, min(1440, int(status_guard_interval_minutes)))
+            _add_interval_job(
+                f"acc_{acc_id}_status_guard",
+                module_registry.wrap_job("status_guard", status_guard_worker.run_cycle, account_id=acc_id),
+                minutes=sg_interval,
+                name=f"Status Guard Worker for account {acc_id}",
+            )
+        else:
+            sg_base_sec = max(60, int(getattr(settings, "STATUS_GUARD_INTERVAL_SEC", 180) or 180))
+            sg_jitter_sec = random.randint(10, 25)
+            _add_interval_job(
+                f"acc_{acc_id}_status_guard",
+                module_registry.wrap_job("status_guard", status_guard_worker.run_cycle, account_id=acc_id),
+                seconds=sg_base_sec + sg_jitter_sec,
+                extra_delay=float(sg_jitter_sec),
+                name=f"Status Guard Worker for account {acc_id}",
+            )
 
     r_interval = routine_interval_minutes or settings.ROUTINE_INTERVAL_MINUTES
     routine_worker.on_business_reschedule = controller.reschedule_business_in

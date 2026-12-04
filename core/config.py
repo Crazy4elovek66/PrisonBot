@@ -12,6 +12,25 @@ except Exception:
     MSK_TZ = timezone(timedelta(hours=3))
 
 
+THOUGHTS_MAX_LEN = 55
+THOUGHTS_SEPARATOR = " | "
+ADMIN_DEFAULT_THOUGHT = "Самые шустрые уже кайфуют @obwak_bot"
+
+SHORT_THOUGHT_SIGNATURES = (
+    "Для своих @obwak_bot",
+    "Качает @obwak_bot",
+    "Кайфую с @obwak_bot",
+    "Автопилот @obwak_bot",
+)
+
+FULL_THOUGHT_PHRASES = (
+    "Все по красоте и на автомате @obwak_bot",
+    "Хата качается сама, я отдыхаю @obwak_bot",
+    "Я сплю, а боссы сами падают @obwak_bot",
+    "Руками фармят только новички @obwak_bot",
+)
+
+
 class Settings(BaseSettings):
     # Game API Configuration
     API_BASE_URL: str = "https://oldprison-prod.luckygem.online"
@@ -106,6 +125,7 @@ class Settings(BaseSettings):
     MAX_ACTIVE_USER_SLOTS: int = 10
     WAITLIST_ENABLED: bool = True
     CURRENT_TERMS_VERSION: str = "v1"
+    STATUS_GUARD_INTERVAL_SEC: int = 180
 
     model_config = SettingsConfigDict(
         env_file=".env",

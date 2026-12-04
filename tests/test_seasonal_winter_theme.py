@@ -122,3 +122,4 @@ def test_winter_theme_isolation_admin_only_toggle_and_snow_controller():
     assert "translate3d(" in winter_css
     assert "pointer-events: none;" in winter_css
     assert ".terms-modal-card" in winter_css
+    assert ".thoughts-custom-input" in winter_css

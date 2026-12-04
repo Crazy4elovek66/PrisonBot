@@ -270,3 +270,158 @@ def test_ui_fixes_and_favicons():
     admin_html = (static_dir / "admin" / "index.html").read_text(encoding="utf-8")
     assert 'id="admin-status-guard-card"' in admin_html
     assert 'id="admin-status-guard-card"' not in index_html
+
+    # 7. Client Thoughts settings card present in index.html without admin leaks
+    assert 'id="thoughts-settings-card"' in index_html
+    assert 'id="thoughts-custom-input"' in index_html
+    assert 'id="thoughts-live-preview"' in index_html
+    assert 'id="thoughts-char-counter"' in index_html
+
+
+@pytest.mark.asyncio
+async def test_three_level_thoughts_modes_auto_transition_and_api(monkeypatch):
+    from datetime import datetime
+    from sqlalchemy import update
+    from core.config import (
+        ADMIN_DEFAULT_THOUGHT,
+        FULL_THOUGHT_PHRASES,
+        SHORT_THOUGHT_SIGNATURES,
+        THOUGHTS_MAX_LEN,
+        THOUGHTS_SEPARATOR,
+    )
+    from workers.status_guard_worker import (
+        build_target_thoughts,
+        get_user_thoughts_max_len,
+    )
+    from web.app import create_app
+    from fastapi.testclient import TestClient
+
+    # 1. Проверка чистых функций и лимита 55 символов
+    assert get_user_thoughts_max_len(True, "Качает @obwak_bot") == 55
+    for sig in SHORT_THOUGHT_SIGNATURES:
+        max_u = get_user_thoughts_max_len(False, sig)
+        assert 32 <= max_u <= 35
+        built = build_target_thoughts(
+            is_admin=False,
+            custom_text="А" * 50,
+            short_signature=sig,
+            full_phrase=FULL_THOUGHT_PHRASES[0],
+        )
+        assert len(built) <= THOUGHTS_MAX_LEN
+        assert built.endswith(THOUGHTS_SEPARATOR + sig)
+
+    assert build_target_thoughts(
+        is_admin=True,
+        custom_text="",
+        short_signature="Качает @obwak_bot",
+        full_phrase=FULL_THOUGHT_PHRASES[0],
+        admin_default=ADMIN_DEFAULT_THOUGHT,
+    ) == ADMIN_DEFAULT_THOUGHT
+
+    engine = await create_test_pg_engine()
+    await init_db(engine)
+    try:
+        async with get_session(engine) as session:
+            adm_acc = Account(
+                phone="+79990008801",
+                nickname="AdminAcc",
+                role="superadmin",
+                terms_accepted_at=datetime.utcnow(),
+                terms_version="v1",
+            )
+            usr_acc = Account(
+                phone="+79990008802",
+                nickname="UserAcc",
+                role="user",
+                terms_accepted_at=datetime.utcnow(),
+                terms_version="v1",
+            )
+            session.add_all([adm_acc, usr_acc])
+            await session.flush()
+            adm_id = adm_acc.id
+            usr_id = usr_acc.id
+            await session.commit()
+
+        await get_or_create_config(adm_id, engine)
+        await get_or_create_config(usr_id, engine)
+
+        # 2. Админский аккаунт -> Уровень 1 (личный текст до 55 без пользовательских хвостов)
+        adm_api = AsyncMock()
+        adm_api.get_status_message = AsyncMock(return_value="")
+        adm_api.update_status_message = AsyncMock(side_effect=lambda t: {"success": True, "statusMessage": t})
+        adm_worker = StatusGuardWorker(account_id=adm_id, player_api=adm_api, db_engine=engine, write_cooldown_sec=0.0)
+        res_adm = await adm_worker.run_cycle()
+        assert res_adm["status"] == "ok" and res_adm["enforced"] is True
+        assert res_adm["target"] == ADMIN_DEFAULT_THOUGHT
+
+        # 3. Обычный аккаунт с пустым текстом -> Уровень 3 (полная фраза из пула)
+        usr_api = AsyncMock()
+        usr_api.get_status_message = AsyncMock(return_value="")
+        usr_api.update_status_message = AsyncMock(side_effect=lambda t: {"success": True, "statusMessage": t})
+        usr_worker = StatusGuardWorker(account_id=usr_id, player_api=usr_api, db_engine=engine, write_cooldown_sec=60.0)
+        res_u1 = await usr_worker.run_cycle()
+        assert res_u1["status"] == "ok" and res_u1["enforced"] is True
+        assert res_u1["target"] in FULL_THOUGHT_PHRASES
+        assert len(res_u1["target"]) <= 55
+
+        # Идемпотентность: при совпадении статуса в игре set_status не вызывается
+        usr_api.update_status_message.reset_mock()
+        usr_api.get_status_message = AsyncMock(return_value=res_u1["target"])
+        res_u_same = await usr_worker.run_cycle()
+        assert res_u_same["status"] == "ok" and res_u_same["enforced"] is False
+        usr_api.update_status_message.assert_not_awaited()
+
+        # Защита от лишних записей: write_cooldown откладывает повторную запись раньше 60с
+        usr_api.get_status_message = AsyncMock(return_value="Пишу в игре сам")
+        res_u_cd = await usr_worker.run_cycle()
+        assert res_u_cd["status"] == "skipped" and res_u_cd["reason"] == "write_cooldown"
+        usr_api.update_status_message.assert_not_awaited()
+
+        # Сбрасываем cooldown и проверяем автопереход Уровень 3 -> Уровень 2
+        usr_worker._last_write_mono = 0.0
+        res_u2 = await usr_worker.run_cycle()
+        assert res_u2["status"] == "ok" and res_u2["enforced"] is True
+        assert res_u2["target"].startswith("Пишу в игре сам | ")
+        assert len(res_u2["target"]) <= 55
+
+        # 429 Backoff без падения цикла
+        usr_worker._last_write_mono = 0.0
+        usr_api.get_status_message = AsyncMock(side_effect=RuntimeError("HTTP 429 Too Many Requests"))
+        res_429 = await usr_worker.run_cycle()
+        assert res_429["status"] == "error"
+        assert res_429["backoff_sec"] >= 180.0
+        res_skip_backoff = await usr_worker.run_cycle()
+        assert res_skip_backoff["status"] == "skipped" and res_skip_backoff["reason"] == "cooldown"
+
+        # 4. API PATCH /api/v1/thoughts с динамическим лимитом
+        monkeypatch.setattr(settings, "WEB_ADMIN_TOKEN", "thoughts_api_token")
+        monkeypatch.setattr(bot_context, "db_engine", engine)
+        monkeypatch.setattr(bot_context, "player_api", None)
+        monkeypatch.setattr(bot_context, "status_guard_worker", None)
+
+        test_app = create_app()
+        with TestClient(test_app) as client:
+            r_usr = client.patch(
+                f"/api/v1/thoughts?account_id={usr_id}",
+                headers={"X-Admin-Token": "thoughts_api_token"},
+                json={"custom_text": "Б" * 50},
+            )
+            assert r_usr.status_code == 200
+            th_usr = r_usr.json()["thoughts"]
+            assert th_usr["mode"] == "custom"
+            assert 32 <= th_usr["max_user_len"] <= 35
+            assert len(th_usr["custom_text"]) == th_usr["max_user_len"]
+            assert len(th_usr["effective_preview"]) <= 55
+
+            r_adm = client.patch(
+                f"/api/v1/thoughts?account_id={adm_id}",
+                headers={"X-Admin-Token": "thoughts_api_token"},
+                json={"custom_text": "В" * 60},
+            )
+            assert r_adm.status_code == 200
+            th_adm = r_adm.json()["thoughts"]
+            assert th_adm["mode"] == "admin"
+            assert th_adm["max_user_len"] == 55
+            assert len(th_adm["custom_text"]) == 55
+    finally:
+        await dispose_test_pg_engine(engine)

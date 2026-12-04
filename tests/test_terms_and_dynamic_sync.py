@@ -109,14 +109,18 @@ async def test_status_signature_preserved_without_overwriting_user_text():
 
         player_api = AsyncMock()
         player_api.get_status_message = AsyncMock(return_value="Мой новый статус")
-        player_api.update_status_message = AsyncMock(return_value={"success": True, "statusMessage": f"Мой новый статус {DEFAULT_BOT_SIGNATURE}"})
+        player_api.update_status_message = AsyncMock(
+            side_effect=lambda txt: {"success": True, "statusMessage": txt}
+        )
 
         worker = StatusGuardWorker(account_id=acc_id, player_api=player_api, db_engine=engine)
         out = await worker.run_cycle()
         assert out["status"] == "ok"
         assert out["enforced"] is True
-        assert f"Мой новый статус {DEFAULT_BOT_SIGNATURE}" == out["target"]
-        player_api.update_status_message.assert_awaited_once_with(f"Мой новый статус {DEFAULT_BOT_SIGNATURE}")
+        assert out["target"].startswith("Мой новый статус | ")
+        assert DEFAULT_BOT_SIGNATURE in out["target"]
+        assert len(out["target"]) <= 55
+        player_api.update_status_message.assert_awaited_once_with(out["target"])
     finally:
         await dispose_test_pg_engine(engine)
 

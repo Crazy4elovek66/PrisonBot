@@ -160,10 +160,67 @@ function syncTermsModal(data) {
   }
 }
 
+let _lastThoughtsMeta = null;
+
+function updateThoughtsPreviewAndCounter(rawVal) {
+  const meta = _lastThoughtsMeta || {
+    mode: "full",
+    custom_text: "",
+    signature: "",
+    separator: " | ",
+    full_phrase: "",
+    max_total_len: 55,
+    max_user_len: 55,
+    effective_preview: "",
+  };
+  const maxUser = Math.max(0, Number(meta.max_user_len ?? 55));
+  const maxTotal = Math.max(1, Number(meta.max_total_len ?? 55));
+  const clean = String(rawVal || "").replace(/\s+/g, " ").trim().slice(0, maxUser).trimEnd();
+  const rem = Math.max(0, maxUser - clean.length);
+
+  const counterEl = document.getElementById("thoughts-char-counter");
+  if (counterEl) {
+    setTextIfChanged(counterEl, `Доступно символов: ${rem} / ${maxUser}`);
+    counterEl.classList?.toggle("is-near-limit", rem > 0 && rem <= 5);
+    counterEl.classList?.toggle("is-at-limit", rem === 0 && maxUser > 0);
+  }
+
+  let preview = "";
+  if (meta.mode === "admin") {
+    preview = (clean || meta.effective_preview || "").slice(0, maxTotal);
+  } else if (!clean) {
+    preview = String(meta.full_phrase || meta.effective_preview || "").slice(0, maxTotal);
+  } else {
+    const sep = meta.separator !== undefined ? String(meta.separator) : " | ";
+    const sig = String(meta.signature || "");
+    preview = (sig ? `${clean}${sep}${sig}` : clean).slice(0, maxTotal);
+  }
+
+  setTextIfChanged(document.getElementById("thoughts-live-preview"), preview || "-");
+  setTextIfChanged(document.getElementById("thoughts-preview-len"), `${preview.length} / ${maxTotal}`);
+}
+
+function syncThoughtsCard(thoughts) {
+  if (!thoughts || typeof thoughts !== "object") return;
+  _lastThoughtsMeta = thoughts;
+  if (typeof document === "undefined") return;
+  const inputEl = document.getElementById("thoughts-custom-input");
+  if (!inputEl) return;
+  const maxUser = Math.max(0, Number(thoughts.max_user_len ?? 55));
+  inputEl.maxLength = maxUser;
+  if (document.activeElement !== inputEl) {
+    inputEl.value = String(thoughts.custom_text || "");
+  }
+  updateThoughtsPreviewAndCounter(inputEl.value);
+}
+
 function applyStateData(data) {
   if (!data || !data.success) return;
   liveSlices.data.state = data;
   syncTermsModal(data);
+  if (data.thoughts) {
+    syncThoughtsCard(data.thoughts);
+  }
   if (data.app_version) {
     renderAppVersionBadge(data.app_version);
   }
@@ -356,6 +413,47 @@ if (typeof document !== "undefined" && typeof window !== "undefined") {
   };
   document.addEventListener("visibilitychange", _onResumeSync);
   window.addEventListener("focus", _onResumeSync);
+
+  const _thoughtsInput = document.getElementById("thoughts-custom-input");
+  const _thoughtsSaveBtn = document.getElementById("btn-thoughts-save");
+  const _thoughtsClearBtn = document.getElementById("btn-thoughts-clear");
+  if (_thoughtsInput) {
+    _thoughtsInput.addEventListener("input", () => {
+      updateThoughtsPreviewAndCounter(_thoughtsInput.value);
+    });
+  }
+  const _saveThoughtsValue = async (val) => {
+    if (_thoughtsSaveBtn) _thoughtsSaveBtn.disabled = true;
+    if (_thoughtsClearBtn) _thoughtsClearBtn.disabled = true;
+    try {
+      const res = await apiFetch("/thoughts", {
+        method: "PATCH",
+        body: JSON.stringify({ custom_text: val }),
+      });
+      if (res && res.thoughts) {
+        if (_thoughtsInput) _thoughtsInput.value = String(res.thoughts.custom_text || "");
+        syncThoughtsCard(res.thoughts);
+      }
+      if (typeof showToast === "function") {
+        showToast(val ? "Мысли обновлены" : "Включен автоподбор фразы", "success");
+      }
+    } catch (err) {
+      if (typeof showToast === "function") showToast(`Ошибка: ${err.message}`, "error");
+    } finally {
+      if (_thoughtsSaveBtn) _thoughtsSaveBtn.disabled = false;
+      if (_thoughtsClearBtn) _thoughtsClearBtn.disabled = false;
+    }
+  };
+  if (_thoughtsSaveBtn && _thoughtsInput) {
+    _thoughtsSaveBtn.addEventListener("click", () => _saveThoughtsValue(_thoughtsInput.value));
+  }
+  if (_thoughtsClearBtn && _thoughtsInput) {
+    _thoughtsClearBtn.addEventListener("click", () => {
+      _thoughtsInput.value = "";
+      updateThoughtsPreviewAndCounter("");
+      _saveThoughtsValue("");
+    });
+  }
 
   const _termsChk = document.getElementById("terms-accept-checkbox");
   const _termsBtn = document.getElementById("btn-accept-terms");

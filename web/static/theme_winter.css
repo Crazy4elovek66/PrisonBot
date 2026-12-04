@@ -302,3 +302,13 @@ html[data-theme="concrete-copper"][data-season="winter"] .terms-checkbox-row {
   border-color: rgba(168, 206, 236, 0.16);
 }
 
+html[data-theme="concrete-copper"][data-season="winter"] .thoughts-custom-input,
+html[data-theme="concrete-copper"][data-season="winter"] .thoughts-preview-box {
+  background: #0f141d;
+  border-color: rgba(168, 206, 236, 0.16);
+}
+
+html[data-theme="concrete-copper"][data-season="winter"] .thoughts-custom-input:focus {
+  border-color: rgba(168, 206, 236, 0.45);
+}
+
