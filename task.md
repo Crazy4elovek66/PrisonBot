@@ -1,96 +1,103 @@
-# ТЕХНИЧЕСКОЕ ЗАДАНИЕ: ИСПРАВЛЕНИЕ ОШИБКИ `apiCall is not defined` В `web/static/js/sled.js`, АУДИТ КЛИЕНТСКИХ ВЫЗОВОВ И БАМП КЭША АССЕТОВ
+# ТЕХНИЧЕСКОЕ ЗАДАНИЕ: ИСПРАВЛЕНИЕ `AttributeError` (`DomainState.is_stale`) В `web/routers/sled.py`, АУДИТ `StateHub` В МОДУЛЕ «САНКИ» И ТЕСТЫ НА ПРОГРЕТЫЙ КЭШ
 
-Ты выступаешь в роли Senior Frontend & Full-Stack инженера (Vanilla JavaScript / Node.js / FastAPI / Pytest).
+Ты выступаешь в роли Senior Backend Python инженера (Python 3.10/3.11 / FastAPI / SQLAlchemy 2.0 / PostgreSQL 18 / Pytest).
 
-После деплоя раздела события **«Санки»** в консоли браузера при открытии раздела и при получении обновлений возникает ошибка времени выполнения:
-`sled.js:208 loadSledState error: ReferenceError: apiCall is not defined at loadSledState (sled.js:203:18)`.
+После деплоя раздела события **«Санки»** фронтенд успешно обращается к `GET /api/v1/sled/state`, но сервер возвращает `HTTP 500`:
+```text
+File "/opt/prisonbot/web/routers/sled.py", line 71, in get_sled_state
+  if dom is not None and isinstance(dom.data, dict) and dom.data and not dom.is_stale():
+AttributeError: 'DomainState' object has no attribute 'is_stale'
+```
 
-Причина: в новом модуле `web/static/js/sled.js` использован вызов несуществующей функции `apiCall(...)` вместо реального HTTP-хелпера, объявленного в `web/static/app.js` и используемого в остальных модулях `web/static/js/*.js`. Необходимо заменить все ошибочные вызовы, проверить весь `web/static/js/sled.js` на отсутствие других неопределенных идентификаторов, добавить регрессионный тест и выполнить синхронный бамп кэша ассетов.
+Причина: в `web/routers/sled.py` при чтении кэша из `StateHub` вызывается несуществующий метод `dom.is_stale()`. В тестах `StateHub` был пустым (`dom is None`), поэтому ветка проверки свежести не выполнялась; на боевом сервере `SledWorker` уже успел записать срез в `StateHub`, что сразу привело к `AttributeError`.
+
+Необходимо исправить работу с `DomainState` в `web/routers/sled.py` строго по реальному контракту `core/state_hub.py`, провести полный аудит `web/routers/sled.py` и `workers/sled_worker.py` на предмет других несовпадающих методов/атрибутов `StateHub` и покрыть тестами сценарии с уже прогретым кэшем.
 
 **Жесткие ограничения и правила безопасности:**
-- **Никаких правок бэкенда без необходимости:** если проблема локализована строго на фронтенде (`web/static/js/sled.js`), не менять `workers/*`, `client/*`, `core/db/*` и `web/routers/*`.
-- **Запрет Emoji и пустых кнопок:** сохранить 100% соответствие `tests/test_ui_theme.py` (в клиентском UI без Emoji и пустых `<button></button>`).
-- **НЕ менять** `version.json` вручную, **НЕ выполнять** `git commit`, `git push` и ручной SSH/SFTP-деплой на VPS.
-- В `RELEASE_NOTES.md` и рекомендованном сообщении коммита использовать строго нейтральные пользовательские формулировки (`<!-- bump: patch -->`) без упоминания внутренней архитектуры и имен JS-функций.
+- **Не трогать клиентский фронтенд и `version.json`:** файлы `web/static/*`, `core/version.py` и `version.json` в этой задаче не изменяются (исправление строго серверное).
+- **Многопользовательская изоляция:** кэш `StateHub` в `web/routers/sled.py` и `workers/sled_worker.py` обязан оставаться строго изолированным по `account_id`.
+- **НЕ выполнять** `git commit`, `git push` и ручной SSH/SFTP-деплой на VPS.
+- В `RELEASE_NOTES.md` и рекомендованном сообщении коммита использовать строго нейтральные пользовательские формулировки (`<!-- bump: patch -->`) без упоминания внутренней архитектуры и имен классов.
 - Во всех файлах, комментариях, тестах и `RELEASE_NOTES.md` использовать обычный дефис `-` вместо длинного тире.
 
 ---
 
 ## 1. ЦЕЛЬ И БИЗНЕС-ТРЕБОВАНИЯ
 
-### 1.1. Замена `apiCall` на реальный HTTP-хелпер из `web/static/app.js`
-- Проверить в `web/static/app.js` и соседних модулях (`web/static/js/games_ui.js`, `web/static/js/bosses_prisons.js`, `web/static/js/profile_routine.js`), как именно называется, какую сигнатуру принимает и что возвращает глобальный HTTP-хелпер (например, `apiFetch` / `apiRequest` / `fetchJson` - сверяться строго по коду `web/static/app.js`).
-- Заменить все вызовы `apiCall(...)` в `web/static/js/sled.js` (в `loadSledState`, ручном запуске заезда `POST /api/v1/sled/race`, переключении тумблера автослива и выборе силы толчка `PATCH /api/v1/sled/config` и любых других местах) на реальный хелпер с точным соблюдением формата аргументов (`method`, `body` / `json`, обработка ошибок и `res.json()` / уже распарсенного объекта).
+### 1.1. Исправление проверки свежести `DomainState` в `web/routers/sled.py`
+- Изучить реальный контракт `DomainState` и `StateHub` в `core/state_hub.py` (а также как свежесть кэша проверяется в соседних роутерах `web/routers/games.py`, `web/routers/profile.py`, `web/routers/bosses.py`).
+- Заменить ошибочный вызов `dom.is_stale()` в `web/routers/sled.py` (строка `71` и любые другие места) на корректную проверку актуальности по реальным полям `DomainState` (например, сравнение `updated_at` / `monotonic` с TTL, либо использование существующего метода `StateHub`, если он предусмотрен).
+- Убедиться, что при `force=False` и свежем прогретом кэше возвращаются актуальные данные (с пересчетом текущей дыхалки и таймера до `+1` на текущий момент `now`, чтобы пользователь всегда видел точный таймер даже из кэша), а при `force=True` или устаревшем/пустом кэше выполняется свежий запрос к `SledAPI`.
 
-### 1.2. Полный аудит внешних ссылок в `web/static/js/sled.js`
-- Проверить все внешние функции и глобальные переменные, к которым обращается `web/static/js/sled.js` (уведомления/тосты, форматирование чисел, таймеры, `state`, `window.*`, DOM-элементы из `web/static/index.html`).
-- Убедиться, что при открытии вкладки «Санки», переключении вкладки браузера (`visibilitychange`), обновлении по SSE (`live_sse.js`), переключении тумблера автослива, переключении силы толчка (`weak` / `normal` / `strong`) и нажатии ручного заезда в консоли не возникает ни одной ошибки `ReferenceError` или `TypeError`.
-
-### 1.3. Синхронный бамп версий ассетов
-- Синхронно обновить:
-  - `ASSET_VERSION = "20261204_08"` в `web/static/app.js`, `web/static/index.html` и `core/version.py`;
-  - `ASSET_CACHE_NAME = "prisonbot-assets-v77"` в `web/static/sw.js`.
-- Обновить соответствующие ожидания версий в тестах (`tests/test_asset_cache.py`, `tests/test_ui_theme.py`, `tests/test_web_endpoints.py`, `tests/test_phase2d_frontend_modules.py`, `tests/test_post_launch_fixes.py`, `tests/test_pre_phase2_fixes.py`, `tests/test_improvements_v2.py`), не трогая `version.json`.
+### 1.2. Аудит `web/routers/sled.py`, `workers/sled_worker.py` и `client/api/sled.py`
+- Проверить все обращения к `state_hub`, `DomainState`, `runtime_registry`, `sled_api`, `ActionLog` и `BotConfig` во всех трех файлах модуля «Санки»:
+  - `GET /api/v1/sled/state` (с холодным кэшем, свежим кэшем, устаревшим кэшем и `?force=true`);
+  - `POST /api/v1/sled/race` (чтение/обновление `StateHub`, запись `ActionLog`, обработка ответа игры);
+  - `PATCH /api/v1/sled/config` (обновление `BotConfig`, пробуждение планировщика для `account_id`, обновление/инвалидация `StateHub`);
+  - `SledWorker.run_cycle` / `_run_cycle_locked` (все вызовы `state_hub.*`, `on_wakeup_schedule`, `server_health_monitor`).
+- Устранить любые другие потенциальные `AttributeError` / `TypeError` на живом прогретом состоянии.
 
 ---
 
 ## 2. КОНФИГУРАЦИЯ
 
 ### Изменяемые файлы
-- `web/static/js/sled.js` - замена `apiCall` на реальный HTTP-хелпер из `web/static/app.js` и устранение любых других невалидных ссылок.
-- `web/static/app.js`, `web/static/index.html`, `web/static/sw.js`, `core/version.py` - синхронный бамп до `ASSET_VERSION = "20261204_08"` и `prisonbot-assets-v77`.
-- `tests/test_sled.py` - регрессионный тест (проверка отсутствия `apiCall` и реального выполнения ключевых функций `sled.js` в Node.js VM с контрактом хелпера из `app.js`).
-- Тесты версий ассетов (`test_asset_cache.py`, `test_ui_theme.py`, `test_web_endpoints.py`, `test_phase2d_frontend_modules.py`, `test_post_launch_fixes.py`, `test_pre_phase2_fixes.py`, `test_improvements_v2.py`).
+- `web/routers/sled.py` - исправление работы с `DomainState` / `StateHub` (устранение `dom.is_stale()`) и актуализация таймера дыхалки при чтении из кэша.
+- `workers/sled_worker.py` - только если аудит выявит дополнительные несовпадения методов/атрибутов `StateHub` или других сервисов.
+- `tests/test_sled.py` - новые регрессионные тесты на прогретый (свежий и устаревший) кэш `StateHub` для всех эндпоинтов `/api/v1/sled/*`.
 - `RELEASE_NOTES.md` - нейтральная заметка (`<!-- bump: patch -->`).
 
 ---
 
 ## 3. ЛОГИКА / АРХИТЕКТУРА
 
-### 3.1. Контрактная проверка `sled.js` в Node.js
-- Помимо синтаксической проверки `node --check`, проверить реальное выполнение `loadSledState`, обработчиков переключения `auto_sled_enabled` / `sled_push_power` и ручного заезда в изолированном контексте `node` (через `vm.runInNewContext`), пробросив туда только те глобальные функции, которые реально объявлены в `web/static/app.js` (без мока `apiCall`). Это гарантирует, что скрытые `ReferenceError` не повторятся.
+### 3.1. Чтение состояния «Санок» из прогретого `StateHub`
+```text
+GET /api/v1/sled/state (account_id = N, force = False/True)
+  ├── Если force == False и DomainState в StateHub[N]["sled"] существует и не истек по TTL:
+  │     └── Взять данные из кэша + пересчитать breath.current / next_regen_in_sec на текущий now_ts -> HTTP 200
+  └── Иначе (force == True, кэш пуст или TTL истек):
+        └── Запросить свежие данные через SledAPI -> обновить StateHub[N]["sled"] -> HTTP 200
+```
 
 ### 3.2. Обновление `RELEASE_NOTES.md`
 ```markdown
 <!-- bump: patch -->
-Исправлена загрузка состояния и управление заездами в разделе события «Санки».
+Исправлена ошибка загрузки состояния события «Санки» при использовании кэшированных данных.
 ```
 
 ---
 
 ## 4. ТЕСТИРОВАНИЕ
 
-1. **Регрессионные проверки в `tests/test_sled.py`:**
-   - В `web/static/js/sled.js` нет вызовов `apiCall(`.
-   - Используемый в `web/static/js/sled.js` HTTP-хелпер реально объявлен в `web/static/app.js`.
-   - Smoke-прогон через `node` подтверждает успешное выполнение `loadSledState`, переключения силы толчка и ручного заезда без `ReferenceError`.
-2. **Проверка JS, целевых тестов и полного регрессионного прогона на PostgreSQL 18.7:**
-   - `node --check` для `web/static/app.js`, всех `web/static/js/*.js`, `web/static/sw.js` и `web/static/admin/admin.js` -> код `0`.
+1. **Новые регрессионные тесты в `tests/test_sled.py`:**
+   - **Прогретый свежий кэш `StateHub`:** предварительно записать состояние санок через `state_hub.set_domain_data(account_id, "sled", ...)` (так же, как это делает `SledWorker`), выполнить `GET /api/v1/sled/state` (без `force`) -> убедиться, что возвращается `HTTP 200` (без `AttributeError`), `SledAPI` повторно не дергается, а данные соответствуют аккаунту.
+   - **Прогретый устаревший кэш и `?force=true`:** при устаревшем `DomainState` или при `?force=true` `GET /api/v1/sled/state` возвращает `HTTP 200`, вызывает `SledAPI` и обновляет `StateHub`.
+   - **Работа `POST /api/v1/sled/race` и `PATCH /api/v1/sled/config` поверх прогретого `StateHub`:** оба эндпоинта возвращают `HTTP 200` и корректно обновляют состояние и баланс жетонов для текущего `account_id` без затрагивания других аккаунтов.
+2. **Полный регрессионный прогон на PostgreSQL 18.7:**
+   - `python -m pytest -v tests/test_sled.py tests/test_web_hardening.py` -> `0 failed`, `0 errors`.
    - `python -m pytest -q tests/` -> `0 failed`, `0 errors`, без висячих схем `t_*` и таблиц в `public`.
 
 ---
 
 ## 5. ПОРЯДОК РЕАЛИЗАЦИИ ДЛЯ АГЕНТА
 
-- [ ] **Шаг 1. Аудит `web/static/app.js` и `web/static/js/sled.js`**:
-  - Определить точное имя и сигнатуру HTTP-хелпера в `web/static/app.js` (и проверить, как его вызывают `games_ui.js` / `bosses_prisons.js`).
-  - Проверить все внешние вызовы в `web/static/js/sled.js` и заменить `apiCall` (и любые другие несуществующие идентификаторы) на реальные функции.
-- [ ] **Шаг 2. Синхронный бамп ассетов и обновление `RELEASE_NOTES.md`**:
-  - Обновить `ASSET_VERSION = "20261204_08"` (`app.js`, `index.html`, `core/version.py`) и `prisonbot-assets-v77` (`sw.js`), обновить тесты версий и `RELEASE_NOTES.md` (`<!-- bump: patch -->`), не трогая `version.json`.
-- [ ] **Шаг 3. Регрессионный тест и финальная верификация**:
-  - Добавить в `tests/test_sled.py` проверку отсутствия `apiCall` и Node.js smoke-тест вызовов `sled.js`.
-  - Прогнать `node --check`, целевые тесты и полный `python -m pytest -q tests/` на PostgreSQL 18.7 (`0 failed`, `0 errors`).
+- [ ] **Шаг 1. Аудит `core/state_hub.py`, `web/routers/sled.py` и `workers/sled_worker.py`**:
+  - Проверить реальные атрибуты и методы `DomainState` в `core/state_hub.py` и паттерн проверки свежести в других роутерах.
+  - Проверить все вызовы `state_hub` и `DomainState` в `web/routers/sled.py` и `workers/sled_worker.py`.
+- [ ] **Шаг 2. Исправление `web/routers/sled.py` и добавление тестов на прогретый кэш**:
+  - Заменить `dom.is_stale()` на корректную проверку по контракту `DomainState`.
+  - Добавить в `tests/test_sled.py` тесты на свежий кэш, устаревший кэш, `?force=true`, а также `race` и `config` с прогретым `StateHub`.
+  - Обновить `RELEASE_NOTES.md` (`<!-- bump: patch -->`), не трогая `web/static/*`, `core/version.py` и `version.json`.
+- [ ] **Шаг 3. Финальная верификация**:
+  - Прогнать целевые тесты и полный `python -m pytest -q tests/` на PostgreSQL 18.7 (`0 failed`, `0 errors`).
   - Очистить `__pycache__` и `.pytest_cache`, убедиться в чистоте `prisonbot_test` и `git status --short` (`git commit` и `git push` НЕ делать!).
-  - В итоговом отчете указать: 1) какой именно HTTP-хелпер из `app.js` применен и сколько мест исправлено в `sled.js`, 2) подтверждение отсутствия других `ReferenceError` через Node.js smoke-прогон, 3) результаты тестов и рекомендованное **нейтральное русскоязычное commit-сообщение**.
+  - В итоговом отчете указать: 1) как именно исправлена проверка свежести `DomainState` в `web/routers/sled.py`, 2) результаты аудита `workers/sled_worker.py`, 3) результаты тестов и рекомендованное **нейтральное русскоязычное commit-сообщение**.
 
 ### Команды верификации
 
 ```bash
-node --check web/static/app.js
-for f in web/static/js/*.js; do node --check "$f"; done
-node --check web/static/sw.js
-node --check web/static/admin/admin.js
-python -m pytest -v tests/test_sled.py tests/test_ui_theme.py tests/test_asset_cache.py tests/test_phase2d_frontend_modules.py tests/test_web_endpoints.py
+python -m pytest -v tests/test_sled.py tests/test_web_hardening.py
 python -m pytest -q tests/
 git status --short
 ```
