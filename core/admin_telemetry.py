@@ -208,7 +208,7 @@ async def collect_global_candidates_summary(db_engine: Optional[Any] = None) -> 
                 (
                     await session.scalar(
                         select(func.count(TrackedCandidate.id)).where(
-                            TrackedCandidate.last_seen_at >= cutoff_24h
+                            TrackedCandidate.first_seen_at >= cutoff_24h
                         )
                     )
                 )

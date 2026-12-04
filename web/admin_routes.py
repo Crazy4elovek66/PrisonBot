@@ -107,7 +107,7 @@ def _serialize_status_guard(cfg: BotConfig) -> Dict[str, Any]:
     return {
         "enabled": bool(getattr(cfg, "status_guard_enabled", False)),
         "text": str(getattr(cfg, "status_guard_text", "") or ""),
-        "intervalMinutes": int(getattr(cfg, "status_guard_interval_minutes", 10) or 10),
+        "intervalMinutes": int(getattr(cfg, "status_guard_interval_minutes", 3) or 3),
         "lastObserved": str(getattr(cfg, "status_guard_last_observed", "") or ""),
         "lastEnforcedAt": last_enforced.isoformat() if last_enforced else None,
         "maxLength": MAX_STATUS_MESSAGE_LENGTH,
@@ -1000,11 +1000,28 @@ async def update_admin_status_guard(
                 .where(BotConfig.account_id == account_id)
                 .values(**updates)
             )
+            if "status_guard_interval_minutes" in updates:
+                await session.execute(
+                    update(BotConfig).values(status_guard_interval_minutes=updates["status_guard_interval_minutes"])
+                )
 
     cfg = await get_or_create_config(account_id, engine)
     ctrl = getattr(bot_context, "scheduler_controller", None)
-    if ctrl is not None and "status_guard_interval_minutes" in updates and hasattr(ctrl, "reschedule_status_guard"):
-        ctrl.reschedule_status_guard(cfg.status_guard_interval_minutes)
+    if "status_guard_interval_minutes" in updates:
+        new_sg_iv = int(cfg.status_guard_interval_minutes)
+        seen_ctrls = set()
+        if ctrl is not None and hasattr(ctrl, "reschedule_status_guard"):
+            ctrl.reschedule_status_guard(new_sg_iv)
+            seen_ctrls.add(id(ctrl))
+        try:
+            from core.runtime_registry import runtime_registry
+            for rt_item in runtime_registry.all_runtimes().values():
+                rt_ctrl = getattr(rt_item, "scheduler_controller", None)
+                if rt_ctrl is not None and id(rt_ctrl) not in seen_ctrls and hasattr(rt_ctrl, "reschedule_status_guard"):
+                    rt_ctrl.reschedule_status_guard(new_sg_iv)
+                    seen_ctrls.add(id(rt_ctrl))
+        except Exception:
+            pass
 
     should_trigger = (
         updates.get("status_guard_enabled") is True

@@ -37,8 +37,9 @@ _last_live_biz_data: Dict[int, Dict[str, Any]] = {}
 
 
 def get_runtime(account_id: int = 1) -> AccountRuntime:
-    """Возвращает изолированный рантайм указанного account_id (при 1 - bot_context)."""
-    rt = get_account_runtime(account_id, fallback_default=True)
+    """Возвращает изолированный рантайм указанного account_id (fallback к 1 только если account_id == 1)."""
+    acc_id = int(account_id or 1)
+    rt = get_account_runtime(acc_id, fallback_default=(acc_id == 1))
     if getattr(rt, "db_engine", None) is None:
         fallback_eng = getattr(bot_context, "db_engine", None)
         if fallback_eng is not None:

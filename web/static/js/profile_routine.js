@@ -128,14 +128,16 @@ function syncAllVisibleCounters(data) {
     if (snap.paper !== undefined) setTextIfChanged(document.getElementById("cur-paper"), formatNum(snap.paper));
     if (snap.soap !== undefined) setTextIfChanged(document.getElementById("cur-soap"), formatNum(snap.soap));
     if (snap.stew !== undefined) setTextIfChanged(document.getElementById("cur-stew"), formatNum(snap.stew));
-    if (snap.energy !== undefined && snap.maxEnergy !== undefined) {
-      const curE = Number(snap.energy || 0);
-      const maxE = Math.max(1, Number(snap.maxEnergy || 50));
-      setTextIfChanged(document.getElementById("stat-energy"), `${curE}/${maxE}`);
-      setTextIfChanged(document.getElementById("prison-stat-energy"), `${curE}/${maxE}`);
-      const pct = Math.min(100, Math.round((curE / maxE) * 100));
-      setWidthIfChanged(document.getElementById("energy-progress-fill"), `${pct}%`);
-      setWidthIfChanged(document.getElementById("prison-energy-progress-fill"), `${pct}%`);
+    if (snap.energy !== undefined && snap.energy !== null && snap.maxEnergy !== undefined && Number(snap.maxEnergy) > 0) {
+      const curE = Number(snap.energy);
+      const maxE = Math.max(1, Number(snap.maxEnergy));
+      if (Number.isFinite(curE) && curE >= 0) {
+        setTextIfChanged(document.getElementById("stat-energy"), `${curE}/${maxE}`);
+        setTextIfChanged(document.getElementById("prison-stat-energy"), `${curE}/${maxE}`);
+        const pct = Math.min(100, Math.round((curE / maxE) * 100));
+        setWidthIfChanged(document.getElementById("energy-progress-fill"), `${pct}%`);
+        setWidthIfChanged(document.getElementById("prison-energy-progress-fill"), `${pct}%`);
+      }
     }
   }
   if (data.game_resources) {
@@ -877,13 +879,17 @@ function renderProfileData(data) {
   const totalTalents = window.totalTalentsCached || prof.talentPointsTotal || prof.talents || 0;
   setTextIfChanged(document.getElementById("stat-talents"), formatNum(totalTalents));
 
-  const curEnergy = prof.energy || 0;
-  const maxEnergy = prof.maxEnergy || 50;
-  setTextIfChanged(document.getElementById("stat-energy"), `${curEnergy}/${maxEnergy}`);
-  setTextIfChanged(document.getElementById("prison-stat-energy"), `${curEnergy}/${maxEnergy}`);
-  const energyPct = Math.min(100, Math.round((curEnergy / maxEnergy) * 100));
-  setWidthIfChanged(document.getElementById("energy-progress-fill"), `${energyPct}%`);
-  setWidthIfChanged(document.getElementById("prison-energy-progress-fill"), `${energyPct}%`);
+  if (prof.energy !== undefined && prof.energy !== null && Number(prof.maxEnergy) > 0) {
+    const curEnergy = Number(prof.energy);
+    const maxEnergy = Number(prof.maxEnergy);
+    if (Number.isFinite(curEnergy) && curEnergy >= 0) {
+      setTextIfChanged(document.getElementById("stat-energy"), `${curEnergy}/${maxEnergy}`);
+      setTextIfChanged(document.getElementById("prison-stat-energy"), `${curEnergy}/${maxEnergy}`);
+      const energyPct = Math.min(100, Math.round((curEnergy / maxEnergy) * 100));
+      setWidthIfChanged(document.getElementById("energy-progress-fill"), `${energyPct}%`);
+      setWidthIfChanged(document.getElementById("prison-energy-progress-fill"), `${energyPct}%`);
+    }
+  }
   updateEnergyTimer();
 
   setTextIfChanged(document.getElementById("cur-cigs"), formatNum(cur.cigarettes));
@@ -1063,8 +1069,9 @@ function updateEnergyTimer() {
   ].filter(Boolean);
   if (!playerProfile || !playerProfile.profile) return;
   const prof = playerProfile.profile;
-  const rawEnergy = Number(prof.energy || 0);
-  const maxEnergy = Number(prof.maxEnergy || 50);
+  const rawEnergy = Number(prof.energy);
+  const maxEnergy = Number(prof.maxEnergy);
+  if (!Number.isFinite(rawEnergy) || !Number.isFinite(maxEnergy) || maxEnergy <= 0) return;
 
   const lastTimeStr = prof.lastEnergyRestoreTime;
   const interval = Math.max(1, Number(prof.energyRestoreIntervalSeconds || 300));

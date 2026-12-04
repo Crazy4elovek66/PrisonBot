@@ -14,6 +14,7 @@ CATEGORY_NAMES = {
     1: "Беспредельщики",
     2: "Надзиратели",
     3: "Рецидивисты",
+    4: "Засекречено",
 }
 
 BOSS_MODE_LABELS = {
@@ -135,7 +136,7 @@ class BossAPI:
         bosses_by_id = {b["id"]: dict(b) for b in catalog}
 
         # Опрос API игры для живых данных сессий/наград
-        categories = [1, 2, 3]
+        categories = [1, 2, 3, 4]
         tasks = [self.get_boss_list(category_id=cid) for cid in categories]
         results = await asyncio.gather(*tasks, return_exceptions=True)
 
@@ -156,11 +157,19 @@ class BossAPI:
                     if "baseHp" in boss_data and boss_data["baseHp"]:
                         target["baseHp"] = int(boss_data["baseHp"])
                     if "keysRequired" in boss_data:
-                        kr = boss_data["keysRequired"]
-                        target["requiredKeyBossId"] = kr.get("bossId")
-                        target["requiredKeyBossName"] = kr.get("bossName")
-                        target["requiredKeysCount"] = kr.get("count", 0)
-                        target["keyLabel"] = f"от {kr.get('bossName')}" if kr.get("bossName") else "Без ключей"
+                        kr = boss_data["keysRequired"] or {}
+                        target["requiredKeyBossId"] = kr.get("bossId") if isinstance(kr, dict) else None
+                        target["requiredKeyBossName"] = kr.get("bossName") if isinstance(kr, dict) else None
+                        target["requiredKeysCount"] = int(kr.get("count", 0) or 0) if isinstance(kr, dict) else 0
+                        target["keyLabel"] = f"от {kr.get('bossName')}" if (isinstance(kr, dict) and kr.get("bossName")) else "Без ключей"
+                    if "dailyLimit" in item and item["dailyLimit"] is not None:
+                        target["dailyLimit"] = int(item["dailyLimit"])
+                    elif "dailyLimit" in boss_data and boss_data["dailyLimit"] is not None:
+                        target["dailyLimit"] = int(boss_data["dailyLimit"])
+                    if "dailyWins" in item and item["dailyWins"] is not None:
+                        target["dailyWins"] = int(item["dailyWins"])
+                    elif "dailyWins" in boss_data and boss_data["dailyWins"] is not None:
+                        target["dailyWins"] = int(boss_data["dailyWins"])
                     # Извлечение объекта access (из item или boss_data)
                     acc_obj = item.get("access") or boss_data.get("access")
                     if acc_obj:
@@ -590,7 +599,6 @@ class BossAPI:
     # keyBossId - ID босса-донора, чей ключ зачисляется в playerStats.keys.
     # Кат. 1 (Беспредельщики) до Лютого включительно (рубли) и Кат. 2 (Надзиратели) до Беса включительно (бумага).
     BUYABLE_BOSS_KEYS_SPEC: Dict[int, Dict[str, Any]] = {
-        2: {"bossId": 2, "keyBossId": 1, "name": "Сизый", "categoryId": 1, "currency": "rubles", "price": 3},
         3: {"bossId": 3, "keyBossId": 2, "name": "Махно", "categoryId": 1, "currency": "rubles", "price": 6},
         4: {"bossId": 4, "keyBossId": 3, "name": "Лютый", "categoryId": 1, "currency": "rubles", "price": 18},
         10: {"bossId": 10, "keyBossId": 9, "name": "Циклоп", "categoryId": 2, "currency": "paper", "price": 3},

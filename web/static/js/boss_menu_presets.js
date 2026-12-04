@@ -503,7 +503,7 @@ function renderBossMenuList() {
             <div style="font-size: 11px; color: var(--muted-foreground); margin-top: 2px;">
               <span>HP: <b class="boss-hp-val" style="color: #f87171;">${formatNum(currentHp)}</b></span>
               <span style="margin: 0 4px;">•</span>
-              <span>Ключи: <b style="color: ${heldKeys >= keyReq || keyReq === 0 ? '#34d399' : '#fbbf24'};">${keyReq > 0 ? (heldKeys + '/' + keyReq + (keyBoss ? ' (от ' + keyBoss + ')' : '')) : 'Без ключей'}</b></span>
+              <span>Ключи: <b style="color: ${heldKeys >= keyReq || keyReq === 0 ? '#34d399' : '#fbbf24'};">${keyReq > 0 ? (heldKeys + '/' + keyReq + (keyBoss ? ' (от ' + keyBoss + ')' : '')) : `Бесплатно · ${dailyWins} / ${b.dailyLimit || 7} сегодня`}</b></span>
             </div>
           </div>
         </div>
@@ -842,7 +842,7 @@ function renderSingleBossAttackList() {
         <div style="text-align: right;">
           <div style="font-size: 13px; font-weight: 700; color: #f87171;"class="boss-hp-display"> ${formatNum(currentHp)}</div>
           <div style="font-size: 10px; color: var(--muted-foreground);" class="boss-keys-info">
-            ${keyReq > 0 ? `Ключи: <b style="color: ${heldKeys >= keyReq ? '#34d399' : '#f87171'};">${heldKeys}/${keyReq}</b>` : '<span style="color: #34d399;">Без ключей</span>'}
+            ${keyReq > 0 ? `Ключи: <b style="color: ${heldKeys >= keyReq ? '#34d399' : '#f87171'};">${heldKeys}/${keyReq}</b>` : `<span style="color: #34d399;">Бесплатно · ${dailyWins} / ${b.dailyLimit || 7} сегодня</span>`}
           </div>
         </div>
       </div>

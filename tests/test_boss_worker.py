@@ -862,8 +862,13 @@ async def test_boss_api_get_all_bosses():
         if cat == "1":
             return httpx.Response(200, json={
                 "bosses": [
-                    {"id": 1, "name": "Кирпич", "hp": 500, "categoryId": 1, "keyRequirement": 0},
-                    {"id": 2, "name": "Сизый", "hp": 1500, "categoryId": 1, "keyRequirement": 3, "keyBoss": "Кирпич"},
+                    {"id": 2, "name": "Сизый", "hp": 1500, "categoryId": 1, "keyRequirement": 0},
+                ]
+            })
+        elif cat == "4":
+            return httpx.Response(200, json={
+                "bosses": [
+                    {"id": 59, "name": "Кирпич", "hp": 500, "categoryId": 4, "keyRequirement": 0},
                 ]
             })
         elif cat == "2":
@@ -888,24 +893,21 @@ async def test_boss_api_get_all_bosses():
 
     all_bosses = await boss_api.get_all_bosses()
 
-    assert set(requested_cats) == {"1", "2", "3"}
+    assert set(requested_cats) == {"1", "2", "3", "4"}
     # Полный каталог игры насчитывает ровно 58 боссов
     assert len(all_bosses) == 58
 
-    brick = next(b for b in all_bosses if b["id"] == 1)
+    brick = next(b for b in all_bosses if b["id"] == 59)
     assert brick["name"] == "Кирпич"
-    assert brick["categoryName"] == "Беспредельщики"
-    assert brick["baseHp"] == 1000
-    assert brick["modes"]["pacansky"]["hp"] == 1000
+    assert brick["categoryName"] == "Засекречено"
     assert brick["requiredKeyBossId"] is None
     assert brick["requiredKeysCount"] == 0
 
     sizy = next(b for b in all_bosses if b["id"] == 2)
     assert sizy["name"] == "Сизый"
     assert sizy["baseHp"] == 10000
-    assert sizy["requiredKeyBossId"] == 1
-    assert sizy["requiredKeysCount"] == 3
-    assert sizy["requiredKeyBossName"] == "Кирпич"
+    assert sizy["requiredKeyBossId"] is None
+    assert sizy["requiredKeysCount"] == 0
 
     makhno = next(b for b in all_bosses if b["id"] == 3)
     assert makhno["name"] == "Махно"
@@ -935,7 +937,7 @@ async def test_boss_worker_auto_boss_enabled_summon_and_queue(boss_setup):
         cfg_stmt = select(BotConfig).where(BotConfig.account_id == acc_id)
         cfg = (await session.execute(cfg_stmt)).scalar_one()
         cfg.auto_boss_enabled = True
-        cfg.boss_targets = [{"bossId": 1, "mode": "blotnoy", "enabled": True}]
+        cfg.boss_targets = [{"bossId": 59, "mode": "blotnoy", "enabled": True}]
         await session.commit()
 
     def mock_handler(request: httpx.Request):
@@ -947,7 +949,7 @@ async def test_boss_worker_auto_boss_enabled_summon_and_queue(boss_setup):
             return httpx.Response(200, json={
                 "success": True,
                 "state": "active",
-                "session": {"sessionId": "sess_1", "bossId": 1, "currentHp": 1500, "maxHp": 1500},
+                "session": {"sessionId": "sess_1", "bossId": 59, "currentHp": 1500, "maxHp": 1500},
                 "weaponStatsEffective": {"punchChestCooldownSec": 28800},
             })
         elif request.url.path == "/api/boss/start-attack":
@@ -974,7 +976,7 @@ async def test_boss_worker_auto_boss_enabled_summon_and_queue(boss_setup):
     res = await worker.run_cycle()
 
     assert len(summon_calls) == 1
-    assert summon_calls[0]["bossId"] == 1 and summon_calls[0]["mode"] == "blotnoy"
+    assert summon_calls[0]["bossId"] == 59 and summon_calls[0]["mode"] == "blotnoy"
     assert res["boss_active"] is True
 
 
@@ -993,9 +995,9 @@ async def test_boss_worker_required_key_boss_mapping(boss_setup):
         cfg_stmt = select(BotConfig).where(BotConfig.account_id == acc_id)
         cfg = (await session.execute(cfg_stmt)).scalar_one()
         cfg.auto_boss_enabled = True
-        # В очереди сначала Сизый, потом Махно
+        # В очереди сначала Лютый (нужны ключи от Махно), потом Махно (нужны ключи от Сизого)
         cfg.boss_targets = [
-            {"bossId": 2, "mode": "pacansky", "enabled": True},
+            {"bossId": 4, "mode": "pacansky", "enabled": True},
             {"bossId": 3, "mode": "pacansky", "enabled": True},
         ]
         await session.commit()
@@ -1008,7 +1010,7 @@ async def test_boss_worker_required_key_boss_mapping(boss_setup):
                     "state": "inactive",
                     "session": None,
                     "playerStats": {
-                        "keys": {"1": 0, "2": 14},  # 0 ключей от Кирпича, 14 от Сизого
+                        "keys": {"3": 0, "2": 14},  # 0 ключей от Махно, 14 от Сизого
                         "dailyWins": {},
                     }
                 })
@@ -1071,14 +1073,17 @@ def test_boss_catalog_58_order_and_modes():
     cat1 = [b for b in catalog if b["categoryId"] == 1]
     cat2 = [b for b in catalog if b["categoryId"] == 2]
     cat3 = [b for b in catalog if b["categoryId"] == 3]
+    cat4 = [b for b in catalog if b["categoryId"] == 4]
 
-    assert len(cat1) == 25, f"Expected 25 Беспредельщиков, got {len(cat1)}"
+    assert len(cat1) == 24, f"Expected 24 Беспредельщиков, got {len(cat1)}"
     assert len(cat2) == 20, f"Expected 20 Надзирателей, got {len(cat2)}"
     assert len(cat3) == 13, f"Expected 13 Рецидивистов, got {len(cat3)}"
+    assert len(cat4) == 1, f"Expected 1 Засекречено, got {len(cat4)}"
+    assert cat4[0]["id"] == 59 and cat4[0]["name"] == "Кирпич"
 
-    # Проверка порядка в Беспредельщиках
+    # Проверка порядка в Беспредельщиках (начинается с Сизого)
     expected_cat1 = [
-        "Кирпич", "Сизый", "Махно", "Лютый", "Гастролёр", "Шайба", "Бурят", "Дядя Миша",
+        "Сизый", "Махно", "Лютый", "Гастролёр", "Шайба", "Бурят", "Дядя Миша",
         "Бандяк", "Абу", "Гризли", "Феня", "Север", "Мазай", "Хирург", "Пресс",
         "Немой", "Бидон", "Воркута", "Старшой", "Полтос", "Бугор", "Змей", "Гвоздь", "Тротил"
     ]
@@ -3075,7 +3080,7 @@ async def test_boss_worker_live_mode_change_between_battles(boss_setup):
         cfg.auto_boss_summon = True
         cfg.auto_boss_hits = True
         cfg.boss_auto_melee = True
-        cfg.boss_targets = [{"bossId": 1, "mode": "pacansky", "limit": 7, "enabled": True}]
+        cfg.boss_targets = [{"bossId": 59, "mode": "pacansky", "limit": 7, "enabled": True}]
         session.add(cfg)
         await session.commit()
 
@@ -3093,7 +3098,7 @@ async def test_boss_worker_live_mode_change_between_battles(boss_setup):
                     "state": "active",
                     "session": {
                         "sessionId": "s_live_1",
-                        "bossId": 1,
+                        "bossId": 59,
                         "mode": "pacansky",
                         "currentHp": 100,
                         "maxHp": 500,
@@ -3108,7 +3113,7 @@ async def test_boss_worker_live_mode_change_between_battles(boss_setup):
                 "state": "active",
                 "session": {
                     "sessionId": "s_live_2",
-                    "bossId": 1,
+                    "bossId": 59,
                     "mode": "avtoritetny",
                     "currentHp": 1000,
                     "maxHp": 1000,
@@ -3117,7 +3122,7 @@ async def test_boss_worker_live_mode_change_between_battles(boss_setup):
                 "weaponStats": {"punchChestCooldownSec": 28800, "kickBallsCooldownSec": 28800, "pokeEyesCooldownSec": 28800, "kneeEarCooldownSec": 28800},
             })
         if path == "/api/boss/all":
-            return httpx.Response(200, json={"bosses": [{"id": 1, "name": "Кирпич", "isLocked": False, "canAttack": True}]})
+            return httpx.Response(200, json={"bosses": [{"id": 59, "name": "Кирпич", "isLocked": False, "canAttack": True}]})
         if path == "/api/boss/start-attack":
             import json as _json
             body = _json.loads(request.content.decode("utf-8"))
@@ -3148,7 +3153,7 @@ async def test_boss_worker_live_mode_change_between_battles(boss_setup):
         if len(start_calls) == 1 and boot_state["phase"] == 2:
             async with get_session(engine) as s:
                 c = await get_or_create_config(acc_id, engine)
-                c.boss_targets = [{"bossId": 1, "mode": "avtoritetny", "limit": 7, "enabled": True}]
+                c.boss_targets = [{"bossId": 59, "mode": "avtoritetny", "limit": 7, "enabled": True}]
                 s.add(c)
                 await s.commit()
         return await orig_load()
@@ -3182,7 +3187,7 @@ async def test_boss_worker_live_priority_reorder_and_removal(boss_setup):
         cfg.auto_boss_hits = False
         cfg.boss_auto_melee = False
         cfg.boss_targets = [
-            {"bossId": 1, "mode": "pacansky", "limit": 7, "enabled": True},
+            {"bossId": 59, "mode": "pacansky", "limit": 7, "enabled": True},
             {"bossId": 2, "mode": "pacansky", "limit": 7, "enabled": True},
         ]
         session.add(cfg)
@@ -3193,11 +3198,11 @@ async def test_boss_worker_live_priority_reorder_and_removal(boss_setup):
     def mock_handler(request: httpx.Request):
         path = request.url.path
         if path == "/api/boss/bootstrap":
-            return httpx.Response(200, json={"success": True, "state": "idle", "session": None, "playerStats": {"keys": {"1": 10}, "dailyWins": {}}})
+            return httpx.Response(200, json={"success": True, "state": "idle", "session": None, "playerStats": {"keys": {}, "dailyWins": {}}})
         if path == "/api/boss/all":
             return httpx.Response(200, json={
                 "bosses": [
-                    {"id": 1, "name": "Кирпич", "isLocked": False, "canAttack": True},
+                    {"id": 59, "name": "Кирпич", "isLocked": False, "canAttack": True},
                     {"id": 2, "name": "Сизый", "isLocked": False, "canAttack": True},
                 ]
             })
@@ -3214,12 +3219,12 @@ async def test_boss_worker_live_priority_reorder_and_removal(boss_setup):
     boss_api = BossAPI(http_client=http_client)
     worker = BossWorker(account_id=acc_id, boss_api=boss_api, db_engine=engine, enable_jitter=False)
 
-    # 1. Меняем приоритет на Сизый (2) -> Кирпич (1)
+    # 1. Меняем приоритет на Сизый (2) -> Кирпич (59)
     async with get_session(engine) as session:
         cfg = await get_or_create_config(acc_id, engine)
         cfg.boss_targets = [
             {"bossId": 2, "mode": "avtoritetny", "limit": 7, "enabled": True},
-            {"bossId": 1, "mode": "pacansky", "limit": 7, "enabled": True},
+            {"bossId": 59, "mode": "pacansky", "limit": 7, "enabled": True},
         ]
         session.add(cfg)
         await session.commit()
@@ -3229,18 +3234,18 @@ async def test_boss_worker_live_priority_reorder_and_removal(boss_setup):
     assert start_calls[0]["bossId"] == 2
     assert start_calls[0]["mode"] == "avtoritetny"
 
-    # 2. Удаляем Сизого (2) из очереди -> остается только Кирпич (1)
+    # 2. Удаляем Сизого (2) из очереди -> остается только Кирпич (59)
     async with get_session(engine) as session:
         cfg = await get_or_create_config(acc_id, engine)
         cfg.boss_targets = [
-            {"bossId": 1, "mode": "blotnoy", "limit": 7, "enabled": True},
+            {"bossId": 59, "mode": "blotnoy", "limit": 7, "enabled": True},
         ]
         session.add(cfg)
         await session.commit()
 
     await worker.run_cycle()
     assert len(start_calls) == 2
-    assert start_calls[1]["bossId"] == 1
+    assert start_calls[1]["bossId"] == 59
     assert start_calls[1]["mode"] == "blotnoy"
 
 

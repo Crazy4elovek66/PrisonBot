@@ -1,169 +1,6 @@
 [
   {
     "sortOrder": 0,
-    "id": 1,
-    "name": "Кирпич",
-    "title": "Кирпич",
-    "categoryId": 1,
-    "categoryName": "Беспредельщики",
-    "baseHp": 1000,
-    "modes": {
-      "pacansky": {
-        "hp": 1000,
-        "isSolo": false,
-        "currencies": [
-          {
-            "currency": "authority",
-            "label": "Авторитет",
-            "amount": 25
-          },
-          {
-            "currency": "keys",
-            "label": "Ключи",
-            "amount": 1
-          },
-          {
-            "currency": "rubles",
-            "label": "Рубли",
-            "amount": 5
-          }
-        ],
-        "items": [
-          {
-            "kind": "clothing_set",
-            "id": 25,
-            "name": "Комплект \"Узник\"",
-            "setName": "Комплект \"Узник\"",
-            "bonusText": "Не даёт боевых преимуществ.",
-            "modeItemIds": [
-              25,
-              26,
-              27
-            ],
-            "itemIds": [
-              25,
-              26,
-              27
-            ],
-            "modeTotalCount": 3,
-            "totalCount": 3,
-            "setTotalCount": 3,
-            "previewUrl": "assets/PrisonV3/Clotch/prisoner/P/1.webp",
-            "previewParts": [
-              {
-                "id": 25,
-                "name": "Узник",
-                "previewUrl": "assets/PrisonV3/Clotch/prisoner/P/1.webp",
-                "imageUrl": "assets/PrisonV3/Clotch/prisoner/P/1.webp"
-              },
-              {
-                "id": 26,
-                "name": "Узник",
-                "previewUrl": "assets/PrisonV3/Clotch/prisoner/P/2.webp",
-                "imageUrl": "assets/PrisonV3/Clotch/prisoner/P/2.webp"
-              },
-              {
-                "id": 27,
-                "name": "Узник",
-                "previewUrl": "assets/PrisonV3/Clotch/prisoner/P/3.webp",
-                "imageUrl": "assets/PrisonV3/Clotch/prisoner/P/3.webp"
-              }
-            ],
-            "itemsDetail": [
-              {
-                "id": 25,
-                "name": "Узник",
-                "previewUrl": "assets/PrisonV3/Clotch/prisoner/P/1.webp"
-              },
-              {
-                "id": 26,
-                "name": "Узник",
-                "previewUrl": "assets/PrisonV3/Clotch/prisoner/P/2.webp"
-              },
-              {
-                "id": 27,
-                "name": "Узник",
-                "previewUrl": "assets/PrisonV3/Clotch/prisoner/P/3.webp"
-              }
-            ]
-          },
-          {
-            "kind": "camera",
-            "id": 2,
-            "name": "Хата «Кирпич»",
-            "isChance": true,
-            "modeTotalCount": 1,
-            "totalCount": 1,
-            "previewUrl": "assets/PrisonV3/RoomCameraUrl/1/1.png"
-          }
-        ],
-        "camera": {
-          "id": 2,
-          "name": "Хата «Кирпич»",
-          "isChance": true,
-          "previewUrl": "assets/PrisonV3/RoomCameraUrl/1/1.png"
-        }
-      },
-      "odin": {
-        "hp": 1000,
-        "isSolo": true,
-        "currencies": [
-          {
-            "currency": "authority",
-            "label": "Авторитет",
-            "amount": 25
-          },
-          {
-            "currency": "keys",
-            "label": "Ключи",
-            "amount": 1
-          },
-          {
-            "currency": "rubles",
-            "label": "Рубли",
-            "amount": 5
-          }
-        ],
-        "items": [],
-        "camera": null
-      }
-    },
-    "requiredKeyBossId": null,
-    "requiredKeyBossName": null,
-    "requiredKeysCount": 0,
-    "keyLabel": "Без ключей",
-    "dailyLimit": 7,
-    "bonusKeysDamageThreshold": 700,
-    "bonusKeys1DamageThreshold": 300,
-    "keyPrice": null,
-    "combos": null,
-    "bonusTattooThresholds": null,
-    "rublesByDamage": null,
-    "globalReward": {
-      "authority": 25,
-      "keys": 1,
-      "currencies": [
-        {
-          "type": "rubles",
-          "amount": 5
-        }
-      ]
-    },
-    "isLocked": false,
-    "unlockReason": null,
-    "cooldownSeconds": 0,
-    "requiredPrisonId": null,
-    "requiredPrisonName": null,
-    "requiredShift": null,
-    "requiredRuns": 0,
-    "isArrival": false,
-    "battleModes": [
-      "pacansky",
-      "odin"
-    ]
-  },
-  {
-    "sortOrder": 1,
     "id": 2,
     "name": "Сизый",
     "title": "Сизый",
@@ -813,10 +650,10 @@
         "camera": null
       }
     },
-    "requiredKeyBossId": 1,
-    "requiredKeyBossName": "Кирпич",
-    "requiredKeysCount": 3,
-    "keyLabel": "от Кирпич",
+    "requiredKeyBossId": null,
+    "requiredKeyBossName": null,
+    "requiredKeysCount": 0,
+    "keyLabel": "Без ключей",
     "dailyLimit": 7,
     "bonusKeysDamageThreshold": 10000,
     "bonusKeys1DamageThreshold": 3000,
@@ -854,7 +691,7 @@
     ]
   },
   {
-    "sortOrder": 2,
+    "sortOrder": 1,
     "id": 3,
     "name": "Махно",
     "title": "Махно",
@@ -1266,7 +1103,7 @@
     ]
   },
   {
-    "sortOrder": 3,
+    "sortOrder": 2,
     "id": 4,
     "name": "Лютый",
     "title": "Лютый",
@@ -1998,7 +1835,7 @@
     ]
   },
   {
-    "sortOrder": 4,
+    "sortOrder": 3,
     "id": 19,
     "name": "Гастролёр",
     "title": "Гастролёр",
@@ -3184,7 +3021,7 @@
     ]
   },
   {
-    "sortOrder": 5,
+    "sortOrder": 4,
     "id": 5,
     "name": "Шайба",
     "title": "Шайба",
@@ -4192,7 +4029,7 @@
     ]
   },
   {
-    "sortOrder": 6,
+    "sortOrder": 5,
     "id": 6,
     "name": "Бурят",
     "title": "Бурят",
@@ -5660,7 +5497,7 @@
     ]
   },
   {
-    "sortOrder": 7,
+    "sortOrder": 6,
     "id": 7,
     "name": "Дядя Миша",
     "title": "Дядя Миша",
@@ -7626,7 +7463,7 @@
     ]
   },
   {
-    "sortOrder": 8,
+    "sortOrder": 7,
     "id": 21,
     "name": "Бандяк",
     "title": "Бандяк",
@@ -8386,7 +8223,7 @@
     ]
   },
   {
-    "sortOrder": 9,
+    "sortOrder": 8,
     "id": 40,
     "name": "Абу",
     "title": "Абу",
@@ -9144,7 +8981,7 @@
     ]
   },
   {
-    "sortOrder": 10,
+    "sortOrder": 9,
     "id": 23,
     "name": "Гризли",
     "title": "Гризли",
@@ -10090,7 +9927,7 @@
     ]
   },
   {
-    "sortOrder": 11,
+    "sortOrder": 10,
     "id": 27,
     "name": "Феня",
     "title": "Феня",
@@ -11049,7 +10886,7 @@
     ]
   },
   {
-    "sortOrder": 12,
+    "sortOrder": 11,
     "id": 26,
     "name": "Север",
     "title": "Север",
@@ -12021,7 +11858,7 @@
     ]
   },
   {
-    "sortOrder": 13,
+    "sortOrder": 12,
     "id": 41,
     "name": "Мазай",
     "title": "Мазай",
@@ -12760,7 +12597,7 @@
     ]
   },
   {
-    "sortOrder": 14,
+    "sortOrder": 13,
     "id": 8,
     "name": "Хирург",
     "title": "Хирург",
@@ -13369,7 +13206,7 @@
     ]
   },
   {
-    "sortOrder": 15,
+    "sortOrder": 14,
     "id": 25,
     "name": "Пресс",
     "title": "Пресс",
@@ -14398,7 +14235,7 @@
     ]
   },
   {
-    "sortOrder": 16,
+    "sortOrder": 15,
     "id": 29,
     "name": "Немой",
     "title": "Немой",
@@ -16035,7 +15872,7 @@
     ]
   },
   {
-    "sortOrder": 17,
+    "sortOrder": 16,
     "id": 37,
     "name": "Бидон",
     "title": "Бидон",
@@ -17591,7 +17428,7 @@
     ]
   },
   {
-    "sortOrder": 18,
+    "sortOrder": 17,
     "id": 39,
     "name": "Воркута",
     "title": "Воркута",
@@ -17827,7 +17664,7 @@
     ]
   },
   {
-    "sortOrder": 19,
+    "sortOrder": 18,
     "id": 42,
     "name": "Старшой",
     "title": "Старшой",
@@ -19571,7 +19408,7 @@
     ]
   },
   {
-    "sortOrder": 20,
+    "sortOrder": 19,
     "id": 53,
     "name": "Полтос",
     "title": "Полтос",
@@ -21494,7 +21331,7 @@
     ]
   },
   {
-    "sortOrder": 21,
+    "sortOrder": 20,
     "id": 17,
     "name": "Бугор",
     "title": "Бугор",
@@ -23635,7 +23472,7 @@
     ]
   },
   {
-    "sortOrder": 22,
+    "sortOrder": 21,
     "id": 31,
     "name": "Змей",
     "title": "Змей",
@@ -25341,7 +25178,7 @@
     ]
   },
   {
-    "sortOrder": 23,
+    "sortOrder": 22,
     "id": 45,
     "name": "Гвоздь",
     "title": "Гвоздь",
@@ -26848,7 +26685,7 @@
     ]
   },
   {
-    "sortOrder": 24,
+    "sortOrder": 23,
     "id": 56,
     "name": "Тротил",
     "title": "Тротил",
@@ -27403,7 +27240,7 @@
     ]
   },
   {
-    "sortOrder": 25,
+    "sortOrder": 24,
     "id": 9,
     "name": "Палыч",
     "title": "Палыч",
@@ -27528,7 +27365,7 @@
     ]
   },
   {
-    "sortOrder": 26,
+    "sortOrder": 25,
     "id": 10,
     "name": "Циклоп",
     "title": "Циклоп",
@@ -27751,7 +27588,7 @@
     ]
   },
   {
-    "sortOrder": 27,
+    "sortOrder": 26,
     "id": 11,
     "name": "Раиса",
     "title": "Раиса",
@@ -28668,7 +28505,7 @@
     ]
   },
   {
-    "sortOrder": 28,
+    "sortOrder": 27,
     "id": 12,
     "name": "Бес",
     "title": "Бес",
@@ -28925,7 +28762,7 @@
     ]
   },
   {
-    "sortOrder": 29,
+    "sortOrder": 28,
     "id": 13,
     "name": "Паленый",
     "title": "Паленый",
@@ -29198,7 +29035,7 @@
     ]
   },
   {
-    "sortOrder": 30,
+    "sortOrder": 29,
     "id": 14,
     "name": "Близнецы",
     "title": "Близнецы",
@@ -29945,7 +29782,7 @@
     ]
   },
   {
-    "sortOrder": 31,
+    "sortOrder": 30,
     "id": 15,
     "name": "Борзов",
     "title": "Борзов",
@@ -30510,7 +30347,7 @@
     ]
   },
   {
-    "sortOrder": 32,
+    "sortOrder": 31,
     "id": 28,
     "name": "Цербер",
     "title": "Цербер",
@@ -31436,7 +31273,7 @@
     ]
   },
   {
-    "sortOrder": 33,
+    "sortOrder": 32,
     "id": 47,
     "name": "Ёхан",
     "title": "Ёхан",
@@ -32169,7 +32006,7 @@
     ]
   },
   {
-    "sortOrder": 34,
+    "sortOrder": 33,
     "id": 20,
     "name": "Конвой",
     "title": "Конвой",
@@ -33508,7 +33345,7 @@
     ]
   },
   {
-    "sortOrder": 35,
+    "sortOrder": 34,
     "id": 22,
     "name": "Бульдозер",
     "title": "Бульдозер",
@@ -34430,7 +34267,7 @@
     ]
   },
   {
-    "sortOrder": 36,
+    "sortOrder": 35,
     "id": 24,
     "name": "Кусто",
     "title": "Кусто",
@@ -35383,7 +35220,7 @@
     ]
   },
   {
-    "sortOrder": 37,
+    "sortOrder": 36,
     "id": 38,
     "name": "Фин",
     "title": "Фин",
@@ -36340,7 +36177,7 @@
     ]
   },
   {
-    "sortOrder": 38,
+    "sortOrder": 37,
     "id": 16,
     "name": "Дюбель",
     "title": "Дюбель",
@@ -36896,7 +36733,7 @@
     ]
   },
   {
-    "sortOrder": 39,
+    "sortOrder": 38,
     "id": 48,
     "name": "Дантист",
     "title": "Дантист",
@@ -37581,7 +37418,7 @@
     ]
   },
   {
-    "sortOrder": 40,
+    "sortOrder": 39,
     "id": 30,
     "name": "Чугун",
     "title": "Чугун",
@@ -39567,7 +39404,7 @@
     ]
   },
   {
-    "sortOrder": 41,
+    "sortOrder": 40,
     "id": 44,
     "name": "Кнут",
     "title": "Кнут",
@@ -41349,7 +41186,7 @@
     ]
   },
   {
-    "sortOrder": 42,
+    "sortOrder": 41,
     "id": 54,
     "name": "Сыч",
     "title": "Сыч",
@@ -43820,7 +43657,7 @@
     ]
   },
   {
-    "sortOrder": 43,
+    "sortOrder": 42,
     "id": 18,
     "name": "Крест",
     "title": "Крест",
@@ -45418,7 +45255,7 @@
     ]
   },
   {
-    "sortOrder": 44,
+    "sortOrder": 43,
     "id": 55,
     "name": "Гром",
     "title": "Гром",
@@ -47454,7 +47291,7 @@
     ]
   },
   {
-    "sortOrder": 45,
+    "sortOrder": 44,
     "id": 32,
     "name": "Жестянщики",
     "title": "Жестянщики",
@@ -48006,7 +47843,7 @@
     ]
   },
   {
-    "sortOrder": 46,
+    "sortOrder": 45,
     "id": 33,
     "name": "Отбой",
     "title": "Отбой",
@@ -48583,7 +48420,7 @@
     ]
   },
   {
-    "sortOrder": 47,
+    "sortOrder": 46,
     "id": 34,
     "name": "Боцман",
     "title": "Боцман",
@@ -49753,7 +49590,7 @@
     ]
   },
   {
-    "sortOrder": 48,
+    "sortOrder": 47,
     "id": 35,
     "name": "Жульбаны",
     "title": "Жульбаны",
@@ -51092,7 +50929,7 @@
     ]
   },
   {
-    "sortOrder": 49,
+    "sortOrder": 48,
     "id": 46,
     "name": "Чебот",
     "title": "Чебот",
@@ -51825,7 +51662,7 @@
     ]
   },
   {
-    "sortOrder": 50,
+    "sortOrder": 49,
     "id": 51,
     "name": "Крюгер",
     "title": "Крюгер",
@@ -52565,7 +52402,7 @@
     ]
   },
   {
-    "sortOrder": 51,
+    "sortOrder": 50,
     "id": 50,
     "name": "Ташкент",
     "title": "Ташкент",
@@ -53835,7 +53672,7 @@
     ]
   },
   {
-    "sortOrder": 52,
+    "sortOrder": 51,
     "id": 36,
     "name": "Шнифер",
     "title": "Шнифер",
@@ -54678,7 +54515,7 @@
     ]
   },
   {
-    "sortOrder": 53,
+    "sortOrder": 52,
     "id": 52,
     "name": "Бельмондо",
     "title": "Бельмондо",
@@ -55431,7 +55268,7 @@
     ]
   },
   {
-    "sortOrder": 54,
+    "sortOrder": 53,
     "id": 43,
     "name": "Бивень",
     "title": "Бивень",
@@ -56085,7 +55922,7 @@
     ]
   },
   {
-    "sortOrder": 55,
+    "sortOrder": 54,
     "id": 49,
     "name": "Контрабас",
     "title": "Контрабас",
@@ -56816,7 +56653,7 @@
     ]
   },
   {
-    "sortOrder": 56,
+    "sortOrder": 55,
     "id": 57,
     "name": "Шизо",
     "title": "Шизо",
@@ -57712,7 +57549,7 @@
     ]
   },
   {
-    "sortOrder": 57,
+    "sortOrder": 56,
     "id": 58,
     "name": "Лукум",
     "title": "Лукум",
@@ -59009,5 +58846,42 @@
       "avtoritetny",
       "odin"
     ]
+  },
+  {
+    "sortOrder": 57,
+    "id": 59,
+    "name": "Кирпич",
+    "title": "Кирпич",
+    "categoryId": 4,
+    "categoryName": "Засекречено",
+    "baseHp": 0,
+    "hp": 0,
+    "modes": {
+      "pacansky": {
+        "hp": 0,
+        "isSolo": false,
+        "currencies": [],
+        "items": []
+      },
+      "blotnoy": {
+        "hp": 0,
+        "isSolo": false,
+        "currencies": [],
+        "items": []
+      }
+    },
+    "battleModes": [
+      "pacansky",
+      "blotnoy"
+    ],
+    "requiredKeyBossId": null,
+    "requiredKeyBossName": null,
+    "requiredKeysCount": 0,
+    "keyLabel": "Без ключей",
+    "dailyLimit": 7,
+    "isSecret": true,
+    "door": "secret",
+    "bg": "secret",
+    "description": "За победу может выпасть наколка, а в пацанском шмотка падает всегда. В блатном каждая дополнительная награда даёт наколку «Кровавой жатвы». Пробьёшь обе, и за победу падает ещё одна, уже наверняка."
   }
 ]

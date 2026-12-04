@@ -81,6 +81,18 @@ function _obSyncAccountCache(accountId) {
         }
       }
       toRemove.forEach((k) => localStorage.removeItem(k));
+      if (typeof window !== "undefined") {
+        window.playerProfile = null;
+        if (window.liveSlices && window.liveSlices.data) {
+          window.liveSlices.data = {};
+        }
+        if (typeof document !== "undefined") {
+          document.querySelectorAll(".resource-delta").forEach((el) => {
+            el.textContent = "";
+            el.className = "resource-delta is-empty";
+          });
+        }
+      }
     }
     localStorage.setItem("obwak_last_account_id", nextId);
     window._obCurrentAccountId = Number(accountId);

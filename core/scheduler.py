@@ -494,16 +494,20 @@ class SchedulerController:
         """Обновляет интервал задачи StatusGuardWorker в планировщике."""
         if not self.status_guard_worker or not self.scheduler:
             return
-        safe_minutes = max(1, min(1440, int(interval_minutes or 10)))
+        safe_minutes = max(1, min(1440, int(interval_minutes or 3)))
+        sg_jitter_sec = random.randint(10, 25)
         job_id = self._resolve_job_id(f"acc_{self.account_id}_status_guard", f"status_guard_worker_{self.account_id}")
         try:
             if self.scheduler.get_job(job_id):
-                self.scheduler.reschedule_job(job_id, trigger=IntervalTrigger(minutes=safe_minutes))
+                self.scheduler.reschedule_job(
+                    job_id,
+                    trigger=IntervalTrigger(seconds=safe_minutes * 60 + sg_jitter_sec),
+                )
             else:
                 self.scheduler.add_job(
                     self.status_guard_worker.run_cycle,
                     trigger="interval",
-                    minutes=safe_minutes,
+                    seconds=safe_minutes * 60 + sg_jitter_sec,
                     id=job_id,
                     name=f"Status Guard Worker for account {self.account_id}",
                     replace_existing=True,
@@ -754,7 +758,7 @@ def register_account_jobs(
     boss_interval_minutes: Optional[int] = None,
     prison_interval_minutes: Optional[int] = None,
     social_interval_minutes: Optional[int] = None,
-    status_guard_interval_minutes: int = 10,
+    status_guard_interval_minutes: int = 3,
 ) -> List[str]:
     """Регистрирует полный набор фоновых задач одного аккаунта в общем AsyncIOScheduler со staggering."""
     from core.module_registry import module_registry
@@ -824,24 +828,18 @@ def register_account_jobs(
             minutes=4,
         )
     if status_guard_worker is not None:
-        if status_guard_interval_minutes is not None and int(status_guard_interval_minutes) != 10:
-            sg_interval = max(1, min(1440, int(status_guard_interval_minutes)))
-            _add_interval_job(
-                f"acc_{acc_id}_status_guard",
-                module_registry.wrap_job("status_guard", status_guard_worker.run_cycle, account_id=acc_id),
-                minutes=sg_interval,
-                name=f"Status Guard Worker for account {acc_id}",
-            )
-        else:
-            sg_base_sec = max(60, int(getattr(settings, "STATUS_GUARD_INTERVAL_SEC", 180) or 180))
-            sg_jitter_sec = random.randint(10, 25)
-            _add_interval_job(
-                f"acc_{acc_id}_status_guard",
-                module_registry.wrap_job("status_guard", status_guard_worker.run_cycle, account_id=acc_id),
-                seconds=sg_base_sec + sg_jitter_sec,
-                extra_delay=float(sg_jitter_sec),
-                name=f"Status Guard Worker for account {acc_id}",
-            )
+        default_sg_min = max(1, int(getattr(settings, "STATUS_GUARD_INTERVAL_MINUTES", 3) or 3))
+        raw_sg_min = status_guard_interval_minutes if status_guard_interval_minutes is not None else default_sg_min
+        sg_interval_min = max(1, min(1440, int(raw_sg_min)))
+        sg_base_sec = max(60, sg_interval_min * 60)
+        sg_jitter_sec = random.randint(10, 25)
+        _add_interval_job(
+            f"acc_{acc_id}_status_guard",
+            module_registry.wrap_job("status_guard", status_guard_worker.run_cycle, account_id=acc_id),
+            seconds=sg_base_sec + sg_jitter_sec,
+            extra_delay=float(sg_jitter_sec),
+            name=f"Status Guard Worker for account {acc_id}",
+        )
 
     r_interval = routine_interval_minutes or settings.ROUTINE_INTERVAL_MINUTES
     routine_worker.on_business_reschedule = controller.reschedule_business_in
@@ -999,7 +997,7 @@ def create_scheduler(
     boss_interval_minutes: Optional[int] = None,
     prison_interval_minutes: Optional[int] = None,
     social_interval_minutes: Optional[int] = None,
-    status_guard_interval_minutes: int = 10,
+    status_guard_interval_minutes: int = 3,
 ) -> AsyncIOScheduler:
     """Создает и настраивает AsyncIOScheduler + SchedulerController для воркеров и фонового LiveStateHub."""
     scheduler = AsyncIOScheduler()

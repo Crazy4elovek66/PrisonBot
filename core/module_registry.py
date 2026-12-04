@@ -335,7 +335,9 @@ class ModuleRegistry:
                 except Exception:
                     pass
             if d.key == "status_guard":
-                interval_minutes = float(getattr(cfg, "status_guard_interval_minutes", 10) or 10)
+                cfg_sg_iv = float(getattr(cfg, "status_guard_interval_minutes", 3) or 3)
+                if interval_minutes is None or interval_minutes <= 0:
+                    interval_minutes = cfg_sg_iv
 
             # Priority: maintenance -> disabled_by_admin -> paused -> sleeping -> running -> cooldown -> disabled -> error -> idle
             if is_maintenance:

@@ -305,7 +305,7 @@ function renderStatusGuard(data) {
 
   if (enEl) enEl.checked = Boolean(data.enabled);
   if (txtEl && document.activeElement !== txtEl) txtEl.value = String(data.text || "");
-  if (ivEl && document.activeElement !== ivEl) ivEl.value = String(data.intervalMinutes || 10);
+  if (ivEl && document.activeElement !== ivEl) ivEl.value = String(data.intervalMinutes || 3);
   if (obsEl) obsEl.textContent = data.lastObserved ? String(data.lastObserved) : "-";
   if (enfEl) enfEl.textContent = fmtMsk(data.lastEnforcedAt);
   if (cntEl && txtEl) cntEl.textContent = `${txtEl.value.length} / ${data.maxLength || 55}`;
@@ -686,7 +686,7 @@ function initAdminUi() {
   const saveSg = async () => {
     const enabled = Boolean(document.getElementById("cfg-status_guard_enabled")?.checked);
     const text = (document.getElementById("cfg-status_guard_text")?.value || "").trim();
-    const intervalMinutes = parseInt(document.getElementById("cfg-status_guard_interval_minutes")?.value || "10", 10) || 10;
+    const intervalMinutes = parseInt(document.getElementById("cfg-status_guard_interval_minutes")?.value || "3", 10) || 3;
     const res = await adminFetch("/status-guard", {
       method: "PATCH",
       body: JSON.stringify({ enabled, text, intervalMinutes }),

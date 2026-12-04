@@ -191,12 +191,20 @@ async def get_state(
     # Формирование ответа
     snap_data = None
     if snapshot:
+        snap_energy = int(snapshot.energy or 0)
+        snap_max_energy = int(snapshot.max_energy or 0)
+        if snap_max_energy <= 0:
+            prof_slice = hub.get_slice(account_id, "profile", max_age_seconds=3600.0, source_tag=tag)
+            prof_obj = (prof_slice.data or {}).get("profile") if (prof_slice and isinstance(prof_slice.data, dict)) else None
+            if isinstance(prof_obj, dict) and int(prof_obj.get("maxEnergy") or 0) > 0:
+                snap_energy = int(prof_obj.get("energy") or 0)
+                snap_max_energy = int(prof_obj.get("maxEnergy") or 0)
         snap_data = {
             "level": snapshot.level,
             "authority": snapshot.authority,
             "biceps": snapshot.biceps,
-            "energy": snapshot.energy,
-            "maxEnergy": snapshot.max_energy,
+            "energy": snap_energy,
+            "maxEnergy": snap_max_energy,
             "cigarettes": snapshot.cigarettes,
             "sugar": snapshot.sugar,
             "rubles": snapshot.rubles,

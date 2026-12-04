@@ -362,10 +362,13 @@ async def test_three_level_thoughts_modes_auto_transition_and_api(monkeypatch):
         off_usr_api.update_status_message.assert_not_awaited()
 
         # PATCH /api/v1/thoughts при enabled=False -> чистый текст до 55 символов без @obwak_bot
+        from core.runtime_registry import runtime_registry
         monkeypatch.setattr(settings, "WEB_ADMIN_TOKEN", "thoughts_off_tok")
         monkeypatch.setattr(bot_context, "db_engine", engine)
         monkeypatch.setattr(bot_context, "player_api", off_usr_api)
         monkeypatch.setattr(bot_context, "status_guard_worker", None)
+        monkeypatch.setattr(runtime_registry.get_or_create(usr_id), "player_api", off_usr_api)
+        monkeypatch.setattr(runtime_registry.get_or_create(usr_id), "db_engine", engine)
         with TestClient(create_app()) as off_client:
             r_off_patch = off_client.patch(
                 f"/api/v1/thoughts?account_id={usr_id}",

@@ -352,7 +352,7 @@ class LiveStateHub:
                     from core.config import MSK_TZ
                     from core.database import ensure_daily_resource_baseline
                     day_msk = datetime.now(MSK_TZ).strftime("%Y-%m-%d")
-                    loop.create_task(ensure_daily_resource_baseline(day_msk, cur_obj))
+                    loop.create_task(ensure_daily_resource_baseline(day_msk, cur_obj, account_id=account_id))
                 except Exception:
                     pass
 

@@ -323,5 +323,5 @@ def test_boss_modal_strategy_panel_no_scroll_and_assets_bumped():
     block = styles[start:end]
     assert "max-height" not in block
     assert "overflow-y" not in block
-    assert get_client_asset_version() == "20261204_03"
-    assert 'ASSET_CACHE_NAME = "prisonbot-assets-v72"' in (root / "web" / "static" / "sw.js").read_text(encoding="utf-8")
+    assert get_client_asset_version() == "20261204_04"
+    assert 'ASSET_CACHE_NAME = "prisonbot-assets-v73"' in (root / "web" / "static" / "sw.js").read_text(encoding="utf-8")

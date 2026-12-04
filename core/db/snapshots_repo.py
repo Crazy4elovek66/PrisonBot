@@ -122,6 +122,9 @@ async def save_player_snapshot(
     - При идентичных данных в пределах heartbeat_minutes не создает дубликат и возвращает (latest, False).
     """
     norm = _normalize_snapshot_payload(snapshot_data)
+    raw_dict = snapshot_data if isinstance(snapshot_data, dict) else {}
+    has_energy_key = "energy" in raw_dict
+    has_max_energy_key = ("max_energy" in raw_dict) or ("maxEnergy" in raw_dict)
     now_utc = created_at or datetime.utcnow()
 
     async with get_session(engine) as session:
@@ -133,6 +136,14 @@ async def save_player_snapshot(
                 .limit(1)
             )
         ).scalar_one_or_none()
+
+        if latest is not None:
+            if not has_energy_key:
+                norm["energy"] = int(latest.energy or 0)
+            if not has_max_energy_key or (int(norm.get("max_energy") or 0) <= 0 and int(latest.max_energy or 0) > 0):
+                norm["max_energy"] = int(latest.max_energy or 0)
+                if not has_energy_key or int(norm.get("energy") or 0) == 0:
+                    norm["energy"] = int(latest.energy or 0)
 
         should_insert = force_insert or latest is None
         if not should_insert and latest is not None:
@@ -240,7 +251,9 @@ async def get_daily_resource_baseline(
     account_id: int = 1,
 ) -> Optional[dict]:
     """Возвращает сохранённый базовый снимок ресурсов за указанную московскую дату (YYYY-MM-DD) для account_id."""
-    acc_id = int(account_id or 1)
+    if account_id is None or int(account_id) <= 0:
+        raise ValueError("account_id must be a positive integer")
+    acc_id = int(account_id)
     async with get_session(engine) as session:
         res = await session.execute(
             text(
@@ -289,7 +302,9 @@ async def ensure_daily_resource_baseline(
     if valid is None:
         return None
 
-    acc_id = int(account_id or 1)
+    if account_id is None or int(account_id) <= 0:
+        raise ValueError("account_id must be a positive integer")
+    acc_id = int(account_id)
     _last_known_resources[acc_id] = {k: valid[k] for k in _DAILY_RESOURCE_KEYS}
     cap_ts = captured_at or datetime.now(MSK_TZ).isoformat()
     cutoff_day = (datetime.now(MSK_TZ) - timedelta(days=90)).strftime("%Y-%m-%d")

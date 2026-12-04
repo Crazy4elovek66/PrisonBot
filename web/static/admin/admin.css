@@ -568,7 +568,9 @@ svg.ui-svg-icon {
   margin-top: 2px;
 }
 
-.admin-sg-thought-text {
+.admin-sg-thought-text,
+#status-guard-last-observed {
+  overflow-wrap: anywhere;
   word-break: break-word;
   color: var(--text, #edeae4);
 }

@@ -1074,8 +1074,8 @@ async def test_catalogs_boss_keys_mapping(web_setup):
     assert len(data["bosses"]) == 58
 
     sizy = next(b for b in data["bosses"] if b["id"] == 2)
-    assert sizy["requiredKeyBossId"] == 1
-    assert sizy["availableKeys"] == 0
+    assert sizy["requiredKeyBossId"] is None
+    assert sizy["availableKeys"] is None
 
     makhno = next(b for b in data["bosses"] if b["id"] == 3)
     assert makhno["requiredKeyBossId"] == 2
@@ -1198,7 +1198,7 @@ async def test_bauls_rewards_enrichment(web_setup):
             "pendingRewards": [
                 {"type": "currency", "id": "soap", "amount": 25},
                 {"type": "weapon", "id": "poison", "amount": 10},
-                {"type": "key", "id": 1, "amount": 3},
+                {"type": "key", "id": 59, "amount": 3},
                 {"type": "stash", "id": 2, "amount": 1},
                 {"type": "tattoo", "id": 101, "amount": 1},
             ]
@@ -1359,16 +1359,16 @@ async def test_catalogs_boss_order_and_loot_enrichment(web_setup):
     bosses = data["bosses"]
     assert len(bosses) == 58
 
-    # Проверка первого босса (Кирпич)
+    # Проверка первого босса (Сизый)
     b0 = bosses[0]
     assert b0["sortOrder"] == 0
-    assert b0["name"] == "Кирпич"
+    assert b0["name"] == "Сизый"
     assert "totalWins" in b0
     assert "dailyWins" in b0
     assert "dailyLimit" in b0
     assert "modes" in b0
     assert "pacansky" in b0["modes"]
-    assert b0["modes"]["pacansky"]["hp"] == 1000
+    assert b0["modes"]["pacansky"]["hp"] == 10000
     assert "currencies" in b0["modes"]["pacansky"]
     assert "items" in b0["modes"]["pacansky"]
 
@@ -2370,8 +2370,8 @@ async def test_boss_58_availability_locks_and_reasons(web_setup):
 
     bosses = {b["id"]: b for b in data["bosses"]}
 
-    # Кирпич (1)
-    brick = bosses[1]
+    # Кирпич (59)
+    brick = bosses[59]
     assert brick["isLocked"] is False
     assert brick["canAttack"] is True
 

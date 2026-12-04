@@ -131,6 +131,7 @@ class Settings(BaseSettings):
     MAX_ACTIVE_USER_SLOTS: int = 10
     WAITLIST_ENABLED: bool = True
     CURRENT_TERMS_VERSION: str = "v1"
+    STATUS_GUARD_INTERVAL_MINUTES: int = 3
     STATUS_GUARD_INTERVAL_SEC: int = 180
 
     model_config = SettingsConfigDict(

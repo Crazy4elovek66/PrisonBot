@@ -217,7 +217,7 @@ class BotConfig(Base):
     # Admin Status Guard (мысль персонажа)
     status_guard_enabled = Column(Boolean, default=False, nullable=False)
     status_guard_text = Column(String(55), default="", nullable=False)
-    status_guard_interval_minutes = Column(Integer, default=10, nullable=False)
+    status_guard_interval_minutes = Column(Integer, default=3, nullable=False)
     status_guard_last_observed = Column(String(128), default="", nullable=False)
     status_guard_last_enforced_at = Column(DateTime, nullable=True)
     thoughts_custom_text = Column(String(128), default="", nullable=False)

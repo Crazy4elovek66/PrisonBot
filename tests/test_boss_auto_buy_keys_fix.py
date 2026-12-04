@@ -271,7 +271,7 @@ async def test_makhno_selected_skips_sizyi_and_lyutyi_and_buys_key_for_makhno():
     boss_api.get_all_bosses = AsyncMock(
         return_value=[
             _mk_boss(1, "Кирпич", 0, 0, wins=7, owned=0),
-            _mk_boss(2, "Сизый", 1, 3, wins=2, owned=0),
+            _mk_boss(2, "Сизый", 0, 0, wins=7, owned=0),
             _mk_boss(3, "Махно", 2, 3, wins=5, owned=0),
             _mk_boss(4, "Лютый", 3, 3, wins=2, owned=0),
             _mk_boss(9, "Палыч", 0, 0, wins=0, owned=0),
@@ -308,7 +308,7 @@ async def test_makhno_selected_skips_sizyi_and_lyutyi_and_buys_key_for_makhno():
 
     boot = {
         "currencies": {"rubles": 597},
-        "playerStats": {"keys": {"1": 0, "2": 0, "3": 0}, "wins": {"1": 7, "2": 2, "3": 5, "4": 2}, "dailyWins": {"1": 7, "2": 2, "3": 5, "4": 2}},
+        "playerStats": {"keys": {"1": 0, "2": 0, "3": 0}, "wins": {"1": 7, "2": 7, "3": 5, "4": 2}, "dailyWins": {"1": 7, "2": 7, "3": 5, "4": 2}},
     }
     summoned, _, _ = await worker._try_summon_next_boss(
         bootstrap=boot,
@@ -356,7 +356,6 @@ async def test_all_6_buyable_bosses_mapping_target_to_key_source():
     """Проверяет точный маппинг для всех 6 боссов: 2->1, 3->2, 4->3, 10->9, 11->10, 12->11."""
     _TEMP_BUY_COOLDOWN.clear()
     cases = [
-        (2, 1, "rubles", 3),
         (3, 2, "rubles", 6),
         (4, 3, "rubles", 18),
         (10, 9, "paper", 3),

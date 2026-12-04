@@ -209,9 +209,9 @@ async def test_boss_worker_zero_waste_key_guard_all_cases(tmp_path):
     boss_api.start_battle = AsyncMock(side_effect=RuntimeError("Достигнут дневной лимит"))
     worker.player_api = _mock_player(500)
     worker._fetch_evaluated_bosses = AsyncMock(return_value={
-        2: {"id": 2, "dailyLimit": 7, "dailyWins": 0, "missingKeysCount": 1, "requiredKeyBossId": 2, "canAttack": False, "attackBlockReason": "Не хватает ключей", "modesAccess": {"pacansky": {"available": True, "canAttack": False, "reason": "Не хватает ключей"}}}
+        3: {"id": 3, "dailyLimit": 7, "dailyWins": 0, "missingKeysCount": 1, "requiredKeyBossId": 2, "requiredKeysCount": 1, "canAttack": False, "attackBlockReason": "Не хватает ключей", "modesAccess": {"pacansky": {"available": True, "canAttack": False, "reason": "Не хватает ключей", "requiredKeysCount": 1}}}
     })
-    cfg.boss_targets = [{"bossId": 2, "mode": "pacansky", "limit": 7, "enabled": True}]
+    cfg.boss_targets = [{"bossId": 3, "mode": "pacansky", "limit": 7, "enabled": True}]
     await worker._try_summon_next_boss({"currencies": {"rubles": 500}}, cfg, None, None, [], {"summoned_bosses": []})
     assert boss_api.buy_key.await_count == 1  # bought once before unexpected rejection
 
@@ -221,28 +221,28 @@ async def test_boss_worker_zero_waste_key_guard_all_cases(tmp_path):
     fresh_cfg.auto_boss_enabled = True
     fresh_cfg.auto_boss_summon = True
     fresh_cfg.boss_auto_buy_keys = True
-    fresh_cfg.boss_auto_buy_keys_ids = "[2]"
-    fresh_cfg.boss_targets = [{"bossId": 2, "mode": "pacansky", "limit": 7, "enabled": True}]
+    fresh_cfg.boss_auto_buy_keys_ids = "[3]"
+    fresh_cfg.boss_targets = [{"bossId": 3, "mode": "pacansky", "limit": 7, "enabled": True}]
     worker2 = _make_worker(engine, boss_api, _mock_player(500))
     worker2._load_fresh_boss_config = AsyncMock(return_value=fresh_cfg)
     worker2._fetch_evaluated_bosses = AsyncMock(return_value={
-        2: {"id": 2, "dailyLimit": 7, "dailyWins": 0, "missingKeysCount": 1, "requiredKeyBossId": 2, "canAttack": False, "attackBlockReason": "Не хватает ключей", "modesAccess": {"pacansky": {"available": True, "canAttack": False, "reason": "Не хватает ключей"}}}
+        3: {"id": 3, "dailyLimit": 7, "dailyWins": 0, "missingKeysCount": 1, "requiredKeyBossId": 2, "requiredKeysCount": 1, "canAttack": False, "attackBlockReason": "Не хватает ключей", "modesAccess": {"pacansky": {"available": True, "canAttack": False, "reason": "Не хватает ключей", "requiredKeysCount": 1}}}
     })
     await worker2._try_summon_next_boss({"currencies": {"rubles": 500}}, fresh_cfg, None, None, [], {"summoned_bosses": []})
     boss_api.buy_key.assert_not_awaited()
 
-    # Case 6: Normal eligible boss (missing=2, price=3, rubles=100) -> buys strictly 2 keys and starts battle
+    # Case 6: Normal eligible boss (missing=2, price=6, rubles=100) -> buys strictly 2 keys and starts battle
     boss_api.buy_key.reset_mock()
     boss_api.start_battle = AsyncMock(return_value={"success": True})
     fresh_cfg.boss_buy_blocklist = {}
     worker2._fetch_evaluated_bosses = AsyncMock(return_value={
-        2: {"id": 2, "dailyLimit": 7, "dailyWins": 1, "missingKeysCount": 2, "requiredKeyBossId": 2, "canAttack": False, "attackBlockReason": "Не хватает ключей", "modesAccess": {"pacansky": {"available": True, "canAttack": False, "reason": "Не хватает ключей"}}}
+        3: {"id": 3, "dailyLimit": 7, "dailyWins": 1, "missingKeysCount": 2, "requiredKeyBossId": 2, "requiredKeysCount": 2, "canAttack": False, "attackBlockReason": "Не хватает ключей", "modesAccess": {"pacansky": {"available": True, "canAttack": False, "reason": "Не хватает ключей", "requiredKeysCount": 2}}}
     })
-    worker2._fetch_bootstrap_ready = AsyncMock(return_value={"currencies": {"rubles": 94}})
+    worker2._fetch_bootstrap_ready = AsyncMock(return_value={"currencies": {"rubles": 88}})
     summoned6, _, _ = await worker2._try_summon_next_boss({"currencies": {"rubles": 100}}, fresh_cfg, None, None, [], {"summoned_bosses": []})
     assert summoned6 is True
     assert boss_api.buy_key.await_count == 2
-    boss_api.start_battle.assert_awaited_once_with(boss_id=2, mode="pacansky")
+    boss_api.start_battle.assert_awaited_once_with(boss_id=3, mode="pacansky")
 
     await dispose_test_pg_engine(engine)
 

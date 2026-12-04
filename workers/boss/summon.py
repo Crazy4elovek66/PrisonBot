@@ -538,24 +538,24 @@ class BossSummonMixin:
             return _fail(elig_reason)
 
         mode_key = str(mode or "pacansky").strip().lower()
-        spec = BossAPI.get_buyable_key_spec(target_boss_id)
-        req_key_boss_id = b_meta.get("requiredKeyBossId") or (spec.get("keyBossId") if spec else None)
-        if not req_key_boss_id:
-            return _fail("missing_required_key_boss_id")
-
-        try:
-            key_boss_id = int(req_key_boss_id)
-        except (TypeError, ValueError):
-            return _fail("missing_required_key_boss_id")
-
-        # Пересчитываем точную нехватку ключей по свежему bootstrap (если передан) и modesAccess
         modes_acc = b_meta.get("modesAccess") or {}
         mode_obj = modes_acc.get(mode_key) if isinstance(modes_acc, dict) else None
         req_keys_count = (
             int(mode_obj.get("requiredKeysCount"))
             if isinstance(mode_obj, dict) and mode_obj.get("requiredKeysCount") is not None
-            else int(b_meta.get("requiredKeysCount") or 1)
+            else int(b_meta.get("requiredKeysCount") if b_meta.get("requiredKeysCount") is not None else 0)
         )
+        spec = BossAPI.get_buyable_key_spec(target_boss_id)
+        req_key_boss_id = b_meta.get("requiredKeyBossId") or (spec.get("keyBossId") if spec else None)
+        if req_keys_count <= 0 or not req_key_boss_id or int(target_boss_id) in (2, 59):
+            b_meta["missingKeysCount"] = 0
+            b_meta["canAttack"] = True
+            return False
+
+        try:
+            key_boss_id = int(req_key_boss_id)
+        except (TypeError, ValueError):
+            return _fail("missing_required_key_boss_id")
         p_stats = bootstrap.get("playerStats") if isinstance(bootstrap, dict) else None
         keys_map = (p_stats.get("keys") if isinstance(p_stats, dict) else None) or {}
         if isinstance(keys_map, dict) and (str(key_boss_id) in keys_map or key_boss_id in keys_map):
@@ -938,7 +938,17 @@ class BossSummonMixin:
                 p_stats_map = (bootstrap.get("playerStats") or {}) if isinstance(bootstrap, dict) else {}
                 keys_map_cur = p_stats_map.get("keys") if isinstance(p_stats_map, dict) else None
                 owned_keys_cur = int(b_meta.get("ownedKeysCount") or b_meta.get("availableKeys") or 0)
-                if req_key_bid and isinstance(keys_map_cur, dict) and (str(req_key_bid) in keys_map_cur or int(req_key_bid) in keys_map_cur):
+                if (req_keys_cnt <= 0 and int(b_meta.get("missingKeysCount") or 0) <= 0) or not req_key_bid or int(b_id_int) in (2, 59):
+                    missing_keys_cur = 0
+                    b_meta["ownedKeysCount"] = 0
+                    b_meta["missingKeysCount"] = 0
+                    if int(b_meta.get("dailyWins") or 0) < int(b_meta.get("dailyLimit") or 7):
+                        b_meta["canAttack"] = True
+                        b_meta["attackBlockReason"] = None
+                        if isinstance(m_obj, dict) and m_obj.get("available", True):
+                            m_obj["canAttack"] = True
+                            m_obj["reason"] = None
+                elif req_key_bid and isinstance(keys_map_cur, dict) and (str(req_key_bid) in keys_map_cur or int(req_key_bid) in keys_map_cur):
                     owned_keys_cur = int(
                         keys_map_cur.get(str(req_key_bid))
                         if str(req_key_bid) in keys_map_cur
