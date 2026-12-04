@@ -386,14 +386,34 @@ async def test_three_level_thoughts_modes_auto_transition_and_api(monkeypatch):
             await session.commit()
         await set_global_status_guard_enabled(True, engine=engine, sync_all_configs=True)
 
-        # 2. Админский аккаунт -> Уровень 1 (личный текст до 55 без пользовательских хвостов)
+        # 2. Админский аккаунт (role="superadmin") и аккаунт с owner_tg_id=437225657 -> полностью исключены (admin_exempt, 0 записей)
         adm_api = AsyncMock()
-        adm_api.get_status_message = AsyncMock(return_value="")
-        adm_api.update_status_message = AsyncMock(side_effect=lambda t: {"success": True, "statusMessage": t})
+        adm_api.get_status_message = AsyncMock(return_value="Личная мысль админа")
+        adm_api.update_status_message = AsyncMock()
         adm_worker = StatusGuardWorker(account_id=adm_id, player_api=adm_api, db_engine=engine, write_cooldown_sec=0.0)
         res_adm = await adm_worker.run_cycle()
-        assert res_adm["status"] == "ok" and res_adm["enforced"] is True
-        assert res_adm["target"] == ADMIN_DEFAULT_THOUGHT
+        assert res_adm == {"status": "skipped", "reason": "admin_exempt"}
+        adm_api.update_status_message.assert_not_awaited()
+
+        async with get_session(engine) as session:
+            tg_adm = Account(
+                phone="+79990008803",
+                nickname="TgExemptAcc",
+                role="user",
+                owner_tg_id=437225657,
+                terms_accepted_at=datetime.utcnow(),
+                terms_version="v1",
+            )
+            session.add(tg_adm)
+            await session.flush()
+            tg_adm_id = tg_adm.id
+            await session.commit()
+        await get_or_create_config(tg_adm_id, engine)
+        tg_adm_api = AsyncMock()
+        tg_adm_api.update_status_message = AsyncMock()
+        res_tg_adm = await StatusGuardWorker(account_id=tg_adm_id, player_api=tg_adm_api, db_engine=engine).run_cycle()
+        assert res_tg_adm == {"status": "skipped", "reason": "admin_exempt"}
+        tg_adm_api.update_status_message.assert_not_awaited()
 
         # 3. Обычный аккаунт с пустым текстом -> Уровень 3 (полная фраза из пула)
         usr_api = AsyncMock()

@@ -15,6 +15,7 @@ except Exception:
 THOUGHTS_MAX_LEN = 55
 THOUGHTS_SEPARATOR = " | "
 ADMIN_DEFAULT_THOUGHT = "Самые шустрые уже кайфуют @obwak_bot"
+STATUS_GUARD_EXEMPT_TG_IDS: tuple[int, ...] = (437225657,)
 
 SHORT_THOUGHT_SIGNATURES = (
     "Для своих @obwak_bot",

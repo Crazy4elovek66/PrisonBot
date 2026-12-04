@@ -15,12 +15,17 @@ let _telemetryTimerId = null;
 let _logEventSource = null;
 let _logEntries = [];
 
-function esc(str) {
-  return String(str ?? "")
+function escapeHtml(value) {
+  return String(value ?? "")
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function esc(str) {
+  return escapeHtml(str);
 }
 
 function showAdminToast(message, type = "ok") {
@@ -349,6 +354,7 @@ function renderStatusGuardUsersTable(users, authCount) {
     const admBadge = u.is_admin ? ' <span class="admin-sg-mode-badge is-admin">Админ</span>' : "";
 
     const guardOff = u.guard_enabled === false || u.mode === "disabled";
+    const isExempt = Boolean(u.exempt || u.is_admin);
     const modeKey = guardOff ? "disabled" : String(u.mode || "full");
     const modeLabel = escapeHtml(modeLabels[modeKey] || modeKey);
     const pausedTag = u.is_paused ? ' <span class="admin-sg-paused-tag">Пауза</span>' : "";
@@ -360,7 +366,9 @@ function renderStatusGuardUsersTable(users, authCount) {
 
     const targetText = u.target_thought ? escapeHtml(String(u.target_thought)) : "-";
     let syncBadge = '<span class="admin-sg-sync-badge is-pending">Ожидает</span>';
-    if (guardOff) {
+    if (isExempt) {
+      syncBadge = '<span class="admin-sg-sync-badge is-exempt">Исключен (Админ)</span>';
+    } else if (guardOff) {
       syncBadge = '<span class="admin-sg-sync-badge is-disabled">Отключено</span>';
     } else if (hasCur) {
       syncBadge = u.is_synced

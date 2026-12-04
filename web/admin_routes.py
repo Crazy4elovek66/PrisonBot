@@ -916,6 +916,7 @@ async def get_admin_status_guard(account_id: int = 1) -> Dict[str, Any]:
                     "game_user_id": str(acc_row.game_user_id) if acc_row.game_user_id is not None else None,
                     "owner_tg_id": acc_row.owner_tg_id,
                     "is_admin": is_adm,
+                    "exempt": is_adm,
                     "is_paused": is_paused,
                     "guard_enabled": global_enabled,
                     "mode": mode_val,

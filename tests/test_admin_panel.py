@@ -402,6 +402,7 @@ async def test_admin_status_guard_users_table_db_only_and_rbac(monkeypatch):
 
             u2, u1 = users[0], users[1]
             assert u2["display_name"] == "AuthUser"
+            assert u2["exempt"] is False
             assert u2["mode"] == "signature"
             assert u2["current_thought"] == "Фармлю | Качает @obwak_bot"
             assert u2["target_thought"] == "Фармлю | Качает @obwak_bot"
@@ -410,6 +411,7 @@ async def test_admin_status_guard_users_table_db_only_and_rbac(monkeypatch):
 
             assert u1["display_name"] == "AuthAdmin"
             assert u1["is_admin"] is True
+            assert u1["exempt"] is True
             assert u1["mode"] == "admin"
             assert u1["is_synced"] is True
 
@@ -497,3 +499,76 @@ async def test_admin_global_status_guard_switch_syncs_all_and_new_accounts(monke
     finally:
         bot_context.db_engine = orig_engine
         await dispose_test_pg_engine(engine)
+
+
+def test_admin_js_render_status_guard_users_table_no_reference_error():
+    import json
+    import re
+    import subprocess
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parent.parent
+    admin_js = (root / "web" / "static" / "admin" / "admin.js").read_text(encoding="utf-8").replace("\r\n", "\n")
+
+    m_esc = re.search(r"function escapeHtml\(value\) \{[\s\S]*?\n\}", admin_js)
+    m_fmt = re.search(r"function fmtMsk\([^\)]*\) \{[\s\S]*?\n\}", admin_js)
+    m_fn = re.search(r"function renderStatusGuardUsersTable\(users, authCount\) \{[\s\S]*?\n\}", admin_js)
+    assert m_esc and m_fn
+
+    fmt_code = m_fmt.group(0) if m_fmt else "function fmtMsk(v) { return v || '-'; }"
+    js_code = (
+        m_esc.group(0)
+        + "\n"
+        + fmt_code
+        + "\n"
+        + m_fn.group(0)
+        + """
+const countEl = { textContent: "" };
+const tbody = { innerHTML: "" };
+global.document = {
+  getElementById: (id) => (id === "sg-users-auth-count" ? countEl : id === "sg-users-tbody" ? tbody : null),
+};
+renderStatusGuardUsersTable([
+  {
+    account_id: 1,
+    display_name: "<script>alert(1)</script>",
+    game_user_id: null,
+    owner_tg_id: 437225657,
+    is_admin: true,
+    exempt: true,
+    is_paused: false,
+    guard_enabled: true,
+    mode: "admin",
+    current_thought: "<b>Привет</b>",
+    target_thought: "<b>Привет</b>",
+    is_synced: true,
+    last_checked_at: null,
+    last_applied_at: null,
+  },
+  {
+    account_id: 2,
+    display_name: "Обычный",
+    game_user_id: "202",
+    owner_tg_id: 999,
+    is_admin: false,
+    exempt: false,
+    is_paused: false,
+    guard_enabled: true,
+    mode: "signature",
+    current_thought: null,
+    target_thought: "Качает @obwak_bot",
+    is_synced: false,
+    last_checked_at: "2026-12-04T10:00:00Z",
+    last_applied_at: null,
+  },
+], 2);
+console.log(JSON.stringify({ countText: countEl.textContent, html: tbody.innerHTML }));
+"""
+    )
+    proc = subprocess.run(["node"], input=js_code, capture_output=True, text=True, check=True)
+    res = json.loads(proc.stdout.strip())
+    assert res["countText"] == "Авторизовано: 2"
+    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in res["html"]
+    assert "<script>alert(1)</script>" not in res["html"]
+    assert "&lt;b&gt;Привет&lt;/b&gt;" in res["html"]
+    assert "Исключен (Админ)" in res["html"]

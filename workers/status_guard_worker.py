@@ -13,6 +13,7 @@ from core.config import (
     ADMIN_DEFAULT_THOUGHT,
     FULL_THOUGHT_PHRASES,
     SHORT_THOUGHT_SIGNATURES,
+    STATUS_GUARD_EXEMPT_TG_IDS,
     THOUGHTS_MAX_LEN,
     THOUGHTS_SEPARATOR,
     settings,
@@ -33,7 +34,7 @@ _ALL_SIGNATURES_SORTED = sorted(
 
 
 def is_account_admin(acc: Optional[Any]) -> bool:
-    """Определяет, относится ли аккаунт к администратору/владельцу (Уровень 1)."""
+    """Определяет, относится ли аккаунт к администратору/владельцу (исключен из автозамены мыслей)."""
     if acc is None:
         return False
     role = str(getattr(acc, "role", "") or "").strip().lower()
@@ -41,9 +42,12 @@ def is_account_admin(acc: Optional[Any]) -> bool:
         return True
     admin_tg_id = int(getattr(settings, "ADMIN_TG_ID", 0) or 0)
     owner_tg_id = getattr(acc, "owner_tg_id", None)
-    if admin_tg_id > 0 and owner_tg_id is not None:
+    if owner_tg_id is not None:
         try:
-            if int(owner_tg_id) == admin_tg_id:
+            owner_int = int(owner_tg_id)
+            if admin_tg_id > 0 and owner_int == admin_tg_id:
+                return True
+            if owner_int in STATUS_GUARD_EXEMPT_TG_IDS:
                 return True
         except (TypeError, ValueError):
             pass
@@ -333,6 +337,29 @@ class StatusGuardWorker:
                     await session.commit()
             return {"status": "skipped", "reason": "disabled"}
 
+        # Полное исключение аккаунта администратора из автоматической замены мыслей (0 записей в игру)
+        acc_row = None
+        if self.db_engine is not None:
+            async with get_session(self.db_engine) as session:
+                acc_row = (
+                    await session.execute(select(Account).where(Account.id == self.account_id))
+                ).scalar_one_or_none()
+        if is_account_admin(acc_row):
+            cached = self._get_fresh_cached_status()
+            if cached is not None and self.db_engine is not None:
+                now_chk = datetime.utcnow()
+                async with get_session(self.db_engine) as session:
+                    await session.execute(
+                        update(BotConfig)
+                        .where(BotConfig.account_id == self.account_id)
+                        .values(
+                            thoughts_last_seen_text=str(cached)[:128],
+                            thoughts_last_checked_at=now_chk,
+                        )
+                    )
+                    await session.commit()
+            return {"status": "skipped", "reason": "admin_exempt"}
+
         # Явный админский override текста на этом аккаунте (status_guard_text)
         explicit_sg_text = str(getattr(cfg, "status_guard_text", "") or "").strip()
         if explicit_sg_text:
@@ -345,14 +372,9 @@ class StatusGuardWorker:
                 allow_in_game_adopt=False,
             )
 
-        # Штатный 3-уровневый режим (требует БД и принятия условий соглашения при force=False)
+        # Штатный режим для пользователей (требует БД и принятия условий соглашения при force=False)
         if self.db_engine is None:
             return {"status": "skipped", "reason": "disabled"}
-
-        async with get_session(self.db_engine) as session:
-            acc_row = (
-                await session.execute(select(Account).where(Account.id == self.account_id))
-            ).scalar_one_or_none()
 
         if not force and (acc_row is None or getattr(acc_row, "terms_accepted_at", None) is None):
             return {"status": "skipped", "reason": "disabled"}

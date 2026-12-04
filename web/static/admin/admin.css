@@ -595,7 +595,8 @@ svg.ui-svg-icon {
   border: 1px solid rgba(255, 255, 255, 0.14);
 }
 
-.admin-sg-mode-badge.is-admin {
+.admin-sg-mode-badge.is-admin,
+.admin-sg-sync-badge.is-exempt {
   background: rgba(212, 148, 88, 0.16);
   border-color: rgba(212, 148, 88, 0.4);
   color: #f3c492;
