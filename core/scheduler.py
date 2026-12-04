@@ -948,19 +948,22 @@ def register_account_jobs(
     )
 
     if getattr(routine_worker, "db_engine", None) is not None:
-        from core.database import prune_old_notifications
+        from core.database import cleanup_old_notifications
 
         async def _prune_notifs_job() -> None:
             try:
-                await prune_old_notifications(routine_worker.db_engine, days=settings.NOTIFICATIONS_RETENTION_DAYS)
+                await cleanup_old_notifications(
+                    routine_worker.db_engine,
+                    retention_hours=int(getattr(settings, "NOTIFICATIONS_RETENTION_HOURS", 48) or 48),
+                )
             except Exception as pe:
                 logger.debug("Ошибка плановой очистки уведомлений: %s", pe)
 
         _add_interval_job(
             f"acc_{acc_id}_prune_notifs",
             _prune_notifs_job,
-            hours=1,
-            name=f"Prune Notifications > {settings.NOTIFICATIONS_RETENTION_DAYS}d for account {acc_id}",
+            minutes=45,
+            name=f"Prune Notifications > 48h for account {acc_id}",
         )
 
     controller._account_job_ids = list(job_ids)

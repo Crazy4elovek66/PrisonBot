@@ -143,6 +143,12 @@ function applyStateData(data) {
   if (data.snapshot && data.snapshot.stew !== undefined) {
     setTextIfChanged(document.getElementById("cur-stew"), formatNum(data.snapshot.stew));
   }
+  const dailyFdVal = Number(data.daily_friends_damage || 0);
+  const dailyFdText = typeof formatNum === "function"
+    ? formatNum(dailyFdVal)
+    : String(dailyFdVal).replace(/\B(?=(\d{3})+(?!\d))/g, " ");
+  setTextIfChanged(document.getElementById("home-daily-friends-damage"), dailyFdText);
+  setTextIfChanged(document.getElementById("boss-daily-friends-damage"), dailyFdText);
   if (data.game_resources && typeof renderHomeGameResources === "function") {
     renderHomeGameResources(data.game_resources);
     if (typeof renderRoutineGameBadges === "function") {
@@ -410,7 +416,7 @@ function renderMaintenanceOverlay(maintenanceState) {
     } else {
       stopMaintenanceTimers();
       if (wasActive && typeof refreshState === "function") {
-        if (typeof showToast === "function") showToast("Игра ожила! Все воркеры возобновлены", "success");
+        if (typeof showToast === "function") showToast("Игра ожила! Автоматика возобновлена", "success");
         refreshState();
         if (typeof loadProfile === "function") loadProfile();
         if (typeof switchSection === "function" && typeof activeSection !== "undefined") {
@@ -538,13 +544,26 @@ function updateConfigUI(cfg) {
     "auto_boss_enabled", "auto_boss_hits", "auto_boss_summon", "boss_auto_melee",
     "boss_allow_paid_weapons", "boss_auto_buy_keys", "auto_prison", "auto_masters", "auto_gifts",
     "auto_friends", "auto_events", "friend_accept_all", "friend_auto_decline_below",
-    "auto_kolsik"
+    "auto_kolsik", "tg_notifications_enabled"
   ];
   checkboxKeys.forEach(k => {
     const el = document.getElementById(`cfg-${k}`);
     if (el && cfg[k] !== undefined) {
       el.checked = Boolean(cfg[k]);
     }
+  });
+
+  const tgEnabled = cfg.tg_notifications_enabled !== false;
+  const tgModulesList = document.getElementById("tg-notify-modules-list");
+  if (tgModulesList) {
+    tgModulesList.classList.toggle("is-collapsed", !tgEnabled);
+  }
+  const tgMods = (cfg.tg_notify_modules && typeof cfg.tg_notify_modules === "object") ? cfg.tg_notify_modules : {};
+  document.querySelectorAll(".tg-notify-module-cb").forEach((cb) => {
+    const modKey = cb.getAttribute("data-module");
+    if (!modKey) return;
+    cb.checked = tgMods[modKey] !== false;
+    cb.disabled = !tgEnabled;
   });
 
   // Sync Boss Queue UI

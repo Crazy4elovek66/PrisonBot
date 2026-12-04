@@ -190,7 +190,7 @@ async def test_raids_activity_detector_24h():
     from datetime import datetime, timedelta
     from sqlalchemy.ext.asyncio import create_async_engine
     from sqlalchemy import select
-    from core.database import init_db, get_session
+    from core.database import get_session, init_db, get_session
     from core.models import TrackedCandidate
 
     test_engine = await create_test_pg_engine()
@@ -251,7 +251,7 @@ async def test_raids_activity_detector_24h():
 @pytest.mark.asyncio
 async def test_scan_active_guilds_rotation_and_cooldown():
     from sqlalchemy.ext.asyncio import create_async_engine
-    from core.database import init_db
+    from core.database import get_session, init_db
 
     test_engine = await create_test_pg_engine()
     await init_db(test_engine)
@@ -287,7 +287,7 @@ async def test_scan_active_guilds_rotation_and_cooldown():
 async def test_outreach_rate_guard_and_circuit_breaker():
     from datetime import datetime, timedelta
     from sqlalchemy.ext.asyncio import create_async_engine
-    from core.database import init_db, get_session
+    from core.database import get_session, init_db, get_session
     from core.models import SentFriendRequest
     from client.api.raids import OutreachRateGuard
 
@@ -332,7 +332,7 @@ async def test_outreach_rate_guard_and_circuit_breaker():
 async def test_raid_channel_scanner_success_and_flood_wait():
     from sqlalchemy.ext.asyncio import create_async_engine
     from sqlalchemy import select
-    from core.database import init_db, get_session
+    from core.database import get_session, init_db, get_session
     from core.models import CachedRaidPost
     from telegram.raid_channel_scanner import RaidChannelScanner
 
@@ -406,7 +406,7 @@ async def test_radar_enrichment_and_stats_caching_24h():
     from datetime import datetime, timedelta
     from sqlalchemy.ext.asyncio import create_async_engine
     from sqlalchemy import select
-    from core.database import init_db, get_session
+    from core.database import get_session, init_db, get_session
     from core.models import TrackedCandidate
 
     test_engine = await create_test_pg_engine()
@@ -483,7 +483,7 @@ async def test_radar_enrichment_and_stats_caching_24h():
 @pytest.mark.asyncio
 async def test_radar_no_fake_250_60_30_and_real_stats_extraction():
     from sqlalchemy.ext.asyncio import create_async_engine
-    from core.database import init_db, get_session
+    from core.database import get_session, init_db, get_session
     from core.models import TrackedCandidate
     from client.api.social import extract_player_combat_stats
 
@@ -583,7 +583,7 @@ async def test_radar_no_fake_250_60_30_and_real_stats_extraction():
 async def test_outreach_rate_guard_limit_50_plus():
     from datetime import datetime, timedelta
     from sqlalchemy.ext.asyncio import create_async_engine
-    from core.database import init_db, get_session
+    from core.database import get_session, init_db, get_session
     from core.models import SentFriendRequest
     from client.api.raids import OutreachRateGuard
 
@@ -620,7 +620,7 @@ async def test_radar_weapon_damage_calculation_from_wearables_and_migration():
     from datetime import datetime
     from sqlalchemy.ext.asyncio import create_async_engine
     from sqlalchemy import select
-    from core.database import init_db, get_session, _migrate_tracked_candidates
+    from core.database import get_session, init_db, get_session, _migrate_tracked_candidates
     from core.models import TrackedCandidate
     from client.api.social import extract_player_combat_stats
 
@@ -670,7 +670,7 @@ async def test_radar_weapon_damage_calculation_from_wearables_and_migration():
 async def test_multi_tier_guild_scan_and_authority_bounds():
     """Проверка фильтрации бригад по доступным/средним тирам и ограничения по авторитету."""
     from sqlalchemy.ext.asyncio import create_async_engine
-    from core.database import init_db
+    from core.database import get_session, init_db
 
     test_engine = await create_test_pg_engine()
     await init_db(test_engine)
@@ -954,3 +954,87 @@ async def test_extract_obshak_from_payload_and_upsert_protection(tmp_path):
         assert cand.obshak_type == "vor"
         assert cand.authority == 50000
     await dispose_test_pg_engine(engine)
+
+
+@pytest.mark.asyncio
+async def test_news_parser_tech_maintenance_update_pinned_and_mentions():
+    """Проверяет, что посты о техработах и обновлениях после закрепленного поста и с @упоминаниями проходят в ленту."""
+    from telegram.news_feed_service import is_game_news_post, parse_telegram_channel_html
+
+    sample_html = """
+    <div data-post="itheprison/10" class="tgme_widget_message tgme_widget_message_pinned">
+      <div class="tgme_widget_message_text">Закрепленный старый пост: дорожная карта!</div>
+    </div>
+    <div class="tgme_widget_message" data-post="itheprison/501">
+      <div class="tgme_widget_message_text">Внимание! Сегодня с 10:00 тех. работы на сервере, подробности в @itheprison и @oldprison_bot.</div>
+    </div>
+    <div data-post="itheprison/502" class="tgme_widget_message">
+      <div class="tgme_widget_message_text">Вышло обновление v3.15: добавлены новые награды и исправлены ошибки!</div>
+    </div>
+    """
+    posts, _ = parse_telegram_channel_html(sample_html, channel="itheprison")
+    assert [p["post_id"] for p in posts] == [502, 501, 10]
+    pinned_flags = {p["post_id"]: p["is_pinned"] for p in posts}
+    assert pinned_flags[10] is True
+    assert pinned_flags[501] is False
+
+    filtered = [p for p in posts if is_game_news_post(p)]
+    assert [p["post_id"] for p in filtered] == [502, 501, 10]
+
+
+@pytest.mark.asyncio
+async def test_brigades_parser_retry_429_and_error_isolation(monkeypatch):
+    """Проверяет ретраи 429 и изоляцию ошибок отдельной бригады в collect_top_brigades_candidates."""
+    from core.database import get_session, init_db
+    from core.models import TrackedCandidate
+    from sqlalchemy import select
+
+    async def _fast_sleep(_):
+        return None
+
+    monkeypatch.setattr("client.api.raids.asyncio.sleep", _fast_sleep)
+
+    engine = await create_test_pg_engine()
+    try:
+        await init_db(engine)
+        await ensure_test_account(engine, 1)
+
+        raids_api = RaidsAPI()
+        mock_social = MagicMock(spec=SocialAPI)
+        mock_social.get_recruitment_list = AsyncMock(return_value={
+            "data": [
+                {"guildId": 101, "name": "BrokenGuild"},
+                {"guildId": 102, "name": "RetryGuild"},
+            ]
+        })
+
+        calls_102 = {"n": 0}
+
+        async def _get_members(gid: int):
+            if gid == 101:
+                raise RuntimeError("500 internal server error")
+            calls_102["n"] += 1
+            if calls_102["n"] == 1:
+                req = httpx.Request("GET", "https://game.test/api/guild/102/members")
+                raise httpx.HTTPStatusError("429", request=req, response=httpx.Response(429, headers={"Retry-After": "1"}, request=req))
+            return {
+                "users": [
+                    "broken-row",
+                    {"userId": "bad-id"},
+                    {"userId": 8801, "nickname": "GoodMember", "authority": 20000},
+                ]
+            }
+
+        mock_social.get_guild_members = AsyncMock(side_effect=_get_members)
+        res = await raids_api.collect_top_brigades_candidates(mock_social, engine, account_id=1, top_brigades_limit=5, delay_sec=0)
+        assert res["success"] is True
+        assert res["guilds_scanned"] == 1
+        assert res["players_saved"] == 1
+        assert calls_102["n"] == 2
+
+        async with get_session(engine) as session:
+            c = (await session.execute(select(TrackedCandidate).where(TrackedCandidate.user_id == 8801))).scalar_one()
+            assert c.nickname == "GoodMember"
+            assert c.brigade_name == "RetryGuild"
+    finally:
+        await dispose_test_pg_engine(engine)

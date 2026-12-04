@@ -13,7 +13,7 @@ async def compute_notification_counts(session: Any, account_id: int) -> Dict[str
     from sqlalchemy import func, select as sa_select
     from core.config import settings
 
-    cutoff = datetime.utcnow() - timedelta(days=settings.NOTIFICATIONS_RETENTION_DAYS)
+    cutoff = datetime.utcnow() - timedelta(hours=int(getattr(settings, "NOTIFICATIONS_RETENTION_HOURS", 48) or 48))
     counts: Dict[str, int] = {
         "all": 0,
         "unread": 0,
@@ -170,12 +170,15 @@ class DropStorageMixin:
 
         import time
         now_ts = time.monotonic()
-        if db_engine is not None and (now_ts - cls._last_prune_ts) >= 600.0:
+        if db_engine is not None and (now_ts - cls._last_prune_ts) >= 900.0:
             cls._last_prune_ts = now_ts
             try:
                 from core.config import settings
-                from core.database import prune_old_notifications
-                await prune_old_notifications(db_engine, days=settings.NOTIFICATIONS_RETENTION_DAYS)
+                from core.database import cleanup_old_notifications
+                await cleanup_old_notifications(
+                    db_engine,
+                    retention_hours=int(getattr(settings, "NOTIFICATIONS_RETENTION_HOURS", 48) or 48),
+                )
             except Exception as pe:
                 logger.debug("Ошибка фоновой очистки старых уведомлений: %s", pe)
 

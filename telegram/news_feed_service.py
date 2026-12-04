@@ -142,14 +142,26 @@ _NEWS_DENY_PATTERNS = (
 
 _NEWS_ALLOW_PATTERNS = (
     r"дорожн\w+\s+карт",
-    r"тех(?:ническ\w+)?\s+работ",
+    r"тех(?:ническ\w+|\.)?\s*работ\w*",
     r"профилактик\w*",
-    r"серверн\w+\s+работ",
+    r"серверн\w*\s+работ\w*",
+    r"перезагруз\w*",
+    r"план\s+работ",
+    r"временн\w+\s+недоступ\w*",
+    r"\bнедоступ\w*",
+    r"\bнеполадк\w*",
     r"\bобновлен\w*",
     r"\bпатч\w*",
+    r"\bхотфикс\w*",
+    r"\bрелиз\w*",
+    r"\bверси\w*",
     r"\bфикс\w*",
     r"исправлен\w*",
+    r"\bдобавлен\w*",
+    r"\bизменен\w*",
+    r"\bулучшен\w*",
     r"\bбаланс\w*",
+    r"\bсервер\w*",
     r"нов\w+\s+(?:босс|талант|событ|рейд|тюрьм|акци|механик)",
     r"\bменял\w*",
     r"\bзаруб\w*",
@@ -167,6 +179,20 @@ _NEWS_ALLOW_PATTERNS = (
     r"\bкореш\w*",
 )
 
+_PRIORITY_TECH_OR_UPDATE_PATTERNS = (
+    r"тех(?:ническ\w+|\.)?\s*работ\w*",
+    r"профилактик\w*",
+    r"перезагруз\w*",
+    r"план\s+работ",
+    r"\bнеполадк\w*",
+    r"\bобновлен\w*",
+    r"\bпатч\w*",
+    r"\bхотфикс\w*",
+    r"\bрелиз\w*",
+    r"исправлен\w*",
+    r"\bдобавлен\w*",
+)
+
 
 def is_game_news_post(post: Dict[str, Any]) -> bool:
     """
@@ -181,29 +207,37 @@ def is_game_news_post(post: Dict[str, Any]) -> bool:
     if not text and post.get("html"):
         text = html_lib.unescape(re.sub(r"<[^>]+>", " ", str(post.get("html") or ""))).strip()
     low = re.sub(r"\s+", " ", text).lower()
+    pid = post.get("post_id")
+
+    is_priority = any(re.search(p, low, re.IGNORECASE) for p in _PRIORITY_TECH_OR_UPDATE_PATTERNS)
 
     # 1. Явные deny-правила (итоги активности, розыгрыши, списки призеров)
     for pat in _NEWS_DENY_PATTERNS:
         if re.search(pat, low, re.IGNORECASE):
+            if is_priority and pat not in (r"итог[иа]\s+активност", r"список\s+победителей"):
+                continue
+            logger.debug("NewsFeedService skip post_id=%s reason=deny_pattern(%s)", pid, pat)
             return False
 
     # 2. Массовые упоминания @username / нумерованный рейтинг призеров
     mentions = re.findall(r"@[a-z0-9_]{3,}", low)
-    if len(mentions) >= 2:
+    if len(mentions) >= 2 and not is_priority:
+        logger.debug("NewsFeedService skip post_id=%s reason=mentions>=2", pid)
         return False
     if re.search(r"(?:^|\s)(?:1[\.\)]|🥇|🥈|🥉)\s*@", low):
+        logger.debug("NewsFeedService skip post_id=%s reason=prize_list", pid)
         return False
 
     # 3. Allow-правила: игровая тематика
+    if is_priority:
+        return True
     for pat in _NEWS_ALLOW_PATTERNS:
         if re.search(pat, low, re.IGNORECASE):
             return True
 
-    # Если есть медиа (например картинка дорожной карты с коротким текстом),
-    # но без deny-признаков и без спама — разрешаем только при наличии минимального игрового контекста
-    # либо если текста нет совсем (чистый анонс-баннер), но не оффтоп-реклама.
     if not low and post.get("media"):
         return True
+    logger.debug("NewsFeedService skip post_id=%s reason=no_allow_match", pid)
     return False
 
 
@@ -248,11 +282,15 @@ def parse_telegram_channel_html(html_text: str, channel: str = "itheprison") -> 
     media_reg: Dict[str, Dict[str, str]] = {}
 
     msg_pattern = re.compile(
-        r'<div[^>]+class="[^"]*tgme_widget_message\b[^"]*"[^>]+data-post="([^"]+)"[^>]*>',
+        r'<div\b[^>]*\bclass="[^"]*\btgme_widget_message\b[^"]*"[^>]*>',
         re.IGNORECASE,
     )
     for m in msg_pattern.finditer(html_text):
-        data_post = m.group(1)
+        open_tag = m.group(0)
+        dp_m = re.search(r'data-post="([^"]+)"', open_tag, re.IGNORECASE)
+        if not dp_m:
+            continue
+        data_post = dp_m.group(1)
         block_html, _ = _extract_balanced_div(html_text, m.start())
         if not block_html:
             continue
@@ -261,6 +299,7 @@ def parse_telegram_channel_html(html_text: str, channel: str = "itheprison") -> 
         if not post_id_str.isdigit():
             continue
         post_id = int(post_id_str)
+        is_pinned = ("tgme_widget_message_pinned" in open_tag) or ("js-message_pinned" in open_tag)
 
         # Текст поста (tgme_widget_message_text)
         raw_text_html = ""
@@ -339,6 +378,7 @@ def parse_telegram_channel_html(html_text: str, channel: str = "itheprison") -> 
             "html": safe_html,
             "text": plain_text,
             "media": media_list,
+            "is_pinned": is_pinned,
         })
 
     posts.sort(key=lambda p: p["post_id"], reverse=True)
@@ -414,7 +454,9 @@ class NewsFeedService:
                 break
             filtered = [p for p in raw_posts if is_game_news_post(p)]
             collected = deduplicate_news_posts(collected + filtered)
-            min_id = min((int(p["post_id"]) for p in raw_posts if p.get("post_id") is not None), default=0)
+            non_pinned_ids = [int(p["post_id"]) for p in raw_posts if p.get("post_id") is not None and not p.get("is_pinned")]
+            all_ids = [int(p["post_id"]) for p in raw_posts if p.get("post_id") is not None]
+            min_id = min(non_pinned_ids or all_ids, default=0)
             has_more = len(raw_posts) >= 5 and min_id > 1
             if len(collected) >= limit or not has_more:
                 break

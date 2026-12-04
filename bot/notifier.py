@@ -131,6 +131,46 @@ class TelegramNotifier:
         return False
 
 
+DEFAULT_TG_NOTIFY_MODULES: Dict[str, bool] = {
+    "bosses": True,
+    "events": True,
+    "income": True,
+    "runs": True,
+    "games": True,
+    "social": True,
+    "system": True,
+}
+
+
+def normalize_tg_notify_modules(raw: Any) -> Dict[str, bool]:
+    """Нормализует словарь модулей TG-уведомлений, сохраняя дефолт True для отсутствующих ключей."""
+    out = dict(DEFAULT_TG_NOTIFY_MODULES)
+    if isinstance(raw, dict):
+        for k in DEFAULT_TG_NOTIFY_MODULES:
+            if k in raw and raw[k] is not None:
+                out[k] = bool(raw[k])
+    return out
+
+
+def resolve_tg_notify_module(category: str = "other", tg_flag: Optional[str] = None) -> str:
+    """Определяет ключ пользовательского модуля TG-уведомлений по категории или tg_flag."""
+    cat = str(category or "other").strip().lower()
+    flag = str(tg_flag or "").strip().lower()
+    if cat in ("bosses", "boss", "boss_victory", "boss_defeat") or "boss" in flag:
+        return "bosses"
+    if cat in ("business", "income", "beard", "toilet_paper", "menyala") or any(x in flag for x in ("business", "income", "paper", "beard")):
+        return "income"
+    if cat in ("prisons", "prison", "runs", "masters", "podogrev") or any(x in flag for x in ("prison", "master", "podogrev")):
+        return "runs"
+    if cat in ("games", "poker", "fartovy", "wheel", "katala", "zaruby") or any(x in flag for x in ("poker", "fartovy", "wheel", "katala", "zaruby")):
+        return "games"
+    if cat in ("social", "friends", "outreach") or "friend" in flag:
+        return "social"
+    if cat in ("system", "auth", "security", "status_guard") or any(x in flag for x in ("auth", "system", "session")):
+        return "system"
+    return "events"
+
+
 def should_send_telegram_for_notification(
     config: Optional[Any],
     category: str = "other",
@@ -143,6 +183,11 @@ def should_send_telegram_for_notification(
         return False
     if tg_flag and getattr(config, tg_flag, True) is False:
         return False
+    raw_mods = getattr(config, "tg_notify_modules", None)
+    if isinstance(raw_mods, dict):
+        mod_key = resolve_tg_notify_module(category=category, tg_flag=tg_flag)
+        if raw_mods.get(mod_key, True) is False:
+            return False
     return True
 
 

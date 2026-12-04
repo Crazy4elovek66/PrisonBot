@@ -46,15 +46,38 @@ _DROP_NOTIFICATION_CATEGORIES = {
 }
 
 
-async def prune_old_notifications(engine: Optional[AsyncEngine] = None, days: int = 7) -> int:
-    """Удаляет уведомления старше `days` суток из таблицы notifications (политика ротации 7 дней)."""
-    cutoff = datetime.utcnow() - timedelta(days=max(1, int(days)))
-    async with get_session(engine) as session:
+async def cleanup_old_notifications(
+    session_or_engine: Optional[Any] = None,
+    retention_hours: int = 48,
+) -> int:
+    """Удаляет уведомления старше retention_hours часов (по умолчанию 48 часов)."""
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    hours = max(1, int(retention_hours or 48))
+    cutoff = datetime.utcnow() - timedelta(hours=hours)
+    if isinstance(session_or_engine, AsyncSession):
+        res = await session_or_engine.execute(
+            delete(Notification).where(Notification.created_at < cutoff)
+        )
+        await session_or_engine.commit()
+        return int(res.rowcount or 0)
+
+    async with get_session(session_or_engine) as session:
         res = await session.execute(
             delete(Notification).where(Notification.created_at < cutoff)
         )
         await session.commit()
         return int(res.rowcount or 0)
+
+
+async def prune_old_notifications(
+    engine: Optional[AsyncEngine] = None,
+    days: Optional[int] = None,
+    retention_hours: int = 48,
+) -> int:
+    """Удаляет устаревшие уведомления (по умолчанию политика скользящего окна 48 часов)."""
+    hours = int(days) * 24 if days is not None else int(retention_hours or 48)
+    return await cleanup_old_notifications(engine, retention_hours=hours)
 
 
 def _normalize_snapshot_payload(snapshot_data: Dict[str, Any]) -> Dict[str, Any]:

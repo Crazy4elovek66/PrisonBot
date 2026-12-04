@@ -298,6 +298,87 @@ class OutreachRateGuard:
         }
 
 
+def _safe_int(val: Any, default: int = 0) -> int:
+    try:
+        if val is None or isinstance(val, bool):
+            return default
+        return int(val)
+    except (TypeError, ValueError):
+        return default
+
+
+def _extract_guild_list(raw: Any) -> List[Dict[str, Any]]:
+    if isinstance(raw, list):
+        items = raw
+    elif isinstance(raw, dict):
+        items = raw.get("items") or raw.get("list") or raw.get("guilds") or raw.get("data") or []
+    else:
+        items = []
+    if not isinstance(items, list):
+        return []
+    return [g for g in items if isinstance(g, dict) and _safe_int(g.get("guildId") or g.get("id")) > 0]
+
+
+def _extract_guild_members(raw: Any) -> List[Dict[str, Any]]:
+    if isinstance(raw, list):
+        items = raw
+    elif isinstance(raw, dict):
+        items = (
+            raw.get("members")
+            or raw.get("players")
+            or raw.get("users")
+            or raw.get("items")
+            or raw.get("list")
+            or raw.get("data")
+            or []
+        )
+    else:
+        items = []
+    if not isinstance(items, list):
+        return []
+    return [m for m in items if isinstance(m, dict)]
+
+
+async def _fetch_guild_members_with_retry(social_api: Any, gid: int, max_retries: int = 2) -> Any:
+    """Запрашивает участников бригады с экспоненциальным backoff/jitter при 429/502-504/таймаутах."""
+    for attempt in range(max_retries + 1):
+        try:
+            return await social_api.get_guild_members(gid)
+        except Exception as err:
+            status_code = None
+            retry_after = None
+            resp = getattr(err, "response", None)
+            if resp is not None:
+                status_code = getattr(resp, "status_code", None)
+                hdrs = getattr(resp, "headers", None)
+                if hdrs:
+                    ra_raw = hdrs.get("Retry-After")
+                    if ra_raw is not None:
+                        try:
+                            retry_after = float(str(ra_raw).strip())
+                        except (TypeError, ValueError):
+                            retry_after = None
+            err_str = str(err).lower()
+            is_retryable = (
+                isinstance(err, (asyncio.TimeoutError, TimeoutError))
+                or status_code in (429, 502, 503, 504)
+                or any(tok in err_str for tok in ("429", "too many requests", "timeout", "502", "503", "504"))
+            )
+            if not is_retryable or attempt >= max_retries:
+                raise
+            base_delay = (1.5 * (2 ** attempt)) + random.uniform(0.15, 0.55)
+            delay = min(15.0, max(base_delay, retry_after or 0.0))
+            logger.warning(
+                "Повтор запроса участников бригады %s (попытка %d/%d) через %.2fс: %s",
+                gid,
+                attempt + 1,
+                max_retries + 1,
+                delay,
+                err,
+            )
+            await asyncio.sleep(delay)
+
+
 class RaidsAPI:
     """
     Клиент-агрегатор для раздела «Рейды и Новости»:
@@ -461,13 +542,8 @@ class RaidsAPI:
                 await asyncio.sleep(random.uniform(delay_range[0], delay_range[1]))
 
             try:
-                m_res = await social_api.get_guild_members(g_info["guildId"])
-                if isinstance(m_res, list):
-                    members = m_res
-                elif isinstance(m_res, dict):
-                    members = m_res.get("members") or m_res.get("items") or m_res.get("data") or []
-                else:
-                    members = []
+                m_res = await _fetch_guild_members_with_retry(social_api, g_info["guildId"])
+                members = _extract_guild_members(m_res)
             except Exception as e:
                 logger.warning(f"Не удалось получить участников бригады {g_info['guildId']}: {e}")
                 continue
@@ -1415,8 +1491,7 @@ class RaidsAPI:
             logger.warning("Ошибка загрузки списка бригад: %s", e)
             return {"success": False, "collected": 0, "brigades_scanned": 0, "error": str(e)}
 
-        guilds = raw_list if isinstance(raw_list, list) else (raw_list.get("guilds") or raw_list.get("items") or [] if isinstance(raw_list, dict) else [])
-        guilds = [g for g in guilds if isinstance(g, dict) and (g.get("guildId") or g.get("id"))][:top_brigades_limit]
+        guilds = _extract_guild_list(raw_list)[:top_brigades_limit]
 
         now = datetime.utcnow()
         collected = 0
@@ -1425,44 +1500,41 @@ class RaidsAPI:
 
         for idx, g in enumerate(guilds):
             if idx > 0 and delay_sec > 0:
-                await asyncio.sleep(delay_sec)
-            gid = int(g.get("guildId") or g.get("id"))
+                await asyncio.sleep(delay_sec + random.uniform(0.05, 0.2))
+            gid = _safe_int(g.get("guildId") or g.get("id"))
+            if gid <= 0:
+                continue
             g_name = str(g.get("name") or f"Бригада #{gid}").strip()
 
             try:
-                m_raw = await social_api.get_guild_members(gid)
+                m_raw = await _fetch_guild_members_with_retry(social_api, gid)
             except Exception as ge:
-                if "429" in str(ge):
-                    logger.warning("429 при опросе бригады %s — остановка пачки", gid)
-                    break
+                logger.warning("Ошибка опроса бригады %s (%s) - пропуск: %s", gid, g_name, ge)
                 continue
 
             brigades_scanned += 1
-            members = m_raw if isinstance(m_raw, list) else (m_raw.get("members") or m_raw.get("players") or [] if isinstance(m_raw, dict) else [])
+            members = _extract_guild_members(m_raw)
             if not members:
                 continue
 
             async with get_session(db_engine) as session:
                 for m in members:
-                    if not isinstance(m, dict):
+                    uid = _safe_int(m.get("userId") or m.get("id"))
+                    if uid <= 0:
                         continue
-                    uid_raw = m.get("userId") or m.get("id")
-                    if not uid_raw:
-                        continue
-                    uid = int(uid_raw)
                     if (self_id is not None and uid == int(self_id)) or uid in seen_uids:
                         continue
                     seen_uids.add(uid)
 
                     nick = str(m.get("nickname") or m.get("name") or f"Игрок {uid}").strip()
-                    authority = int(m.get("authority") or 0)
-                    level = int(m.get("level") or 0)
+                    authority = _safe_int(m.get("authority"))
+                    level = _safe_int(m.get("level"))
                     if level == 0 and authority > 0:
                         level = calculate_level_from_authority(authority)
                     camp_obj = m.get("campActivity") if isinstance(m.get("campActivity"), dict) else {}
-                    camp_total = int(camp_obj.get("total") or (m.get("campActivity") if isinstance(m.get("campActivity"), (int, float)) else 0) or 0)
-                    act_rating = int(m.get("activityRating") or 0)
-                    dmg = int(m.get("bossDamage") or m.get("totalDamage") or camp_obj.get("damage") or act_rating or 0)
+                    camp_total = _safe_int(camp_obj.get("total") or (m.get("campActivity") if isinstance(m.get("campActivity"), (int, float)) else 0))
+                    act_rating = _safe_int(m.get("activityRating"))
+                    dmg = _safe_int(m.get("bossDamage") or m.get("totalDamage") or camp_obj.get("damage") or act_rating)
 
                     cand = (
                         await session.execute(

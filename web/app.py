@@ -49,7 +49,7 @@ async def lifespan(app: FastAPI):
     engine = getattr(bot_context, "db_engine", None) or get_engine()
     await init_db(engine)
     try:
-        await prune_old_notifications(engine, days=settings.NOTIFICATIONS_RETENTION_DAYS)
+        await prune_old_notifications(engine, retention_hours=int(getattr(settings, "NOTIFICATIONS_RETENTION_HOURS", 48) or 48))
     except Exception as pe:
         logger.warning("Could not prune old notifications on boot: %s", pe)
     try:

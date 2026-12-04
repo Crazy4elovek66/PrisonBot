@@ -69,7 +69,8 @@ class Settings(BaseSettings):
 
     # Social & Events Settings
     SOCIAL_INTERVAL_MINUTES: int = 30
-    NOTIFICATIONS_RETENTION_DAYS: int = 7
+    NOTIFICATIONS_RETENTION_DAYS: int = 2
+    NOTIFICATIONS_RETENTION_HOURS: int = 48
 
     # Web Dashboard & Mini App Server
     WEB_HOST: str = "0.0.0.0"

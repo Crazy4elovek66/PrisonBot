@@ -222,6 +222,10 @@ class BotConfig(Base):
     # Admin Control Plane
     admin_disabled_modules = Column(JSON, default=list, nullable=False)
 
+    # Personal Telegram Notification Modules
+    tg_notifications_enabled = Column(Boolean, default=True, nullable=False)
+    tg_notify_modules = Column(JSON, default=dict, nullable=False)
+
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
 
     account = relationship("Account", back_populates="config")
@@ -551,4 +555,21 @@ class GlobalSetting(Base):
     key = Column(String(64), primary_key=True)
     value_json = Column(Text, nullable=False, default="{}")
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
+
+
+class AccountDailyStats(Base):
+    """Суточная статистика аккаунта (МСК), в том числе урон от друзей по боссам."""
+    __tablename__ = "account_daily_stats"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    account_id = Column(Integer, ForeignKey("accounts.id", ondelete="CASCADE"), nullable=False, index=True)
+    date_msk = Column(String(10), nullable=False, index=True)
+    friends_damage_received = Column(BigInteger, default=0, nullable=False)
+    last_boss_fight_key = Column(String(128), nullable=True)
+    last_boss_friends_damage = Column(BigInteger, default=0, nullable=False)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
+
+    __table_args__ = (
+        UniqueConstraint("account_id", "date_msk", name="uq_account_daily_stats_acc_date"),
+    )
 

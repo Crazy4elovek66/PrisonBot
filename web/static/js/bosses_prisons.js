@@ -1523,7 +1523,56 @@ if (minObshakSel) {
 // Full Run Now Button
 document.getElementById("btn-run-all-workers")?.addEventListener("click", async () => {
   await apiFetch("/actions/run-now", { method: "POST" });
-  showToast("Запущен полный цикл всех воркеров!", "success");
+  showToast("Запущена проверка всех модулей!", "success");
+});
+
+// Telegram Notification Modules (Main Switch + Per-Module Toggles)
+const tgMainSwitch = document.getElementById("cfg-tg_notifications_enabled");
+if (tgMainSwitch) {
+  tgMainSwitch.addEventListener("change", async () => {
+    const enabled = Boolean(tgMainSwitch.checked);
+    const listEl = document.getElementById("tg-notify-modules-list");
+    if (listEl) listEl.classList.toggle("is-collapsed", !enabled);
+    document.querySelectorAll(".tg-notify-module-cb").forEach((cb) => {
+      cb.disabled = !enabled;
+    });
+    try {
+      await apiFetch("/config", {
+        method: "PATCH",
+        body: JSON.stringify({ tg_notifications_enabled: enabled }),
+      });
+      showToast(enabled ? "Оповещения в Telegram включены" : "Оповещения в Telegram отключены", "info");
+      refreshState();
+    } catch (e) {
+      tgMainSwitch.checked = !enabled;
+      if (listEl) listEl.classList.toggle("is-collapsed", enabled);
+      document.querySelectorAll(".tg-notify-module-cb").forEach((cb) => {
+        cb.disabled = enabled;
+      });
+      showToast(`Ошибка сохранения: ${e.message}`, "error");
+    }
+  });
+}
+
+document.querySelectorAll(".tg-notify-module-cb").forEach((cb) => {
+  cb.addEventListener("change", async () => {
+    const payloadMods = {};
+    document.querySelectorAll(".tg-notify-module-cb").forEach((el) => {
+      const k = el.getAttribute("data-module");
+      if (k) payloadMods[k] = Boolean(el.checked);
+    });
+    try {
+      await apiFetch("/config", {
+        method: "PATCH",
+        body: JSON.stringify({ tg_notify_modules: payloadMods }),
+      });
+      showToast("Настройки оповещений сохранены", "info");
+      refreshState();
+    } catch (e) {
+      cb.checked = !cb.checked;
+      showToast(`Ошибка сохранения: ${e.message}`, "error");
+    }
+  });
 });
 
 // Profile Refresh Button
@@ -1545,12 +1594,8 @@ document.getElementById("btn-save-token")?.addEventListener("click", () => {
 });
 
 document.getElementById("btn-logout-token")?.addEventListener("click", () => {
-  const current = localStorage.getItem("prison_admin_token") || "";
-  const newToken = prompt("Введите новый WEB_ADMIN_TOKEN:", current);
-  if (newToken !== null) {
-    localStorage.setItem("prison_admin_token", newToken.trim());
-    location.reload();
-  }
+  const modal = document.getElementById("auth-modal");
+  if (modal) modal.style.display = "flex";
 });
 
 // Auth Modal Submit

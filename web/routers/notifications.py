@@ -73,7 +73,7 @@ async def get_notifications(
     async with get_session(engine) as session:
         from core.config import settings
         from datetime import timedelta as _td
-        cutoff = datetime.utcnow() - _td(days=settings.NOTIFICATIONS_RETENTION_DAYS)
+        cutoff = datetime.utcnow() - _td(hours=int(getattr(settings, "NOTIFICATIONS_RETENTION_HOURS", 48) or 48))
         base_filter = (
             Notification.account_id == account_id,
             Notification.created_at >= cutoff,

@@ -66,6 +66,7 @@ from core.db import (
     normalize_outreach_criteria,
     normalize_outreach_source,
     promote_next_from_waitlist,
+    cleanup_old_notifications,
     prune_old_notifications,
     prune_old_records,
     reconcile_friend_requests_with_friends,

@@ -224,3 +224,18 @@ html[data-theme="concrete-copper"][data-season="winter"] #sec-notifications .fil
   border-color: rgba(168, 206, 236, 0.16);
   color: #dce8f5;
 }
+
+html[data-theme="concrete-copper"][data-season="winter"] .daily-friends-damage-pill {
+  background: linear-gradient(180deg, rgba(19, 24, 32, 0.96) 0%, rgba(14, 18, 25, 0.96) 100%);
+  border-color: rgba(168, 206, 236, 0.16);
+  box-shadow: inset 0 1px 0 rgba(210, 236, 255, 0.12), 0 6px 18px rgba(0, 0, 0, 0.42);
+}
+
+html[data-theme="concrete-copper"][data-season="winter"] .daily-friends-damage-sub {
+  color: #8da0b5;
+}
+
+html[data-theme="concrete-copper"][data-season="winter"] .tg-notify-module-row {
+  background: #0f141c;
+  border-color: rgba(168, 206, 236, 0.12);
+}

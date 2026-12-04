@@ -94,6 +94,8 @@ def _migrate_bot_configs(connection) -> None:
         ("status_guard_last_observed", "VARCHAR(128) DEFAULT '' NOT NULL"),
         ("status_guard_last_enforced_at", "DATETIME"),
         ("admin_disabled_modules", "TEXT DEFAULT '[]' NOT NULL"),
+        ("tg_notifications_enabled", "BOOLEAN DEFAULT 1 NOT NULL"),
+        ("tg_notify_modules", "JSON DEFAULT '{}' NOT NULL"),
     ]
 
     for col_name, col_type in col_defs:

@@ -257,6 +257,15 @@ async def get_state(
         except Exception as rd_err:
             logger.debug("compute_daily_resource_deltas in get_state failed: %s", rd_err)
 
+    from core.daily_stats import get_daily_friends_damage
+    from bot.notifier import normalize_tg_notify_modules
+
+    daily_fd = {"daily_friends_damage": 0, "daily_friends_damage_date_msk": ""}
+    if engine:
+        daily_fd = await get_daily_friends_damage(account_id, engine=engine)
+    if isinstance(cfg_data, dict):
+        cfg_data["tg_notify_modules"] = normalize_tg_notify_modules(cfg_data.get("tg_notify_modules"))
+
     from core.server_health import server_health_monitor
     from core.version import get_version_info, get_client_asset_version
     from client.http_client import get_game_now_ts
@@ -276,6 +285,8 @@ async def get_state(
             "asset_version": asset_ver,
         },
         "snapshot": snap_data,
+        "daily_friends_damage": int(daily_fd.get("daily_friends_damage", 0)),
+        "daily_friends_damage_date_msk": daily_fd.get("daily_friends_damage_date_msk", ""),
         "resource_deltas": resource_deltas,
         "parcels_progress": parcels_progress,
         "game_resources": game_res_entry.data if game_res_entry else None,
@@ -334,6 +345,8 @@ async def get_bot_config(account_id: int = 1) -> Dict[str, Any]:
     except Exception:
         _parsed_bk = []
     cfg_dict["boss_auto_buy_keys_ids"] = [int(x) for x in _parsed_bk if str(x).isdigit() and int(x) in _BossAPI.BUYABLE_BOSS_KEYS_SPEC]
+    from bot.notifier import normalize_tg_notify_modules
+    cfg_dict["tg_notify_modules"] = normalize_tg_notify_modules(getattr(cfg, "tg_notify_modules", None))
     cfg_dict["config_updated_at"] = cfg.updated_at.isoformat() if getattr(cfg, "updated_at", None) else None
     return {"success": True, "config": cfg_dict}
 
@@ -361,11 +374,20 @@ async def update_config(payload: Dict[str, Any] = Body(...), account_id: int = 1
         "friend_cleanup_inactive_days", "friend_cleanup_daily_limit", "friend_cleanup_trigger_threshold",
         "auto_podogrev_send", "auto_katala", "auto_biceps", "auto_spit_balanda", "auto_throw_yeast", "auto_monthly_tasks",
         "auto_poker_enabled", "auto_fartovy_enabled", "auto_zaruby_enabled", "auto_zaruby_tier",
+        "tg_notifications_enabled", "tg_notify_modules",
     }
 
     updates = {k: v for k, v in payload.items() if k in allowed_fields}
     if not updates:
         raise HTTPException(status_code=400, detail="No valid fields to update")
+
+    if "tg_notifications_enabled" in updates:
+        updates["tg_notifications_enabled"] = bool(updates["tg_notifications_enabled"])
+    if "tg_notify_modules" in updates:
+        if not isinstance(updates["tg_notify_modules"], dict):
+            raise HTTPException(status_code=400, detail="tg_notify_modules must be an object")
+        from bot.notifier import normalize_tg_notify_modules
+        updates["tg_notify_modules"] = normalize_tg_notify_modules(updates["tg_notify_modules"])
 
     if "friend_min_obshak_type" in updates:
         raw_ob = str(updates["friend_min_obshak_type"] or "pacan").strip().lower()
