@@ -632,7 +632,9 @@ svg.ui-svg-icon {
   color: #fcd34d;
 }
 
-.admin-sg-sync-badge.is-pending {
+.admin-sg-sync-badge.is-pending,
+.admin-sg-sync-badge.is-disabled,
+.admin-sg-mode-badge.is-disabled {
   background: rgba(148, 163, 184, 0.12);
   border-color: rgba(148, 163, 184, 0.28);
   color: #94a3b8;

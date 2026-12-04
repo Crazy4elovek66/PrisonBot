@@ -152,13 +152,28 @@ def ensure_thoughts_pool_values(
     return sig, full, changed
 
 
-def build_thoughts_payload(cfg: Any, *, is_admin: bool) -> Dict[str, Any]:
+def build_thoughts_payload(cfg: Any, *, is_admin: bool, guard_enabled: bool = True) -> Dict[str, Any]:
     """Формирует компактный JSON-объект thoughts для /api/v1/state, /api/v1/config и PATCH /api/v1/thoughts."""
     sig, full_phrase, _ = ensure_thoughts_pool_values(
         getattr(cfg, "thoughts_short_signature", None),
         getattr(cfg, "thoughts_full_phrase", None),
     )
     raw_custom = str(getattr(cfg, "thoughts_custom_text", "") or "").strip()
+
+    if not guard_enabled:
+        clean_plain = " ".join(raw_custom.split())[:THOUGHTS_MAX_LEN]
+        return {
+            "guard_enabled": False,
+            "mode": "disabled",
+            "custom_text": clean_plain,
+            "signature": "",
+            "separator": "",
+            "full_phrase": "",
+            "max_total_len": THOUGHTS_MAX_LEN,
+            "max_user_len": THOUGHTS_MAX_LEN,
+            "effective_preview": clean_plain,
+        }
+
     if is_admin:
         clean_custom = raw_custom[:THOUGHTS_MAX_LEN]
         effective = build_target_thoughts(
@@ -169,6 +184,7 @@ def build_thoughts_payload(cfg: Any, *, is_admin: bool) -> Dict[str, Any]:
             admin_default=ADMIN_DEFAULT_THOUGHT,
         )
         return {
+            "guard_enabled": True,
             "mode": "admin",
             "custom_text": clean_custom,
             "signature": "",
@@ -188,6 +204,7 @@ def build_thoughts_payload(cfg: Any, *, is_admin: bool) -> Dict[str, Any]:
         full_phrase=full_phrase,
     )
     return {
+        "guard_enabled": True,
         "mode": "custom" if clean_custom else "full",
         "custom_text": clean_custom,
         "signature": sig,
@@ -291,25 +308,47 @@ class StatusGuardWorker:
         if not force and is_night_mode_active(cfg):
             return {"status": "skipped", "reason": "night_mode"}
 
-        # Режим явного админского override (обратная совместимость с status_guard_enabled=True)
-        if getattr(cfg, "status_guard_enabled", False):
-            target = (getattr(cfg, "status_guard_text", "") or "").strip()
-            if not target:
-                return {"status": "skipped", "reason": "empty_target"}
-            if len(target) > MAX_STATUS_MESSAGE_LENGTH:
+        # Единый глобальный рубильник: при выключенном тумблере воркер НЕ имеет права писать в игру
+        from core.status_guard_settings import get_global_status_guard_enabled
+        global_enabled = (
+            await get_global_status_guard_enabled(engine=self.db_engine)
+            if self.db_engine is not None
+            else bool(getattr(cfg, "status_guard_enabled", False))
+        )
+        cfg_enabled = bool(getattr(cfg, "status_guard_enabled", False))
+        if not global_enabled or not cfg_enabled:
+            # При наличии свежего среза в StateHub можно пассивно зафиксировать мысль без HTTP-запроса
+            cached = self._get_fresh_cached_status()
+            if cached is not None and self.db_engine is not None:
+                now_chk = datetime.utcnow()
+                async with get_session(self.db_engine) as session:
+                    await session.execute(
+                        update(BotConfig)
+                        .where(BotConfig.account_id == self.account_id)
+                        .values(
+                            thoughts_last_seen_text=str(cached)[:128],
+                            thoughts_last_checked_at=now_chk,
+                        )
+                    )
+                    await session.commit()
+            return {"status": "skipped", "reason": "disabled"}
+
+        # Явный админский override текста на этом аккаунте (status_guard_text)
+        explicit_sg_text = str(getattr(cfg, "status_guard_text", "") or "").strip()
+        if explicit_sg_text:
+            if len(explicit_sg_text) > MAX_STATUS_MESSAGE_LENGTH:
                 return {"status": "skipped", "reason": "too_long"}
             return await self._enforce_target_status(
-                target=target,
+                target=explicit_sg_text,
                 last_observed=str(getattr(cfg, "status_guard_last_observed", "") or ""),
                 force=force,
                 allow_in_game_adopt=False,
             )
 
-        # Штатный 3-уровневый режим: работает при принятых условиях соглашения (или при force=True)
+        # Штатный 3-уровневый режим (требует БД и принятия условий соглашения при force=False)
         if self.db_engine is None:
             return {"status": "skipped", "reason": "disabled"}
 
-        acc_row = None
         async with get_session(self.db_engine) as session:
             acc_row = (
                 await session.execute(select(Account).where(Account.id == self.account_id))

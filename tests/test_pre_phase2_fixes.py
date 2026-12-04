@@ -255,8 +255,8 @@ def test_new_routine_icons_rgba_transparent_and_referenced():
         assert img.getpixel((img.width - 1, img.height - 1))[3] == 0
 
     index_html = (ROOT / "web" / "static" / "index.html").read_text(encoding="utf-8")
-    assert "spit_balanda.webp?v=20261204_02" in index_html
-    assert "throw_yeast.webp?v=20261204_02" in index_html
+    assert "spit_balanda.webp?v=20261204_03" in index_html
+    assert "throw_yeast.webp?v=20261204_03" in index_html
 
 
 @pytest.mark.asyncio

@@ -185,8 +185,11 @@ function updateThoughtsPreviewAndCounter(rawVal) {
     counterEl.classList?.toggle("is-at-limit", rem === 0 && maxUser > 0);
   }
 
+  const guardEnabled = meta.guard_enabled !== false;
   let preview = "";
-  if (meta.mode === "admin") {
+  if (!guardEnabled) {
+    preview = clean.slice(0, maxTotal);
+  } else if (meta.mode === "admin") {
     preview = (clean || meta.effective_preview || "").slice(0, maxTotal);
   } else if (!clean) {
     preview = String(meta.full_phrase || meta.effective_preview || "").slice(0, maxTotal);
@@ -194,6 +197,16 @@ function updateThoughtsPreviewAndCounter(rawVal) {
     const sep = meta.separator !== undefined ? String(meta.separator) : " | ";
     const sig = String(meta.signature || "");
     preview = (sig ? `${clean}${sep}${sig}` : clean).slice(0, maxTotal);
+  }
+
+  const hintEl = document.querySelector("#thoughts-settings-card .thoughts-limit-hint");
+  if (hintEl) {
+    setTextIfChanged(
+      hintEl,
+      guardEnabled
+        ? "Общий лимит игры - 55 символов (с учетом подписи бота)"
+        : "Общий лимит игры - 55 символов"
+    );
   }
 
   setTextIfChanged(document.getElementById("thoughts-live-preview"), preview || "-");

@@ -342,8 +342,49 @@ async def test_three_level_thoughts_modes_auto_transition_and_api(monkeypatch):
             usr_id = usr_acc.id
             await session.commit()
 
+        from core.status_guard_settings import set_global_status_guard_enabled
         await get_or_create_config(adm_id, engine)
         await get_or_create_config(usr_id, engine)
+
+        # 1.5 Выключенный глобальный режим (enabled=False): 0 записей в игру для админа и обычного пользователя
+        await set_global_status_guard_enabled(False, engine=engine, sync_all_configs=True)
+        off_adm_api = AsyncMock()
+        off_adm_api.get_status_message = AsyncMock(return_value="Любой текст")
+        off_adm_api.update_status_message = AsyncMock()
+        off_usr_api = AsyncMock()
+        off_usr_api.get_status_message = AsyncMock(return_value="")
+        off_usr_api.update_status_message = AsyncMock()
+        r_off_adm = await StatusGuardWorker(account_id=adm_id, player_api=off_adm_api, db_engine=engine).run_cycle()
+        r_off_usr = await StatusGuardWorker(account_id=usr_id, player_api=off_usr_api, db_engine=engine).run_cycle()
+        assert r_off_adm == {"status": "skipped", "reason": "disabled"}
+        assert r_off_usr == {"status": "skipped", "reason": "disabled"}
+        off_adm_api.update_status_message.assert_not_awaited()
+        off_usr_api.update_status_message.assert_not_awaited()
+
+        # PATCH /api/v1/thoughts при enabled=False -> чистый текст до 55 символов без @obwak_bot
+        monkeypatch.setattr(settings, "WEB_ADMIN_TOKEN", "thoughts_off_tok")
+        monkeypatch.setattr(bot_context, "db_engine", engine)
+        monkeypatch.setattr(bot_context, "player_api", off_usr_api)
+        monkeypatch.setattr(bot_context, "status_guard_worker", None)
+        with TestClient(create_app()) as off_client:
+            r_off_patch = off_client.patch(
+                f"/api/v1/thoughts?account_id={usr_id}",
+                headers={"X-Admin-Token": "thoughts_off_tok"},
+                json={"custom_text": "Д" * 52},
+            )
+            assert r_off_patch.status_code == 200
+            th_off = r_off_patch.json()["thoughts"]
+            assert th_off["guard_enabled"] is False
+            assert th_off["max_user_len"] == 55
+            assert th_off["effective_preview"] == "Д" * 52
+            assert "@obwak_bot" not in th_off["effective_preview"]
+            off_usr_api.update_status_message.assert_awaited_once_with("Д" * 52)
+
+        # Сбрасываем custom_text и включаем глобальный режим (enabled=True)
+        async with get_session(engine) as session:
+            await session.execute(update(BotConfig).where(BotConfig.account_id == usr_id).values(thoughts_custom_text=""))
+            await session.commit()
+        await set_global_status_guard_enabled(True, engine=engine, sync_all_configs=True)
 
         # 2. Админский аккаунт -> Уровень 1 (личный текст до 55 без пользовательских хвостов)
         adm_api = AsyncMock()
@@ -413,6 +454,7 @@ async def test_three_level_thoughts_modes_auto_transition_and_api(monkeypatch):
             )
             assert r_usr.status_code == 200
             th_usr = r_usr.json()["thoughts"]
+            assert th_usr["guard_enabled"] is True
             assert th_usr["mode"] == "custom"
             assert 32 <= th_usr["max_user_len"] <= 35
             assert len(th_usr["custom_text"]) == th_usr["max_user_len"]

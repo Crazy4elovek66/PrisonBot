@@ -846,10 +846,13 @@ async def get_admin_status_guard(account_id: int = 1) -> Dict[str, Any]:
     customized_accounts = 0
     applied_accounts = 0
     users_list: List[Dict[str, Any]] = []
+    global_enabled = False
     try:
         from sqlalchemy import or_
+        from core.status_guard_settings import get_global_status_guard_enabled
         from workers.status_guard_worker import build_thoughts_payload, is_account_admin
 
+        global_enabled = await get_global_status_guard_enabled(engine=engine)
         async with get_session(engine) as session:
             total_accounts = int((await session.scalar(select(func.count(Account.id)))) or 0)
             cfgs = (await session.execute(select(BotConfig))).scalars().all()
@@ -881,10 +884,10 @@ async def get_admin_status_guard(account_id: int = 1) -> Dict[str, Any]:
                 is_adm = is_account_admin(acc_row)
                 is_paused = bool(getattr(cfg_row, "is_paused", False)) if cfg_row is not None else False
                 if cfg_row is not None:
-                    th_payload = build_thoughts_payload(cfg_row, is_admin=is_adm)
+                    th_payload = build_thoughts_payload(cfg_row, is_admin=is_adm, guard_enabled=global_enabled)
                     raw_mode = th_payload.get("mode", "full")
-                    mode_val = "admin" if is_adm else ("signature" if raw_mode == "custom" else "full")
-                    if getattr(cfg_row, "status_guard_enabled", False) and str(getattr(cfg_row, "status_guard_text", "") or "").strip():
+                    mode_val = "disabled" if not global_enabled else ("admin" if is_adm else ("signature" if raw_mode == "custom" else "full"))
+                    if getattr(cfg_row, "status_guard_enabled", False) and str(getattr(cfg_row, "status_guard_text", "") or "").strip() and global_enabled:
                         target_th = str(cfg_row.status_guard_text).strip()
                     else:
                         target_th = str(th_payload.get("effective_preview") or "")
@@ -895,7 +898,7 @@ async def get_admin_status_guard(account_id: int = 1) -> Dict[str, Any]:
                     chk_dt = getattr(cfg_row, "thoughts_last_checked_at", None)
                     app_dt = getattr(cfg_row, "thoughts_last_applied_at", None) or getattr(cfg_row, "status_guard_last_enforced_at", None)
                 else:
-                    mode_val = "admin" if is_adm else "full"
+                    mode_val = "disabled" if not global_enabled else ("admin" if is_adm else "full")
                     target_th = ""
                     seen_th = None
                     chk_dt = None
@@ -914,6 +917,7 @@ async def get_admin_status_guard(account_id: int = 1) -> Dict[str, Any]:
                     "owner_tg_id": acc_row.owner_tg_id,
                     "is_admin": is_adm,
                     "is_paused": is_paused,
+                    "guard_enabled": global_enabled,
                     "mode": mode_val,
                     "current_thought": seen_th,
                     "target_thought": target_th,
@@ -929,6 +933,8 @@ async def get_admin_status_guard(account_id: int = 1) -> Dict[str, Any]:
     except Exception:
         pass
 
+    sg_data = _serialize_status_guard(cfg)
+    sg_data["enabled"] = global_enabled
     return {
         "success": True,
         "total_accounts": total_accounts,
@@ -937,11 +943,12 @@ async def get_admin_status_guard(account_id: int = 1) -> Dict[str, Any]:
         "applied_accounts": applied_accounts,
         "authorized_accounts": len(users_list),
         "users": users_list,
-        **_serialize_status_guard(cfg),
+        **sg_data,
     }
 
 
 @admin_router.patch("/status-guard")
+@admin_router.post("/status-guard")
 async def update_admin_status_guard(
     payload: StatusGuardUpdatePayload,
     request: Request,
@@ -956,6 +963,8 @@ async def update_admin_status_guard(
     updates: Dict[str, Any] = {}
 
     if payload.enabled is not None:
+        from core.status_guard_settings import set_global_status_guard_enabled
+        await set_global_status_guard_enabled(bool(payload.enabled), engine=engine, sync_all_configs=True)
         updates["status_guard_enabled"] = bool(payload.enabled)
 
     if payload.text is not None:
@@ -1015,6 +1024,11 @@ async def update_admin_status_guard(
         ip_address=get_client_ip(request),
     )
     _invalidate_web_cache()
+    try:
+        from core.state_hub import state_hub as _global_hub
+        _global_hub.invalidate_slice(account_id, "state")
+    except Exception:
+        pass
     return {"success": True, **_serialize_status_guard(cfg)}
 
 

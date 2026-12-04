@@ -29,7 +29,9 @@ async def get_or_create_config(account_id: int, engine: Optional[AsyncEngine] = 
         res = await session.execute(stmt)
         cfg = res.scalar_one_or_none()
         if not cfg:
-            cfg = BotConfig(account_id=account_id)
+            from core.status_guard_settings import get_global_status_guard_enabled
+            global_sg = await get_global_status_guard_enabled(session=session)
+            cfg = BotConfig(account_id=account_id, status_guard_enabled=global_sg)
             session.add(cfg)
             await session.commit()
             await session.refresh(cfg)

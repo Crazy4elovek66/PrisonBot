@@ -337,6 +337,7 @@ function renderStatusGuardUsersTable(users, authCount) {
     admin: "Админ",
     signature: "Подпись",
     full: "Полная фраза",
+    disabled: "Отключено",
   };
 
   tbody.innerHTML = list.map((u) => {
@@ -347,7 +348,8 @@ function renderStatusGuardUsersTable(users, authCount) {
     const subLine = subParts.length ? `<div class="admin-sg-user-sub">${subParts.join(" | ")}</div>` : "";
     const admBadge = u.is_admin ? ' <span class="admin-sg-mode-badge is-admin">Админ</span>' : "";
 
-    const modeKey = String(u.mode || "full");
+    const guardOff = u.guard_enabled === false || u.mode === "disabled";
+    const modeKey = guardOff ? "disabled" : String(u.mode || "full");
     const modeLabel = escapeHtml(modeLabels[modeKey] || modeKey);
     const pausedTag = u.is_paused ? ' <span class="admin-sg-paused-tag">Пауза</span>' : "";
 
@@ -358,7 +360,9 @@ function renderStatusGuardUsersTable(users, authCount) {
 
     const targetText = u.target_thought ? escapeHtml(String(u.target_thought)) : "-";
     let syncBadge = '<span class="admin-sg-sync-badge is-pending">Ожидает</span>';
-    if (hasCur) {
+    if (guardOff) {
+      syncBadge = '<span class="admin-sg-sync-badge is-disabled">Отключено</span>';
+    } else if (hasCur) {
       syncBadge = u.is_synced
         ? '<span class="admin-sg-sync-badge is-synced">Совпадает</span>'
         : '<span class="admin-sg-sync-badge is-diff">Отличается</span>';

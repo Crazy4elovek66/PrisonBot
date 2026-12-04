@@ -311,6 +311,7 @@ async def get_state(
     asset_ver = get_client_asset_version()
     sync_meta = hub.get_domains_telemetry(account_id)
     from core.config import settings as _cfg_settings
+    from core.status_guard_settings import get_global_status_guard_enabled
     from workers.status_guard_worker import (
         build_thoughts_payload,
         ensure_thoughts_pool_values,
@@ -320,6 +321,7 @@ async def get_state(
     terms_required = bool(acc_terms_at is None)
 
     is_acc_adm = is_account_admin(acc_obj)
+    guard_enabled = await get_global_status_guard_enabled(engine=engine)
     t_sig, t_full, t_changed = ensure_thoughts_pool_values(
         getattr(cfg, "thoughts_short_signature", None),
         getattr(cfg, "thoughts_full_phrase", None),
@@ -334,7 +336,7 @@ async def get_state(
             await session.commit()
         cfg.thoughts_short_signature = t_sig
         cfg.thoughts_full_phrase = t_full
-    thoughts_data = build_thoughts_payload(cfg, is_admin=is_acc_adm)
+    thoughts_data = build_thoughts_payload(cfg, is_admin=is_acc_adm, guard_enabled=guard_enabled)
 
     payload = {
         "success": True,
@@ -447,6 +449,7 @@ async def get_bot_config(account_id: int = 1) -> Dict[str, Any]:
         _parsed_bk = []
     cfg_dict["boss_auto_buy_keys_ids"] = [int(x) for x in _parsed_bk if str(x).isdigit() and int(x) in _BossAPI.BUYABLE_BOSS_KEYS_SPEC]
     from bot.notifier import normalize_tg_notify_modules
+    from core.status_guard_settings import get_global_status_guard_enabled
     from workers.status_guard_worker import (
         build_thoughts_payload,
         ensure_thoughts_pool_values,
@@ -457,6 +460,7 @@ async def get_bot_config(account_id: int = 1) -> Dict[str, Any]:
 
     async with get_session(engine) as session:
         acc_obj = (await session.execute(select(Account).where(Account.id == account_id))).scalar_one_or_none()
+    guard_enabled = await get_global_status_guard_enabled(engine=engine)
     t_sig, t_full, t_changed = ensure_thoughts_pool_values(
         getattr(cfg, "thoughts_short_signature", None),
         getattr(cfg, "thoughts_full_phrase", None),
@@ -471,19 +475,21 @@ async def get_bot_config(account_id: int = 1) -> Dict[str, Any]:
             await session.commit()
         cfg.thoughts_short_signature = t_sig
         cfg.thoughts_full_phrase = t_full
-    thoughts_data = build_thoughts_payload(cfg, is_admin=is_account_admin(acc_obj))
+    thoughts_data = build_thoughts_payload(cfg, is_admin=is_account_admin(acc_obj), guard_enabled=guard_enabled)
 
     return {"success": True, "config": cfg_dict, "thoughts": thoughts_data}
 
 
 @router.patch("/thoughts")
 async def update_thoughts(payload: Dict[str, Any] = Body(...), account_id: int = 1) -> Dict[str, Any]:
-    """Сохраняет пользовательский текст мыслей (с учетом лимита 55 символов) и безопасно применяет в игре."""
+    """Сохраняет пользовательский текст мыслей (с учетом лимита 55 символов и флага guard_enabled) и применяет в игре."""
     rt = get_runtime(account_id)
     engine = rt.db_engine
     if not engine:
         raise HTTPException(status_code=503, detail="Database engine not initialized")
 
+    from core.config import THOUGHTS_MAX_LEN
+    from core.status_guard_settings import get_global_status_guard_enabled
     from workers.status_guard_worker import (
         build_thoughts_payload,
         ensure_thoughts_pool_values,
@@ -497,16 +503,20 @@ async def update_thoughts(payload: Dict[str, Any] = Body(...), account_id: int =
         acc_obj = (await session.execute(select(Account).where(Account.id == account_id))).scalar_one_or_none()
 
     is_adm = is_account_admin(acc_obj)
+    guard_enabled = await get_global_status_guard_enabled(engine=engine)
     sig, full_phrase, _ = ensure_thoughts_pool_values(
         getattr(cfg, "thoughts_short_signature", None),
         getattr(cfg, "thoughts_full_phrase", None),
     )
     raw_input = str(payload.get("custom_text") if payload.get("custom_text") is not None else "")
     clean = " ".join(raw_input.strip().split())
-    if not is_adm:
-        clean = strip_known_thought_suffix(clean, sig)
-    max_user = get_user_thoughts_max_len(is_adm, sig)
-    clipped = clean[:max_user].rstrip()
+    if not guard_enabled:
+        clipped = clean[:THOUGHTS_MAX_LEN].rstrip()
+    else:
+        if not is_adm:
+            clean = strip_known_thought_suffix(clean, sig)
+        max_user = get_user_thoughts_max_len(is_adm, sig)
+        clipped = clean[:max_user].rstrip()
 
     async with get_session(engine) as session:
         await session.execute(
@@ -523,11 +533,11 @@ async def update_thoughts(payload: Dict[str, Any] = Body(...), account_id: int =
     cfg.thoughts_custom_text = clipped
     cfg.thoughts_short_signature = sig
     cfg.thoughts_full_phrase = full_phrase
-    thoughts_data = build_thoughts_payload(cfg, is_admin=is_adm)
+    thoughts_data = build_thoughts_payload(cfg, is_admin=is_adm, guard_enabled=guard_enabled)
 
     apply_result: Dict[str, Any] = {"status": "saved"}
     sg_worker = getattr(rt, "status_guard_worker", None)
-    if sg_worker is not None and getattr(sg_worker, "player_api", None) is not None:
+    if guard_enabled and sg_worker is not None and getattr(sg_worker, "player_api", None) is not None:
         try:
             apply_result = await sg_worker.run_cycle(force=False)
         except Exception as sg_err:

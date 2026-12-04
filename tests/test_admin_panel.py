@@ -376,6 +376,8 @@ async def test_admin_status_guard_users_table_db_only_and_rbac(monkeypatch):
         ])
         await session.commit()
 
+    from core.status_guard_settings import set_global_status_guard_enabled
+    await set_global_status_guard_enabled(True, engine=engine, sync_all_configs=True)
     monkeypatch.setattr(settings, "WEB_ADMIN_TOKEN", "sg_users_tok")
     orig_engine = bot_context.db_engine
     orig_player_api = bot_context.player_api
@@ -426,3 +428,72 @@ async def test_admin_status_guard_users_table_db_only_and_rbac(monkeypatch):
     assert 'id="sg-users-tbody"' in admin_html
     assert "renderStatusGuardUsersTable" in admin_js
     assert "escapeHtml" in admin_js
+
+
+@pytest.mark.asyncio
+async def test_admin_global_status_guard_switch_syncs_all_and_new_accounts(monkeypatch):
+    from core.models import SessionData
+    from core.status_guard_settings import get_global_status_guard_enabled
+
+    engine = await create_test_pg_engine()
+    await init_db(engine)
+    async with get_session(engine) as session:
+        a1 = Account(id=1, phone="+79990000201", nickname="Acc1", role="superadmin")
+        a2 = Account(id=2, phone="+79990000202", nickname="Acc2", role="user")
+        session.add_all([a1, a2])
+        await session.flush()
+        session.add_all([
+            SessionData(account_id=1, access_token="t1"),
+            SessionData(account_id=2, access_token="t2"),
+        ])
+        session.add_all([
+            BotConfig(account_id=1, status_guard_enabled=False),
+            BotConfig(account_id=2, status_guard_enabled=False),
+        ])
+        await session.commit()
+
+    monkeypatch.setattr(settings, "WEB_ADMIN_TOKEN", "sg_global_tok")
+    orig_engine = bot_context.db_engine
+    bot_context.db_engine = engine
+    try:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            # 1. Включаем глобальный тумблер через POST /api/v1/admin/status-guard
+            r_on = await client.post(
+                "/api/v1/admin/status-guard",
+                headers={"X-Admin-Token": "sg_global_tok"},
+                json={"enabled": True},
+            )
+            assert r_on.status_code == 200
+            assert await get_global_status_guard_enabled(engine=engine) is True
+
+            g1 = await client.get("/api/v1/admin/status-guard", headers={"X-Admin-Token": "sg_global_tok"})
+            assert g1.status_code == 200
+            assert g1.json()["enabled"] is True
+            assert g1.json()["enabled_accounts"] == 2
+
+            # 2. Выключаем через POST /api/v1/admin/status-guard
+            r_off = await client.post(
+                "/api/v1/admin/status-guard",
+                headers={"X-Admin-Token": "sg_global_tok"},
+                json={"enabled": False},
+            )
+            assert r_off.status_code == 200
+            assert await get_global_status_guard_enabled(engine=engine) is False
+
+            g2 = await client.get("/api/v1/admin/status-guard", headers={"X-Admin-Token": "sg_global_tok"})
+            assert g2.status_code == 200
+            assert g2.json()["enabled"] is False
+            assert g2.json()["enabled_accounts"] == 0
+            assert all(u["mode"] == "disabled" and u["guard_enabled"] is False for u in g2.json()["users"])
+
+            # 3. Новый аккаунт, созданный при enabled=False, получает status_guard_enabled=False
+            async with get_session(engine) as session:
+                a3 = Account(id=3, phone="+79990000203", nickname="Acc3", role="user")
+                session.add(a3)
+                await session.commit()
+            c3 = await get_or_create_config(3, engine)
+            assert c3.status_guard_enabled is False
+    finally:
+        bot_context.db_engine = orig_engine
+        await dispose_test_pg_engine(engine)

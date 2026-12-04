@@ -105,7 +105,9 @@ async def test_status_signature_preserved_without_overwriting_user_text():
             await session.flush()
             acc_id = acc.id
             await session.commit()
+        from core.status_guard_settings import set_global_status_guard_enabled
         await get_or_create_config(acc_id, engine)
+        await set_global_status_guard_enabled(True, engine=engine, sync_all_configs=True)
 
         player_api = AsyncMock()
         player_api.get_status_message = AsyncMock(return_value="Мой новый статус")
