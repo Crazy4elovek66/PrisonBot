@@ -2,6 +2,8 @@ import asyncio
 import json
 import logging
 
+from pathlib import Path
+
 import httpx
 import pytest
 from fastapi.testclient import TestClient
@@ -10,15 +12,21 @@ from core.admin_observer import (
     AdminObserver,
     AdminObserverLogHandler,
     admin_observer,
+    collect_lifecycle_account_counts,
     emit_admin_event,
     notify_first_webapp_open,
     notify_new_bot_user,
     notify_session_expired,
+    notify_system_lifecycle,
     notify_terms_accepted,
     notify_user_authorized,
     sanitize_text,
 )
 from core.config import settings
+from core.db.engine import get_session, init_db
+from core.models import Account, BotConfig, SessionData
+from core.runtime_registry import AccountRuntime, AccountRuntimeRegistry
+from tests._db_helpers import create_test_pg_engine, dispose_test_pg_engine
 from web.app import create_app
 
 
@@ -194,3 +202,107 @@ async def test_user_lifecycle_cards_and_http_500_event(monkeypatch):
         r = client.get("/_test_observer_500")
         assert r.status_code == 500
         assert any(cat == "HTTP 500" and "/_test_observer_500" in title for cat, title, _ in captured_500)
+
+
+@pytest.mark.asyncio
+async def test_lifecycle_account_counts_and_startup_notification(monkeypatch):
+    monkeypatch.setattr(settings, "TG_ADMIN_BOT_TOKEN", "999:TEST_TOKEN")
+    monkeypatch.setattr(settings, "ADMIN_TG_ID", 437225657)
+    monkeypatch.setattr(settings, "ADMIN_OBSERVER_ENABLED", True)
+
+    eng = await create_test_pg_engine()
+    try:
+        await init_db(eng)
+        async with get_session(eng) as session:
+            session.add_all(
+                [
+                    Account(id=1, phone="79000000001", owner_tg_id=1001, nickname="AdminAcc", role="superadmin", status="active", is_active=True),
+                    Account(id=2, phone="79000000002", owner_tg_id=1002, nickname="PlayerAcc", role="user", status="active", is_active=True),
+                    Account(id=3, phone="79000000003", owner_tg_id=1003, nickname="NoAuthAcc", role="user", status="active", is_active=False),
+                ]
+            )
+            await session.flush()
+            session.add_all(
+                [
+                    SessionData(account_id=1, access_token="tok_admin"),
+                    SessionData(account_id=2, init_data="query_id=abc&hash=def"),
+                    SessionData(account_id=3, access_token="", refresh_token="", init_data=""),
+                ]
+            )
+            session.add_all(
+                [
+                    BotConfig(account_id=1, is_paused=False),
+                    BotConfig(account_id=2, is_paused=True),
+                ]
+            )
+            await session.commit()
+
+        # 1) С живым RuntimeRegistry: 1 активный рантайм + 1 на паузе -> active_accounts = 1, authorized_accounts = 2
+        registry = AccountRuntimeRegistry()
+        rt1 = AccountRuntime(account_id=1, db_engine=eng)
+        rt2 = AccountRuntime(account_id=2, db_engine=eng)
+        rt2.pause()
+        registry.register(1, rt1, make_default=True)
+        registry.register(2, rt2)
+
+        auth_cnt, act_cnt = await collect_lifecycle_account_counts(db_engine=eng, registry=registry)
+        assert auth_cnt == 2
+        assert act_cnt == 1
+
+        # 2) Fallback без рантаймов в реестре: считает по БД (2 авторизованных, 1 активный без паузы)
+        empty_registry = AccountRuntimeRegistry()
+        auth_cnt_db, act_cnt_db = await collect_lifecycle_account_counts(db_engine=eng, registry=empty_registry)
+        assert auth_cnt_db == 2
+        assert act_cnt_db == 1
+
+        # 3) Отправка карточки [СИСТЕМА] Система запущена с ненулевыми счетчиками и auto-active fallback
+        sent_cards = []
+
+        def _capture(request: httpx.Request) -> httpx.Response:
+            body = json.loads(request.content.decode("utf-8"))
+            sent_cards.append(body["text"])
+            return httpx.Response(200, json={"ok": True})
+
+        await admin_observer.start(http_client=httpx.AsyncClient(transport=httpx.MockTransport(_capture)))
+        try:
+            assert notify_system_lifecycle(
+                "Система запущена",
+                version="1.2.3",
+                authorized_accounts=auth_cnt,
+                active_accounts=act_cnt,
+            ) is True
+            assert notify_system_lifecycle(
+                "Система остановлена",
+                registry=registry,
+            ) is True
+            await asyncio.wait_for(admin_observer._queue.join(), timeout=2.0)
+            assert len(sent_cards) == 2
+            assert "Система запущена" in sent_cards[0]
+            assert "Авторизовано аккаунтов" in sent_cards[0]
+            assert "2" in sent_cards[0]
+            assert "Активных аккаунтов" in sent_cards[0]
+            assert "1" in sent_cards[0]
+            assert "Система остановлена" in sent_cards[1]
+            assert "1" in sent_cards[1]
+        finally:
+            await admin_observer.stop()
+    finally:
+        await dispose_test_pg_engine(eng)
+
+
+def test_main_and_web_app_lifecycle_startup_order():
+    root = Path(__file__).resolve().parent.parent
+    main_src = (root / "main.py").read_text(encoding="utf-8")
+    web_app_src = (root / "web" / "app.py").read_text(encoding="utf-8")
+
+    # В main.py загрузка активных аккаунтов происходит до запуска uvicorn (lifespan web_app)
+    pos_start_accounts = main_src.find("start_all_active_accounts()")
+    pos_uvicorn_cfg = main_src.find("uvicorn.Config(")
+    assert pos_start_accounts != -1
+    assert pos_uvicorn_cfg != -1
+    assert pos_start_accounts < pos_uvicorn_cfg
+
+    # В web/app.py lifespan считает актуальную статистику перед notify_system_lifecycle
+    assert "collect_lifecycle_account_counts" in web_app_src
+    assert "authorized_accounts=auth_cnt" in web_app_src
+    assert "active_accounts=act_cnt" in web_app_src

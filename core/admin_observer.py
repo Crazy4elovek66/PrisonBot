@@ -7,7 +7,7 @@ import os
 import re
 import time
 import traceback
-from typing import Any, Deque, Dict, Optional
+from typing import Any, Deque, Dict, Optional, Tuple
 
 import httpx
 
@@ -489,18 +489,120 @@ def notify_session_expired(
     )
 
 
+async def collect_lifecycle_account_counts(
+    db_engine: Optional[Any] = None,
+    registry: Optional[Any] = None,
+) -> Tuple[int, int]:
+    """Возвращает (authorized_accounts, active_accounts) по данным БД и RuntimeRegistry."""
+    if registry is None:
+        try:
+            from core.runtime_registry import runtime_registry
+            registry = runtime_registry
+        except Exception:
+            registry = None
+
+    runtimes = list(registry.all_runtimes()) if registry is not None else []
+    active_rt_ids = [
+        int(getattr(rt, "account_id", 0) or 0)
+        for rt in runtimes
+        if not (
+            rt.is_paused()
+            if callable(getattr(rt, "is_paused", None))
+            else bool(getattr(rt, "_is_paused", False))
+        )
+    ]
+    active_accounts = len(active_rt_ids)
+    authorized_accounts = 0
+
+    if db_engine is None:
+        try:
+            from core.context import bot_context
+            db_engine = getattr(bot_context, "db_engine", None)
+        except Exception:
+            db_engine = None
+    if db_engine is None:
+        for rt in runtimes:
+            cand = getattr(rt, "db_engine", None)
+            if cand is not None:
+                db_engine = cand
+                break
+
+    if db_engine is not None:
+        try:
+            from sqlalchemy import and_, func, or_, select
+            from core.db.accounts_repo import ACTIVE_SLOT_STATUSES
+            from core.db.engine import get_session
+            from core.models import Account, BotConfig, SessionData
+
+            async with get_session(db_engine) as session:
+                auth_stmt = (
+                    select(func.count(func.distinct(Account.id)))
+                    .join(SessionData, SessionData.account_id == Account.id)
+                    .where(
+                        Account.status != "deleted",
+                        or_(
+                            and_(SessionData.access_token.isnot(None), SessionData.access_token != ""),
+                            and_(SessionData.refresh_token.isnot(None), SessionData.refresh_token != ""),
+                            and_(SessionData.init_data.isnot(None), SessionData.init_data != ""),
+                        ),
+                    )
+                )
+                authorized_accounts = int((await session.scalar(auth_stmt)) or 0)
+
+                if not runtimes:
+                    active_stmt = (
+                        select(func.count(func.distinct(Account.id)))
+                        .outerjoin(BotConfig, BotConfig.account_id == Account.id)
+                        .where(
+                            Account.is_active.is_(True),
+                            Account.status != "deleted",
+                            or_(Account.status.in_(ACTIVE_SLOT_STATUSES), Account.role == "superadmin"),
+                            or_(BotConfig.id.is_(None), BotConfig.is_paused.is_(False)),
+                        )
+                    )
+                    active_accounts = int((await session.scalar(active_stmt)) or 0)
+        except Exception as e:
+            logger.debug("Ошибка подсчета аккаунтов для lifecycle-уведомления: %s", e)
+
+    return authorized_accounts, active_accounts
+
+
 def notify_system_lifecycle(
     event: str,
     version: str = "",
-    authorized_accounts: int = 0,
-    active_accounts: int = 0,
+    authorized_accounts: Optional[int] = None,
+    active_accounts: Optional[int] = None,
+    registry: Optional[Any] = None,
 ) -> bool:
+    if active_accounts is None:
+        if registry is None:
+            try:
+                from core.runtime_registry import runtime_registry
+                registry = runtime_registry
+            except Exception:
+                registry = None
+        if registry is not None:
+            active_accounts = sum(
+                1
+                for rt in registry.all_runtimes()
+                if not (
+                    rt.is_paused()
+                    if callable(getattr(rt, "is_paused", None))
+                    else bool(getattr(rt, "_is_paused", False))
+                )
+            )
+        else:
+            active_accounts = 0
+
+    if authorized_accounts is None:
+        authorized_accounts = int(active_accounts or 0)
+
     return emit_admin_event(
         "СИСТЕМА",
         event,
         {
             "Версия": version or "-",
-            "Авторизовано аккаунтов": authorized_accounts,
-            "Активных аккаунтов": active_accounts,
+            "Авторизовано аккаунтов": int(authorized_accounts),
+            "Активных аккаунтов": int(active_accounts),
         },
     )

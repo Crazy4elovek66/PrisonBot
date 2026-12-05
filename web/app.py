@@ -84,7 +84,7 @@ class SSEAwareGZipMiddleware:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     from bot.handlers import bot_context
-    from core.admin_observer import AdminObserverLogHandler, admin_observer, emit_admin_event, notify_system_lifecycle, sanitize_text
+    from core.admin_observer import AdminObserverLogHandler, admin_observer, collect_lifecycle_account_counts, emit_admin_event, notify_system_lifecycle, sanitize_text
 
     _obs_log_handler: Optional[AdminObserverLogHandler] = None
     try:
@@ -125,7 +125,7 @@ async def lifespan(app: FastAPI):
         logger.warning("Could not reset stale running boss presets on boot: %s", se)
 
     from bot.handlers import bot_context
-    from core.admin_observer import AdminObserverLogHandler, admin_observer, emit_admin_event, notify_system_lifecycle, sanitize_text
+    from core.admin_observer import AdminObserverLogHandler, admin_observer, collect_lifecycle_account_counts, emit_admin_event, notify_system_lifecycle, sanitize_text
 
     _obs_log_handler: Optional[AdminObserverLogHandler] = None
     try:
@@ -250,13 +250,26 @@ async def lifespan(app: FastAPI):
 
     try:
         if not os.environ.get("PYTEST_CURRENT_TEST"):
+            from core.runtime_registry import runtime_registry
             from core.version import get_version_info
             ver = str((get_version_info() or {}).get("version") or "")
-            notify_system_lifecycle("Система запущена", version=ver)
+            auth_cnt, act_cnt = await collect_lifecycle_account_counts(db_engine=engine, registry=runtime_registry)
+            notify_system_lifecycle(
+                "Система запущена",
+                version=ver,
+                authorized_accounts=auth_cnt,
+                active_accounts=act_cnt,
+            )
         yield
     finally:
         if not os.environ.get("PYTEST_CURRENT_TEST"):
-            notify_system_lifecycle("Система остановлена")
+            from core.runtime_registry import runtime_registry
+            auth_cnt, act_cnt = await collect_lifecycle_account_counts(db_engine=engine, registry=runtime_registry)
+            notify_system_lifecycle(
+                "Система остановлена",
+                authorized_accounts=auth_cnt,
+                active_accounts=act_cnt,
+            )
         if _obs_log_handler is not None:
             try:
                 logging.getLogger().removeHandler(_obs_log_handler)
