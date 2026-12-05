@@ -218,6 +218,8 @@ def compute_master_cycle_energy(master: Any) -> tuple[int, int]:
 # In-memory кэш чекпоинтов тюрем и мастеров (защита от 429 и пропадания данных при частичных обновлениях)
 _PRISON_CHECKPOINTS_CACHE: Dict[tuple[int, bool], tuple[float, List[Dict[str, Any]]]] = {}
 _MASTER_ENTER_CACHE: Dict[tuple[int, int], tuple[float, Dict[str, Any]]] = {}
+_MAX_PRISON_CACHE = 256
+_MAX_MASTER_CACHE = 512
 
 
 def get_cached_prison_checkpoints(prison_id: int, is_day: bool, max_age: float = 1800.0) -> Optional[List[Dict[str, Any]]]:
@@ -234,6 +236,9 @@ def get_cached_prison_checkpoints(prison_id: int, is_day: bool, max_age: float =
 def set_cached_prison_checkpoints(prison_id: int, is_day: bool, checkpoints: List[Dict[str, Any]]) -> None:
     import time as _time
     if isinstance(checkpoints, list) and checkpoints:
+        if len(_PRISON_CHECKPOINTS_CACHE) >= _MAX_PRISON_CACHE:
+            oldest_k = min(_PRISON_CHECKPOINTS_CACHE, key=lambda k: _PRISON_CHECKPOINTS_CACHE[k][0])
+            _PRISON_CHECKPOINTS_CACHE.pop(oldest_k, None)
         _PRISON_CHECKPOINTS_CACHE[(int(prison_id), bool(is_day))] = (_time.monotonic(), list(checkpoints))
 
 
@@ -251,6 +256,9 @@ def get_cached_master_enter(account_id: int, master_id: int, max_age: float = 12
 def set_cached_master_enter(account_id: int, master_id: int, data: Dict[str, Any]) -> None:
     import time as _time
     if isinstance(data, dict) and data:
+        if len(_MASTER_ENTER_CACHE) >= _MAX_MASTER_CACHE:
+            oldest_k = min(_MASTER_ENTER_CACHE, key=lambda k: _MASTER_ENTER_CACHE[k][0])
+            _MASTER_ENTER_CACHE.pop(oldest_k, None)
         _MASTER_ENTER_CACHE[(int(account_id), int(master_id))] = (_time.monotonic(), dict(data))
 
 

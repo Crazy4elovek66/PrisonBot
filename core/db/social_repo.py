@@ -694,49 +694,80 @@ async def upsert_tracked_candidate(
 
 async def get_candidates_needing_profile_enrichment(
     account_id: int = 1,
-    limit: int = 25,
-    ttl_sec: int = 43200,
+    limit: int = 35,
+    ttl_sec: int = 7 * 86400,
     prioritized_sources: Optional[List[str]] = None,
     engine: Optional[Any] = None,
+    exclude_user_ids: Optional[Set[int]] = None,
 ) -> List[Any]:
     """
-    Возвращает кандидатов из глобального `tracked_candidates`, у которых `obshak_type == 'unknown'` (приоритет)
-    или устаревший `obshak_checked_at` (> ttl_sec), с учётом приоритетных источников и свежести.
+    Возвращает кандидатов из глобального `tracked_candidates` с фильтрацией и сортировкой в SQL:
+    1. Приоритет 1: первично необогащенные (obshak_checked_at IS NULL или obshak_type IN ('', 'unknown')),
+       отсортированные по убыванию authority и свежести last_seen_at.
+    2. Приоритет 2 (только если очередь Приоритета 1 не заполнила limit): устаревшие (> ttl_sec),
+       отсортированные от самых старых obshak_checked_at.
     """
+    from sqlalchemy import or_
+
     eng = engine or get_engine()
+    eff_limit = max(1, int(limit or 35))
     now_ts = time.time()
-    prio_set = {normalize_outreach_source(s) for s in (prioritized_sources or []) if s}
+    excl_ids = [int(u) for u in (exclude_user_ids or set()) if u]
 
     async with get_session(eng) as session:
-        rows = (
-            await session.execute(
-                select(TrackedCandidate)
-                .order_by(TrackedCandidate.last_seen_at.desc(), TrackedCandidate.user_id.asc())
+        un_stmt = select(TrackedCandidate).where(
+            or_(
+                TrackedCandidate.obshak_checked_at.is_(None),
+                TrackedCandidate.obshak_type.is_(None),
+                TrackedCandidate.obshak_type.in_(["", "unknown"]),
             )
-        ).scalars().all()
+        )
+        if excl_ids:
+            un_stmt = un_stmt.where(TrackedCandidate.user_id.notin_(excl_ids))
+        un_stmt = un_stmt.order_by(
+            TrackedCandidate.authority.desc(),
+            TrackedCandidate.last_seen_at.desc(),
+            TrackedCandidate.user_id.asc(),
+        ).limit(eff_limit)
+        unknown_rows = list((await session.execute(un_stmt)).scalars().all())
 
-    unknown_list = []
-    stale_list = []
-    for r in rows:
-        ob = str(getattr(r, "obshak_type", None) or "unknown").strip().lower()
-        chk = getattr(r, "obshak_checked_at", None)
-        if ob in ("", "unknown"):
-            unknown_list.append(r)
-        elif chk is None or (now_ts - float(chk)) > float(ttl_sec):
-            stale_list.append(r)
+        if len(unknown_rows) >= eff_limit:
+            return unknown_rows[:eff_limit]
 
-    def _sort_key(c: Any) -> tuple:
-        c_src = normalize_outreach_source(getattr(c, "source", "weekly_top"))
-        in_prio = 1 if (not prio_set or c_src in prio_set) else 0
-        dmg = max(int(getattr(c, "poison_damage", 0) or 0), int(getattr(c, "total_damage", 0) or 0))
-        ts = getattr(c, "last_seen_at", None)
-        ts_val = ts.timestamp() if hasattr(ts, "timestamp") else 0.0
-        return (in_prio, dmg > 0, ts_val, dmg)
+        rem = eff_limit - len(unknown_rows)
+        picked_ids = excl_ids + [int(r.user_id) for r in unknown_rows if getattr(r, "user_id", None) is not None]
+        cutoff_ts = now_ts - float(ttl_sec)
+        stale_stmt = select(TrackedCandidate).where(
+            TrackedCandidate.obshak_checked_at.isnot(None),
+            TrackedCandidate.obshak_checked_at < cutoff_ts,
+        )
+        if picked_ids:
+            stale_stmt = stale_stmt.where(TrackedCandidate.user_id.notin_(picked_ids))
+        stale_stmt = stale_stmt.order_by(
+            TrackedCandidate.obshak_checked_at.asc(),
+            TrackedCandidate.user_id.asc(),
+        ).limit(rem)
+        stale_rows = list((await session.execute(stale_stmt)).scalars().all())
 
-    unknown_list.sort(key=_sort_key, reverse=True)
-    stale_list.sort(key=_sort_key, reverse=True)
-    combined = unknown_list + stale_list
-    return combined[: max(1, int(limit or 25))]
+    return unknown_rows + stale_rows
+
+
+async def count_candidates_needing_enrichment(engine: Optional[Any] = None) -> int:
+    """Возвращает количество первично необогащенных профилей в глобальной очереди."""
+    from sqlalchemy import or_
+
+    eng = engine or get_engine()
+    if not eng:
+        return 0
+    async with get_session(eng) as session:
+        stmt = select(func.count(TrackedCandidate.id)).where(
+            or_(
+                TrackedCandidate.obshak_checked_at.is_(None),
+                TrackedCandidate.obshak_type.is_(None),
+                TrackedCandidate.obshak_type.in_(["", "unknown"]),
+            )
+        )
+        return int((await session.scalar(stmt)) or 0)
 
 
 async def get_obshak_coverage_stats(

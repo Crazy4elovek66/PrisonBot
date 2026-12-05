@@ -22,6 +22,8 @@ from core.models import SentFriendRequest, TrackedCandidate, BotConfig
 
 logger = logging.getLogger(__name__)
 _GLOBAL_DISCOVERY_LOCK = asyncio.Lock()
+_GLOBAL_ENRICHMENT_LOCK = asyncio.Lock()
+_IN_FLIGHT_ENRICHMENT_IDS: Set[int] = set()
 
 
 def parse_damage_string(val_str: str) -> int:
@@ -1644,121 +1646,182 @@ class RaidsAPI:
         db_engine: Any,
         account_id: int = 1,
         user_ids: Optional[List[int]] = None,
-        max_profiles: int = 25,
-        delay_sec: float = 0.3,
-        ttl_seconds: float = 86400.0,
+        max_profiles: int = 35,
+        delay_sec: float = 0.25,
+        ttl_seconds: float = 7 * 86400.0,
         prioritized_sources: Optional[List[str]] = None,
     ) -> Dict[str, Any]:
         """
-        Единое обогащение профилей кандидатов: за 1 запрос get_player_view(uid) обновляет
-        nickname, authority, level, total_damage, brigade_name, has_obshak, obshak_type и obshak_checked_at.
+        Единое обогащение профилей кандидатов с глобальной координацией in_flight_user_ids:
+        за 1 запрос get_player_view(uid) обновляет nickname, authority, level, total_damage,
+        brigade_name, has_obshak, obshak_type и obshak_checked_at.
         """
         if not player_api or not db_engine:
             return {"success": False, "checked": 0, "updated": 0, "with_obshak": 0, "rate_limited": False}
 
         from client.api.player import extract_obshak_from_payload
-        from core.database import get_candidates_needing_profile_enrichment
+        from core.db.social_repo import (
+            count_candidates_needing_enrichment,
+            get_candidates_needing_profile_enrichment,
+        )
 
         now_ts = time.time()
-        limit_n = max(1, min(50, int(max_profiles or 25)))
+        limit_n = max(1, min(60, int(max_profiles or 35)))
         checked = 0
         updated = 0
         with_obshak = 0
+        failed_or_skipped = 0
         rate_limited = False
+        claimed_ids: List[int] = []
 
-        if user_ids:
-            clean_ids = [int(u) for u in user_ids if u]
-            if not clean_ids:
-                return {"success": True, "checked": 0, "updated": 0, "with_obshak": 0, "rate_limited": False}
+        async with _GLOBAL_ENRICHMENT_LOCK:
+            if user_ids:
+                clean_ids = [int(u) for u in user_ids if u and int(u) not in _IN_FLIGHT_ENRICHMENT_IDS]
+                if clean_ids:
+                    async with get_session(db_engine) as session:
+                        rows = (
+                            await session.execute(
+                                select(TrackedCandidate).where(
+                                    TrackedCandidate.user_id.in_(clean_ids),
+                                )
+                            )
+                        ).scalars().all()
+                        claimed_ids = [
+                            int(r.user_id) for r in rows
+                            if (getattr(r, "obshak_type", "unknown") in (None, "", "unknown"))
+                            or (getattr(r, "obshak_checked_at", None) is None)
+                            or ((now_ts - float(r.obshak_checked_at)) > ttl_seconds)
+                        ][:limit_n]
+            else:
+                prio_cands = await get_candidates_needing_profile_enrichment(
+                    account_id=account_id,
+                    limit=limit_n,
+                    ttl_sec=int(ttl_seconds),
+                    prioritized_sources=prioritized_sources,
+                    engine=db_engine,
+                    exclude_user_ids=set(_IN_FLIGHT_ENRICHMENT_IDS),
+                )
+                claimed_ids = [
+                    int(c.user_id)
+                    for c in prio_cands
+                    if getattr(c, "user_id", None) is not None and int(c.user_id) not in _IN_FLIGHT_ENRICHMENT_IDS
+                ]
+
+            if claimed_ids:
+                _IN_FLIGHT_ENRICHMENT_IDS.update(claimed_ids)
+
+        if not claimed_ids:
+            return {"success": True, "checked": 0, "updated": 0, "with_obshak": 0, "rate_limited": False}
+
+        try:
             async with get_session(db_engine) as session:
-                rows = (
+                rows_db = (
                     await session.execute(
                         select(TrackedCandidate).where(
-                            TrackedCandidate.user_id.in_(clean_ids),
+                            TrackedCandidate.user_id.in_(claimed_ids),
                         )
                     )
                 ).scalars().all()
-                to_check_ids = [
-                    int(r.user_id) for r in rows
-                    if (getattr(r, "obshak_type", "unknown") in (None, "", "unknown"))
-                    or (getattr(r, "obshak_checked_at", None) is None)
-                    or ((now_ts - float(r.obshak_checked_at)) > ttl_seconds)
-                ][:limit_n]
-        else:
-            prio_cands = await get_candidates_needing_profile_enrichment(
-                account_id=account_id,
-                limit=limit_n,
-                ttl_sec=int(ttl_seconds),
-                prioritized_sources=prioritized_sources,
-                engine=db_engine,
-            )
-            to_check_ids = [int(c.user_id) for c in prio_cands if getattr(c, "user_id", None) is not None]
+                by_uid = {int(r.user_id): r for r in rows_db}
 
-        if not to_check_ids:
-            return {"success": True, "checked": 0, "updated": 0, "with_obshak": 0, "rate_limited": False}
+                for idx, uid in enumerate(claimed_ids):
+                    cand = by_uid.get(uid)
+                    if not cand:
+                        continue
+                    if idx > 0 and delay_sec > 0:
+                        await asyncio.sleep(delay_sec)
+                    try:
+                        pv = await player_api.get_player_view(uid)
+                        checked += 1
+                        p_data = pv.get("data") if isinstance(pv, dict) and isinstance(pv.get("data"), dict) else pv
+                        if not isinstance(p_data, dict) or not p_data:
+                            # Пустой/невалидный ответ: помечаем проверенным, чтобы не зацикливать очередь
+                            cand.has_obshak = False
+                            cand.obshak_type = "none"
+                            cand.obshak_checked_at = time.time()
+                            cand.enriched_at = datetime.utcnow()
+                            failed_or_skipped += 1
+                            continue
 
-        async with get_session(db_engine) as session:
-            rows_db = (
-                await session.execute(
-                    select(TrackedCandidate).where(
-                        TrackedCandidate.user_id.in_(to_check_ids),
-                    )
-                )
-            ).scalars().all()
-            by_uid = {int(r.user_id): r for r in rows_db}
+                        ob_has, ob_type = extract_obshak_from_payload(p_data)
+                        if ob_type == "unknown":
+                            ob_has, ob_type = False, "none"
+                        cand.has_obshak = bool(ob_has)
+                        cand.obshak_type = str(ob_type)
+                        cand.obshak_checked_at = time.time()
+                        if cand.has_obshak:
+                            with_obshak += 1
 
-            for idx, uid in enumerate(to_check_ids):
-                cand = by_uid.get(uid)
-                if not cand:
-                    continue
-                if idx > 0 and delay_sec > 0:
-                    await asyncio.sleep(delay_sec)
-                try:
-                    pv = await player_api.get_player_view(uid)
-                    checked += 1
-                    p_data = pv.get("data") if isinstance(pv, dict) and isinstance(pv.get("data"), dict) else pv
-                    ob_has, ob_type = extract_obshak_from_payload(p_data)
-                    if ob_type == "unknown" and isinstance(p_data, dict):
-                        # Полный ответ get_player_view без блока общака считаем проверенным (none)
-                        ob_has, ob_type = False, "none"
-                    cand.has_obshak = bool(ob_has)
-                    cand.obshak_type = str(ob_type)
-                    cand.obshak_checked_at = time.time()
-                    if cand.has_obshak:
-                        with_obshak += 1
-
-                    if isinstance(p_data, dict):
                         p_nick = p_data.get("nickname") or p_data.get("name")
                         if p_nick:
-                            cand.nickname = str(p_nick)
+                            cand.nickname = str(p_nick)[:100]
                         ext = extract_player_combat_stats(p_data)
-                        if ext.get("authority", 0) > int(cand.authority or 0):
-                            cand.authority = int(ext["authority"])
-                        if ext.get("level", 0) > int(cand.level or 0):
-                            cand.level = int(ext["level"])
-                        elif (cand.level or 0) <= 1 and int(cand.authority or 0) > 0:
-                            cand.level = calculate_level_from_authority(int(cand.authority))
-                        if ext.get("totalDamage", 0) > int(cand.total_damage or 0):
-                            cand.total_damage = int(ext["totalDamage"])
+                        if _safe_int(ext.get("authority")) > _safe_int(cand.authority):
+                            cand.authority = _safe_int(ext["authority"])
+                        if _safe_int(ext.get("level")) > _safe_int(cand.level):
+                            cand.level = _safe_int(ext["level"])
+                        elif (_safe_int(cand.level)) <= 1 and _safe_int(cand.authority) > 0:
+                            cand.level = calculate_level_from_authority(_safe_int(cand.authority))
+                        if _safe_int(ext.get("totalDamage")) > _safe_int(cand.total_damage):
+                            cand.total_damage = _safe_int(ext["totalDamage"])
                         g_obj = p_data.get("guild")
                         if isinstance(g_obj, dict) and g_obj.get("name"):
-                            cand.brigade_name = str(g_obj["name"])
+                            cand.brigade_name = str(g_obj["name"])[:128]
                         elif p_data.get("guildName") or p_data.get("brigadeName"):
-                            cand.brigade_name = str(p_data.get("guildName") or p_data.get("brigadeName"))
-                    cand.enriched_at = datetime.utcnow()
-                    updated += 1
-                except Exception as exc:
-                    if "429" in str(exc) or "too many" in str(exc).lower():
-                        rate_limited = True
-                        break
-                    logger.debug("Ошибка обогащения профиля/общака %s: %s", uid, exc)
-            await session.commit()
+                            cand.brigade_name = str(p_data.get("guildName") or p_data.get("brigadeName"))[:128]
+                        cand.enriched_at = datetime.utcnow()
+                        updated += 1
+                    except Exception as exc:
+                        resp = getattr(exc, "response", None)
+                        sc = getattr(resp, "status_code", None)
+                        err_str = str(exc).lower()
+                        if sc == 429 or "429" in err_str or "too many" in err_str:
+                            rate_limited = True
+                            break
+                        if sc in (400, 404) or "404" in err_str or "not found" in err_str:
+                            # Профиль удален/недоступен: фиксируем obshak_checked_at, чтобы не зацикливать очередь
+                            cand.has_obshak = False
+                            cand.obshak_type = "none"
+                            cand.obshak_checked_at = time.time()
+                            cand.enriched_at = datetime.utcnow()
+                            failed_or_skipped += 1
+                            logger.debug("[ENRICHMENT] Профиль %s недоступен (%s), помечен проверенным", uid, sc or exc)
+                            continue
+                        if isinstance(exc, (httpx.TimeoutException, httpx.ConnectError, httpx.RemoteProtocolError, asyncio.TimeoutError)):
+                            failed_or_skipped += 1
+                            logger.warning("[ENRICHMENT] Сетевой таймаут/сбой на uid=%s (%s), прерываем батч", uid, exc)
+                            break
+                        failed_or_skipped += 1
+                        logger.debug("[ENRICHMENT] Ошибка обогащения профиля %s: %s", uid, exc)
+                await session.commit()
+        finally:
+            async with _GLOBAL_ENRICHMENT_LOCK:
+                _IN_FLIGHT_ENRICHMENT_IDS.difference_update(claimed_ids)
+
+        remaining = 0
+        try:
+            remaining = await count_candidates_needing_enrichment(db_engine)
+        except Exception:
+            pass
+
+        logger.info(
+            "[ENRICHMENT] account_id=%s checked=%s updated=%s with_obshak=%s skipped=%s remaining=%s rate_limited=%s",
+            account_id,
+            checked,
+            updated,
+            with_obshak,
+            failed_or_skipped,
+            remaining,
+            rate_limited,
+        )
 
         return {
             "success": True,
             "checked": checked,
             "updated": updated,
             "with_obshak": with_obshak,
+            "failed_or_skipped": failed_or_skipped,
+            "remaining": remaining,
             "rate_limited": rate_limited,
         }
 

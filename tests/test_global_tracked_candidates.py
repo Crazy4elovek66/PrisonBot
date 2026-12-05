@@ -319,3 +319,39 @@ async def test_bulk_upsert_handles_dict_camp_activity_and_malformed_items():
             assert rows[81004].talents == 0
     finally:
         await dispose_test_pg_engine(eng)
+
+
+@pytest.mark.asyncio
+async def test_enrichment_queue_priority_sql_order_and_cache_bounds():
+    """7. Очередь обогащения строго выбирает первично необогащенных по authority DESC раньше устаревших (>7д)."""
+    import time as _t
+    from core.db.social_repo import get_candidates_needing_profile_enrichment, count_candidates_needing_enrichment
+    from client.api.prison import _MASTER_ENTER_CACHE, _MAX_MASTER_CACHE, set_cached_master_enter, invalidate_master_enter_cache
+
+    eng = await create_test_pg_engine()
+    try:
+        await init_db(eng)
+        stale_ts = _t.time() - (8 * 86400)
+        fresh_ts = _t.time() - 60
+        async with get_session(eng) as session:
+            session.add_all([
+                TrackedCandidate(user_id=82001, nickname="StaleOld", authority=999999, obshak_type="pacan", obshak_checked_at=stale_ts),
+                TrackedCandidate(user_id=82002, nickname="FreshOk", authority=888888, obshak_type="vor", obshak_checked_at=fresh_ts),
+                TrackedCandidate(user_id=82003, nickname="UnenrichedLow", authority=1000, obshak_type="unknown", obshak_checked_at=None),
+                TrackedCandidate(user_id=82004, nickname="UnenrichedHigh", authority=50000, obshak_type="unknown", obshak_checked_at=None),
+            ])
+            await session.commit()
+
+        assert await count_candidates_needing_enrichment(eng) == 2
+        batch = await get_candidates_needing_profile_enrichment(limit=3, ttl_sec=7 * 86400, engine=eng)
+        assert [int(c.user_id) for c in batch] == [82004, 82003, 82001]
+
+        # Проверка верхней границы кэша master_enter
+        invalidate_master_enter_cache()
+        for mid in range(_MAX_MASTER_CACHE + 25):
+            set_cached_master_enter(999, mid, {"id": mid})
+        assert len(_MASTER_ENTER_CACHE) <= _MAX_MASTER_CACHE
+        invalidate_master_enter_cache(999)
+        assert all(k[0] != 999 for k in _MASTER_ENTER_CACHE)
+    finally:
+        await dispose_test_pg_engine(eng)

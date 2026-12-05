@@ -260,3 +260,91 @@ async def test_discovery_pass_runs_even_when_enrichment_locked_or_skipped():
             assert cand.nickname == "FastDiscovered"
     finally:
         await dispose_test_pg_engine(engine)
+
+
+@pytest.mark.asyncio
+async def test_enrichment_anti_dup_404_skip_timeout_and_disabled_outreach():
+    import asyncio
+    import httpx
+    from client.api.raids import RaidsAPI, _IN_FLIGHT_ENRICHMENT_IDS
+    from core.models import Account
+
+    _IN_FLIGHT_ENRICHMENT_IDS.clear()
+    engine = await create_test_pg_engine()
+    try:
+        await init_db(engine)
+        async with get_session(engine) as session:
+            session.add(Account(id=1, phone="+79990000801", nickname="Enr1"))
+            session.add(Account(id=3, phone="+79990000803", nickname="Enr3"))
+            await session.commit()
+        cfg1 = await get_or_create_config(1, engine)
+        cfg3 = await get_or_create_config(3, engine)
+        assert cfg1.auto_friend_outreach is False
+        assert cfg3.auto_friend_outreach is False
+
+        async with get_session(engine) as session:
+            session.add_all([
+                TrackedCandidate(user_id=95001, nickname="P1", authority=50000, obshak_type="unknown", obshak_checked_at=None),
+                TrackedCandidate(user_id=95002, nickname="P2", authority=40000, obshak_type="unknown", obshak_checked_at=None),
+                TrackedCandidate(user_id=95003, nickname="P404", authority=30000, obshak_type="unknown", obshak_checked_at=None),
+                TrackedCandidate(user_id=95004, nickname="P4", authority=20000, obshak_type="unknown", obshak_checked_at=None),
+            ])
+            await session.commit()
+
+        requested_by_1 = []
+        requested_by_3 = []
+
+        async def _pv_1(uid: int):
+            requested_by_1.append(uid)
+            await asyncio.sleep(0.05)
+            if uid == 95003:
+                req = httpx.Request("GET", f"https://game.test/api/player/view/{uid}")
+                raise httpx.HTTPStatusError("404", request=req, response=httpx.Response(404, request=req))
+            return {"userId": uid, "nickname": f"Ok{uid}", "authority": 55000, "vpiTier": "blatnoi"}
+
+        async def _pv_3(uid: int):
+            requested_by_3.append(uid)
+            await asyncio.sleep(0.05)
+            if uid == 95003:
+                req = httpx.Request("GET", f"https://game.test/api/player/view/{uid}")
+                raise httpx.HTTPStatusError("404", request=req, response=httpx.Response(404, request=req))
+            return {"userId": uid, "nickname": f"Ok{uid}", "authority": 45000, "vpiTier": "pacan"}
+
+        s1, s3 = AsyncMock(), AsyncMock()
+        p1, p3 = AsyncMock(), AsyncMock()
+        p1.get_player_view = AsyncMock(side_effect=_pv_1)
+        p3.get_player_view = AsyncMock(side_effect=_pv_3)
+
+        w1 = FriendOutreachWorker(1, social_api=s1, player_api=p1, raids_api=RaidsAPI(), db_engine=engine, enable_jitter=False)
+        w3 = FriendOutreachWorker(3, social_api=s3, player_api=p3, raids_api=RaidsAPI(), db_engine=engine, enable_jitter=False)
+
+        # Параллельный запуск от account 1 и account 3 -> не пересекаются и send_friend_request = 0
+        r1, r3 = await asyncio.gather(
+            w1.run_profile_enrichment_pass(batch_size=2, delay_sec=0.0),
+            w3.run_profile_enrichment_pass(batch_size=2, delay_sec=0.0),
+        )
+        assert r1["status"] == "success"
+        assert r3["status"] == "success"
+        assert set(requested_by_1).isdisjoint(set(requested_by_3))
+        assert set(requested_by_1) | set(requested_by_3) == {95001, 95002, 95003, 95004}
+        s1.send_friend_request.assert_not_awaited()
+        s3.send_friend_request.assert_not_awaited()
+
+        # 404 профиль (95003) помечен проверенным (obshak_checked_at != None), очередь не зацикливается
+        from sqlalchemy import select
+        async with get_session(engine) as session:
+            c404 = (await session.execute(select(TrackedCandidate).where(TrackedCandidate.user_id == 95003))).scalar_one()
+            assert c404.obshak_checked_at is not None
+            assert c404.obshak_type == "none"
+
+        # Устойчивость к ReadTimeout: не роняет джобу исключением
+        async with get_session(engine) as session:
+            session.add(TrackedCandidate(user_id=95005, nickname="PTimeout", authority=90000, obshak_type="unknown", obshak_checked_at=None))
+            await session.commit()
+        p1.get_player_view = AsyncMock(side_effect=httpx.ReadTimeout("timeout"))
+        r_to = await w1.run_profile_enrichment_pass(batch_size=2, delay_sec=0.0)
+        assert r_to["status"] == "success"
+        assert r_to["failed_or_skipped"] >= 1
+    finally:
+        _IN_FLIGHT_ENRICHMENT_IDS.clear()
+        await dispose_test_pg_engine(engine)

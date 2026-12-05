@@ -288,39 +288,43 @@ class FriendOutreachWorker:
         if self.raids_api is None or self.social_api is None:
             return {"status": "skipped", "reason": "no_api"}
 
-        eng = self.db_engine or get_engine()
-        config = await get_or_create_config(self.account_id, eng)
-        if getattr(config, "is_paused", False):
-            return {"status": "skipped", "reason": "paused"}
+        try:
+            eng = self.db_engine or get_engine()
+            config = await get_or_create_config(self.account_id, eng)
+            if getattr(config, "is_paused", False):
+                return {"status": "skipped", "reason": "paused"}
 
-        tier = str(getattr(config, "friends_parser_tier", "accessible") or "accessible")
-        if hasattr(self.raids_api, "run_discovery_cycle"):
-            return await self.raids_api.run_discovery_cycle(
+            tier = str(getattr(config, "friends_parser_tier", "accessible") or "accessible")
+            if hasattr(self.raids_api, "run_discovery_cycle"):
+                return await self.raids_api.run_discovery_cycle(
+                    social_api=self.social_api,
+                    db_engine=eng,
+                    account_id=self.account_id,
+                    max_guilds=20,
+                    tier=tier,
+                )
+            tops_res = await self.raids_api.sync_weekly_top_and_achievements(
+                social_api=self.social_api,
+                db_engine=eng,
+                account_id=self.account_id,
+            )
+            guilds_res = await self.raids_api.scan_active_guilds(
                 social_api=self.social_api,
                 db_engine=eng,
                 account_id=self.account_id,
                 max_guilds=20,
                 tier=tier,
             )
-        tops_res = await self.raids_api.sync_weekly_top_and_achievements(
-            social_api=self.social_api,
-            db_engine=eng,
-            account_id=self.account_id,
-        )
-        guilds_res = await self.raids_api.scan_active_guilds(
-            social_api=self.social_api,
-            db_engine=eng,
-            account_id=self.account_id,
-            max_guilds=20,
-            tier=tier,
-        )
-        return {"tops": tops_res, "guilds": guilds_res}
+            return {"tops": tops_res, "guilds": guilds_res}
+        except Exception as exc:
+            logger.warning("[DISCOVERY] Сбой фонового цикла для account_id=%s: %s", self.account_id, exc)
+            return {"status": "error", "error": str(exc)[:200]}
 
     async def run_profile_enrichment_pass(
         self,
-        batch_size: int = 25,
+        batch_size: int = 35,
         user_ids: Optional[List[int]] = None,
-        delay_sec: float = 0.3,
+        delay_sec: float = 0.25,
     ) -> Dict[str, Any]:
         """
         Автоматический фоновый проход обогащения профилей и общака (работает даже при auto_friend_outreach=False).
@@ -346,68 +350,74 @@ class FriendOutreachWorker:
                 "with_obshak": 0,
             }
 
-        async with self._enrichment_lock:
-            self.enrichment_in_progress = True
-            try:
-                prio_sources: Optional[List[str]] = None
+        try:
+            async with self._enrichment_lock:
+                self.enrichment_in_progress = True
                 try:
-                    async with get_session(eng) as session:
-                        cfg = (
-                            await session.execute(select(BotConfig).where(BotConfig.account_id == self.account_id))
-                        ).scalar_one_or_none()
-                        if cfg is not None:
-                            crit = normalize_outreach_criteria(getattr(cfg, "outreach_criteria", None), cfg=cfg)
-                            prio_sources = crit.get("sources")
-                except Exception:
-                    prio_sources = None
+                    prio_sources: Optional[List[str]] = None
+                    try:
+                        async with get_session(eng) as session:
+                            cfg = (
+                                await session.execute(select(BotConfig).where(BotConfig.account_id == self.account_id))
+                            ).scalar_one_or_none()
+                            if cfg is not None:
+                                if getattr(cfg, "is_paused", False) and not user_ids:
+                                    return {"status": "skipped", "reason": "paused", "checked": 0, "updated": 0, "with_obshak": 0}
+                                crit = normalize_outreach_criteria(getattr(cfg, "outreach_criteria", None), cfg=cfg)
+                                prio_sources = crit.get("sources")
+                    except Exception:
+                        prio_sources = None
 
-                r_api = self.raids_api
-                if r_api is None:
-                    from client.api.raids import RaidsAPI
-                    r_api = RaidsAPI()
-                    self.raids_api = r_api
+                    r_api = self.raids_api
+                    if r_api is None:
+                        from client.api.raids import RaidsAPI
+                        r_api = RaidsAPI()
+                        self.raids_api = r_api
 
-                res = await r_api.enrich_candidates_profiles_and_obshak(
-                    player_api=self.player_api,
-                    db_engine=eng,
-                    account_id=self.account_id,
-                    user_ids=user_ids,
-                    max_profiles=batch_size,
-                    delay_sec=delay_sec,
-                    ttl_seconds=86400.0,
-                    prioritized_sources=prio_sources,
-                )
-                if res.get("rate_limited"):
-                    self.enrichment_cooldown_until_ts = get_game_now_ts() + 120.0
+                    res = await r_api.enrich_candidates_profiles_and_obshak(
+                        player_api=self.player_api,
+                        db_engine=eng,
+                        account_id=self.account_id,
+                        user_ids=user_ids,
+                        max_profiles=batch_size,
+                        delay_sec=delay_sec,
+                        ttl_seconds=7 * 86400.0,
+                        prioritized_sources=prio_sources,
+                    )
+                    if res.get("rate_limited"):
+                        self.enrichment_cooldown_until_ts = get_game_now_ts() + 120.0
 
-                coverage = await get_obshak_coverage_stats(account_id=self.account_id, engine=eng)
-                if res.get("updated", 0) > 0:
-                    hub = self.state_hub
-                    if hub is None:
-                        try:
-                            from core.state_hub import state_hub as global_hub
-                            hub = global_hub
-                        except Exception:
-                            hub = None
-                    if hub is not None:
-                        try:
-                            hub.invalidate_slice(self.account_id, "outreach")
-                            hub.emit_change(
-                                self.account_id,
-                                ["outreach", "active_players"],
-                                patch={"obshak_coverage": coverage},
-                                reason="profile_obshak_enrichment",
-                            )
-                        except Exception as e:
-                            logger.debug("Ошибка публикации obshak_coverage в StateHub: %s", e)
+                    coverage = await get_obshak_coverage_stats(account_id=self.account_id, engine=eng)
+                    if res.get("updated", 0) > 0:
+                        hub = self.state_hub
+                        if hub is None:
+                            try:
+                                from core.state_hub import state_hub as global_hub
+                                hub = global_hub
+                            except Exception:
+                                hub = None
+                        if hub is not None:
+                            try:
+                                hub.invalidate_slice(self.account_id, "outreach")
+                                hub.emit_change(
+                                    self.account_id,
+                                    ["outreach", "active_players"],
+                                    patch={"obshak_coverage": coverage},
+                                    reason="profile_obshak_enrichment",
+                                )
+                            except Exception as e:
+                                logger.debug("Ошибка публикации obshak_coverage в StateHub: %s", e)
 
-                return {
-                    "status": "rate_limited" if res.get("rate_limited") else "success",
-                    **res,
-                    "obshak_coverage": coverage,
-                }
-            finally:
-                self.enrichment_in_progress = False
+                    return {
+                        "status": "rate_limited" if res.get("rate_limited") else "success",
+                        **res,
+                        "obshak_coverage": coverage,
+                    }
+                finally:
+                    self.enrichment_in_progress = False
+        except Exception as exc:
+            logger.warning("[ENRICHMENT] Сбой фонового прохода для account_id=%s: %s", self.account_id, exc)
+            return {"status": "error", "error": str(exc)[:200], "checked": 0, "updated": 0, "with_obshak": 0}
 
     def _publish_state(self, status_payload: Dict[str, Any]) -> None:
         hub = self.state_hub

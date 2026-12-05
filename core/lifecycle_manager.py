@@ -294,6 +294,16 @@ class AccountLifecycleManager:
         self._has_proxy_flags.pop(acc_id, None)
         self._paused_accounts.pop(acc_id, None)
         unregister_account_jobs(self.scheduler, acc_id)
+        try:
+            from client.api.prison import invalidate_master_enter_cache
+            invalidate_master_enter_cache(acc_id)
+        except Exception:
+            pass
+        if self.state_hub is not None and hasattr(self.state_hub, "invalidate_account"):
+            try:
+                self.state_hub.invalidate_account(acc_id)
+            except Exception:
+                pass
         if runtime is None:
             self.registry.unregister(acc_id)
             return False
