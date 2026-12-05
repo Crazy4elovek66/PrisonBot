@@ -642,3 +642,69 @@ async def test_prison_worker_xor_invariant_in_run_cycle(tmp_path):
     assert res_m["status"] == "success"
     prison_api.do_master_work.assert_awaited()
     await dispose_test_pg_engine(engine)
+
+
+@pytest.mark.asyncio
+async def test_prison_worker_work_pause_1200ms_and_429_logs_warning_not_error(caplog, monkeypatch):
+    """Пауза между ходками ~1.2с при enable_jitter=True; 429 логируется как WARNING, а не ERROR, с досливом остатка."""
+    import logging
+    from unittest.mock import AsyncMock
+    from core.database import get_or_create_config
+
+    engine = await create_test_pg_engine()
+    try:
+        await init_db(engine)
+        await ensure_test_account(engine, 1)
+        cfg = await get_or_create_config(1, engine)
+        async with get_session(engine) as session:
+            cfg_db = await session.merge(cfg)
+            cfg_db.auto_prison = True
+            cfg_db.prison_target_id = 1
+            await session.commit()
+
+        sleep_calls = []
+
+        async def _fake_sleep(sec: float):
+            sleep_calls.append(float(sec))
+
+        monkeypatch.setattr("workers.prison_worker.asyncio.sleep", _fake_sleep)
+
+        req = httpx.Request("POST", "https://game.test/api/player/prison/1/work?isDay=true")
+        err_429 = httpx.HTTPStatusError(
+            "429",
+            request=req,
+            response=httpx.Response(429, text="Too many requests. Slow down.", request=req),
+        )
+
+        prison_api = AsyncMock()
+        prison_api.get_all_prisons.return_value = {"prisons": [{"id": 1, "name": "БУТЫРКА", "isUnlocked": True}]}
+        prison_api.get_prison_state.return_value = {"data": {"dayCurrentCheckpoint": 0, "dayClicksInCheckpoint": 0}}
+        prison_api.get_checkpoints.return_value = {"data": [{"clicksRequired": 5, "energyCost": 10}]}
+        prison_api.do_prison_work.side_effect = [{"energy": 20}, err_429]
+
+        player_api = AsyncMock()
+        player_api.init_player.return_value = {"energy": 30, "maxEnergy": 50}
+
+        resched = []
+        worker = PrisonWorker(
+            account_id=1,
+            prison_api=prison_api,
+            player_api=player_api,
+            db_engine=engine,
+            enable_jitter=True,
+            on_reschedule=lambda sec, **kw: resched.append(sec),
+        )
+
+        with caplog.at_level(logging.WARNING, logger="workers.prison_worker"):
+            res = await worker.run_cycle()
+
+        assert res["works_done"] == 1
+        assert res["remaining_energy"] == 20
+        assert any(1.0 <= s <= 1.4 for s in sleep_calls)
+        err_recs = [r for r in caplog.records if r.levelno >= logging.ERROR and "ходки" in r.getMessage()]
+        warn_recs = [r for r in caplog.records if r.levelno == logging.WARNING and "429" in r.getMessage()]
+        assert err_recs == []
+        assert len(warn_recs) == 1
+        assert len(resched) >= 1
+    finally:
+        await dispose_test_pg_engine(engine)

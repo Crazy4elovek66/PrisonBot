@@ -98,7 +98,7 @@ class PrisonWorker:
 
     async def _fast_pause(self) -> None:
         if self.enable_jitter:
-            await asyncio.sleep(random.uniform(0.35, 0.6))
+            await asyncio.sleep(random.uniform(1.05, 1.35))
 
     async def _log_action(
         self,
@@ -332,8 +332,12 @@ class PrisonWorker:
                     try:
                         work_resp = await self.prison_api.do_prison_work(pid, is_day=is_day)
                     except httpx.HTTPStatusError as e:
-                        if e.response.status_code == 400:
+                        sc = getattr(e.response, "status_code", None) if e.response is not None else None
+                        if sc == 400:
                             logger.info("Сервер вернул 400 при выполнении ходки (недостаточно энергии).")
+                            break
+                        if sc == 429:
+                            logger.warning("Сервер ограничил частоту (429) при выполнении ходки, дослив отложен: %s", e)
                             break
                         logger.error("HTTP ошибка при выполнении ходки: %s", e)
                         break

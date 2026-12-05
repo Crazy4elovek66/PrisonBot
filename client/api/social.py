@@ -1237,6 +1237,6 @@ class SocialAPI:
             "toUserId": int(to_user_id),
             "type": str(action_type),
         }
-        resp = await self.http.post("/api/interaction/perform", json=payload)
+        resp = await self.http.post("/api/interaction/perform", json=payload, quiet_statuses=(400,))
         resp.raise_for_status()
         return resp.json()

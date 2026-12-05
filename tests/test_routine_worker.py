@@ -494,3 +494,33 @@ async def test_routine_worker_monthly_negative_quests_weakest_first(worker_setup
     assert all(i["type"] == "Fight" and i["fromUserId"] == 999 for i in interactions)
     assert claimed_tiers == [10]
 
+
+@pytest.mark.asyncio
+async def test_interaction_perform_400_logs_debug_not_warning(caplog):
+    """Штатный HTTP 400 на /api/interaction/perform ('уже сегодня...') пишется в DEBUG, а не в WARNING."""
+    import logging
+    from unittest.mock import AsyncMock, MagicMock
+    from client.api.social import SocialAPI
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(400, json={"success": False, "message": "Ты уже сегодня качнул бицуху этому игроку"}, request=request)
+
+    fake_auth = MagicMock()
+    fake_auth.get_valid_token = AsyncMock(return_value="tok_inter")
+    http = GameHttpClient(
+        auth_provider=fake_auth,
+        base_url="https://game.test",
+        custom_client=httpx.AsyncClient(base_url="https://game.test", transport=httpx.MockTransport(_handler)),
+    )
+    s_api = SocialAPI(http_client=http)
+    try:
+        with caplog.at_level(logging.DEBUG, logger="client.http_client"):
+            with pytest.raises(httpx.HTTPStatusError):
+                await s_api.perform_interaction(1001, 2002, "UpgradeBiceps")
+        warn_recs = [r for r in caplog.records if r.levelno >= logging.WARNING and "interaction/perform" in r.getMessage()]
+        dbg_recs = [r for r in caplog.records if r.levelno == logging.DEBUG and "interaction/perform" in r.getMessage()]
+        assert warn_recs == []
+        assert len(dbg_recs) == 1
+    finally:
+        await http.aclose()
+
