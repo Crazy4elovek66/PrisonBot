@@ -1,137 +1,114 @@
-# ТЕХНИЧЕСКОЕ ЗАДАНИЕ: АУДИТ ПАРСИНГА БРИГАД И УСКОРЕНИЕ НАБОРА ПОЛЬЗОВАТЕЛЕЙ В ГЛОБАЛЬНУЮ БАЗУ ИГРОКОВ
+# ТЕХНИЧЕСКОЕ ЗАДАНИЕ: ИСПРАВЛЕНИЕ `TypeError` ПРИ ПАРСИНГЕ `campActivity` (`dict`) В `bulk_upsert_tracked_candidates` И ЗАЩИТА ТИПОВ В ПАЙПЛАЙНЕ DISCOVERY
 
-Ты выступаешь в роли Senior Principal Backend Python & Data-Pipeline инженера (Python 3.10/3.11 / FastAPI / SQLAlchemy 2.0 / PostgreSQL 18 / Asyncio / APScheduler / Pytest).
+Ты выступаешь в роли Senior Backend Python инженера (Python 3.10/3.11 / SQLAlchemy 2.0 / PostgreSQL 18 / Asyncio / Pytest).
 
-В многопользовательской платформе **Общак Бот** (`ObwakBot`) существенно упала скорость пополнения глобальной базы игроков (`TrackedCandidate` и связанные таблицы в `core/db/social_repo.py`): раньше новые пользователи набирались очень быстро, а сейчас приток составляет всего **20-50 новых игроков в сутки**.
+После запуска нового фонового конвейера **Global Candidate Discovery** (`run_discovery_pass` каждые 10 мин) на боевом сервере падает сохранение участников бригад в `core/db/social_repo.py` с ошибкой `TypeError`:
+```text
+File "/opt/prisonbot/workers/friend_outreach_worker.py", line 298, in run_discovery_pass
+  return await self.raids_api.run_discovery_cycle(...)
+File "/opt/prisonbot/client/api/raids.py", line 1136, in run_discovery_cycle
+  guilds_res = await self.scan_active_guilds(...)
+File "/opt/prisonbot/client/api/raids.py", line 609, in scan_active_guilds
+  stats = await bulk_upsert_tracked_candidates(...)
+File "/opt/prisonbot/core/db/social_repo.py", line 842, in bulk_upsert_tracked_candidates
+  camp_act = max(0, int(raw.get("campActivity") or raw.get("camp_activity") or 0))
+TypeError: int() argument must be a string, a bytes-like object or a real number, not 'dict'
+```
 
-Необходимо провести полный аудит пайплайна сбора игроков (`client/api/raids.py`, `workers/friend_outreach_worker.py`, `core/scheduler.py`, `core/db/social_repo.py`, `telegram/raid_channel_scanner.py`, `telegram/news_feed_service.py`, `web/routers/raids.py`), проверить фактическую исправность **парсинга пользователей из бригад**, найти и устранить все узкие места (повторное сканирование одних и тех же топов/бригад, тихие ошибки парсинга, жесткие кулдауны, блокировка сбора медленным обогащением профилей) и добавить дополнительные подтвержденные массовые источники игроков из `parsed_js/bundle.js` для кратного ускорения набора базы без риска 429/банов.
+Причина: игровой API в ответах по участникам бригад возвращает `campActivity` как объект (`dict`), а не целое число, в то время как `bulk_upsert_tracked_candidates` делает прямое `int(...)` без безопасного разбора словаря.
+
+Необходимо сверить реальную структуру `campActivity` по `parsed_js/bundle.js` (и существующему `upsert_tracked_candidate`), исправить разбор `campActivity` и всех остальных числовых полей в `core/db/social_repo.py` и `client/api/raids.py` так, чтобы ни один `dict` / `list` / `None` / невалидный тип из живого API больше не ронял пакетное сохранение кандидатов.
 
 **Жесткие ограничения и правила безопасности:**
-- **Ничего не выдумывать по игровым маршрутам:** любые новые или исправляемые игровые эндпоинты (бригады, рейтинги/топы, события, поиск и т.д.) брать строго из `parsed_js/bundle.js` и `docs/raids_and_active_players_research.md` с точными путями и параметрами пагинации.
-- **НЕ ослаблять лимиты отправки заявок в друзья:** ускоряем **только** сбор (discovery) и индексацию игроков в БД. Суточные лимиты и антибан-защита на отправку исходящих заявок в друзья (`friendship/send`) и рассылки не ослабляются.
-- **Анти-429 и стабильность игрового API:** соблюдать адаптивный rate-limiting, `server_health_monitor.is_maintenance`, `is_paused` и `ModuleRegistry`; при получении `429` корректно притормаживать (backoff), не вешая остальные воркеры.
-- **Многопользовательская архитектура (Multi-User First):** глобальный пул игроков (`TrackedCandidate`) - общий для всех аккаунтов (`tests/test_global_tracked_candidates.py`), но персональные статусы дружбы, фильтры и лимиты заявок строго изолированы по `account_id`. Координировать курсор/историю обхода бригад и страниц топов глобально, чтобы несколько активных аккаунтов не сканировали одни и те же бригады повторно.
-- **Не трогать клиентский Mini App и `version.json`:** если не требуется менять UI, файлы `web/static/*`, `core/version.py` и `version.json` не изменяются.
+- **Не трогать клиентский Mini App и `version.json`:** файлы `web/static/*`, `core/version.py` и `version.json` в этой задаче не изменяются.
+- **Никакого ослабления антибан-лимитов:** не менять `OutreachRateGuard` и суточные лимиты отправки заявок в друзья.
 - **НЕ выполнять** `git commit`, `git push` и ручной SSH/SFTP-деплой на VPS.
-- В `RELEASE_NOTES.md` и рекомендованном сообщении коммита использовать строго нейтральные пользовательские формулировки (`<!-- bump: minor -->` или `<!-- bump: patch -->`) без упоминания БД, кэша, админ-панели, воркеров и внутренней архитектуры (обязательно проверить `test_release_notes_neutral_and_admin_zero_emoji`).
+- В `RELEASE_NOTES.md` и рекомендованном сообщении коммита использовать строго нейтральные пользовательские формулировки (`<!-- bump: patch -->`) без упоминания БД, кэша, воркеров и внутренней архитектуры (обязательно проверить `test_release_notes_neutral_and_admin_zero_emoji`).
 - Во всех файлах, комментариях, тестах и `RELEASE_NOTES.md` использовать обычный дефис `-` вместо длинного тире.
 
 ---
 
 ## 1. ЦЕЛЬ И БИЗНЕС-ТРЕБОВАНИЯ
 
-### 1.1. Глубокий аудит текущего пайплайна и исправности парсинга бригад
-- Проинспектировать `client/api/raids.py`, `workers/friend_outreach_worker.py`, `core/scheduler.py`, `core/db/social_repo.py`, `web/routers/raids.py`, `telegram/raid_channel_scanner.py` и `telegram/news_feed_service.py` и точно установить:
-  1. **Исправность парсинга бригад:**
-     - какие именно эндпоинты вызываются для получения списка бригад и состава участников бригады;
-     - совпадают ли URL, query-параметры и ключи JSON с актуальным `parsed_js/bundle.js` (нет ли тихого пропуска из-за изменившихся полей, пустого ответа, `404`/`400` или неверной обработки пагинации);
-     - почему приток упал до 20-50 человек/сутки: застревает ли сканер на первых страницах топа бригад (которые уже в БД), слишком ли большой кулдаун между сканами, слишком ли малый лимит бригад за цикл или не работает ротация `page` / `guildId`.
-  2. **Блокировка сбора обогащением профилей:**
-     - проверить, не тормозит ли поштучное обогащение профилей (`get_player_view` / `profile_enrichment`) сам этап массового добавления новых `user_id` в таблицу кандидатов.
-  3. **Состояние Telegram-источников и топов:**
-     - проверить, работают ли в фоне `sync_top`, `scan_guilds`, `scan_news` / `raid_channel_scanner`, с какими интервалами они реально запускаются в `core/scheduler.py` и сколько новых уникальных игроков приносит каждый источник.
+### 1.1. Сверка структуры `campActivity` и аудит числовых преобразований
+- Проверить в `parsed_js/bundle.js` и в существующем коде (`core/db/social_repo.py`, `client/api/raids.py`), какую именно структуру имеет `campActivity` (например, `{"total": ..., "score": ..., "points": ..., "count": ...}` или вложенные метрики по дням/сходнякам).
+- Провести аудит **всех** вызовов `int(...)` и `float(...)` в:
+  - `bulk_upsert_tracked_candidates` и `upsert_tracked_candidate` (`core/db/social_repo.py`);
+  - `_extract_guild_members`, `scan_active_guilds`, `sync_weekly_top_and_achievements` и `run_discovery_cycle` (`client/api/raids.py`).
 
-### 1.2. Аудит `parsed_js/bundle.js` для подключения дополнительных массовых источников игроков
-- Просканировать `parsed_js/bundle.js` на предмет всех безопасных read-only эндпоинтов, возвращающих списки игроков (массово - десятки/сотни `user_id` за 1 запрос):
-  - **Глубокая пагинация бригад/гильдий:** полный обход всех страниц каталога/рейтинга бригад (не только топ-10/топ-50, а ротация по всем страницам и/или по `guildId` с сохранением курсора);
-  - **Все категории рейтингов и топов игры:** еженедельный топ, топ по авторитету, бицухе, урону/боссам, сходнякам и т.д. (все доступные типы и страницы в `bundle.js`);
-  - **Лидерборды активных событий и мини-игр:** проверить наличие рейтингов/лидербордов в `/api/sani/*` («Санки»), `/api/zaruba/*` («Зарубы»), покере/слотах/событиях (если возвращают списки `userId` с `nickname`/`authority` - подключить как дополнительный источник активных игроков);
-  - **Поиск игроков / открытые списки:** проверить, есть ли в `bundle.js` эндпоинты поиска или списки участников боев/рейдов, которые дают свежих активных игроков.
-- **Важно:** добавлять только реально существующие в `parsed_js/bundle.js` и безопасные (read-only `GET`) маршруты.
-
-### 1.3. Архитектурное ускорение набора игроков в глобальную базу
-- **Персистентный курсор и ротация обхода бригад и страниц топов:**
-  - Вместо повторного сканирования одних и тех же первых страниц каждый цикл хранить прогресс обхода (текущая страница каталога бригад, `last_scanned_at` для каждой бригады или курсор в БД/метаданных), чтобы каждый цикл гарантированно уходил вглубь списка и забирал **непросканированные** или давно не обновлявшиеся бригады (например, с TTL перескана бригады 24-72ч).
-  - При достижении конца списка бригад аккуратно сбрасывать курсор на начало для следующего полного круга.
-- **Разделение быстрого сбора (Discovery) и медленного обогащения (Enrichment):**
-  - Этап **Discovery** (парсинг бригад, топов, событий, каналов) должен работать максимально быстро: делать только массовые списочные запросы (`1` запрос -> `20-100` игроков) и пачкой (bulk upsert) сохранять новые `user_id` (с базовыми полями `nickname`, `authority`, `level`, `source`, `guild_id` из списочного ответа) в PostgreSQL 18.
-  - Этап **Enrichment** (`get_player_view` для добора талантов/общака/урона) работает отдельно в своем бюджете и **не блокирует** добавление новых `user_id` из бригад и топов.
-- **Увеличение пропускной способности без 429:**
-  - Оптимизировать батч и частоту фонового сканирования в `workers/friend_outreach_worker.py` / `core/scheduler.py` (с контролируемым concurrency / мягкой паузой 0.2-0.5с между списочными запросами и автоматическим backoff при `429`), чтобы система стабильно набирала сотни/тысячи новых уникальных игроков в сутки, пока в игре есть неисследованные бригады и страницы рейтингов.
-  - Использовать единый глобальный координатор (lock/курсор), чтобы при работе нескольких аккаунтов запросы к общим спискам бригад/топов не дублировались.
-- **Явное логирование и диагностика по источникам:**
-  - Убрать тихое глотание ошибок при парсинге бригад: логировать конкретный статус/ошибку, количество просканированных бригад, `total_seen` и `new_added` за каждый цикл по каждому источнику (`guilds`, `tops`, `events`, `channels`).
+### 1.2. Безопасный парсер типов (`_safe_int`, `_extract_camp_activity`)
+- Реализовать в `core/db/social_repo.py` (и переиспользовать при необходимости в `client/api/raids.py`) детерминированные хелперы:
+  - `_safe_int(val, default=0) -> int`: безопасно преобразует `int`, `float`, числовые строки (включая пробелы/разделители), возвращает `default` для `None`, `bool`, `dict`, `list` и невалидных строк без выброса `TypeError`/`ValueError`.
+  - `_extract_camp_activity(raw) -> int`:
+    - если `campActivity` / `camp_activity` - число или числовая строка -> `_safe_int(...)`;
+    - если `dict` -> извлекает реальное числовое поле согласно структуре из `parsed_js/bundle.js` (с безопасным fallback по числовым ключам вроде `total`, `points`, `score`, `value`, `count`, `activity` или сумме числовых значений, если структура агрегированная, иначе `0`);
+    - никогда не выбрасывает `TypeError`.
+- Применить `_safe_int` и `_extract_camp_activity` ко всем полям в `bulk_upsert_tracked_candidates` (`user_id`, `authority`, `level`, `biceps`, `talents`, `poison_damage`, `total_damage`, `guild_id`, `camp_activity` и др.) и в `client/api/raids.py`.
+- Добавить изоляцию на уровне отдельного элемента внутри `bulk_upsert_tracked_candidates`: один некорректный элемент (например, без валидного `user_id`) аккуратно пропускается с debug-логом и не срывает сохранение остальных игроков в батче.
 
 ---
 
 ## 2. КОНФИГУРАЦИЯ
 
-### Проверяемые и изменяемые файлы
-- `client/api/raids.py` - аудит и починка парсинга бригад, глубокая пагинация с курсором, добавление новых массовых read-only источников из `parsed_js/bundle.js`, корректное логирование ошибок.
-- `workers/friend_outreach_worker.py` - разделение быстрого discovery и enrichment, оптимизация частоты/батча сбора, ротация источников (бригады, топы, события, каналы) с защитой от 429 и учетом multi-user.
-- `core/db/social_repo.py` (и при необходимости `core/models.py`, `core/db/migrations.py`, `core/db/engine.py`) - эффективный bulk upsert кандидатов в PostgreSQL 18, хранение прогресса/курсора обхода бригад и статистики `new_added` по источникам.
-- `core/scheduler.py` - настройка оптимального расписания discovery без перегрузки игрового API.
-- `web/routers/raids.py` - актуализация ручных триггеров (`scan-guilds`, `sync-top`, `players` / `source_counts`) при необходимости.
-- `tests/test_friend_outreach_worker.py`, `tests/test_global_tracked_candidates.py`, `tests/test_raids_api.py` - новые и обновленные регрессионные тесты.
-- `RELEASE_NOTES.md` - нейтральная заметка (`<!-- bump: minor -->` или `<!-- bump: patch -->`).
+### Изменяемые файлы
+- `core/db/social_repo.py` - добавление `_safe_int` и `_extract_camp_activity`, защита всех преобразований в `bulk_upsert_tracked_candidates` (и `upsert_tracked_candidate` при необходимости).
+- `client/api/raids.py` - аудит и защита преобразований полей участников бригад и рейтингов (включая `campActivity`).
+- `tests/test_global_tracked_candidates.py` и `tests/test_raids_api.py` - регрессионные тесты на `campActivity` в виде `dict` и смешанные типы полей.
+- `RELEASE_NOTES.md` - нейтральная пользовательская заметка (`<!-- bump: patch -->`).
 
 ---
 
 ## 3. ЛОГИКА / АРХИТЕКТУРА
 
-### 3.1. Двухконтурный конвейер быстрого набора игроков (Discovery vs Enrichment)
+### 3.1. Защищенный разбор батча в `bulk_upsert_tracked_candidates`
 ```text
-Глобальный Discovery-конвейер (общий курсор в БД, анти-дубль между аккаунтами)
-  ├── Источник 1: Бригады (глубокая пагинация + ротация по guild_id + TTL 24-72ч)
-  │     └── 1 запрос списка бригад + пакетный обход непросканированных составов -> bulk upsert в TrackedCandidate
-  ├── Источник 2: Все категории топов/рейтингов (глубокая пагинация страниц, не только стр. 1)
-  ├── Источник 3: Активные события/лидерборды из bundle.js (если доступны read-only списки)
-  └── Источник 4: Telegram-каналы рейдов/новостей (raid_channel_scanner / news_feed_service)
-        │
-        ▼ (не блокирует Discovery!)
-Фоновый Enrichment-конвейер (приоритет свежедобавленным и необработанным кандидатам)
-  └── Точечное обогащение профилей (общак, таланты, урон) в безопасном темпе без 429
+Входящий элемент raw (из бригады / топа / рейтинга):
+  ├── user_id = _safe_int(raw.get("userId") or raw.get("user_id") or raw.get("id"))
+  │     └── Если user_id <= 0 -> пропустить элемент (не ронять весь батч)
+  ├── camp_act = max(0, _extract_camp_activity(raw.get("campActivity") or raw.get("camp_activity")))
+  ├── authority / level / biceps / talents / guild_id -> _safe_int(..., 0)
+  └── Пакетный upsert в PostgreSQL 18 без TypeError и ValueError
 ```
 
 ### 3.2. Обновление `RELEASE_NOTES.md`
 ```markdown
-<!-- bump: minor -->
-Ускорен поиск активных игроков из бригад и рейтингов, расширены источники подбора и улучшена стабильность обновления списков.
+<!-- bump: patch -->
+Исправлена обработка данных участников бригад при автоматическом обновлении списка игроков.
 ```
 
 ---
 
 ## 4. ТЕСТИРОВАНИЕ
 
-1. **Новые регрессионные тесты (`tests/test_friend_outreach_worker.py`, `tests/test_global_tracked_candidates.py`, `tests/test_raids_api.py`):**
-   - **Исправность парсинга бригад и ротация курсора:**
-     - тест на парсинг реального формата ответа бригад из `bundle.js` (извлечение всех участников бригады с `user_id`, `nickname`, `authority`, `guild_id`);
-     - тест на то, что 1-й цикл сканирует страницы/бригады `1..N`, а 2-й цикл **не пересканирует** их заново, а продвигается дальше к `N+1..2N` и добавляет новых уникальных игроков;
-     - тест на корректный сброс курсора на начало после достижения конца списка бригад.
-   - **Новые источники из `bundle.js`:** юнит-тесты парсера и интеграции каждого добавленного источника (глубокие страницы топов / события / лидерборды).
-   - **Разделение Discovery и Enrichment + защита от 429:**
-     - новые игроки из бригад сохраняются в БД даже при медленном или временно пропущенном enrichment;
-     - при ответе `429` от игрового API сканер корректно прерывает текущий батч с backoff без потери прогресса курсора и без краша воркера.
-   - **Многопользовательская безопасность:**
-     - общий пул `TrackedCandidate` пополняется без дублей между двумя аккаунтами;
-     - суточные лимиты отправки заявок в друзья остаются строго per-account и не ослаблены.
-   - **Нейтральность `RELEASE_NOTES.md`:** прогон `test_release_notes_neutral_and_admin_zero_emoji`.
+1. **Новые регрессионные тесты (`tests/test_global_tracked_candidates.py`, `tests/test_raids_api.py`):**
+   - `bulk_upsert_tracked_candidates` корректно сохраняет игроков, когда `campActivity` передан как `dict` (как в реальной структуре из `bundle.js`, так и пустой `{}`), как `None`, как строка и как `int` - `0` исключений `TypeError`.
+   - `scan_active_guilds` с ответом бригады, содержащим `campActivity: {...}` у участников, успешно сохраняет всех участников в БД и продвигает курсор.
+   - При наличии одного битого элемента в батче (например, `userId: None` или `authority: {"bad": 1}`) остальные валидные игроки из батча сохраняются без ошибки.
+   - Нейтральность `RELEASE_NOTES.md`: прогон `test_release_notes_neutral_and_admin_zero_emoji`.
 2. **Полный регрессионный прогон на PostgreSQL 18.7:**
-   - `python -m pytest -v tests/test_friend_outreach_worker.py tests/test_global_tracked_candidates.py tests/test_raids_api.py tests/test_global_friends_and_interactions.py` -> `0 failed`, `0 errors`.
+   - `python -m pytest -v tests/test_global_tracked_candidates.py tests/test_raids_api.py tests/test_friend_outreach_worker.py` -> `0 failed`, `0 errors`.
    - `python -m pytest -q tests/` -> `0 failed`, `0 errors`, без висячих схем `t_*` и таблиц в `public`.
 
 ---
 
 ## 5. ПОРЯДОК РЕАЛИЗАЦИИ ДЛЯ АГЕНТА
 
-- [ ] **Шаг 1. Аудит текущего пайплайна и `parsed_js/bundle.js`**:
-  - Проанализировать `client/api/raids.py`, `workers/friend_outreach_worker.py`, `core/scheduler.py`, `core/db/social_repo.py` и `telegram/raid_channel_scanner.py`: найти точную причину падения притока до 20-50 игроков/сутки и проверить исправность парсинга бригад.
-  - Просканировать `parsed_js/bundle.js` на предмет всех доступных массовых read-only источников игроков (глубокая пагинация бригад, все типы рейтингов, события/лидерборды).
-- [ ] **Шаг 2. Починка парсинга бригад, ротация курсора и ускорение Discovery**:
-  - Устранить выявленные ошибки/ограничения парсинга бригад.
-  - Внедрить персистентный курсор/TTL перескана бригад и страниц топов, разделить быстрый массовый Discovery (bulk upsert) и фоновый Enrichment, подключить найденные в `bundle.js` дополнительные массовые источники и настроить безопасный темп с защитой от 429.
-  - Обеспечить глобальную координацию обхода для multi-user без дублирования запросов между аккаунтами и без ослабления лимитов заявок в друзья.
-- [ ] **Шаг 3. Тесты, `RELEASE_NOTES.md` и финальная верификация**:
-  - Написать/обновить тесты в `tests/test_friend_outreach_worker.py`, `tests/test_global_tracked_candidates.py` и `tests/test_raids_api.py`.
-  - Обновить `RELEASE_NOTES.md` (нейтральный пользовательский текст, проверить `test_release_notes_neutral_and_admin_zero_emoji`), не трогая `version.json`.
+- [ ] **Шаг 1. Проверка структуры `campActivity` и аудит `social_repo.py` / `raids.py`**:
+  - Проверить формат `campActivity` в `parsed_js/bundle.js` и в `core/db/social_repo.py`.
+  - Найти все небезопасные `int(...)` / `float(...)` в пайплайне discovery (`social_repo.py`, `raids.py`).
+- [ ] **Шаг 2. Реализация `_safe_int` / `_extract_camp_activity` и исправление батч-апсерта**:
+  - Защитить `bulk_upsert_tracked_candidates` и `client/api/raids.py` от `dict`/`list`/`None` в числовых полях.
+  - Обновить `RELEASE_NOTES.md` (`<!-- bump: patch -->`), не трогая `web/static/*`, `core/version.py` и `version.json`.
+- [ ] **Шаг 3. Тесты и финальная верификация**:
+  - Добавить регрессионные тесты на `campActivity: dict` и битые поля в `tests/test_global_tracked_candidates.py` и `tests/test_raids_api.py`.
   - Прогнать целевые тесты и полный `python -m pytest -q tests/` на PostgreSQL 18.7 (`0 failed`, `0 errors`).
   - Очистить `__pycache__` и `.pytest_cache`, убедиться в чистоте `prisonbot_test` и `git status --short` (`git commit` и `git push` НЕ делать!).
-  - В итоговом отчете подробно указать: 1) какие именно причины тормозили набор (до 20-50/сутки) и в каком состоянии был парсинг бригад, 2) какие оптимизации и новые источники из `bundle.js` добавлены и какой расчетный темп набора игроков в сутки теперь достигается, 3) результаты тестов и рекомендованное **нейтральное русскоязычное commit-сообщение**.
+  - В итоговом отчете указать: 1) точную структуру `campActivity` из `bundle.js`, 2) список защищенных полей, 3) результаты тестов и рекомендованное **нейтральное русскоязычное commit-сообщение**.
 
 ### Команды верификации
 
 ```bash
-python -m pytest -v tests/test_friend_outreach_worker.py tests/test_global_tracked_candidates.py tests/test_raids_api.py tests/test_global_friends_and_interactions.py
+python -m pytest -v tests/test_global_tracked_candidates.py tests/test_raids_api.py tests/test_friend_outreach_worker.py
 python -m pytest -q tests/
 git status --short
 ```
