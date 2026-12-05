@@ -1165,3 +1165,60 @@ async def test_sync_tops_includes_prisons_tops_all_friend_top100_and_masters():
             assert {7101, 7102, 7103, 7104, 7105, 7106, 7111, 7112}.issubset(uids)
     finally:
         await dispose_test_pg_engine(engine)
+
+
+@pytest.mark.asyncio
+async def test_scan_active_guilds_with_dict_camp_activity_and_mixed_types():
+    from sqlalchemy import select
+    from core.database import get_session, init_db
+    from core.models import TrackedCandidate
+
+    engine = await create_test_pg_engine()
+    try:
+        await init_db(engine)
+        await ensure_test_account(engine, 1)
+
+        raids_api = RaidsAPI()
+        mock_social = MagicMock(spec=SocialAPI)
+        mock_social.get_recruitment_list = AsyncMock(
+            return_value={"data": [{"guildId": 301, "name": "CampDictGuild", "membersCount": 10, "level": 8}]}
+        )
+        mock_social.get_dungeon_guild_damage = AsyncMock(return_value={"items": []})
+        mock_social.get_guild_members = AsyncMock(
+            return_value={
+                "members": [
+                    {
+                        "userId": 92001,
+                        "nickname": "RealCampObj",
+                        "authority": 44000,
+                        "campActivity": {"total": 777, "attacks": 300, "damage": 350, "fortify": 127},
+                    },
+                    {
+                        "userId": 92002,
+                        "nickname": "EmptyCampObj",
+                        "authority": "12 000",
+                        "campActivity": {},
+                    },
+                    {
+                        "userId": None,
+                        "nickname": "InvalidRow",
+                    },
+                ]
+            }
+        )
+
+        res = await raids_api.scan_active_guilds(
+            mock_social, engine, account_id=1, max_guilds=5, delay_range=(0, 0), force=True
+        )
+        assert res["success"] is True
+        assert res["scannedGuilds"] == 1
+        assert res["newAdded"] == 2
+
+        async with get_session(engine) as session:
+            c1 = (await session.execute(select(TrackedCandidate).where(TrackedCandidate.user_id == 92001))).scalar_one()
+            c2 = (await session.execute(select(TrackedCandidate).where(TrackedCandidate.user_id == 92002))).scalar_one()
+            assert c1.camp_activity == 777
+            assert c2.camp_activity == 0
+            assert c2.authority == 12000
+    finally:
+        await dispose_test_pg_engine(engine)

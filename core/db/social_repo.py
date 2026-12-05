@@ -1,4 +1,6 @@
 from datetime import datetime, timedelta
+import logging
+import math
 import random
 import time
 from typing import Any, Dict, List, Optional, Set
@@ -538,6 +540,66 @@ async def get_friends_source_analytics(
     return out_list
 
 
+def _safe_int(val: Any, default: int = 0) -> int:
+    """Безопасно преобразует число или строку в int; для None, bool, dict, list и мусора возвращает default."""
+    if val is None or isinstance(val, (bool, dict, list, tuple, set)):
+        return default
+    if isinstance(val, int):
+        return val
+    if isinstance(val, float):
+        if math.isnan(val) or math.isinf(val):
+            return default
+        return int(val)
+    try:
+        s = str(val).strip().replace("\xa0", "").replace(" ", "")
+        if not s:
+            return default
+        try:
+            return int(s)
+        except ValueError:
+            f = float(s.replace(",", "."))
+            if math.isnan(f) or math.isinf(f):
+                return default
+            return int(f)
+    except (TypeError, ValueError, OverflowError):
+        return default
+
+
+_INT32_MAX = 2_147_483_647
+
+
+def _clamp_int32(val: int) -> int:
+    return min(_INT32_MAX, max(0, val))
+
+
+def _extract_camp_activity(raw: Any) -> int:
+    """
+    Извлекает числовую активность в лагере (campActivity).
+    По контракту bundle.js (wY/SY) сервер возвращает объект {"total", "attacks", "damage", "fortify"}
+    либо числовое значение. Никогда не выбрасывает TypeError/ValueError.
+    """
+    if isinstance(raw, dict):
+        if "campActivity" in raw or "camp_activity" in raw:
+            val = raw.get("campActivity") if raw.get("campActivity") is not None else raw.get("camp_activity")
+        elif any(k in raw for k in ("userId", "user_id", "playerId", "id", "nickname", "name")):
+            return 0
+        else:
+            val = raw
+    else:
+        val = raw
+
+    if isinstance(val, dict):
+        for key in ("total", "points", "score", "value", "count", "activity"):
+            if val.get(key) is not None:
+                return _clamp_int32(_safe_int(val.get(key), 0))
+        total_sum = 0
+        for sub_v in val.values():
+            if not isinstance(sub_v, (bool, dict, list, tuple, set)):
+                total_sum += max(0, _safe_int(sub_v, 0))
+        return _clamp_int32(total_sum)
+    return _clamp_int32(_safe_int(val, 0))
+
+
 async def upsert_tracked_candidate(
     account_id: int,
     user_id: int,
@@ -563,16 +625,21 @@ async def upsert_tracked_candidate(
 
     eng = engine or get_engine()
     now_dt = datetime.utcnow()
-    uid = int(user_id)
+    uid = _safe_int(user_id)
+    if uid <= 0:
+        return
     norm_src = normalize_outreach_source(source) if source else None
     new_ob_type = str(obshak_type or "unknown").strip().lower() if obshak_type is not None else "unknown"
-    eff_nick = (nickname or "").strip() or f"Игрок {uid}"
-    eff_auth = int(authority or 0)
-    eff_lvl = int(level or 0)
-    eff_tot_dmg = int(total_damage or 0)
-    eff_poi_dmg = int(poison_damage or 0)
+    eff_nick = (str(nickname or "").strip() or f"Игрок {uid}")[:100]
+    eff_auth = max(0, _safe_int(authority, 0))
+    eff_lvl = max(0, _safe_int(level, 0))
+    eff_tot_dmg = max(0, _safe_int(total_damage, 0))
+    eff_poi_dmg = max(0, _safe_int(poison_damage, 0))
     eff_has_ob = bool(has_obshak) if new_ob_type != "unknown" else False
-    eff_chk_at = float(obshak_checked_at or now_dt.timestamp()) if new_ob_type != "unknown" else None
+    try:
+        eff_chk_at = float(obshak_checked_at if obshak_checked_at is not None else now_dt.timestamp()) if new_ob_type != "unknown" else None
+    except (TypeError, ValueError):
+        eff_chk_at = float(now_dt.timestamp()) if new_ob_type != "unknown" else None
     eff_active = bool(is_active_recently) if is_active_recently is not None else False
 
     stmt = pg_insert(TrackedCandidate).values(
@@ -816,36 +883,52 @@ async def bulk_upsert_tracked_candidates(
     for raw in players:
         if not isinstance(raw, dict):
             continue
-        raw_uid = raw.get("userId") if raw.get("userId") is not None else (raw.get("playerId") if raw.get("playerId") is not None else raw.get("id"))
         try:
-            uid = int(raw_uid)
-        except (TypeError, ValueError):
-            continue
-        if uid <= 0:
-            continue
+            raw_uid = (
+                raw.get("userId")
+                if raw.get("userId") is not None
+                else (
+                    raw.get("user_id")
+                    if raw.get("user_id") is not None
+                    else (raw.get("playerId") if raw.get("playerId") is not None else raw.get("id"))
+                )
+            )
+            uid = _safe_int(raw_uid, 0)
+            if uid <= 0:
+                continue
 
-        nick = str(raw.get("nickname") or raw.get("name") or "").strip()
-        auth = max(0, int(raw.get("authority") or 0))
-        lvl = max(0, int(raw.get("level") or raw.get("lvl") or 0))
-        photo = str(raw.get("photoUrl") or raw.get("photo_url") or raw.get("avatarUrl") or "").strip() or None
-        wep = raw.get("weaponDamage") or raw.get("WeaponDamage") or {}
-        poi = max(0, int(raw.get("poisonDamage") or (wep.get("poison") if isinstance(wep, dict) else 0) or 0))
-        gun = max(0, int(raw.get("gunshotDamage") or (wep.get("gunshot") if isinstance(wep, dict) else 0) or 0))
-        kni = max(0, int(raw.get("knifeDamage") or (wep.get("knife") if isinstance(wep, dict) else 0) or 0))
-        tot_dmg = max(0, int(raw.get("totalDamage") or raw.get("bossDamage") or raw.get("damage") or raw.get("activityRating") or (poi + gun + kni) or 0))
-        gid_raw = raw.get("guildId") or raw.get("guild_id")
-        try:
-            gid_val = int(gid_raw) if gid_raw else None
-        except (TypeError, ValueError):
-            gid_val = None
-        gname_val = str(raw.get("guildName") or raw.get("guild_name") or "").strip()[:100] or None
-        camp_act = max(0, int(raw.get("campActivity") or raw.get("camp_activity") or 0))
-        talents_val = max(0, int(raw.get("talents") or raw.get("talentsCount") or 0))
-        ob_info = parse_obshak_info(raw)
-        ob_tier = str(ob_info.get("obshak_tier") or raw.get("obshak_type") or "unknown").strip().lower()
-        if ob_tier in ("", "none") and not ob_info.get("has_obshak"):
-            ob_tier = "none" if raw.get("obshak_type") == "none" else "unknown"
-        has_ob = bool(ob_info.get("has_obshak")) if ob_tier not in ("unknown", "none") else False
+            nick = str(raw.get("nickname") or raw.get("name") or "").strip()
+            auth = max(0, _safe_int(raw.get("authority"), 0))
+            lvl = _clamp_int32(_safe_int(raw.get("level") or raw.get("lvl"), 0))
+            photo = str(raw.get("photoUrl") or raw.get("photo_url") or raw.get("avatarUrl") or "").strip() or None
+            wep = raw.get("weaponDamage") or raw.get("WeaponDamage") or {}
+            poi = _clamp_int32(_safe_int(raw.get("poisonDamage") or (wep.get("poison") if isinstance(wep, dict) else 0), 0))
+            gun = _clamp_int32(_safe_int(raw.get("gunshotDamage") or (wep.get("gunshot") if isinstance(wep, dict) else 0), 0))
+            kni = _clamp_int32(_safe_int(raw.get("knifeDamage") or (wep.get("knife") if isinstance(wep, dict) else 0), 0))
+            tot_dmg = max(
+                0,
+                _safe_int(
+                    raw.get("totalDamage")
+                    or raw.get("bossDamage")
+                    or raw.get("damage")
+                    or raw.get("activityRating"),
+                    0,
+                )
+                or (poi + gun + kni),
+            )
+            gid_raw = _safe_int(raw.get("guildId") or raw.get("guild_id"), 0)
+            gid_val = _clamp_int32(gid_raw) if 0 < gid_raw <= _INT32_MAX else None
+            gname_val = str(raw.get("guildName") or raw.get("guild_name") or "").strip()[:100] or None
+            camp_act = _extract_camp_activity(raw)
+            talents_val = _clamp_int32(_safe_int(raw.get("talents") or raw.get("talentsCount"), 0))
+            ob_info = parse_obshak_info(raw)
+            ob_tier = str(ob_info.get("obshak_tier") or raw.get("obshak_type") or "unknown").strip().lower()
+            if ob_tier in ("", "none") and not ob_info.get("has_obshak"):
+                ob_tier = "none" if raw.get("obshak_type") == "none" else "unknown"
+            has_ob = bool(ob_info.get("has_obshak")) if ob_tier not in ("unknown", "none") else False
+        except Exception as item_err:
+            logger.debug("Пропуск некорректного элемента в bulk_upsert_tracked_candidates: %s", item_err)
+            continue
 
         prev = dedup.get(uid)
         if prev is None:

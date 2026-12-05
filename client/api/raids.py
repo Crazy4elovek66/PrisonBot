@@ -299,13 +299,7 @@ class OutreachRateGuard:
         }
 
 
-def _safe_int(val: Any, default: int = 0) -> int:
-    try:
-        if val is None or isinstance(val, bool):
-            return default
-        return int(val)
-    except (TypeError, ValueError):
-        return default
+from core.db.social_repo import _extract_camp_activity, _safe_int
 
 
 def _extract_guild_list(raw: Any) -> List[Dict[str, Any]]:
@@ -1579,7 +1573,7 @@ class RaidsAPI:
                     if level == 0 and authority > 0:
                         level = calculate_level_from_authority(authority)
                     camp_obj = m.get("campActivity") if isinstance(m.get("campActivity"), dict) else {}
-                    camp_total = _safe_int(camp_obj.get("total") or (m.get("campActivity") if isinstance(m.get("campActivity"), (int, float)) else 0))
+                    camp_total = _extract_camp_activity(m)
                     act_rating = _safe_int(m.get("activityRating"))
                     dmg = _safe_int(m.get("bossDamage") or m.get("totalDamage") or camp_obj.get("damage") or act_rating)
 

@@ -253,3 +253,69 @@ async def test_global_bulk_upsert_dedup_and_per_account_daily_limit_unchanged():
         assert ok2 is True and rem2 == 1
     finally:
         await dispose_test_pg_engine(eng)
+
+
+@pytest.mark.asyncio
+async def test_bulk_upsert_handles_dict_camp_activity_and_malformed_items():
+    """6. bulk_upsert_tracked_candidates безопасно парсит campActivity как dict/None/str/int и изолирует битые элементы."""
+    from core.db.social_repo import bulk_upsert_tracked_candidates, _safe_int, _extract_camp_activity
+
+    assert _safe_int({"bad": 1}, 0) == 0
+    assert _safe_int([1, 2], 7) == 7
+    assert _safe_int(True, 0) == 0
+    assert _safe_int(" 12 500 ", 0) == 12500
+    assert _extract_camp_activity({"campActivity": {"total": 420, "attacks": 100, "damage": 200, "fortify": 120}}) == 420
+    assert _extract_camp_activity({"campActivity": {"attacks": 10, "damage": 25, "fortify": 5}}) == 40
+    assert _extract_camp_activity({"campActivity": {}}) == 0
+    assert _extract_camp_activity({"campActivity": None}) == 0
+    assert _extract_camp_activity({"campActivity": "350"}) == 350
+    assert _extract_camp_activity({"campActivity": 180}) == 180
+
+    eng = await create_test_pg_engine()
+    try:
+        await init_db(eng)
+        players = [
+            {"userId": None, "nickname": "BrokenNoId"},
+            {"userId": {"bad": 1}, "nickname": "BrokenDictId"},
+            {
+                "userId": 81001,
+                "nickname": "DictCamp",
+                "authority": {"bad": 1},
+                "level": "42",
+                "campActivity": {"total": 510, "attacks": 200, "damage": 210, "fortify": 100},
+            },
+            {
+                "userId": 81002,
+                "nickname": "EmptyDictCamp",
+                "campActivity": {},
+            },
+            {
+                "userId": 81003,
+                "nickname": "NoneCamp",
+                "campActivity": None,
+            },
+            {
+                "userId": 81004,
+                "nickname": "StrIntCamp",
+                "campActivity": "95",
+                "talents": [1, 2],
+            },
+        ]
+        stats = await bulk_upsert_tracked_candidates(players, source="guild", engine=eng, return_stats=True)
+        assert stats["total_seen"] == 4
+        assert stats["new_added"] == 4
+
+        async with get_session(eng) as session:
+            rows = {
+                int(c.user_id): c
+                for c in (await session.execute(select(TrackedCandidate))).scalars().all()
+            }
+            assert rows[81001].camp_activity == 510
+            assert rows[81001].authority == 0
+            assert rows[81001].level == 42
+            assert rows[81002].camp_activity == 0
+            assert rows[81003].camp_activity == 0
+            assert rows[81004].camp_activity == 95
+            assert rows[81004].talents == 0
+    finally:
+        await dispose_test_pg_engine(eng)
