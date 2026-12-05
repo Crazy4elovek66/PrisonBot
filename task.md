@@ -1,114 +1,133 @@
-# ТЕХНИЧЕСКОЕ ЗАДАНИЕ: ИСПРАВЛЕНИЕ `TypeError` ПРИ ПАРСИНГЕ `campActivity` (`dict`) В `bulk_upsert_tracked_candidates` И ЗАЩИТА ТИПОВ В ПАЙПЛАЙНЕ DISCOVERY
+# ТЕХНИЧЕСКОЕ ЗАДАНИЕ: КОМПЛЕКСНЫЙ АУДИТ СИСТЕМЫ НА СКРЫТЫЕ ОШИБКИ И ОПТИМИЗАЦИЯ ОЧЕРЕДИ ОБОГАЩЕНИЯ ИГРОКОВ (ENRICHMENT)
 
-Ты выступаешь в роли Senior Backend Python инженера (Python 3.10/3.11 / SQLAlchemy 2.0 / PostgreSQL 18 / Asyncio / Pytest).
+Ты выступаешь в роли Senior Principal Backend & SRE инженера (Python 3.10/3.11 / FastAPI / SQLAlchemy 2.0 / PostgreSQL 18 / Asyncio / APScheduler / Pytest).
 
-После запуска нового фонового конвейера **Global Candidate Discovery** (`run_discovery_pass` каждые 10 мин) на боевом сервере падает сохранение участников бригад в `core/db/social_repo.py` с ошибкой `TypeError`:
-```text
-File "/opt/prisonbot/workers/friend_outreach_worker.py", line 298, in run_discovery_pass
-  return await self.raids_api.run_discovery_cycle(...)
-File "/opt/prisonbot/client/api/raids.py", line 1136, in run_discovery_cycle
-  guilds_res = await self.scan_active_guilds(...)
-File "/opt/prisonbot/client/api/raids.py", line 609, in scan_active_guilds
-  stats = await bulk_upsert_tracked_candidates(...)
-File "/opt/prisonbot/core/db/social_repo.py", line 842, in bulk_upsert_tracked_candidates
-  camp_act = max(0, int(raw.get("campActivity") or raw.get("camp_activity") or 0))
-TypeError: int() argument must be a string, a bytes-like object or a real number, not 'dict'
-```
+**Контекст текущего состояния (`ObwakBot`):**
+- Платформа работает в многопользовательском режиме на PostgreSQL 18.7 (`577 passed`), содержит 10 рабочих модулей (включая событие «Санки»), второй бот-наблюдатель (`AdminObserver`) и панель `/admin`.
+- После ускорения конвейера Discovery приток игроков в глобальную базу (`TrackedCandidate`) вырос с `~24` до `+1 839` игроков за 24 часа: в базе уже `3 028` игроков, из них обогащено `1 286`, а в очереди на обогащение накопилось `~1 742` необогащенных профиля.
 
-Причина: игровой API в ответах по участникам бригад возвращает `campActivity` как объект (`dict`), а не целое число, в то время как `bulk_upsert_tracked_candidates` делает прямое `int(...)` без безопасного разбора словаря.
-
-Необходимо сверить реальную структуру `campActivity` по `parsed_js/bundle.js` (и существующему `upsert_tracked_candidate`), исправить разбор `campActivity` и всех остальных числовых полей в `core/db/social_repo.py` и `client/api/raids.py` так, чтобы ни один `dict` / `list` / `None` / невалидный тип из живого API больше не ронял пакетное сохранение кандидатов.
+Необходимо провести:
+1. **Полный аудит и оптимизацию очереди обогащения (`Enrichment`)** - чтобы накопившиеся `1 700+` и новые профили стабильно, быстро и безопасно (без `429` и дублирования между аккаунтами) обогащались данными об общаке, талантах, уровне и уроне.
+2. **Комплексный аудит всей системы на скрытые ошибки и узкие места** - выявить и устранить потенциальные `TypeError` / `AttributeError` / утечки памяти / спам исключений в `APScheduler` / проблемы изоляции в многопользовательском режиме во всех воркерах, API-клиентах, репозиториях БД и роутерах.
 
 **Жесткие ограничения и правила безопасности:**
-- **Не трогать клиентский Mini App и `version.json`:** файлы `web/static/*`, `core/version.py` и `version.json` в этой задаче не изменяются.
-- **Никакого ослабления антибан-лимитов:** не менять `OutreachRateGuard` и суточные лимиты отправки заявок в друзья.
+- **Никакого ослабления антибан-защиты:** суточные лимиты и `OutreachRateGuard` на отправку исходящих заявок в друзья (`friendship/send`) остаются неприкосновенными. Ускорение и оптимизация касаются только безопасного read-only обогащения и надежности системы.
+- **Строго доказательные правки:** не переписывать рабочий код «для красоты». Каждое исправление в рамках аудита должно закрывать реальный найденный баг, потенциальное исключение, гонку данных, утечку памяти или измеримое узкое место.
+- **Многопользовательская изоляция:** все правки обязаны строго сохранять разделение данных, сессий, конфигов и `StateHub` по `account_id`, а глобальный конвейер обогащения - координировать работу между аккаунтами без повторной обработки одних и тех же `user_id`.
+- **Клиентский Mini App и `version.json`:** не трогать `web/static/*` и `core/version.py`, если аудит не выявит реальной ошибки в JS/HTML (если реальный баг в клиентском UI все же найдется - исправить точечно с синхронным бампом ассетов). Файл `version.json` НЕ менять ни при каких условиях.
 - **НЕ выполнять** `git commit`, `git push` и ручной SSH/SFTP-деплой на VPS.
-- В `RELEASE_NOTES.md` и рекомендованном сообщении коммита использовать строго нейтральные пользовательские формулировки (`<!-- bump: patch -->`) без упоминания БД, кэша, воркеров и внутренней архитектуры (обязательно проверить `test_release_notes_neutral_and_admin_zero_emoji`).
+- В `RELEASE_NOTES.md` и рекомендованном сообщении коммита использовать строго нейтральные пользовательские формулировки (`<!-- bump: minor -->` или `<!-- bump: patch -->`) без упоминания БД, кэша, воркеров, админ-панели и внутренней архитектуры (обязательно проверить `test_release_notes_neutral_and_admin_zero_emoji`).
 - Во всех файлах, комментариях, тестах и `RELEASE_NOTES.md` использовать обычный дефис `-` вместо длинного тире.
 
 ---
 
 ## 1. ЦЕЛЬ И БИЗНЕС-ТРЕБОВАНИЯ
 
-### 1.1. Сверка структуры `campActivity` и аудит числовых преобразований
-- Проверить в `parsed_js/bundle.js` и в существующем коде (`core/db/social_repo.py`, `client/api/raids.py`), какую именно структуру имеет `campActivity` (например, `{"total": ..., "score": ..., "points": ..., "count": ...}` или вложенные метрики по дням/сходнякам).
-- Провести аудит **всех** вызовов `int(...)` и `float(...)` в:
-  - `bulk_upsert_tracked_candidates` и `upsert_tracked_candidate` (`core/db/social_repo.py`);
-  - `_extract_guild_members`, `scan_active_guilds`, `sync_weekly_top_and_achievements` и `run_discovery_cycle` (`client/api/raids.py`).
+### 1.1. Аудит и оптимизация очереди обогащения (`Enrichment`)
+Проинспектировать `workers/friend_outreach_worker.py`, `client/api/raids.py`, `core/db/social_repo.py` и `core/scheduler.py` и устранить все узкие места очереди обогащения:
+1. **Независимость от тумблера рассылки заявок и глобальная координация:**
+   - Проверить, запускается ли обогащение необогащенных профилей (`TrackedCandidate`), если у аккаунтов выключен `auto_friend_outreach`, или очередь простаивает. Обеспечить стабильное фоновое обогащение общей базы кандидатов через активные аккаунты без привязки к рассылке заявок.
+   - Внедрить глобальную координацию батчей (in-memory `_GLOBAL_ENRICHMENT_LOCK` / set `in_flight_user_ids`), чтобы при работе нескольких аккаунтов (`account 1`, `account 3` и др.) они **никогда** не запрашивали `get_player_view` для одних и тех же `user_id` одновременно.
+2. **Умная приоритизация и защита от «вечно битых» профилей:**
+   - При выборке батча на обогащение в `core/db/social_repo.py` отдавать строгий приоритет **первично необогащенным** игрокам (`obshak_checked_at IS NULL` / не обогащенным) отсортированным по убыванию `authority` / свежести, и только когда очередь первичного обогащения пуста - переходить к плановому переобогащению старых профилей (например, старше 7 дней).
+   - Если `get_player_view(uid)` возвращает `404` / `400` / пустой или удаленный профиль - фиксировать `obshak_checked_at = now` (или отметку неудачной попытки с cooldown), чтобы очередь **не зацикливалась** вечно на одних и тех же недоступных `user_id`.
+3. **Оптимальный темп и анти-429:**
+   - Подобрать безопасный размер батча, интервал запуска и мягкую паузу между запросами `get_player_view`, чтобы очередь в `~1 700+` профилей стабильно разгребалась за разумное время (сотни профилей в час без `429`), а при получении `429` или сбое сети воркер немедленно делал backoff и корректно завершал тик без необработанного исключения в `APScheduler`.
+   - Добавить явное компактное логирование прогресса `[ENRICHMENT]`: сколько профилей обработано, сколько успешно обогащено, сколько пропущено/ошибок, и сколько осталось в очереди.
 
-### 1.2. Безопасный парсер типов (`_safe_int`, `_extract_camp_activity`)
-- Реализовать в `core/db/social_repo.py` (и переиспользовать при необходимости в `client/api/raids.py`) детерминированные хелперы:
-  - `_safe_int(val, default=0) -> int`: безопасно преобразует `int`, `float`, числовые строки (включая пробелы/разделители), возвращает `default` для `None`, `bool`, `dict`, `list` и невалидных строк без выброса `TypeError`/`ValueError`.
-  - `_extract_camp_activity(raw) -> int`:
-    - если `campActivity` / `camp_activity` - число или числовая строка -> `_safe_int(...)`;
-    - если `dict` -> извлекает реальное числовое поле согласно структуре из `parsed_js/bundle.js` (с безопасным fallback по числовым ключам вроде `total`, `points`, `score`, `value`, `count`, `activity` или сумме числовых значений, если структура агрегированная, иначе `0`);
-    - никогда не выбрасывает `TypeError`.
-- Применить `_safe_int` и `_extract_camp_activity` ко всем полям в `bulk_upsert_tracked_candidates` (`user_id`, `authority`, `level`, `biceps`, `talents`, `poison_damage`, `total_damage`, `guild_id`, `camp_activity` и др.) и в `client/api/raids.py`.
-- Добавить изоляцию на уровне отдельного элемента внутри `bulk_upsert_tracked_candidates`: один некорректный элемент (например, без валидного `user_id`) аккуратно пропускается с debug-логом и не срывает сохранение остальных игроков в батче.
+### 1.2. Комплексный аудит системы на скрытые ошибки (System-Wide Audit)
+Провести системную проверку по 5 критическим зонам и исправить все найденные реальные дефекты:
+1. **Безопасность типов и парсинга ответов игрового API (`client/api/*.py`, `core/db/*_repo.py`, `workers/*.py`):**
+   - Проверить все места, где данные из JSON-ответов игры напрямую приводятся через `int(...)` / `float(...)` или индексируются без проверки типа (по аналогии с недавним багом `campActivity: dict`), особенно в `social.py`, `boss.py`, `prison.py`, `player.py`, `sled.py`, `zaruby.py`, `raids.py` и репозиториях БД.
+   - Проверить все обращения к `StateHub` и `DomainState` во всех роутерах `web/routers/*.py` и воркерах `workers/*.py` (исключить любые обращения к несуществующим атрибутам/методам вроде `dom.is_stale()`).
+2. **Надежность `APScheduler` и обработка исключений (`core/scheduler.py`, `core/lifecycle_manager.py`, `workers/*.py`):**
+   - Проверить параметры всех джоб (`max_instances=1`, `coalesce=True`, `misfire_grace_time`), корректность удаления/пересоздания джоб при остановке, паузе или удалении аккаунта (нет ли «осиротевших» джоб).
+   - Проверить верхний уровень всех async-функций, передаваемых в `scheduler.add_job(...)`: транзиентные сетевые ошибки (`httpx.TimeoutException`, `ConnectError`, `RemoteProtocolError`), `GameMaintenanceError` и `429` должны обрабатываться корректно с warning/info-логом, не роняя джобу с необработанным traceback и не спамя `[НОВАЯ ОШИБКА] apscheduler.executors.default` в второго бота.
+3. **PostgreSQL 18, пул соединений и транзакции (`core/db/*.py`, `core/models.py`):**
+   - Проверить корректность закрытия сессий (`async with get_session(...)`), отсутствие синхронных блокирующих вызовов внутри event loop, отсутствие потенциального переполнения `INTEGER` (32-bit int overflow для больших значений авторитета/урона/валют - проверить `BigInteger` vs `_clamp_int32`), а также идемпотентность всех миграций в `core/db/migrations.py`.
+4. **Ограничение роста in-memory структур (`core/state_hub.py`, `client/api/*.py`, `core/admin_logs.py`, `core/admin_telemetry.py`):**
+   - Проверить все глобальные и per-instance кэши/словари (`_PRISON_CHECKPOINTS_CACHE`, `_MASTER_ENTER_CACHE`, `_collections_cache`, структуры в `StateHub`, `admin_observer.py`) на наличие верхних границ/очистки при удалении аккаунта (`remove_account`), чтобы при длительном аптайме на VPS не росло потребление RAM.
+5. **Контракты API и синтаксис JS (`web/routers/*.py`, `web/static/*.js`, `web/static/admin/admin.js`):**
+   - Прогнать `node --check` по всем JS-файлам и выборочно проверить, что все клиентские вызовы `apiFetch(...)` соответствуют реально существующим маршрутам и HTTP-методам в `web/routers/*.py` и `web/admin_routes.py`.
 
 ---
 
 ## 2. КОНФИГУРАЦИЯ
 
-### Изменяемые файлы
-- `core/db/social_repo.py` - добавление `_safe_int` и `_extract_camp_activity`, защита всех преобразований в `bulk_upsert_tracked_candidates` (и `upsert_tracked_candidate` при необходимости).
-- `client/api/raids.py` - аудит и защита преобразований полей участников бригад и рейтингов (включая `campActivity`).
-- `tests/test_global_tracked_candidates.py` и `tests/test_raids_api.py` - регрессионные тесты на `campActivity` в виде `dict` и смешанные типы полей.
-- `RELEASE_NOTES.md` - нейтральная пользовательская заметка (`<!-- bump: patch -->`).
+### Проверяемые и потенциально изменяемые файлы
+- `workers/friend_outreach_worker.py`, `client/api/raids.py`, `core/db/social_repo.py`, `core/scheduler.py` - оптимизация и координация очереди обогащения (`Enrichment`), приоритизация, защита от битых профилей и `429`.
+- `workers/*.py`, `client/api/*.py`, `core/db/*.py`, `web/routers/*.py`, `core/state_hub.py`, `core/lifecycle_manager.py` - точечные исправления реально найденных при аудите дефектов (типизация, обработка исключений джоб, защита от int32 overflow, очистка кэшей).
+- `tests/test_friend_outreach_worker.py`, `tests/test_global_tracked_candidates.py`, `tests/test_raids_api.py` (+ новый или расширенный регрессионный тест под найденные при аудите баги).
+- `RELEASE_NOTES.md` - нейтральная пользовательская заметка (`<!-- bump: patch -->` или `<!-- bump: minor -->`).
 
 ---
 
 ## 3. ЛОГИКА / АРХИТЕКТУРА
 
-### 3.1. Защищенный разбор батча в `bulk_upsert_tracked_candidates`
+### 3.1. Целевая схема очереди обогащения (`Enrichment`)
 ```text
-Входящий элемент raw (из бригады / топа / рейтинга):
-  ├── user_id = _safe_int(raw.get("userId") or raw.get("user_id") or raw.get("id"))
-  │     └── Если user_id <= 0 -> пропустить элемент (не ронять весь батч)
-  ├── camp_act = max(0, _extract_camp_activity(raw.get("campActivity") or raw.get("camp_activity")))
-  ├── authority / level / biceps / talents / guild_id -> _safe_int(..., 0)
-  └── Пакетный upsert в PostgreSQL 18 без TypeError и ValueError
+Глобальный Enrichment-конвейер (независим от auto_friend_outreach, общий in_flight_user_ids):
+  ├── 1. Выборка батча из PostgreSQL (social_repo.py):
+  │     ├── Приоритет 1: первично необогащенные (obshak_checked_at IS NULL) ORDER BY authority DESC, last_seen_at DESC
+  │     └── Приоритет 2 (только если Приоритет 1 пуст): устаревшие (> 7 дней) ORDER BY obshak_checked_at ASC
+  ├── 2. Захват user_id в глобальный in_flight_user_ids (исключает дубли между аккаунтами)
+  ├── 3. Для каждого uid в батче (с мягкой паузой и проверкой is_maintenance / is_paused):
+  │     ├── Успех get_player_view -> сохранить общак, таланты, урон, уровень, obshak_checked_at = now
+  │     ├── 404 / 400 / пустой профиль -> пометить obshak_checked_at = now (не зацикливать очередь!)
+  │     └── 429 / сетевой сбой -> немедленный backoff и чистый выход из батча (без падения джобы!)
+  └── 4. Освобождение in_flight_user_ids (finally) + сводный лог [ENRICHMENT] (done/ok/err/remaining)
 ```
 
 ### 3.2. Обновление `RELEASE_NOTES.md`
 ```markdown
 <!-- bump: patch -->
-Исправлена обработка данных участников бригад при автоматическом обновлении списка игроков.
+Ускорена фоновая актуализация профилей игроков и повышена стабильность фоновых задач сервиса.
 ```
 
 ---
 
 ## 4. ТЕСТИРОВАНИЕ
 
-1. **Новые регрессионные тесты (`tests/test_global_tracked_candidates.py`, `tests/test_raids_api.py`):**
-   - `bulk_upsert_tracked_candidates` корректно сохраняет игроков, когда `campActivity` передан как `dict` (как в реальной структуре из `bundle.js`, так и пустой `{}`), как `None`, как строка и как `int` - `0` исключений `TypeError`.
-   - `scan_active_guilds` с ответом бригады, содержащим `campActivity: {...}` у участников, успешно сохраняет всех участников в БД и продвигает курсор.
-   - При наличии одного битого элемента в батче (например, `userId: None` или `authority: {"bad": 1}`) остальные валидные игроки из батча сохраняются без ошибки.
-   - Нейтральность `RELEASE_NOTES.md`: прогон `test_release_notes_neutral_and_admin_zero_emoji`.
-2. **Полный регрессионный прогон на PostgreSQL 18.7:**
-   - `python -m pytest -v tests/test_global_tracked_candidates.py tests/test_raids_api.py tests/test_friend_outreach_worker.py` -> `0 failed`, `0 errors`.
-   - `python -m pytest -q tests/` -> `0 failed`, `0 errors`, без висячих схем `t_*` и таблиц в `public`.
+1. **Новые регрессионные тесты по Enrichment (`tests/test_friend_outreach_worker.py`, `tests/test_global_tracked_candidates.py`):**
+   - **Приоритизация очереди:** при наличии в БД одновременно необогащенных (`obshak_checked_at=None`) и устаревших профилей выборка строго сначала берет необогащенные с максимальным `authority`.
+   - **Анти-дубль между аккаунтами:** два параллельных вызова обогащения от `account 1` и `account 3` не запрашивают один и тот же `user_id` одновременно (`in_flight_user_ids`).
+   - **Защита от битых профилей:** при возврате `404` / пустого ответа `get_player_view` профиль помечается проверенным (`obshak_checked_at` обновляется) и в следующем тике очередь идет к следующему игроку, а не зацикливается.
+   - **Устойчивость к `429` и сетевым сбоям:** при `429` или `httpx.ReadTimeout` батч мягко прерывается с backoff, не выбрасывая необработанное исключение наружу джобы `APScheduler`.
+   - **Работа без включенного `auto_friend_outreach`:** фоновое обогащение продолжает разбирать очередь, при этом исходящие заявки в друзья не отправляются (`0` вызовов `send_friend_request`).
+2. **Регрессионные тесты на каждый найденный в ходе системного аудита баг** (если выявлены дополнительные дефекты в воркерах/роутерах/репозиториях).
+3. **Полная верификация:**
+   - `node --check` по всем JS-файлам (`web/static/app.js`, `web/static/js/*.js`, `web/static/sw.js`, `web/static/admin/admin.js`) -> код `0`.
+   - `test_release_notes_neutral_and_admin_zero_emoji` -> `passed`.
+   - `python -m pytest -q tests/` на PostgreSQL 18.7 -> `0 failed`, `0 errors`, без висячих схем `t_*` и таблиц в `public`.
 
 ---
 
 ## 5. ПОРЯДОК РЕАЛИЗАЦИИ ДЛЯ АГЕНТА
 
-- [ ] **Шаг 1. Проверка структуры `campActivity` и аудит `social_repo.py` / `raids.py`**:
-  - Проверить формат `campActivity` в `parsed_js/bundle.js` и в `core/db/social_repo.py`.
-  - Найти все небезопасные `int(...)` / `float(...)` в пайплайне discovery (`social_repo.py`, `raids.py`).
-- [ ] **Шаг 2. Реализация `_safe_int` / `_extract_camp_activity` и исправление батч-апсерта**:
-  - Защитить `bulk_upsert_tracked_candidates` и `client/api/raids.py` от `dict`/`list`/`None` в числовых полях.
-  - Обновить `RELEASE_NOTES.md` (`<!-- bump: patch -->`), не трогая `web/static/*`, `core/version.py` и `version.json`.
-- [ ] **Шаг 3. Тесты и финальная верификация**:
-  - Добавить регрессионные тесты на `campActivity: dict` и битые поля в `tests/test_global_tracked_candidates.py` и `tests/test_raids_api.py`.
-  - Прогнать целевые тесты и полный `python -m pytest -q tests/` на PostgreSQL 18.7 (`0 failed`, `0 errors`).
+- [ ] **Шаг 1. Аудит очереди обогащения (`Enrichment`) и системный аудит кода**:
+  - Проанализировать текущую работу Enrichment (`friend_outreach_worker.py`, `raids.py`, `social_repo.py`, `scheduler.py`): измерить текущую скорость разбора очереди и найти все причины отставания.
+  - Выполнить системный аудит по всем 5 зонам раздела `1.2` (парсинг типов, `StateHub`, `APScheduler` / обработка ошибок, PostgreSQL / int32, ограничение роста кэшей, синтаксис и контракты JS).
+- [ ] **Шаг 2. Оптимизация Enrichment и устранение найденных дефектов**:
+  - Внедрить приоритетную очередь обогащения, глобальную координацию `in_flight_user_ids`, защиту от зацикливания на `404`/битых профилях, независимость от `auto_friend_outreach`, мягкий backoff при `429` и диагностический лог `[ENRICHMENT]`.
+  - Точечно исправить все реально выявленные при системном аудите ошибки (без лишнего рефакторинга и без ослабления `OutreachRateGuard`).
+- [ ] **Шаг 3. Тесты, `RELEASE_NOTES.md` и финальная верификация**:
+  - Добавить регрессионные тесты на Enrichment и на каждый найденный при аудите баг.
+  - Обновить `RELEASE_NOTES.md` нейтральной пользовательской формулировкой, не трогая `version.json`.
+  - Прогнать `node --check`, целевые тесты и полный `python -m pytest -q tests/` на PostgreSQL 18.7 (`0 failed`, `0 errors`).
   - Очистить `__pycache__` и `.pytest_cache`, убедиться в чистоте `prisonbot_test` и `git status --short` (`git commit` и `git push` НЕ делать!).
-  - В итоговом отчете указать: 1) точную структуру `campActivity` из `bundle.js`, 2) список защищенных полей, 3) результаты тестов и рекомендованное **нейтральное русскоязычное commit-сообщение**.
+  - В итоговом отчете структурированно указать:
+    1. Результаты аудита очереди обогащения (что мешало, что ускорено, расчетная скорость разбора оставшихся `1 700+` профилей);
+    2. Полный список найденных и исправленных дефектов системного аудита (с точными файлами и причинами);
+    3. Результаты всех проверок и рекомендованное **нейтральное русскоязычное commit-сообщение**.
 
 ### Команды верификации
 
 ```bash
-python -m pytest -v tests/test_global_tracked_candidates.py tests/test_raids_api.py tests/test_friend_outreach_worker.py
+node --check web/static/app.js
+for f in web/static/js/*.js; do node --check "$f"; done
+node --check web/static/sw.js
+node --check web/static/admin/admin.js
+python -m pytest -v tests/test_friend_outreach_worker.py tests/test_global_tracked_candidates.py tests/test_raids_api.py tests/test_state_hub.py tests/test_web_hardening.py
 python -m pytest -q tests/
 git status --short
 ```
