@@ -264,9 +264,12 @@ async def lifespan(app: FastAPI):
     finally:
         if not os.environ.get("PYTEST_CURRENT_TEST"):
             from core.runtime_registry import runtime_registry
+            from core.version import get_version_info
+            ver = str((get_version_info() or {}).get("version") or "")
             auth_cnt, act_cnt = await collect_lifecycle_account_counts(db_engine=engine, registry=runtime_registry)
             notify_system_lifecycle(
                 "Система остановлена",
+                version=ver,
                 authorized_accounts=auth_cnt,
                 active_accounts=act_cnt,
             )

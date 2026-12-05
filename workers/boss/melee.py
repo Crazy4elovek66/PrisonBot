@@ -477,15 +477,19 @@ class BossMeleeMixin:
             except httpx.HTTPStatusError as err:
                 err_text = err.response.text
                 status_code = err.response.status_code
-                logger.warning(f"Сервер отклонил авто-удар {weapon_name} (HTTP {status_code}): {err_text}")
-                results["errors"].append(f"hit_{weapon_name} (HTTP {status_code}): {err_text}")
-                await self._log_action(
-                    "boss_melee_hit",
-                    "/api/boss/use-weapon",
-                    status_code,
-                    False,
-                    {"weapon": weapon_name, "error": err_text},
-                )
+                msg_cd_pre = _parse_melee_cooldown_from_message(err_text) if status_code in (400, 404, 409) else 0.0
+                if msg_cd_pre > 0:
+                    logger.info(f"Авто-удар {weapon_name} на серверной перезарядке ({int(msg_cd_pre)}с): {err_text}")
+                else:
+                    logger.warning(f"Сервер отклонил авто-удар {weapon_name} (HTTP {status_code}): {err_text}")
+                    results["errors"].append(f"hit_{weapon_name} (HTTP {status_code}): {err_text}")
+                    await self._log_action(
+                        "boss_melee_hit",
+                        "/api/boss/use-weapon",
+                        status_code,
+                        False,
+                        {"weapon": weapon_name, "error": err_text},
+                    )
                 if status_code == 429:
                     retry_hdr = err.response.headers.get("Retry-After") if hasattr(err.response, "headers") else None
                     try:

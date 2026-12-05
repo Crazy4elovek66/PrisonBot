@@ -1222,3 +1222,35 @@ async def test_scan_active_guilds_with_dict_camp_activity_and_mixed_types():
             assert c2.authority == 12000
     finally:
         await dispose_test_pg_engine(engine)
+
+
+@pytest.mark.asyncio
+async def test_dungeon_guild_damage_404_403_logs_debug_not_warning(caplog):
+    import logging
+    from client.http_client import GameHttpClient
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        if "topN=404" in str(request.url):
+            return httpx.Response(404, json={"error": "no_active_battle"}, request=request)
+        return httpx.Response(403, json={"error": "forbidden"}, request=request)
+
+    fake_auth = MagicMock()
+    fake_auth.get_valid_token = AsyncMock(return_value="tok_test")
+    http = GameHttpClient(
+        auth_provider=fake_auth,
+        base_url="https://game.test",
+        custom_client=httpx.AsyncClient(base_url="https://game.test", transport=httpx.MockTransport(_handler)),
+    )
+    s_api = SocialAPI(http_client=http)
+    try:
+        with caplog.at_level(logging.DEBUG, logger="client.http_client"):
+            with pytest.raises(httpx.HTTPStatusError):
+                await s_api.get_dungeon_guild_damage(top_n=404)
+            with pytest.raises(httpx.HTTPStatusError):
+                await s_api.get_dungeon_guild_damage(top_n=403)
+        warn_recs = [r for r in caplog.records if r.levelno >= logging.WARNING and "guild-damage" in r.getMessage()]
+        assert warn_recs == []
+        dbg_recs = [r for r in caplog.records if r.levelno == logging.DEBUG and "guild-damage" in r.getMessage()]
+        assert len(dbg_recs) == 2
+    finally:
+        await http.aclose()

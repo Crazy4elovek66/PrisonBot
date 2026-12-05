@@ -306,3 +306,7 @@ def test_main_and_web_app_lifecycle_startup_order():
     assert "collect_lifecycle_account_counts" in web_app_src
     assert "authorized_accounts=auth_cnt" in web_app_src
     assert "active_accounts=act_cnt" in web_app_src
+    # И при остановке сервиса передает version=ver в notify_system_lifecycle("Система остановлена", ...)
+    stop_idx = web_app_src.find('"Система остановлена"')
+    assert stop_idx != -1
+    assert "version=ver" in web_app_src[stop_idx : stop_idx + 120]

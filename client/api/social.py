@@ -1176,7 +1176,7 @@ class SocialAPI:
 
     async def get_dungeon_guild_damage(self, top_n: int = 50) -> Dict[str, Any]:
         """Получение топа бригад по урону в подземелье (GET /api/dungeons/guild-damage?topN={top_n})."""
-        resp = await self.http.get(f"/api/dungeons/guild-damage?topN={int(top_n)}")
+        resp = await self.http.get(f"/api/dungeons/guild-damage?topN={int(top_n)}", quiet_statuses=(403, 404))
         resp.raise_for_status()
         return resp.json()
 

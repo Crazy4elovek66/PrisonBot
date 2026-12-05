@@ -571,3 +571,127 @@ async def test_raids_recruitment_list_handles_list_and_telemetry_snapshot_format
         assert "/- МБ`" not in md
     finally:
         await dispose_test_pg_engine(eng)
+
+
+@pytest.mark.asyncio
+async def test_buy_key_reward_not_claimed_claims_without_blocklist_and_melee_400_cooldown():
+    """1) Reward not claimed -> claim без блок-листа; другой HTTP 400 -> блок-лист.
+       2) HTTP 400 Перезарядка pokeeyes -> 0 ошибок в ActionLog и пропуск на след. цикле с изоляцией account_id."""
+    import httpx
+    from sqlalchemy import select
+    from core.database import get_or_create_config
+    from core.models import Account, ActionLog, BotConfig
+    from workers.boss.melee import _MELEE_COOLDOWN_BY_ACCOUNT
+
+    eng = await create_test_pg_engine()
+    try:
+        await init_db(eng)
+        async with get_session(eng) as session:
+            session.add(Account(id=1, phone="+79990000881", nickname="SummonTest"))
+            session.add(Account(id=2, phone="+79990000882", nickname="OtherAcc"))
+            await session.commit()
+        cfg1 = await get_or_create_config(1, eng)
+        cfg1.boss_auto_buy_keys = True
+        cfg1.boss_auto_buy_keys_ids = "[3]"
+        cfg1.boss_buy_blocklist = {}
+        async with get_session(eng) as session:
+            await session.merge(cfg1)
+            await session.commit()
+
+        req_buy = httpx.Request("POST", "https://game.test/api/boss/buy-keys")
+        err_reward = httpx.HTTPStatusError(
+            "400",
+            request=req_buy,
+            response=httpx.Response(400, json={"message": "Reward not claimed"}, request=req_buy),
+        )
+        err_invalid = httpx.HTTPStatusError(
+            "400",
+            request=req_buy,
+            response=httpx.Response(400, json={"message": "Invalid boss or mode"}, request=req_buy),
+        )
+
+        boss_api = MagicMock()
+        boss_api.get_bootstrap = AsyncMock(
+            return_value={
+                "state": "reward",
+                "session": {"bossId": 4, "currentHp": 0, "claimId": "c_pending_4"},
+            }
+        )
+        boss_api.claim_reward = AsyncMock(return_value={"success": True})
+        boss_api.buy_key = AsyncMock(side_effect=err_reward)
+        boss_api.get_weapons = AsyncMock(return_value={"equippedSlots": [{"type": "pokeEyes"}]})
+
+        bw = BossWorker(account_id=1, boss_api=boss_api, db_engine=eng, enable_jitter=False)
+        bw._fetch_profile_snapshot_safe = AsyncMock(return_value=None)
+        bw._fetch_wardrobe_inventory_safe = AsyncMock(return_value=None)
+
+        b_meta = _makhno_boss_meta(missing_keys=1, owned_keys=0)
+        boot_idle = {
+            "state": "idle",
+            "currencies": {"soap": 1000, "rubles": 1000, "paper": 1000, "sugar": 1000},
+        }
+
+        # 1a. Reward not claimed -> забирает награду, блок-лист пуст
+        res_ok = await bw._maybe_auto_buy_keys_for_boss(
+            config=cfg1,
+            b_meta=b_meta,
+            bootstrap=boot_idle,
+            mode="pacansky",
+        )
+        assert res_ok is False
+        boss_api.claim_reward.assert_awaited()
+        cfg_after = await get_or_create_config(1, eng)
+        assert not (cfg_after.boss_buy_blocklist or {})
+
+        # 1b. Другой HTTP 400 ('Invalid boss or mode') -> блок-лист срабатывает штатно
+        boss_api.buy_key = AsyncMock(side_effect=err_invalid)
+        await bw._maybe_auto_buy_keys_for_boss(
+            config=cfg1,
+            b_meta=b_meta,
+            bootstrap=boot_idle,
+            mode="pacansky",
+        )
+        cfg_after2 = await get_or_create_config(1, eng)
+        assert cfg_after2.boss_buy_blocklist
+
+        # 2. HTTP 400 Перезарядка pokeeyes (осталось: 02:54:25) -> 0 ошибок в ActionLog и пропуск на следующем цикле
+        _MELEE_COOLDOWN_BY_ACCOUNT.clear()
+        req_hit = httpx.Request("POST", "https://game.test/api/boss/use-weapon")
+        err_cd = httpx.HTTPStatusError(
+            "400",
+            request=req_hit,
+            response=httpx.Response(400, text='{"message":"Перезарядка pokeeyes (осталось: 02:54:25)"}', request=req_hit),
+        )
+        boot_active = {
+            "state": "active",
+            "session": {"sessionId": "s_cd_400", "bossId": 4, "currentHp": 5000, "maxHp": 10000},
+            "weaponStatsEffective": {},
+        }
+        boss_api.hit_boss = AsyncMock(side_effect=err_cd)
+        bw_m = BossWorker(account_id=1, boss_api=boss_api, db_engine=eng, enable_jitter=False)
+        await bw_m.trigger_auto_melee(bootstrap=boot_active)
+        assert boss_api.hit_boss.await_count == 1
+
+        async with get_session(eng) as session:
+            melee_errs = (
+                await session.execute(
+                    select(ActionLog).where(ActionLog.account_id == 1, ActionLog.action_type == "boss_melee_hit", ActionLog.success.is_(False))
+                )
+            ).scalars().all()
+            assert len(melee_errs) == 0
+
+        # Следующий цикл для account_id=1 -> 0 вызовов hit_boss
+        boss_api.hit_boss.reset_mock()
+        await bw_m.trigger_auto_melee(bootstrap=boot_active)
+        boss_api.hit_boss.assert_not_awaited()
+
+        # Аккаунт 2 изолирован -> может бить pokeEyes
+        boss_api_2 = MagicMock()
+        boss_api_2.get_weapons = AsyncMock(return_value={"equippedSlots": [{"type": "pokeEyes"}]})
+        boss_api_2.hit_boss = AsyncMock(return_value={"currentHp": 4500})
+        bw_2 = BossWorker(account_id=2, boss_api=boss_api_2, db_engine=eng, enable_jitter=False)
+        r2 = await bw_2.trigger_auto_melee(bootstrap=boot_active)
+        assert len(r2["hits_performed"]) == 1
+    finally:
+        _MELEE_COOLDOWN_BY_ACCOUNT.clear()
+        await dispose_test_pg_engine(eng)

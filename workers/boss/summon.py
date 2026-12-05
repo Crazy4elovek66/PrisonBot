@@ -646,6 +646,29 @@ class BossSummonMixin:
 
         bought = 0
         buy_err_reason = ""
+
+        async def _try_claim_pending_reward_on_buy() -> bool:
+            try:
+                boot_now = await self.api.get_bootstrap(force=True)
+                if isinstance(boot_now, dict):
+                    claimed_cnt, _ = await self._claim_pending_rewards(
+                        boot_now,
+                        {"rewards_claimed": 0, "errors": []},
+                        None,
+                        [],
+                        set(),
+                    )
+                    if claimed_cnt > 0:
+                        logger.info(
+                            "Забрана зависшая награда перед докупкой ключа для босса ID=%s (%s)",
+                            target_boss_id,
+                            spec["name"],
+                        )
+                        return True
+            except Exception as claim_err:
+                logger.debug("Ошибка авто-сбора зависшей награды при докупке ключа: %s", claim_err)
+            return False
+
         for idx in range(missing_keys):
             if idx > 0 and getattr(self, "enable_jitter", True):
                 await asyncio.sleep(random.uniform(0.9, 1.3))
@@ -653,6 +676,8 @@ class BossSummonMixin:
                 res = await self.api.buy_key(target_boss_id)
                 if isinstance(res, dict) and res.get("success") is False:
                     buy_err_reason = str(res.get("message") or "success=false")
+                    if "reward not claimed" in buy_err_reason.lower() and await _try_claim_pending_reward_on_buy():
+                        break
                     await self._log_action(
                         "buy_boss_key",
                         "/api/boss/buy-keys",
@@ -685,6 +710,12 @@ class BossSummonMixin:
                 )
             except Exception as err:
                 status_code = err.response.status_code if isinstance(err, httpx.HTTPStatusError) and err.response is not None else 400
+                err_body = ""
+                if isinstance(err, httpx.HTTPStatusError) and err.response is not None:
+                    err_body = str(getattr(err.response, "text", "") or "")
+                err_combined = f"{err} {err_body}".lower()
+                if status_code == 400 and "reward not claimed" in err_combined and await _try_claim_pending_reward_on_buy():
+                    break
                 await self._log_action(
                     "buy_boss_key",
                     "/api/boss/buy-keys",

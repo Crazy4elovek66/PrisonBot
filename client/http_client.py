@@ -287,6 +287,11 @@ class GameHttpClient:
             if k not in req_headers:
                 req_headers[k] = v
 
+        quiet_statuses = kwargs.pop("quiet_statuses", None)
+        if quiet_statuses is not None:
+            quiet_set = {int(s) for s in quiet_statuses}
+        else:
+            quiet_set = set()
         attempt = 0
         backoff = 1.0
 
@@ -332,7 +337,10 @@ class GameHttpClient:
                     if response.status_code < 500:
                         self._record_ping_sample((time.perf_counter() - t0_retry) * 1000.0)
                     if 400 <= response.status_code < 500 and response.status_code != 401:
-                        logger.warning(f"API {response.status_code} на {url}: {response.text}")
+                        if response.status_code in quiet_set:
+                            logger.debug(f"API {response.status_code} на {url}: {response.text}")
+                        else:
+                            logger.warning(f"API {response.status_code} на {url}: {response.text}")
                     return response
 
                 # Глобальный 429 Too Many Requests backoff
@@ -360,7 +368,10 @@ class GameHttpClient:
 
                 # Логирование 4xx ошибок клиента
                 if 400 <= response.status_code < 500:
-                    logger.warning(f"API {response.status_code} на {url}: {response.text}")
+                    if response.status_code in quiet_set:
+                        logger.debug(f"API {response.status_code} на {url}: {response.text}")
+                    else:
+                        logger.warning(f"API {response.status_code} на {url}: {response.text}")
 
                 # Проверка ответа на технические работы / 5xx / HTML-заглушку
                 if self.health_monitor is not None:
