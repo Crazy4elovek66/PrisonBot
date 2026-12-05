@@ -130,6 +130,7 @@ class Settings(BaseSettings):
     REGISTRATION_MODE: str = "open"  # "open" | "closed" | "invite_only"
     MAX_ACTIVE_USER_SLOTS: int = 10
     WAITLIST_ENABLED: bool = True
+    PENDING_AUTH_SLOT_TTL_SECONDS: int = 3600
     CURRENT_TERMS_VERSION: str = "v1"
     STATUS_GUARD_INTERVAL_MINUTES: int = 3
     STATUS_GUARD_INTERVAL_SEC: int = 180

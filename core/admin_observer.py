@@ -529,38 +529,11 @@ async def collect_lifecycle_account_counts(
 
     if db_engine is not None:
         try:
-            from sqlalchemy import and_, func, or_, select
-            from core.db.accounts_repo import ACTIVE_SLOT_STATUSES
-            from core.db.engine import get_session
-            from core.models import Account, BotConfig, SessionData
+            from core.db.accounts_repo import get_account_classification_stats
 
-            async with get_session(db_engine) as session:
-                auth_stmt = (
-                    select(func.count(func.distinct(Account.id)))
-                    .join(SessionData, SessionData.account_id == Account.id)
-                    .where(
-                        Account.status != "deleted",
-                        or_(
-                            and_(SessionData.access_token.isnot(None), SessionData.access_token != ""),
-                            and_(SessionData.refresh_token.isnot(None), SessionData.refresh_token != ""),
-                            and_(SessionData.init_data.isnot(None), SessionData.init_data != ""),
-                        ),
-                    )
-                )
-                authorized_accounts = int((await session.scalar(auth_stmt)) or 0)
-
-                if not runtimes:
-                    active_stmt = (
-                        select(func.count(func.distinct(Account.id)))
-                        .outerjoin(BotConfig, BotConfig.account_id == Account.id)
-                        .where(
-                            Account.is_active.is_(True),
-                            Account.status != "deleted",
-                            or_(Account.status.in_(ACTIVE_SLOT_STATUSES), Account.role == "superadmin"),
-                            or_(BotConfig.id.is_(None), BotConfig.is_paused.is_(False)),
-                        )
-                    )
-                    active_accounts = int((await session.scalar(active_stmt)) or 0)
+            stats = await get_account_classification_stats(engine=db_engine, registry=registry)
+            authorized_accounts = int(stats.get("authorized_accounts") or 0)
+            active_accounts = int(stats.get("active_accounts") or 0)
         except Exception as e:
             logger.debug("Ошибка подсчета аккаунтов для lifecycle-уведомления: %s", e)
 

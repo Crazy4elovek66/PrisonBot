@@ -641,3 +641,116 @@ async def test_status_guard_header_counters_and_msk_timezone(monkeypatch):
     finally:
         bot_context.db_engine = orig_engine
         await dispose_test_pg_engine(engine)
+
+
+@pytest.mark.asyncio
+async def test_pending_auth_onboarding_status_guard_exclusion_snapshot_and_start_guard(monkeypatch):
+    from datetime import datetime
+    import httpx
+    from bot.handlers import bot_context
+    from core.admin_observer import collect_lifecycle_account_counts
+    from core.admin_snapshot import build_admin_diagnostic_snapshot_md
+    from core.config import settings
+    from core.db.engine import get_session, init_db
+    from core.models import Account, BotConfig, Notification, SessionData
+    from core.runtime_registry import AccountRuntime, AccountRuntimeRegistry
+    from core.status_guard_settings import set_global_status_guard_enabled
+    from tests._db_helpers import create_test_pg_engine, dispose_test_pg_engine
+    from web.app import create_app
+
+    engine = await create_test_pg_engine()
+    app = create_app()
+    orig_engine = bot_context.db_engine
+    try:
+        await init_db(engine)
+        await set_global_status_guard_enabled(True, engine=engine, sync_all_configs=False)
+        now_dt = datetime.utcnow()
+        async with get_session(engine) as session:
+            session.add_all([
+                Account(id=1, phone="+79990000401", nickname="Кодер", role="superadmin", owner_tg_id=437225657, status="active", is_active=True),
+                Account(id=2, phone="+79990000402", nickname="wick_mode", role="user", owner_tg_id=888222, status="active", is_active=True),
+                Account(
+                    id=4,
+                    phone="tg:6510303508",
+                    nickname="Oleg Lavrov",
+                    owner_tg_id=6510303508,
+                    owner_username="Oleglv24",
+                    role="user",
+                    status="pending_auth",
+                    is_active=True,
+                    terms_accepted_at=now_dt,
+                    terms_version="v1",
+                ),
+            ])
+            await session.flush()
+            session.add_all([
+                SessionData(account_id=1, access_token="tok_1"),
+                SessionData(account_id=2, access_token="tok_2"),
+            ])
+            session.add_all([
+                BotConfig(account_id=1, status_guard_enabled=True),
+                BotConfig(account_id=2, status_guard_enabled=True),
+                BotConfig(account_id=4, status_guard_enabled=True),
+            ])
+            session.add(Notification(account_id=4, category="system", title="Приняты условия", subtitle="v1"))
+            await session.commit()
+
+        monkeypatch.setattr(settings, "WEB_ADMIN_TOKEN", "pa_test_tok")
+        bot_context.db_engine = engine
+        headers = {"X-Admin-Token": "pa_test_tok"}
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            # 1. StatusGuard исключает pending_auth #4 из таблицы и из знаменателя (2 из 2, а не 2 из 3)
+            r_sg = await client.get("/api/v1/admin/status-guard", headers=headers)
+            assert r_sg.status_code == 200
+            sg = r_sg.json()
+            assert sg["total_accounts"] == 2
+            assert sg["authorized_accounts"] == 2
+            assert sg["enabled_accounts"] == 2
+            assert [u["account_id"] for u in sg["users"]] == [1, 2]
+
+            # 2. /admin/accounts показывает #4 с офертой, но без игровой сессии
+            r_acc = await client.get("/api/v1/admin/accounts", headers=headers)
+            assert r_acc.status_code == 200
+            acc_data = r_acc.json()
+            assert acc_data["summary"]["registered_accounts"] == 3
+            assert acc_data["summary"]["authorized_accounts"] == 2
+            assert acc_data["summary"]["pending_auth_accounts"] == 1
+            acc4 = next(a for a in acc_data["accounts"] if a["id"] == 4)
+            assert acc4["terms_accepted_at"] is not None
+            assert acc4["terms_version"] == "v1"
+            assert acc4["has_game_session"] is False
+
+            # 3. Кнопка Старт (resume) для #4 без игровой сессии возвращает понятный 400, а не 500
+            r_start = await client.post("/api/v1/admin/accounts/4/action", headers=headers, json={"action": "resume"})
+            assert r_start.status_code == 400
+            assert "сессии" in r_start.json()["detail"].lower()
+
+            # 4. Журнал пользовательских действий динамически работает для account_id=4
+            r_ua = await client.get("/api/v1/admin/audit/user-actions?account_id=4", headers=headers)
+            assert r_ua.status_code == 200
+            assert len(r_ua.json()["items"]) == 1
+            assert r_ua.json()["items"][0]["account_id"] == 4
+
+            # 5. Слепок (.md) и AdminObserver совпадают по счетчикам авторизованных (2)
+            reg = AccountRuntimeRegistry()
+            reg.register(1, AccountRuntime(account_id=1, db_engine=engine))
+            reg.register(2, AccountRuntime(account_id=2, db_engine=engine))
+            auth_cnt, act_cnt = await collect_lifecycle_account_counts(db_engine=engine, registry=reg)
+            assert auth_cnt == 2 and act_cnt == 2
+
+            md = await build_admin_diagnostic_snapshot_md(engine=engine)
+            assert "Аккаунтов всего: `2`" in md
+
+            # 6. После сохранения SessionData для #4 он автоматически появляется в StatusGuard (без рестарта)
+            async with get_session(engine) as session:
+                session.add(SessionData(account_id=4, init_data="query_id=4&hash=ok"))
+                await session.commit()
+            r_sg2 = await client.get("/api/v1/admin/status-guard", headers=headers)
+            assert r_sg2.status_code == 200
+            assert r_sg2.json()["total_accounts"] == 3
+            assert r_sg2.json()["authorized_accounts"] == 3
+            assert {u["account_id"] for u in r_sg2.json()["users"]} == {1, 2, 4}
+    finally:
+        bot_context.db_engine = orig_engine
+        await dispose_test_pg_engine(engine)

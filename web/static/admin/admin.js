@@ -1230,8 +1230,12 @@ async function loadAdminAccounts() {
     if (cntEl) cntEl.textContent = String(accounts.length);
 
     const sumEl = document.getElementById("admin-slots-summary");
+    const accSum = data.summary || {};
     if (sumEl) {
-      sumEl.textContent = `Активные слоты: ${slots.active_user_slots || 0}/${slots.max_active_slots || 0} | Свободно: ${slots.free_slots_left || 0} | Очередь: ${slots.waitlist_count || 0}`;
+      const regN = accSum.registered_accounts ?? accounts.length;
+      const authN = accSum.authorized_accounts ?? accounts.filter((a) => a.has_game_session).length;
+      const pendN = accSum.pending_auth_accounts ?? Math.max(0, regN - authN);
+      sumEl.textContent = `Активные слоты: ${slots.active_user_slots || 0}/${slots.max_active_slots || 0} | Свободно: ${slots.free_slots_left || 0} | Очередь: ${slots.waitlist_count || 0} | Рег: ${regN} (авториз: ${authN}, ожид. входа: ${pendN})`;
     }
     const maxInput = document.getElementById("admin-slots-max");
     if (maxInput && slots.max_active_slots != null) maxInput.value = String(slots.max_active_slots);
@@ -1248,6 +1252,7 @@ async function loadAdminAccounts() {
           acc.has_game_session ? "Game" : null,
           acc.has_proxy ? "Proxy" : null,
         ].filter(Boolean).join(" + ") || "Нет";
+        const termsLabel = acc.terms_accepted_at ? `Оферта: ${acc.terms_version || "v1"}` : "Оферта: Нет";
         const rtLabel = acc.is_running ? (acc.is_paused ? "Пауза" : `Работает (${acc.jobs_count || 0})`) : "Остановлен";
         return `
           <tr>
@@ -1263,7 +1268,7 @@ async function loadAdminAccounts() {
               </select>
               <small>prio: ${acc.priority_score || 0}</small>
             </td>
-            <td>${_escAdmin(sessLabel)}</td>
+            <td>${_escAdmin(sessLabel)}<br><small>${_escAdmin(termsLabel)}</small></td>
             <td>
               <div class="admin-user-actions">
                 <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" data-acc-act="pause" data-acc-id="${acc.id}">Пауза</button>

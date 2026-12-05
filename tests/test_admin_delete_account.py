@@ -261,3 +261,110 @@ def test_remove_account_session_files_path_traversal_protection(tmp_path, monkey
     assert removed_rel == []
     assert removed_abs == []
     assert outside.exists()
+
+
+@pytest.mark.asyncio
+async def test_cleanup_stale_pending_auth_accounts_protections_ondemand_and_reregister(monkeypatch):
+    """4. TTL-очистка pending_auth (1ч): удаляет просроченные, защищает свежие/авторизованные/админов, освобождает слот on-demand."""
+    from datetime import datetime, timedelta
+    from apscheduler.schedulers.asyncio import AsyncIOScheduler
+    from core.db.accounts_repo import cleanup_stale_pending_auth_accounts
+    from core.scheduler import register_global_maintenance_job
+
+    eng = await create_test_pg_engine()
+    try:
+        await init_db(eng)
+        now_dt = datetime.utcnow()
+        async with get_session(eng) as session:
+            session.add_all([
+                # Защищенный суперадмин
+                Account(id=1, phone="tg:1", owner_tg_id=1, role="superadmin", status="pending_auth", created_at=now_dt - timedelta(hours=5)),
+                # Защищенный ADMIN_TG_ID
+                Account(id=2, phone="tg:777", owner_tg_id=777, role="user", status="pending_auth", created_at=now_dt - timedelta(hours=5)),
+                # Защищенный pending_auth с валидной SessionData (> 2ч)
+                Account(id=3, phone="tg:303", owner_tg_id=303, role="user", status="pending_auth", created_at=now_dt - timedelta(hours=3)),
+                # Защищенный active / paused
+                Account(id=4, phone="tg:404", owner_tg_id=404, role="user", status="active", created_at=now_dt - timedelta(hours=5)),
+                # Свежий по terms_accepted_at (created 70м назад, но принял оферту 10м назад) -> НЕ удалять
+                Account(
+                    id=5,
+                    phone="tg:505",
+                    owner_tg_id=505,
+                    role="user",
+                    status="pending_auth",
+                    created_at=now_dt - timedelta(minutes=70),
+                    terms_accepted_at=now_dt - timedelta(minutes=10),
+                    terms_version="v1",
+                ),
+                # Просроченный без оферты (65м назад) -> УДАЛИТЬ
+                Account(id=6, phone="tg:606", owner_tg_id=606, owner_username="stale6", role="user", status="pending_auth", created_at=now_dt - timedelta(minutes=65)),
+                # Просроченный с офертой 61м назад -> УДАЛИТЬ
+                Account(
+                    id=7,
+                    phone="tg:707",
+                    owner_tg_id=707,
+                    owner_username="stale7",
+                    role="user",
+                    status="pending_auth",
+                    created_at=now_dt - timedelta(minutes=80),
+                    terms_accepted_at=now_dt - timedelta(minutes=61),
+                    terms_version="v1",
+                ),
+            ])
+            await session.flush()
+            session.add(SessionData(account_id=3, access_token="valid_tok_3"))
+            for aid in (1, 2, 3, 4, 5, 6, 7):
+                session.add(BotConfig(account_id=aid))
+            await session.execute(
+                text("SELECT setval(pg_get_serial_sequence('accounts', 'id'), (SELECT MAX(id) FROM accounts))")
+            )
+            await session.commit()
+
+        # 1) При ttl_seconds <= 0 автоочистка отключена
+        assert await cleanup_stale_pending_auth_accounts(eng, ttl_seconds=0, admin_tg_id=777, now=now_dt) == []
+
+        # 2) Штатная очистка удаляет только #6 и #7
+        removed = await cleanup_stale_pending_auth_accounts(eng, ttl_seconds=3600, admin_tg_id=777, now=now_dt)
+        assert {r["id"] for r in removed} == {6, 7}
+
+        async with get_session(eng) as session:
+            remaining_ids = set((await session.execute(select(Account.id))).scalars().all())
+            assert remaining_ids == {1, 2, 3, 4, 5}
+            cfg6 = (await session.execute(select(BotConfig).where(BotConfig.account_id == 6))).scalar_one_or_none()
+            cfg7 = (await session.execute(select(BotConfig).where(BotConfig.account_id == 7))).scalar_one_or_none()
+            assert cfg6 is None and cfg7 is None
+
+        # 3) Повторный вход удаленного пользователя (tg_id=606) корректно создает новый слот
+        re_reg = await register_or_get_telegram_user(tg_id=606, username="stale6", nickname="Returned", engine=eng, max_active_slots=10)
+        assert re_reg["created"] is True
+        assert re_reg["status"] == "pending_auth"
+
+        # 4) On-demand очистка при заполнении max_active_slots просроченным pending_auth (#606 старим на 2 часа)
+        async with get_session(eng) as session:
+            acc6_new = (await session.execute(select(Account).where(Account.owner_tg_id == 606))).scalar_one()
+            acc6_new.created_at = now_dt - timedelta(hours=2)
+            await session.commit()
+
+        # Сейчас пользовательских слотов (role='user', status in active/pending_auth): #2, #3, #4, #5, #606 = 5 шт.
+        monkeypatch.setattr(settings, "PENDING_AUTH_SLOT_TTL_SECONDS", 3600)
+        monkeypatch.setattr(settings, "ADMIN_TG_ID", 777)
+        new_reg = await register_or_get_telegram_user(
+            tg_id=99999,
+            username="fresh_user",
+            nickname="FreshUser",
+            engine=eng,
+            max_active_slots=5,
+            registration_mode="open",
+        )
+        assert new_reg["created"] is True
+        assert new_reg["status"] == "pending_auth"
+        async with get_session(eng) as session:
+            assert (await session.execute(select(Account).where(Account.owner_tg_id == 606))).scalar_one_or_none() is None
+
+        # 5) Проверка регистрации периодической джобы в APScheduler
+        sched = AsyncIOScheduler()
+        register_global_maintenance_job(sched, eng)
+        job_ids = {j.id for j in sched.get_jobs()}
+        assert "cleanup_stale_pending_auth_global" in job_ids
+    finally:
+        await dispose_test_pg_engine(eng)

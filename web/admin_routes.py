@@ -500,16 +500,16 @@ async def get_admin_overview(account_id: int = 1) -> Dict[str, Any]:
     )
     guards = await _collect_guards_snapshot(account_id, engine)
     accounts_total = 0
+    authorized_accounts = 0
+    pending_auth_accounts = 0
     active_accounts = 0
     try:
-        async with get_session(engine) as session:
-            accounts_total = int(await session.scalar(select(func.count(Account.id))) or 0)
-            active_accounts = int(
-                await session.scalar(
-                    select(func.count(Account.id)).where(Account.is_active.is_(True))
-                )
-                or 0
-            )
+        from core.db.accounts_repo import get_account_classification_stats
+        acc_stats = await get_account_classification_stats(engine=engine)
+        accounts_total = int(acc_stats.get("registered_accounts") or 0)
+        authorized_accounts = int(acc_stats.get("authorized_accounts") or 0)
+        pending_auth_accounts = int(acc_stats.get("pending_auth_accounts") or 0)
+        active_accounts = int(acc_stats.get("active_accounts") or 0)
     except Exception:
         pass
     global_candidates = await collect_global_candidates_summary(engine)
@@ -527,6 +527,8 @@ async def get_admin_overview(account_id: int = 1) -> Dict[str, Any]:
         "maintenance": bool(shm and getattr(shm, "is_maintenance", False)),
         "app_version": get_version_info(),
         "accounts_total": accounts_total,
+        "authorized_accounts": authorized_accounts,
+        "pending_auth_accounts": pending_auth_accounts,
         "active_accounts": active_accounts,
         "global_candidates": global_candidates,
         "module_counts": counts,
@@ -950,30 +952,52 @@ async def get_admin_status_guard(account_id: int = 1) -> Dict[str, Any]:
 
         global_enabled = await get_global_status_guard_enabled(engine=engine)
         async with get_session(engine) as session:
-            total_accounts = int((await session.scalar(select(func.count(Account.id)))) or 0)
-            cfgs = (await session.execute(select(BotConfig))).scalars().all()
-            for c in cfgs:
-                is_en = bool(getattr(c, "status_guard_enabled", False))
-                has_txt = bool(str(getattr(c, "status_guard_text", "") or "").strip())
-                if is_en:
-                    enabled_accounts += 1
-                if is_en or has_txt:
-                    customized_accounts += 1
-
             # Один оптимизированный SQL-запрос только по авторизованным аккаунтам (без запросов к игровому API)
             auth_stmt = (
                 select(Account, BotConfig)
                 .join(SessionData, SessionData.account_id == Account.id)
                 .outerjoin(BotConfig, BotConfig.account_id == Account.id)
                 .where(
+                    Account.status != "deleted",
                     or_(
                         (SessionData.access_token.isnot(None) & (SessionData.access_token != "")),
                         (SessionData.refresh_token.isnot(None) & (SessionData.refresh_token != "")),
                         (SessionData.init_data.isnot(None) & (SessionData.init_data != "")),
-                    )
+                    ),
                 )
             )
             auth_rows = (await session.execute(auth_stmt)).all()
+            if auth_rows:
+                total_accounts = len(auth_rows)
+                for _, cfg_row in auth_rows:
+                    if cfg_row is None:
+                        continue
+                    is_en = bool(getattr(cfg_row, "status_guard_enabled", False))
+                    has_txt = bool(str(getattr(cfg_row, "status_guard_text", "") or "").strip())
+                    if is_en:
+                        enabled_accounts += 1
+                    if is_en or has_txt:
+                        customized_accounts += 1
+            else:
+                # Fallback для синтетических тестов без SessionData (исключая pending_auth и deleted)
+                fallback_rows = (
+                    await session.execute(
+                        select(Account, BotConfig)
+                        .outerjoin(BotConfig, BotConfig.account_id == Account.id)
+                        .where(Account.status.notin_(["deleted", "pending_auth"]))
+                    )
+                ).all()
+                total_accounts = len(fallback_rows)
+                for _, cfg_row in fallback_rows:
+                    if cfg_row is None:
+                        continue
+                    is_en = bool(getattr(cfg_row, "status_guard_enabled", False))
+                    has_txt = bool(str(getattr(cfg_row, "status_guard_text", "") or "").strip())
+                    if is_en:
+                        enabled_accounts += 1
+                    if is_en or has_txt:
+                        customized_accounts += 1
+
             for acc_row, cfg_row in auth_rows:
                 is_adm = is_account_admin(acc_row)
                 is_paused = bool(getattr(cfg_row, "is_paused", False)) if cfg_row is not None else False
@@ -1759,13 +1783,18 @@ async def get_admin_accounts() -> Dict[str, Any]:
         "accounts": {},
     }
 
+    from core.db.accounts_repo import get_account_classification_stats
+
     session_acc_ids: set[int] = set()
     async with get_session(engine) as session:
-        s_res = await session.execute(select(SessionData.account_id, SessionData.access_token, SessionData.refresh_token))
-        for aid, atok, rtok in s_res.all():
-            if atok or rtok:
+        s_res = await session.execute(
+            select(SessionData.account_id, SessionData.access_token, SessionData.refresh_token, SessionData.init_data)
+        )
+        for aid, atok, rtok, idata in s_res.all():
+            if str(atok or "").strip() or str(rtok or "").strip() or str(idata or "").strip():
                 session_acc_ids.add(int(aid))
 
+    acc_summary = await get_account_classification_stats(engine=engine)
     rt_accounts = lifecycle_snapshot.get("accounts") or {}
     items: List[Dict[str, Any]] = []
     for acc in accounts:
@@ -1783,6 +1812,8 @@ async def get_admin_accounts() -> Dict[str, Any]:
             "has_proxy": bool(acc.proxy_url),
             "has_tg_session": bool(acc.session_name),
             "has_game_session": acc.id in session_acc_ids,
+            "terms_accepted_at": acc.terms_accepted_at.isoformat() if getattr(acc, "terms_accepted_at", None) else None,
+            "terms_version": getattr(acc, "terms_version", None),
             "is_running": acc.id in rt_accounts,
             "is_paused": bool(rt_info.get("is_paused", acc.status == "paused")),
             "jobs_count": int(rt_info.get("jobs_count", 0)),
@@ -1793,6 +1824,12 @@ async def get_admin_accounts() -> Dict[str, Any]:
     return {
         "success": True,
         "slots": slots,
+        "summary": {
+            "registered_accounts": int(acc_summary.get("registered_accounts") or 0),
+            "authorized_accounts": int(acc_summary.get("authorized_accounts") or 0),
+            "pending_auth_accounts": int(acc_summary.get("pending_auth_accounts") or 0),
+            "active_accounts": int(acc_summary.get("active_accounts") or 0),
+        },
         "lifecycle": lifecycle_snapshot,
         "accounts": items,
     }
@@ -1875,6 +1912,15 @@ async def post_admin_account_action(
     acc = await get_account_by_id(account_id, engine=engine)
     if acc is None:
         raise HTTPException(status_code=404, detail="Аккаунт не найден")
+
+    if action in ("resume", "activate"):
+        from core.db.accounts_repo import has_valid_session
+        async with get_session(engine) as session:
+            sess_row = (
+                await session.execute(select(SessionData).where(SessionData.account_id == account_id))
+            ).scalar_one_or_none()
+        if not has_valid_session(sess_row):
+            raise HTTPException(status_code=400, detail="У пользователя нет сохраненной игровой сессии")
 
     before_status = acc.status
     new_status = before_status

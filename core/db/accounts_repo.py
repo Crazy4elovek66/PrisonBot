@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime
+from datetime import datetime, timezone
+import logging
 from typing import Any, Dict, List, Optional
 
 from sqlalchemy import func, select, text
@@ -13,6 +14,7 @@ from core.config import settings
 from core.db.engine import get_engine, get_session
 from core.models import Account, Base, BotConfig
 
+logger = logging.getLogger(__name__)
 TIER_PRIORITY_MAP: Dict[str, int] = {
     "free": 0,
     "paid": 100,
@@ -22,6 +24,98 @@ TIER_PRIORITY_MAP: Dict[str, int] = {
 
 ACTIVE_SLOT_STATUSES = ("active", "pending_auth")
 _registration_lock = asyncio.Lock()
+
+
+def has_valid_session(sess: Optional[Any]) -> bool:
+    """Возвращает True, если у записи SessionData есть непустой токен или init_data."""
+    if sess is None:
+        return False
+    return bool(
+        str(getattr(sess, "access_token", "") or "").strip()
+        or str(getattr(sess, "refresh_token", "") or "").strip()
+        or str(getattr(sess, "init_data", "") or "").strip()
+    )
+
+
+async def get_account_classification_stats(
+    engine: Optional[AsyncEngine] = None,
+    registry: Optional[Any] = None,
+) -> Dict[str, Any]:
+    """
+    Канонический подсчет групп аккаунтов (исключая status == 'deleted'):
+    - registered_accounts: все не удаленные аккаунты
+    - authorized_accounts: не удаленные аккаунты с валидной SessionData
+    - pending_auth_accounts: не удаленные аккаунты без сессии
+    - active_accounts: активные не поставленные на паузу рантаймы (или DB-fallback)
+    """
+    from sqlalchemy import and_, or_
+    from core.models import SessionData
+
+    eng = _resolve_engine(engine)
+    if registry is None:
+        try:
+            from core.runtime_registry import runtime_registry
+            registry = runtime_registry
+        except Exception:
+            registry = None
+
+    runtimes = list(registry.all_runtimes()) if registry is not None else []
+    active_rt_ids = [
+        int(getattr(rt, "account_id", 0) or 0)
+        for rt in runtimes
+        if not (
+            rt.is_paused()
+            if callable(getattr(rt, "is_paused", None))
+            else bool(getattr(rt, "_is_paused", False))
+        )
+    ]
+
+    registered_accounts = 0
+    authorized_ids: set[int] = set()
+    active_accounts = len(active_rt_ids)
+
+    async with get_session(eng) as session:
+        reg_stmt = select(Account.id).where(Account.status != "deleted")
+        reg_ids = {int(aid) for aid in (await session.execute(reg_stmt)).scalars().all() if aid is not None}
+        registered_accounts = len(reg_ids)
+
+        auth_stmt = (
+            select(Account.id)
+            .join(SessionData, SessionData.account_id == Account.id)
+            .where(
+                Account.status != "deleted",
+                or_(
+                    and_(SessionData.access_token.isnot(None), SessionData.access_token != ""),
+                    and_(SessionData.refresh_token.isnot(None), SessionData.refresh_token != ""),
+                    and_(SessionData.init_data.isnot(None), SessionData.init_data != ""),
+                ),
+            )
+        )
+        authorized_ids = {int(aid) for aid in (await session.execute(auth_stmt)).scalars().all() if aid is not None}
+
+        if not runtimes:
+            active_stmt = (
+                select(Account.id)
+                .outerjoin(BotConfig, BotConfig.account_id == Account.id)
+                .where(
+                    Account.is_active.is_(True),
+                    Account.status != "deleted",
+                    or_(Account.status.in_(ACTIVE_SLOT_STATUSES), Account.role == "superadmin"),
+                    or_(BotConfig.id.is_(None), BotConfig.is_paused.is_(False)),
+                )
+            )
+            active_ids = {int(aid) for aid in (await session.execute(active_stmt)).scalars().all() if aid is not None}
+            active_accounts = len(active_ids)
+
+    authorized_accounts = len(authorized_ids)
+    pending_auth_accounts = max(0, registered_accounts - authorized_accounts)
+    return {
+        "registered_accounts": registered_accounts,
+        "authorized_accounts": authorized_accounts,
+        "pending_auth_accounts": pending_auth_accounts,
+        "active_accounts": active_accounts,
+        "authorized_ids": authorized_ids,
+    }
 
 
 def _resolve_engine(engine: Optional[AsyncEngine] = None) -> AsyncEngine:
@@ -329,6 +423,19 @@ async def register_or_get_telegram_user(
                 }
 
             now_dt = datetime.utcnow()
+            if slots["free_slots_left"] <= 0:
+                removed_on_demand = await _cleanup_stale_pending_auth_in_session(
+                    session,
+                    ttl_seconds=int(getattr(settings, "PENDING_AUTH_SLOT_TTL_SECONDS", 3600) or 0),
+                    admin_tg_id=int(getattr(settings, "ADMIN_TG_ID", 0) or 0),
+                    now=now_dt,
+                )
+                if removed_on_demand:
+                    slots = await _compute_slots_in_session(
+                        session,
+                        max_active_slots=max_active_slots,
+                        registration_mode=registration_mode,
+                    )
             if slots["free_slots_left"] > 0:
                 acc = Account(
                     owner_tg_id=uid,
@@ -511,6 +618,177 @@ async def update_account_status(
         return acc
 
 
+async def _delete_account_in_session(session: AsyncSession, acc_id: int) -> int:
+    """Каскадно удаляет все дочерние записи и саму строку Account в рамках открытой сессии."""
+    deleted_rows = 0
+    for raw_tbl in ("daily_resource_snapshots", "monthly_tasks_schedule"):
+        r_raw = await session.execute(
+            text(f"DELETE FROM {raw_tbl} WHERE account_id = :aid"),
+            {"aid": acc_id},
+        )
+        deleted_rows += int(r_raw.rowcount or 0)
+
+    for tbl in reversed(Base.metadata.sorted_tables):
+        if tbl.name != "accounts" and "account_id" in tbl.c:
+            r_orm = await session.execute(tbl.delete().where(tbl.c.account_id == acc_id))
+            deleted_rows += int(r_orm.rowcount or 0)
+
+    r_acc = await session.execute(Account.__table__.delete().where(Account.__table__.c.id == acc_id))
+    deleted_rows += int(r_acc.rowcount or 0)
+    return deleted_rows
+
+
+def _to_naive_utc(dt: Optional[datetime]) -> Optional[datetime]:
+    if dt is None:
+        return None
+    if dt.tzinfo is not None:
+        return dt.astimezone(timezone.utc).replace(tzinfo=None)
+    return dt
+
+
+async def _cleanup_stale_pending_auth_in_session(
+    session: AsyncSession,
+    *,
+    ttl_seconds: int,
+    admin_tg_id: int = 0,
+    runtime_registry: Optional[Any] = None,
+    state_hub: Optional[Any] = None,
+    now: Optional[datetime] = None,
+) -> List[Dict[str, Any]]:
+    """Удаляет просроченные pending_auth аккаунты без валидной сессии внутри переданной сессии."""
+    from core.models import SessionData
+
+    if int(ttl_seconds or 0) <= 0:
+        return []
+
+    now_naive = _to_naive_utc(now) or datetime.utcnow()
+    cand_rows = list(
+        (
+            await session.execute(
+                select(Account).where(Account.status == "pending_auth").order_by(Account.id.asc())
+            )
+        ).scalars().all()
+    )
+    if not cand_rows:
+        return []
+
+    cand_ids = [int(a.id) for a in cand_rows]
+    sess_rows = list(
+        (
+            await session.execute(
+                select(SessionData).where(SessionData.account_id.in_(cand_ids))
+            )
+        ).scalars().all()
+    )
+    sess_by_acc = {int(s.account_id): s for s in sess_rows}
+
+    eff_hub = state_hub
+    if eff_hub is None:
+        try:
+            from core.state_hub import state_hub as _global_hub
+            eff_hub = _global_hub
+        except Exception:
+            eff_hub = None
+
+    removed: List[Dict[str, Any]] = []
+    for acc in cand_rows:
+        acc_id = int(acc.id)
+        if acc_id == 1 or str(getattr(acc, "role", "") or "").strip().lower() == "superadmin":
+            continue
+        if admin_tg_id > 0 and acc.owner_tg_id is not None and int(acc.owner_tg_id) == int(admin_tg_id):
+            continue
+        if has_valid_session(sess_by_acc.get(acc_id)):
+            continue
+        if runtime_registry is not None:
+            try:
+                if runtime_registry.get(acc_id, fallback_default=False) is not None:
+                    continue
+            except Exception:
+                pass
+
+        created_dt = _to_naive_utc(getattr(acc, "created_at", None))
+        terms_dt = _to_naive_utc(getattr(acc, "terms_accepted_at", None))
+        if created_dt is None and terms_dt is None:
+            continue
+        ref_time = max(created_dt or terms_dt, terms_dt or created_dt)
+        age_sec = (now_naive - ref_time).total_seconds()
+        if age_sec < float(ttl_seconds):
+            continue
+
+        tg_id_val = acc.owner_tg_id
+        uname_val = acc.owner_username
+        await _delete_account_in_session(session, acc_id)
+        if eff_hub is not None and hasattr(eff_hub, "invalidate_account"):
+            try:
+                eff_hub.invalidate_account(acc_id)
+            except Exception:
+                pass
+        logger.info(
+            "[SLOT_CLEANUP] Removed stale pending_auth account_id=%s tg_id=%s username=%s age_sec=%s",
+            acc_id,
+            tg_id_val,
+            uname_val or "-",
+            int(age_sec),
+        )
+        removed.append(
+            {
+                "id": acc_id,
+                "owner_tg_id": tg_id_val,
+                "username": uname_val,
+            }
+        )
+
+    return removed
+
+
+async def cleanup_stale_pending_auth_accounts(
+    engine: Optional[AsyncEngine] = None,
+    *,
+    ttl_seconds: Optional[int] = None,
+    admin_tg_id: Optional[int] = None,
+    runtime_registry: Optional[Any] = None,
+    state_hub: Optional[Any] = None,
+    now: Optional[datetime] = None,
+) -> List[Dict[str, Any]]:
+    """
+    Удаляет просроченные аккаунты в статусе `pending_auth` без игровой сессии.
+    Защищает суперадмина, ADMIN_TG_ID, активные рантаймы и любые аккаунты с валидной SessionData.
+    """
+    eff_ttl = (
+        int(ttl_seconds)
+        if ttl_seconds is not None
+        else int(getattr(settings, "PENDING_AUTH_SLOT_TTL_SECONDS", 3600) or 0)
+    )
+    if eff_ttl <= 0:
+        return []
+
+    eff_admin_tg_id = (
+        int(admin_tg_id)
+        if admin_tg_id is not None
+        else int(getattr(settings, "ADMIN_TG_ID", 0) or 0)
+    )
+    if runtime_registry is None:
+        try:
+            from core.runtime_registry import runtime_registry as _global_registry
+            runtime_registry = _global_registry
+        except Exception:
+            runtime_registry = None
+
+    eng = _resolve_engine(engine)
+    async with get_session(eng) as session:
+        removed = await _cleanup_stale_pending_auth_in_session(
+            session,
+            ttl_seconds=eff_ttl,
+            admin_tg_id=eff_admin_tg_id,
+            runtime_registry=runtime_registry,
+            state_hub=state_hub,
+            now=now,
+        )
+        if removed:
+            await session.commit()
+    return removed
+
+
 async def delete_account_completely(
     account_id: int,
     engine: Optional[AsyncEngine] = None,
@@ -535,21 +813,7 @@ async def delete_account_completely(
             "session_name": acc.session_name,
         }
 
-        deleted_rows = 0
-        for raw_tbl in ("daily_resource_snapshots", "monthly_tasks_schedule"):
-            r_raw = await session.execute(
-                text(f"DELETE FROM {raw_tbl} WHERE account_id = :aid"),
-                {"aid": acc_id},
-            )
-            deleted_rows += int(r_raw.rowcount or 0)
-
-        for tbl in reversed(Base.metadata.sorted_tables):
-            if tbl.name != "accounts" and "account_id" in tbl.c:
-                r_orm = await session.execute(tbl.delete().where(tbl.c.account_id == acc_id))
-                deleted_rows += int(r_orm.rowcount or 0)
-
-        r_acc = await session.execute(Account.__table__.delete().where(Account.__table__.c.id == acc_id))
-        deleted_rows += int(r_acc.rowcount or 0)
+        deleted_rows = await _delete_account_in_session(session, acc_id)
         await session.commit()
 
         return {

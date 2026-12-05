@@ -243,19 +243,17 @@ async def build_admin_diagnostic_snapshot_md(
     try:
         async with get_session(eng) as session:
             accounts_rows = list(
-                (await session.execute(select(Account).order_by(Account.id.asc()))).scalars().all()
+                (
+                    await session.execute(
+                        select(Account).where(Account.status != "deleted").order_by(Account.id.asc())
+                    )
+                ).scalars().all()
             )
             cfgs = (await session.execute(select(BotConfig))).scalars().all()
             configs_by_acc = {int(c.account_id): c for c in cfgs}
-            sess_ids = (
-                await session.execute(
-                    select(SessionData.account_id).where(
-                        SessionData.access_token.is_not(None),
-                        SessionData.access_token != "",
-                    )
-                )
-            ).scalars().all()
-            auth_acc_ids = {int(x) for x in sess_ids if x is not None}
+            from core.db.accounts_repo import get_account_classification_stats
+            acc_stats = await get_account_classification_stats(engine=engine)
+            auth_acc_ids = set(acc_stats.get("authorized_ids") or set())
 
             error_logs = list(
                 (
@@ -452,15 +450,16 @@ async def build_admin_diagnostic_snapshot_md(
     lines.append("")
 
     # 7. Мысль персонажа (StatusGuard)
-    sg_total = len(accounts_rows)
-    sg_enabled = sum(1 for c in configs_by_acc.values() if getattr(c, "status_guard_enabled", False))
+    auth_cfgs = [configs_by_acc[aid] for aid in auth_acc_ids if aid in configs_by_acc]
+    sg_total = len(auth_acc_ids)
+    sg_enabled = sum(1 for c in auth_cfgs if getattr(c, "status_guard_enabled", False))
     sg_custom = sum(
         1
-        for c in configs_by_acc.values()
+        for c in auth_cfgs
         if getattr(c, "status_guard_enabled", False) or bool(str(getattr(c, "status_guard_text", "") or "").strip())
     )
     sg_applied = sum(
-        1 for c in configs_by_acc.values() if getattr(c, "status_guard_last_enforced_at", None) is not None
+        1 for c in auth_cfgs if getattr(c, "status_guard_last_enforced_at", None) is not None
     )
     lines.append("## 7. Мысль персонажа (StatusGuard)")
     lines.append(
