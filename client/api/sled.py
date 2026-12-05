@@ -15,7 +15,7 @@ from __future__ import annotations
 import logging
 import time
 from datetime import datetime
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -226,6 +226,105 @@ def parse_race_result(raw_result: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     }
 
 
+def extract_sled_catalog(config_payload: Optional[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Извлекает каталог санок из GET /api/sani/config с расчетом minLevel и прочности."""
+    cfg = config_payload if isinstance(config_payload, dict) else {}
+    sleds_raw = cfg.get("sleds") if isinstance(cfg.get("sleds"), list) else []
+    parts_raw = cfg.get("parts") if isinstance(cfg.get("parts"), list) else []
+    base_stats = cfg.get("baseStats") if isinstance(cfg.get("baseStats"), dict) else {}
+
+    part_by_id: Dict[int, Dict[str, Any]] = {}
+    for p in parts_raw:
+        if isinstance(p, dict):
+            pid = _safe_int(p.get("partId") or p.get("id"), 0)
+            if pid > 0:
+                part_by_id[pid] = p
+
+    base_dur = _safe_int(base_stats.get("durability"), 10)
+    base_spd = _safe_int(base_stats.get("speed"), 60)
+    base_rel = _safe_int(base_stats.get("reliability"), 140)
+    base_han = _safe_int(base_stats.get("handling"), 140)
+
+    catalog: List[Dict[str, Any]] = []
+    for item in sleds_raw:
+        if not isinstance(item, dict):
+            continue
+        sled_id = _safe_int(item.get("sledId") or item.get("id"), 0)
+        if sled_id <= 0:
+            continue
+        # Fail-Closed: принимаем только санки за детальки (шестеренки)
+        if item.get("priceSoap") or item.get("priceRubles") or item.get("priceSugar"):
+            continue
+        currency = str(item.get("currency") or "details").strip().lower()
+        if currency not in ("details", "detail", "gears"):
+            continue
+        price = _safe_int(item.get("price") if item.get("price") is not None else item.get("cost"), 0)
+        if price <= 0:
+            continue
+
+        part_ids = [_safe_int(pid, 0) for pid in (item.get("parts") or []) if _safe_int(pid, 0) > 0]
+        if item.get("minLevel") is not None or item.get("unlockLevel") is not None:
+            min_level = _safe_int(item.get("minLevel") if item.get("minLevel") is not None else item.get("unlockLevel"), 0)
+        else:
+            min_level = max((_safe_int(part_by_id.get(pid, {}).get("minLevel"), 0) for pid in part_ids), default=0)
+
+        if item.get("durability") is not None:
+            durability = _safe_int(item.get("durability"), 0)
+        else:
+            durability = base_dur + sum(_safe_int(part_by_id.get(pid, {}).get("durability"), 0) for pid in part_ids)
+
+        spd = base_spd + sum(_safe_int(part_by_id.get(pid, {}).get("speed"), 0) for pid in part_ids)
+        rel = base_rel + sum(_safe_int(part_by_id.get(pid, {}).get("reliability"), 0) for pid in part_ids)
+        han = base_han + sum(_safe_int(part_by_id.get(pid, {}).get("handling"), 0) for pid in part_ids)
+
+        catalog.append({
+            "sled_id": sled_id,
+            "price": price,
+            "currency": "details",
+            "min_level": max(0, min_level),
+            "durability": max(0, durability),
+            "speed": spd,
+            "reliability": rel,
+            "handling": han,
+            "parts": part_ids,
+        })
+    return catalog
+
+
+def get_min_unlocked_sled_cost(config_payload: Optional[Dict[str, Any]], level: int) -> Optional[int]:
+    """Возвращает минимальную цену доступных по уровню санок за шестеренки."""
+    lvl = max(0, _safe_int(level, 0))
+    prices = [s["price"] for s in extract_sled_catalog(config_payload) if s["min_level"] <= lvl]
+    return min(prices) if prices else None
+
+
+def select_best_affordable_sled(
+    config_payload: Optional[Dict[str, Any]],
+    level: int,
+    details: int,
+) -> Optional[Dict[str, Any]]:
+    """
+    Выбирает самые дорогие доступные санки строго за детальки (шестеренки):
+    1) currency == "details" (без платных валют);
+    2) min_level <= level;
+    3) price <= details;
+    4) max(price), при равенстве - max(durability) и суммы статов.
+    """
+    lvl = max(0, _safe_int(level, 0))
+    det = max(0, _safe_int(details, 0))
+    candidates = [
+        s for s in extract_sled_catalog(config_payload)
+        if s["min_level"] <= lvl and s["price"] <= det
+    ]
+    if not candidates:
+        return None
+    candidates.sort(
+        key=lambda s: (s["price"], s["durability"], s["speed"] + s["reliability"] + s["handling"]),
+        reverse=True,
+    )
+    return candidates[0]
+
+
 class SledAPI:
     """Асинхронный клиент API события «Санки» (/api/sani/*)."""
 
@@ -259,6 +358,13 @@ class SledAPI:
 
     async def finish_race(self) -> Dict[str, Any]:
         resp = await self._http.post("/api/sani/race/result", json={})
+        resp.raise_for_status()
+        data = resp.json()
+        return data if isinstance(data, dict) else {}
+
+    async def buy_sled(self, sled_id: int) -> Dict[str, Any]:
+        """Покупка санок строго за шестеренки (детальки) через POST /api/sani/shop/sled."""
+        resp = await self._http.post("/api/sani/shop/sled", json={"sledId": int(sled_id)})
         resp.raise_for_status()
         data = resp.json()
         return data if isinstance(data, dict) else {}

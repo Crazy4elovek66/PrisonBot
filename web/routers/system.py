@@ -614,7 +614,7 @@ async def update_config(payload: Dict[str, Any] = Body(...), account_id: int = 1
         "friend_cleanup_inactive_days", "friend_cleanup_daily_limit", "friend_cleanup_trigger_threshold",
         "auto_podogrev_send", "auto_katala", "auto_biceps", "auto_spit_balanda", "auto_throw_yeast", "auto_monthly_tasks",
         "auto_poker_enabled", "auto_fartovy_enabled", "auto_zaruby_enabled", "auto_zaruby_tier",
-        "auto_sled_enabled", "sled_push_power",
+        "auto_sled_enabled", "auto_sled_buy_sled", "sled_push_power",
         "tg_notifications_enabled", "tg_notify_modules",
     }
 
@@ -682,6 +682,8 @@ async def update_config(payload: Dict[str, Any] = Body(...), account_id: int = 1
         updates["sled_push_power"] = raw_sp
     if "auto_sled_enabled" in updates:
         updates["auto_sled_enabled"] = bool(updates["auto_sled_enabled"])
+    if "auto_sled_buy_sled" in updates:
+        updates["auto_sled_buy_sled"] = bool(updates["auto_sled_buy_sled"])
 
     if "kolsik_currency" in updates:
         val = str(updates["kolsik_currency"]).lower().strip()

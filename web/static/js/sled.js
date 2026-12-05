@@ -146,14 +146,18 @@ function renderSledState(data) {
     _updateSledBreathTimerTick();
   }
 
-  const tokensEl = document.getElementById("sled-tokens-val");
-  if (tokensEl && src.tokens !== undefined) {
-    tokensEl.textContent = String(Number(src.tokens) || 0);
-  }
-  const tokensSubEl = document.getElementById("sled-tokens-breakdown");
-  if (tokensSubEl && src.tokens_by_kind && typeof src.tokens_by_kind === "object") {
-    const tk = src.tokens_by_kind;
-    tokensSubEl.textContent = `П: ${Number(tk.pacan || 0)} | Б: ${Number(tk.blatnoy || 0)} | А: ${Number(tk.avtoritet || 0)} | Понт: ${Number(tk.ponty || 0)}`;
+  const tk = (src.tokens_by_kind && typeof src.tokens_by_kind === "object")
+    ? src.tokens_by_kind
+    : (src.sled_tokens_by_kind && typeof src.sled_tokens_by_kind === "object" ? src.sled_tokens_by_kind : null);
+  if (tk) {
+    const pEl = document.getElementById("sled-token-pacan");
+    const bEl = document.getElementById("sled-token-blatnoy");
+    const aEl = document.getElementById("sled-token-avtoritet");
+    const poEl = document.getElementById("sled-token-ponty");
+    if (pEl) pEl.textContent = String(Number(tk.pacan || 0));
+    if (bEl) bEl.textContent = String(Number(tk.blatnoy || 0));
+    if (aEl) aEl.textContent = String(Number(tk.avtoritet || 0));
+    if (poEl) poEl.textContent = String(Number(tk.ponty || 0));
   }
 
   const partsEl = document.getElementById("sled-parts-val");
@@ -189,6 +193,10 @@ function renderSledState(data) {
   if (autoCb && data.auto_sled_enabled !== undefined) {
     autoCb.checked = Boolean(data.auto_sled_enabled);
   }
+  const buyCb = document.getElementById("cfg-auto_sled_buy_sled");
+  if (buyCb && data.auto_sled_buy_sled !== undefined) {
+    buyCb.checked = Boolean(data.auto_sled_buy_sled);
+  }
   if (data.sled_push_power !== undefined) {
     _renderSledPowerSelector(data.sled_push_power);
   }
@@ -219,6 +227,10 @@ async function updateSledConfig(patch) {
       if (res.auto_sled_enabled !== undefined) {
         const autoCb = document.getElementById("cfg-auto_sled_enabled");
         if (autoCb) autoCb.checked = Boolean(res.auto_sled_enabled);
+      }
+      if (res.auto_sled_buy_sled !== undefined) {
+        const buyCb = document.getElementById("cfg-auto_sled_buy_sled");
+        if (buyCb) buyCb.checked = Boolean(res.auto_sled_buy_sled);
       }
       if (res.sled_push_power !== undefined) {
         _renderSledPowerSelector(res.sled_push_power);
@@ -273,6 +285,11 @@ function initSledModule() {
   const autoCb = document.getElementById("cfg-auto_sled_enabled");
   autoCb?.addEventListener("change", () => {
     updateSledConfig({ auto_sled_enabled: Boolean(autoCb.checked) });
+  });
+
+  const buyCb = document.getElementById("cfg-auto_sled_buy_sled");
+  buyCb?.addEventListener("change", () => {
+    updateSledConfig({ auto_sled_buy_sled: Boolean(buyCb.checked) });
   });
 
   document.querySelectorAll(".sled-power-btn").forEach((btn) => {

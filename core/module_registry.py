@@ -151,7 +151,7 @@ MODULE_DEFINITIONS: List[ModuleDefinition] = [
         config_fields=["auto_sled_enabled"],
         interval_configurable=True,
         default_interval_minutes=4.0,
-        action_log_prefixes=["sled_race", "sled"],
+        action_log_prefixes=["sled_race", "sled_buy", "sled"],
         worker_attr="sled_worker",
     ),
     ModuleDefinition(

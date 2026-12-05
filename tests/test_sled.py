@@ -165,8 +165,8 @@ async def test_sled_worker_auto_drain_push_power_wakeup_and_fail_closed():
     server_health_monitor._state.is_maintenance = False
     assert api.get_state.await_count == 0
 
-    # Fail-Closed: никаких методов покупки в SledAPI нет
-    for forbidden in ("buy_energy", "buy_sled", "buy_part", "repair_sled", "open_chest"):
+    # Fail-Closed: никаких методов платных покупок (дыхалки за мыло, тюнинга, ремонта, сундуков) в SledAPI нет
+    for forbidden in ("buy_energy", "buy_part", "repair_sled", "open_chest"):
         assert not hasattr(SledAPI, forbidden)
 
 
@@ -267,8 +267,35 @@ def test_sled_frontend_files_and_icons():
     assert "async function apiFetch(" in app_js_text
     assert "_updateSledBreathTimerTick" in js_text
     assert "visibilitychange" in js_text
-    for icon_name in ("sled_icon.webp", "sled_breath.webp", "sled_details.webp", "sled_token.webp"):
-        assert (ROOT / "web" / "static" / "assets" / "icons" / icon_name).is_file()
+    assert "sled-tokens-val" not in js_text
+    for tok_id in ("sled-token-pacan", "sled-token-blatnoy", "sled-token-avtoritet", "sled-token-ponty"):
+        assert tok_id in js_text
+
+    # Системные тумблеры в index.html (без старого class="switch")
+    index_html = (ROOT / "web" / "static" / "index.html").read_text(encoding="utf-8")
+    assert 'id="cfg-auto_sled_enabled"' in index_html
+    assert 'id="cfg-auto_sled_buy_sled"' in index_html
+    assert '<label class="switch">' not in index_html
+
+    # Проверка валидности всех 11 оригинальных .webp иконок через Pillow
+    from PIL import Image
+    for icon_name in (
+        "sled_icon.webp",
+        "sled_breath.webp",
+        "sled_details.webp",
+        "sled_stat_speed.webp",
+        "sled_stat_reliability.webp",
+        "sled_stat_handling.webp",
+        "sled_stat_durability.webp",
+        "sled_token_pacan.webp",
+        "sled_token_blatnoy.webp",
+        "sled_token_avtoritet.webp",
+        "sled_token_ponty.webp",
+    ):
+        ip = ROOT / "web" / "static" / "assets" / "icons" / icon_name
+        assert ip.is_file() and ip.stat().st_size > 0
+        with Image.open(ip) as im:
+            assert im.width > 0 and im.height > 0
 
     # 2. Smoke-тест реального выполнения функций sled.js в Node.js VM с контрактом apiFetch из app.js
     node_script = f"""
@@ -331,7 +358,7 @@ def test_sled_frontend_files_and_icons():
           }};
         }}
         if (endpoint === "/sled/config") {{
-          return {{ success: true, auto_sled_enabled: true, sled_push_power: "strong" }};
+          return {{ success: true, auto_sled_enabled: true, auto_sled_buy_sled: true, sled_push_power: "strong" }};
         }}
         if (endpoint === "/sled/race") {{
           return {{
@@ -339,6 +366,7 @@ def test_sled_frontend_files_and_icons():
             active: true,
             breath: {{ current: 131, max: 200, cost_per_race: 10, regen_interval_sec: 144, next_regen_in_sec: 80 }},
             tokens: 170,
+            tokens_by_kind: {{ pacan: 110, blatnoy: 60, avtoritet: 0, ponty: 0 }},
             race_result: {{ won: true, outcome: "win", tokens_gained: 20 }},
           }};
         }}
@@ -351,10 +379,12 @@ def test_sled_frontend_files_and_icons():
     const runner = `
       (async () => {{
         await loadSledState(false);
-        await updateSledConfig({{ sled_push_power: "strong" }});
+        await updateSledConfig({{ sled_push_power: "strong", auto_sled_buy_sled: true }});
         await triggerManualSledRace();
         if (calls.length !== 3) throw new Error("Expected 3 apiFetch calls, got " + calls.length);
-        if (elements["sled-tokens-val"].textContent !== "170") throw new Error("Tokens not updated");
+        if (elements["sled-token-pacan"].textContent !== "110") throw new Error("Pacan tokens not updated");
+        if (elements["sled-token-blatnoy"].textContent !== "60") throw new Error("Blatnoy tokens not updated");
+        if (elements["cfg-auto_sled_buy_sled"].checked !== true) throw new Error("Buy sled toggle not updated");
         return "SLED_VM_OK";
       }})()
     `;
@@ -475,4 +505,184 @@ async def test_sled_warm_and_stale_state_hub_cache(monkeypatch):
     finally:
         rt1.db_engine, rt1.sled_api, rt1.sled_worker = orig_rt1
         rt2.db_engine, rt2.sled_api, rt2.sled_worker = orig_rt2
+        await dispose_test_pg_engine(engine)
+
+
+def test_select_best_affordable_sled_catalog_and_fail_closed():
+    """Выбор самых дорогих доступных санок строго за шестеренки (details)."""
+    from client.api.sled import select_best_affordable_sled
+
+    cfg = {
+        "baseStats": {"speed": 60, "reliability": 140, "handling": 140, "durability": 10},
+        "sleds": [
+            {"sledId": 1, "parts": [1, 2, 3, 4], "price": 400},
+            {"sledId": 2, "parts": [5, 6, 7, 8], "price": 800},
+            {"sledId": 3, "parts": [13, 14, 15, 16], "price": 2000},
+            {"sledId": 99, "parts": [13, 14, 15, 16], "price": 10, "currency": "soap"},
+        ],
+        "parts": [
+            {"partId": 1, "minLevel": 0, "durability": 10},
+            {"partId": 2, "minLevel": 0, "durability": 10},
+            {"partId": 3, "minLevel": 0, "durability": 10},
+            {"partId": 4, "minLevel": 0, "durability": 5},
+            {"partId": 5, "minLevel": 0, "durability": 15},
+            {"partId": 6, "minLevel": 0, "durability": 15},
+            {"partId": 7, "minLevel": 0, "durability": 10},
+            {"partId": 8, "minLevel": 0, "durability": 10},
+            {"partId": 13, "minLevel": 10, "durability": 25},
+            {"partId": 14, "minLevel": 10, "durability": 25},
+            {"partId": 15, "minLevel": 10, "durability": 20},
+            {"partId": 16, "minLevel": 10, "durability": 20},
+        ],
+    }
+
+    b1 = select_best_affordable_sled(cfg, level=2, details=900)
+    assert b1 is not None and b1["sled_id"] == 2 and b1["price"] == 800 and b1["durability"] == 60
+
+    b2 = select_best_affordable_sled(cfg, level=14, details=2500)
+    assert b2 is not None and b2["sled_id"] == 3 and b2["price"] == 2000 and b2["durability"] == 100
+
+    assert select_best_affordable_sled(cfg, level=14, details=350) is None
+
+
+@pytest.mark.asyncio
+async def test_sled_worker_auto_buy_sled_tracked_durability_and_no_idle_races():
+    """
+    1. При auto_sled_buy_sled=True, durability=0, details=2900, breath=20:
+       - перед 1-м заездом покупает санки за 2000, ставит отметку sled_tracked_durability=100;
+       - в 1-м заезде санки ломаются (outcome="destroy", durability=0);
+       - перед 2-м заездом покупает санки за 800, обновляет отметку sled_tracked_durability=60 и только потом едет 2-й заезд.
+    2. При ошибке buy_sled цикл прерывается без вызова race/start.
+    3. При auto_sled_buy_sled=False метод buy_sled не вызывается.
+    """
+    engine = await create_test_pg_engine()
+    await init_db(engine)
+    now_ts = int(datetime.now(timezone.utc).timestamp())
+
+    try:
+        async with get_session(engine) as session:
+            session.add(Account(id=1, phone="+79990003301", nickname="Buyer1", role="user"))
+            session.add(Account(id=2, phone="+79990003302", nickname="Buyer2", role="user"))
+            await session.commit()
+
+        cfg1 = await get_or_create_config(1, engine)
+        cfg2 = await get_or_create_config(2, engine)
+        cfg1.auto_sled_enabled = True
+        cfg1.auto_sled_buy_sled = True
+        cfg2.auto_sled_enabled = True
+        cfg2.auto_sled_buy_sled = False
+
+        cfg_payload = {
+            **_sample_live_config(),
+            "baseStats": {"speed": 60, "reliability": 140, "handling": 140, "durability": 10},
+            "sleds": [
+                {"sledId": 1, "parts": [1, 2, 3, 4], "price": 400},
+                {"sledId": 2, "parts": [5, 6, 7, 8], "price": 800},
+                {"sledId": 3, "parts": [13, 14, 15, 16], "price": 2000},
+            ],
+            "parts": [
+                {"partId": 1, "minLevel": 0, "durability": 10},
+                {"partId": 2, "minLevel": 0, "durability": 10},
+                {"partId": 3, "minLevel": 0, "durability": 10},
+                {"partId": 4, "minLevel": 0, "durability": 5},
+                {"partId": 5, "minLevel": 0, "durability": 15},
+                {"partId": 6, "minLevel": 0, "durability": 15},
+                {"partId": 7, "minLevel": 0, "durability": 10},
+                {"partId": 8, "minLevel": 0, "durability": 10},
+                {"partId": 13, "minLevel": 10, "durability": 25},
+                {"partId": 14, "minLevel": 10, "durability": 25},
+                {"partId": 15, "minLevel": 10, "durability": 20},
+                {"partId": 16, "minLevel": 10, "durability": 20},
+            ],
+        }
+
+        state_box = {
+            "breath": 20,
+            "details": 2900,
+            "sled": {"parts": [], "durability": 0, "maxDurability": 0, "stats": {"speed": 60, "reliability": 140, "handling": 140}},
+            "race_num": 0,
+            "events": [],
+        }
+
+        async def fake_buy(sled_id: int):
+            state_box["events"].append(("buy", sled_id))
+            if sled_id == 3:
+                state_box["details"] -= 2000
+                state_box["sled"] = {"parts": [13, 14, 15, 16], "durability": 100, "maxDurability": 100, "stats": {"speed": 120, "reliability": 140, "handling": 140}}
+            elif sled_id == 2:
+                state_box["details"] -= 800
+                state_box["sled"] = {"parts": [5, 6, 7, 8], "durability": 60, "maxDurability": 60, "stats": {"speed": 105, "reliability": 121, "handling": 149}}
+            return {"sled": state_box["sled"], "details": state_box["details"]}
+
+        async def fake_start():
+            state_box["events"].append(("start", state_box["sled"]["durability"]))
+            state_box["breath"] -= 10
+            return {"race": {"seq": state_box["race_num"] + 1, "startedAtMs": now_ts * 1000, "boostUntilMs": 0, "opponents": []}, "breath": state_box["breath"], "breathAt": now_ts}
+
+        async def fake_finish():
+            state_box["race_num"] += 1
+            if state_box["race_num"] == 1:
+                state_box["sled"] = {"parts": [], "durability": 0, "maxDurability": 0, "stats": {"speed": 60, "reliability": 140, "handling": 140}}
+                outcome = "destroy"
+            else:
+                state_box["sled"]["durability"] = 58
+                outcome = "win"
+            return {
+                "seq": state_box["race_num"],
+                "outcome": outcome,
+                "points": 7000,
+                "level": 14,
+                "details": state_box["details"],
+                "sled": state_box["sled"],
+                "tokens": {"pacan": 100, "blatnoy": 60, "avtoritet": 0, "ponty": 0},
+                "breath": state_box["breath"],
+                "breathAt": now_ts,
+                "reward": {"points": 50, "details": 0, "tokens": {"pacan": 20}},
+            }
+
+        def _get_state_fn():
+            st = _sample_live_state(breath=state_box["breath"], breath_at=now_ts)
+            st["level"] = 14
+            st["details"] = state_box["details"]
+            st["sled"] = dict(state_box["sled"])
+            return st
+
+        api1 = MagicMock(spec=SledAPI)
+        api1.get_state = AsyncMock(side_effect=_get_state_fn)
+        api1.get_config = AsyncMock(return_value=cfg_payload)
+        api1.buy_sled = AsyncMock(side_effect=fake_buy)
+        api1.start_race = AsyncMock(side_effect=fake_start)
+        api1.select_boost = AsyncMock(return_value={"boost": 2})
+        api1.finish_race = AsyncMock(side_effect=fake_finish)
+
+        w1 = SledWorker(account_id=1, sled_api=api1, db_engine=engine, state_hub=LiveStateHub(), inter_race_delay_sec=0.0)
+        res1 = await w1.run_cycle(config=cfg1)
+        assert res1["status"] == "ok" and res1["races_done"] == 2
+        assert state_box["events"] == [("buy", 3), ("start", 100), ("buy", 2), ("start", 60)]
+        cfg1_db = await get_or_create_config(1, engine)
+        assert cfg1_db.sled_tracked_id == 2
+        assert cfg1_db.sled_tracked_durability == 58
+
+        api_err = MagicMock(spec=SledAPI)
+        api_err.get_state = AsyncMock(return_value={**_sample_live_state(breath=20, breath_at=now_ts), "level": 14, "details": 2500, "sled": {"parts": [], "durability": 0, "maxDurability": 0, "stats": {}}})
+        api_err.get_config = AsyncMock(return_value=cfg_payload)
+        api_err.buy_sled = AsyncMock(side_effect=RuntimeError("shop error"))
+        api_err.start_race = AsyncMock()
+        w_err = SledWorker(account_id=1, sled_api=api_err, db_engine=engine, state_hub=LiveStateHub(), inter_race_delay_sec=0.0)
+        res_err = await w_err.run_cycle(config=cfg1)
+        assert res_err["status"] == "error" and res_err["reason"] == "sled_buy_failed"
+        api_err.start_race.assert_not_awaited()
+
+        api2 = MagicMock(spec=SledAPI)
+        api2.get_state = AsyncMock(return_value={**_sample_live_state(breath=10, breath_at=now_ts), "level": 14, "details": 2500, "sled": {"parts": [], "durability": 0, "maxDurability": 0, "stats": {}}})
+        api2.get_config = AsyncMock(return_value=cfg_payload)
+        api2.buy_sled = AsyncMock()
+        api2.start_race = AsyncMock(return_value={"race": {"seq": 1, "startedAtMs": now_ts * 1000, "boostUntilMs": 0, "opponents": []}, "breath": 0, "breathAt": now_ts})
+        api2.select_boost = AsyncMock(return_value={"boost": 2})
+        api2.finish_race = AsyncMock(return_value={"seq": 1, "outcome": "win", "points": 7000, "level": 14, "details": 2500, "sled": {"parts": [], "durability": 0, "maxDurability": 0, "stats": {}}, "tokens": {"pacan": 100, "blatnoy": 60, "avtoritet": 0, "ponty": 0}, "breath": 0, "breathAt": now_ts, "reward": {"points": 50, "details": 0, "tokens": {"pacan": 20}}})
+        w2 = SledWorker(account_id=2, sled_api=api2, db_engine=engine, state_hub=LiveStateHub(), inter_race_delay_sec=0.0)
+        res2 = await w2.run_cycle(config=cfg2)
+        assert res2["status"] == "ok" and res2["races_done"] == 1
+        api2.buy_sled.assert_not_awaited()
+    finally:
         await dispose_test_pg_engine(engine)

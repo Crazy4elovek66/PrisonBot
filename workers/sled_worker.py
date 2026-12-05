@@ -14,14 +14,18 @@ import time
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, Optional
 
+from sqlalchemy import update
+
 from client.api.sled import (
     SledAPI,
+    get_min_unlocked_sled_cost,
     normalize_sled_push_power,
     parse_race_result,
     parse_sled_state,
+    select_best_affordable_sled,
 )
 from core.database import get_or_create_config, get_session, is_worker_active
-from core.models import ActionLog
+from core.models import ActionLog, BotConfig
 from core.server_health import GameMaintenanceError, server_health_monitor
 
 logger = logging.getLogger(__name__)
@@ -73,8 +77,11 @@ class SledWorker:
                         "sled_breath_current": int(breath.get("current") or 0),
                         "sled_breath_max": int(breath.get("max") or 200),
                         "sled_tokens": int(parsed.get("tokens") or 0),
+                        "sled_tokens_by_kind": dict(parsed.get("tokens_by_kind") or {}),
                         "sled_parts": int(parsed.get("parts") or 0),
                         "sled_level": int(parsed.get("level") or 0),
+                        "sled_durability": int((parsed.get("sled") or {}).get("durability") or 0),
+                        "sled_max_durability": int((parsed.get("sled") or {}).get("max_durability") or 0),
                     },
                 )
             if hasattr(hub, "notify_mutation"):
@@ -139,10 +146,127 @@ class SledWorker:
                     logger.debug("SledWorker get_config fallback to defaults: %s", exc)
         return self._config_cache
 
+    async def _persist_tracked_sled(
+        self,
+        config: Optional[Any],
+        tracked_id: Optional[int],
+        tracked_durability: int,
+    ) -> None:
+        dur_val = max(0, int(tracked_durability or 0))
+        if config is not None:
+            try:
+                setattr(config, "sled_tracked_durability", dur_val)
+                if tracked_id is not None:
+                    setattr(config, "sled_tracked_id", int(tracked_id))
+            except Exception:
+                pass
+        if self.db_engine is None:
+            return
+        try:
+            vals: Dict[str, Any] = {"sled_tracked_durability": dur_val}
+            if tracked_id is not None:
+                vals["sled_tracked_id"] = int(tracked_id)
+            async with get_session(self.db_engine) as session:
+                await session.execute(
+                    update(BotConfig)
+                    .where(BotConfig.account_id == self.account_id)
+                    .values(**vals)
+                )
+                await session.commit()
+        except Exception as exc:
+            logger.debug("SledWorker _persist_tracked_sled failed: %s", exc)
+
+    async def _log_buy_action(self, sled_id: int, price: int, durability: int) -> None:
+        if self.db_engine is None:
+            return
+        try:
+            async with get_session(self.db_engine) as session:
+                session.add(
+                    ActionLog(
+                        account_id=self.account_id,
+                        action_type="sled_buy",
+                        endpoint="/api/sani/shop/sled",
+                        status_code=200,
+                        success=True,
+                        details={"sled_id": int(sled_id), "price": int(price), "durability": int(durability)},
+                    )
+                )
+                await session.commit()
+        except Exception as exc:
+            logger.debug("SledWorker ActionLog sled_buy failed: %s", exc)
+
+    async def _ensure_sled_before_race(
+        self,
+        raw_state: Dict[str, Any],
+        parsed: Dict[str, Any],
+        config: Optional[Any],
+    ) -> tuple[bool, Dict[str, Any], Dict[str, Any], Optional[str]]:
+        """
+        При auto_sled_buy_sled == True проверяет прочность («отметку») до старта заезда.
+        Если санки сломаны/отсутствуют и хватает шестеренок - покупает самые дорогие доступные.
+        Возвращает (ok_to_race, raw_state, parsed, reason).
+        """
+        if config is None or not bool(getattr(config, "auto_sled_buy_sled", False)):
+            return True, raw_state, parsed, None
+
+        sled_info = parsed.get("sled") or {}
+        cur_dur = int(sled_info.get("durability") or 0)
+        max_dur = int(sled_info.get("max_durability") or 0)
+        tracked_dur = int(getattr(config, "sled_tracked_durability", 0) or 0)
+
+        # Если есть активные санки с ненулевой прочностью - фиксируем отметку и едем
+        if cur_dur > 0 and max_dur > 0 and tracked_dur > 0:
+            return True, raw_state, parsed, None
+
+        # Если в игре прочность есть, но отметка еще не синхронизирована - синхронизируем
+        if cur_dur > 0 and max_dur > 0:
+            await self._persist_tracked_sled(config, getattr(config, "sled_tracked_id", None), cur_dur)
+            return True, raw_state, parsed, None
+
+        # Санки сломаны или отсутствуют (cur_dur <= 0 или max_dur <= 0 или tracked_dur <= 0)
+        level = int(parsed.get("level") or 0)
+        details = int(parsed.get("parts") or 0)
+        best = select_best_affordable_sled(self._config_cache, level=level, details=details)
+        if best is None:
+            min_cost = get_min_unlocked_sled_cost(self._config_cache, level=level)
+            if min_cost is not None and details >= min_cost:
+                return False, raw_state, parsed, "sled_buy_blocked"
+            # Шестеренок пока не хватает на самые дешевые санки -> 1 заезд для фарма шестеренок
+            return True, raw_state, parsed, None
+
+        try:
+            buy_res = await self.sled_api.buy_sled(best["sled_id"])
+            await server_health_monitor.record_success()
+        except GameMaintenanceError:
+            raise
+        except Exception as exc:
+            logger.warning("SledWorker buy_sled failed for account %s: %s", self.account_id, exc)
+            return False, raw_state, parsed, "sled_buy_failed"
+
+        if not isinstance(buy_res, dict) or buy_res.get("error") or buy_res.get("success") is False:
+            return False, raw_state, parsed, "sled_buy_failed"
+
+        merged_raw = dict(raw_state)
+        for key in ("sled", "details"):
+            if key in buy_res and buy_res[key] is not None:
+                merged_raw[key] = buy_res[key]
+
+        new_parsed = parse_sled_state(
+            merged_raw,
+            config_payload=self._config_cache,
+            last_race=self._last_race_summary,
+        )
+        new_dur = int((new_parsed.get("sled") or {}).get("durability") or best["durability"] or 0)
+        await self._persist_tracked_sled(config, best["sled_id"], new_dur)
+        await self._log_buy_action(best["sled_id"], best["price"], new_dur)
+        self._publish_state(new_parsed, reason="sled_updated")
+        return True, merged_raw, new_parsed, None
+
     async def execute_single_race(
         self,
         raw_state: Dict[str, Any],
         push_power: str = "normal",
+        config: Optional[Any] = None,
     ) -> tuple[Dict[str, Any], Dict[str, Any], Dict[str, Any]]:
         """Выполняет 1 полный заезд (start -> boost -> wait -> result) и возвращает (new_raw_state, parsed, summary)."""
         norm_power = normalize_sled_push_power(push_power)
@@ -201,6 +325,16 @@ class SledWorker:
             config_payload=self._config_cache,
             last_race=summary,
         )
+        # Обновляем «отметку» прочности после каждого заезда
+        sled_after = parsed.get("sled") or {}
+        if summary.get("outcome") == "destroy" or int(sled_after.get("durability") or 0) <= 0:
+            await self._persist_tracked_sled(config, getattr(config, "sled_tracked_id", None) if config else None, 0)
+        else:
+            await self._persist_tracked_sled(
+                config,
+                getattr(config, "sled_tracked_id", None) if config else None,
+                int(sled_after.get("durability") or 0),
+            )
         self._publish_state(parsed, reason="sled_race")
         await self._log_race_action(summary)
         return merged_raw, parsed, summary
@@ -231,6 +365,13 @@ class SledWorker:
                 if not parsed["active"]:
                     return {"status": "ok", "active": False, "races_done": 0, "state": parsed}
 
+                # Синхронизация «отметки» прочности при входе в цикл
+                if config is not None:
+                    cur_dur = int((parsed.get("sled") or {}).get("durability") or 0)
+                    max_dur = int((parsed.get("sled") or {}).get("max_durability") or 0)
+                    synced_dur = cur_dur if (cur_dur > 0 and max_dur > 0) else 0
+                    await self._persist_tracked_sled(config, getattr(config, "sled_tracked_id", None), synced_dur)
+
                 push_power = normalize_sled_push_power(getattr(config, "sled_push_power", "normal"))
                 cost = max(1, int(parsed["breath"]["cost_per_race"] or 10))
                 races_done = 0
@@ -239,7 +380,20 @@ class SledWorker:
                     (parsed.get("active_race") is not None or parsed["breath"]["current"] >= cost)
                     and races_done < self.MAX_RACES_PER_CYCLE
                 ):
-                    raw_state, parsed, _ = await self.execute_single_race(raw_state, push_power=push_power)
+                    if parsed.get("active_race") is None:
+                        ok_to_race, raw_state, parsed, stop_reason = await self._ensure_sled_before_race(
+                            raw_state, parsed, config
+                        )
+                        if not ok_to_race:
+                            return {
+                                "status": "error",
+                                "reason": stop_reason or "sled_buy_failed",
+                                "races_done": races_done,
+                                "state": parsed,
+                            }
+                    raw_state, parsed, _ = await self.execute_single_race(
+                        raw_state, push_power=push_power, config=config
+                    )
                     races_done += 1
                     if (
                         (parsed.get("active_race") is not None or parsed["breath"]["current"] >= cost)

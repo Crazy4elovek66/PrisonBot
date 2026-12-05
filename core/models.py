@@ -181,6 +181,9 @@ class BotConfig(Base):
     auto_zaruby_tier = Column(String(32), default="pacan", nullable=False)
     auto_sled_enabled = Column(Boolean, default=False, nullable=False)
     sled_push_power = Column(String(16), default="normal", nullable=False)
+    auto_sled_buy_sled = Column(Boolean, default=False, nullable=False)
+    sled_tracked_id = Column(Integer, default=None, nullable=True)
+    sled_tracked_durability = Column(Integer, default=0, nullable=False)
     last_notified_menyala_cycle = Column(String(64), default="", nullable=False)
 
     # Friend Filters

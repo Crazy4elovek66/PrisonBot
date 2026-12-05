@@ -145,7 +145,10 @@ async def get_sled_state(force: bool = False, account_id: int = 1) -> Dict[str, 
         "success": True,
         "account_id": account_id,
         "auto_sled_enabled": bool(getattr(cfg, "auto_sled_enabled", False)) if cfg is not None else False,
+        "auto_sled_buy_sled": bool(getattr(cfg, "auto_sled_buy_sled", False)) if cfg is not None else False,
         "sled_push_power": normalize_sled_push_power(getattr(cfg, "sled_push_power", "normal")) if cfg is not None else "normal",
+        "sled_tracked_id": getattr(cfg, "sled_tracked_id", None) if cfg is not None else None,
+        "sled_tracked_durability": int(getattr(cfg, "sled_tracked_durability", 0) or 0) if cfg is not None else 0,
         **parsed,
     }
 
@@ -184,7 +187,7 @@ async def post_sled_race(
                 detail=f"Недостаточно дыхалки: нужно {cost}, сейчас {parsed_before['breath']['current']}",
             )
 
-        _, parsed_after, summary = await worker.execute_single_race(raw_state, push_power=push_power)
+        _, parsed_after, summary = await worker.execute_single_race(raw_state, push_power=push_power, config=cfg)
 
     return {
         "success": True,
@@ -192,7 +195,10 @@ async def post_sled_race(
         "push_power": push_power,
         "race_result": summary,
         "auto_sled_enabled": bool(getattr(cfg, "auto_sled_enabled", False)) if cfg is not None else False,
+        "auto_sled_buy_sled": bool(getattr(cfg, "auto_sled_buy_sled", False)) if cfg is not None else False,
         "sled_push_power": normalize_sled_push_power(getattr(cfg, "sled_push_power", "normal")) if cfg is not None else "normal",
+        "sled_tracked_id": getattr(cfg, "sled_tracked_id", None) if cfg is not None else None,
+        "sled_tracked_durability": int(getattr(cfg, "sled_tracked_durability", 0) or 0) if cfg is not None else 0,
         **parsed_after,
     }
 
@@ -214,6 +220,8 @@ async def patch_sled_config(
     updates: Dict[str, Any] = {}
     if "auto_sled_enabled" in payload:
         updates["auto_sled_enabled"] = bool(payload["auto_sled_enabled"])
+    if "auto_sled_buy_sled" in payload:
+        updates["auto_sled_buy_sled"] = bool(payload["auto_sled_buy_sled"])
 
     if "sled_push_power" in payload:
         raw_power = str(payload["sled_push_power"] or "").strip().lower()
@@ -238,6 +246,7 @@ async def patch_sled_config(
         await session.commit()
         await session.refresh(cfg)
         res_enabled = bool(getattr(cfg, "auto_sled_enabled", False))
+        res_buy_sled = bool(getattr(cfg, "auto_sled_buy_sled", False))
         res_power = normalize_sled_push_power(getattr(cfg, "sled_push_power", "normal"))
         is_paused = bool(getattr(cfg, "is_paused", False))
 
@@ -247,11 +256,11 @@ async def patch_sled_config(
     hub.emit_change(
         account_id,
         ["config"],
-        patch={"config": {"auto_sled_enabled": res_enabled, "sled_push_power": res_power}},
+        patch={"config": {"auto_sled_enabled": res_enabled, "auto_sled_buy_sled": res_buy_sled, "sled_push_power": res_power}},
         reason="sled_config_update",
     )
 
-    if updates.get("auto_sled_enabled") is True and not is_paused:
+    if (updates.get("auto_sled_enabled") is True or updates.get("auto_sled_buy_sled") is True) and not is_paused and res_enabled:
         ctrl = getattr(rt, "scheduler_controller", None)
         if ctrl is not None and hasattr(ctrl, "schedule_wakeup"):
             ctrl.schedule_wakeup("sled", datetime.utcnow())
@@ -262,5 +271,6 @@ async def patch_sled_config(
         "success": True,
         "account_id": account_id,
         "auto_sled_enabled": res_enabled,
+        "auto_sled_buy_sled": res_buy_sled,
         "sled_push_power": res_power,
     }
