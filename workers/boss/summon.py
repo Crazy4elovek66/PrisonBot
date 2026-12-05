@@ -967,7 +967,8 @@ class BossSummonMixin:
                     if isinstance(m_obj, dict) and m_obj.get("requiredKeysCount") is not None
                     else int(b_meta.get("requiredKeysCount") or 0)
                 )
-                req_key_bid = b_meta.get("requiredKeyBossId")
+                buy_spec = BossAPI.get_buyable_key_spec(b_id_int)
+                req_key_bid = b_meta.get("requiredKeyBossId") or (buy_spec.get("keyBossId") if buy_spec else None)
                 p_stats_map = (bootstrap.get("playerStats") or {}) if isinstance(bootstrap, dict) else {}
                 keys_map_cur = p_stats_map.get("keys") if isinstance(p_stats_map, dict) else None
                 owned_keys_cur = int(b_meta.get("ownedKeysCount") or b_meta.get("availableKeys") or 0)
@@ -981,12 +982,15 @@ class BossSummonMixin:
                         if isinstance(m_obj, dict) and m_obj.get("available", True):
                             m_obj["canAttack"] = True
                             m_obj["reason"] = None
-                elif req_key_bid and isinstance(keys_map_cur, dict) and (str(req_key_bid) in keys_map_cur or int(req_key_bid) in keys_map_cur):
-                    owned_keys_cur = int(
-                        keys_map_cur.get(str(req_key_bid))
-                        if str(req_key_bid) in keys_map_cur
-                        else keys_map_cur.get(int(req_key_bid)) or 0
-                    )
+                elif req_key_bid and isinstance(keys_map_cur, dict):
+                    if str(req_key_bid) in keys_map_cur or int(req_key_bid) in keys_map_cur:
+                        owned_keys_cur = int(
+                            keys_map_cur.get(str(req_key_bid))
+                            if str(req_key_bid) in keys_map_cur
+                            else keys_map_cur.get(int(req_key_bid)) or 0
+                        )
+                    else:
+                        owned_keys_cur = 0
                     missing_keys_cur = max(0, req_keys_cnt - owned_keys_cur)
                     b_meta["ownedKeysCount"] = owned_keys_cur
                     b_meta["missingKeysCount"] = missing_keys_cur
@@ -997,7 +1001,8 @@ class BossSummonMixin:
                             m_obj["canAttack"] = True
                             m_obj["reason"] = None
                 else:
-                    missing_keys_cur = int(b_meta.get("missingKeysCount") or 0)
+                    missing_keys_cur = int(b_meta.get("missingKeysCount") or max(0, req_keys_cnt - owned_keys_cur))
+                    b_meta["missingKeysCount"] = missing_keys_cur
 
                 eligible, elig_reason = check_boss_attack_eligibility(
                     b_meta,

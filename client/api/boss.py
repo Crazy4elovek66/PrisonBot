@@ -758,13 +758,17 @@ def check_boss_attack_eligibility(
                     return False, "mode_daily_limit_reached"
             if m_acc.get("canAttack") is False:
                 m_reason = str(m_acc.get("reason") or "")
-                if "ключ" not in m_reason.lower():
+                m_low = m_reason.lower()
+                is_key_shortage = ("ключ" in m_low) or ("key" in m_low) or (not m_low and int(boss_info.get("missingKeysCount") or 0) > 0)
+                if not is_key_shortage:
                     return False, m_reason or "mode_cannot_attack"
 
     # 6. Если canAttack=False по причине, отличной от нехватки ключей -> блок
     if boss_info.get("canAttack") is False:
         b_reason = str(boss_info.get("attackBlockReason") or "")
-        if "ключ" not in b_reason.lower():
+        b_low = b_reason.lower()
+        is_key_shortage = ("ключ" in b_low) or ("key" in b_low) or (not b_low and int(boss_info.get("missingKeysCount") or 0) > 0)
+        if not is_key_shortage:
             return False, b_reason or "boss_cannot_attack"
 
     return True, "eligible"

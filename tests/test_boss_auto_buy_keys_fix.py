@@ -695,3 +695,121 @@ async def test_buy_key_reward_not_claimed_claims_without_blocklist_and_melee_400
     finally:
         _MELEE_COOLDOWN_BY_ACCOUNT.clear()
         await dispose_test_pg_engine(eng)
+
+
+@pytest.mark.asyncio
+async def test_strict_queue_order_makhno_auto_buy_before_lyutyi_with_keys():
+    """
+    Регрессия: при очереди [Махно (0 ключей, автодокупка ВКЛ, 2/5), Лютый (5 ключей, автодокупка ВЫКЛ, 0/5)]
+    бот обязан докупить ключи и призвать Махно, не перепрыгивая на Лютого,
+    а после закрытия лимита Махно (5/5) или при блок-листе/нехватке валюты перейти к Лютому.
+    """
+    _TEMP_BUY_COOLDOWN.clear()
+
+    def _mk_boss(
+        bid: int,
+        name: str,
+        req_key_id: int,
+        req_cnt: int,
+        wins: int,
+        limit: int,
+        owned: int,
+        block_reason: str = "Not enough keys",
+    ):
+        missing = max(0, req_cnt - owned)
+        return {
+            "id": bid,
+            "name": name,
+            "dailyWins": wins,
+            "dailyLimit": limit,
+            "requiredKeyBossId": req_key_id,
+            "requiredKeysCount": req_cnt,
+            "ownedKeysCount": owned,
+            "missingKeysCount": missing,
+            "isLocked": False,
+            "canAttack": missing == 0,
+            "attackBlockReason": block_reason if missing > 0 else None,
+            "modesAccess": {
+                "pacansky": {
+                    "available": True,
+                    "canAttack": missing == 0,
+                    "reason": block_reason if missing > 0 else None,
+                    "requiredKeysCount": req_cnt,
+                }
+            },
+        }
+
+    cfg = SimpleNamespace(
+        is_paused=False,
+        sleep_mode_enabled=False,
+        auto_boss_enabled=True,
+        auto_boss_summon=True,
+        boss_auto_buy_keys=True,
+        boss_auto_buy_keys_ids=[3],
+        boss_auto_buy_min_rubles=0,
+        boss_auto_buy_min_paper=0,
+        boss_buy_blocklist={},
+        boss_targets=[
+            {"bossId": 3, "mode": "pacansky", "limit": 5, "enabled": True, "name": "Махно"},
+            {"bossId": 4, "mode": "pacansky", "limit": 5, "enabled": True, "name": "Лютый"},
+        ],
+    )
+
+    # 1. Основной кейс: Махно (0 ключей, 2/5) vs Лютый (5 ключей, 0/5) -> докупка и призыв Махно
+    boss_api = MagicMock()
+    boss_api.get_all_bosses = AsyncMock(
+        return_value=[
+            _mk_boss(3, "Махно", 2, 3, wins=2, limit=5, owned=0, block_reason="Not enough keys"),
+            _mk_boss(4, "Лютый", 3, 3, wins=0, limit=5, owned=5),
+        ]
+    )
+    boss_api.buy_key = AsyncMock(return_value={"success": True})
+    boss_api.start_battle = AsyncMock(return_value={"success": True, "sessionId": "s_makhno"})
+    player_api = MagicMock()
+    player_api.init_player = AsyncMock(return_value={"currencies": {"rubles": 500, "paper": 0}})
+    player_api.invalidate_init_cache = MagicMock()
+
+    worker = BossWorker(account_id=951, boss_api=boss_api, player_api=player_api, enable_jitter=False)
+    worker._load_fresh_boss_config = AsyncMock(return_value=cfg)
+    worker._fetch_bootstrap_ready = AsyncMock(return_value={"currencies": {"rubles": 482}, "playerStats": {"keys": {"2": 3, "3": 5}}})
+
+    boot_1 = {"currencies": {"rubles": 500}, "playerStats": {"keys": {"3": 5}, "dailyWins": {"3": 2, "4": 0}}}
+    ok_1, _, _ = await worker._try_summon_next_boss(boot_1, cfg, {"prisons": []}, None, [], {"summoned_bosses": []})
+    assert ok_1 is True
+    assert boss_api.buy_key.await_count == 3
+    boss_api.start_battle.assert_awaited_once_with(boss_id=3, mode="pacansky")
+
+    # 2. Переход после закрытия лимита Махно (5/5) -> призыв Лютого без докупки
+    boss_api.buy_key.reset_mock()
+    boss_api.start_battle.reset_mock()
+    boss_api.get_all_bosses = AsyncMock(
+        return_value=[
+            _mk_boss(3, "Махно", 2, 3, wins=5, limit=5, owned=0),
+            _mk_boss(4, "Лютый", 3, 3, wins=0, limit=5, owned=5),
+        ]
+    )
+    boot_2 = {"currencies": {"rubles": 500}, "playerStats": {"keys": {"2": 0, "3": 5}, "dailyWins": {"3": 5, "4": 0}}}
+    ok_2, _, _ = await worker._try_summon_next_boss(boot_2, cfg, {"prisons": []}, None, [], {"summoned_bosses": []})
+    assert ok_2 is True
+    boss_api.buy_key.assert_not_awaited()
+    boss_api.start_battle.assert_awaited_once_with(boss_id=4, mode="pacansky")
+
+    # 3. Безопасный переход при невозможности докупки (Махно в boss_buy_blocklist) -> призыв Лютого
+    boss_api.buy_key.reset_mock()
+    boss_api.start_battle.reset_mock()
+    today_msk = datetime.now(MSK_TZ).strftime("%Y-%m-%d")
+    cfg.boss_buy_blocklist = {
+        "date_msk": today_msk,
+        "blocked": {"3:pacansky": {"reason": "daily_limit_or_rejected"}},
+    }
+    boss_api.get_all_bosses = AsyncMock(
+        return_value=[
+            _mk_boss(3, "Махно", 2, 3, wins=2, limit=5, owned=0, block_reason=""),
+            _mk_boss(4, "Лютый", 3, 3, wins=0, limit=5, owned=5),
+        ]
+    )
+    boot_3 = {"currencies": {"rubles": 500}, "playerStats": {"keys": {"2": 0, "3": 5}, "dailyWins": {"3": 2, "4": 0}}}
+    ok_3, _, _ = await worker._try_summon_next_boss(boot_3, cfg, {"prisons": []}, None, [], {"summoned_bosses": []})
+    assert ok_3 is True
+    boss_api.buy_key.assert_not_awaited()
+    boss_api.start_battle.assert_awaited_once_with(boss_id=4, mode="pacansky")
