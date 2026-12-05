@@ -691,6 +691,15 @@ class RoutineWorker:
                 results["toilet_paper_claimed"] = True
                 await self._log_action("claim_toilet_paper", "/api/daily/toilet-paper", 200, True, paper_res)
                 logger.info(f"Туалетная бумага успешно собрана! Новый баланс: {paper_res.get('balance')}")
+                try:
+                    from core.state_hub import state_hub as _global_hub
+                    hub = self.state_hub or _global_hub
+                    if hub is not None:
+                        if isinstance(paper_res, dict) and paper_res.get("balance") is not None:
+                            hub.patch_profile_resources(self.account_id, paper=paper_res.get("balance"))
+                        hub.notify_mutation(self.account_id, "routine_action", reason="toilet_paper_claimed", extra_domains=["profile", "notifications"])
+                except Exception:
+                    pass
                 from bot.notifier import dispatch_notification
                 await dispatch_notification(
                     self.account_id,
@@ -753,6 +762,13 @@ class RoutineWorker:
                                 pass
                         await self._log_action("collect_business", "/api/player/business/collect", 200, True, biz_res)
                         logger.info(f"Прибыль с бизнесов собрана: {biz_res.get('rewards')}")
+                        try:
+                            from core.state_hub import state_hub as _global_hub
+                            hub = self.state_hub or _global_hub
+                            if hub is not None:
+                                hub.notify_mutation(self.account_id, "routine_action", reason="business_collected", extra_domains=["profile", "notifications"])
+                        except Exception:
+                            pass
                         from bot.notifier import dispatch_notification
                         await dispatch_notification(
                             self.account_id,
@@ -938,6 +954,13 @@ class RoutineWorker:
                     results["kolsik_rolled"] = True
                     endpoint = "/api/kolsik/roll" if currency == "rubles" else "/api/kolsik/roll-paper"
                     await self._log_action("kolsik_roll", endpoint, 200, True, kolsik_res)
+                    try:
+                        from core.state_hub import state_hub as _global_hub
+                        hub = self.state_hub or _global_hub
+                        if hub is not None:
+                            hub.notify_mutation(self.account_id, "routine_action", reason="kolsik_rolled", extra_domains=["profile", "wardrobe", "notifications"])
+                    except Exception:
+                        pass
                     from bot.notifier import dispatch_notification
                     await dispatch_notification(
                         self.account_id,
@@ -1150,6 +1173,16 @@ class RoutineWorker:
                             continue
 
                     if summary["actions_performed"] > 0:
+                        try:
+                            m_state = await self.api.get_monthly_state(track_open=True)
+                            user_m = m_state.get("user", {}) or {}
+                            from core.state_hub import state_hub as _global_hub
+                            hub = self.state_hub or _global_hub
+                            if hub is not None:
+                                hub.update_slice(self.account_id, "monthly", {"success": True, "state": m_state})
+                                hub.notify_mutation(self.account_id, "routine_action", reason="monthly_action", extra_domains=["monthly", "profile", "notifications"])
+                        except Exception:
+                            pass
                         if self.db_engine:
                             from bot.notifier import dispatch_notification
                             await dispatch_notification(
@@ -1163,11 +1196,6 @@ class RoutineWorker:
                                 state_hub=self.state_hub,
                                 config=config,
                             )
-                        try:
-                            m_state = await self.api.get_monthly_state(track_open=True)
-                            user_m = m_state.get("user", {}) or {}
-                        except Exception:
-                            pass
 
         claimable_tiers = user_m.get("claimableTiers", []) or []
         for tier in claimable_tiers:
@@ -1180,6 +1208,15 @@ class RoutineWorker:
             except Exception as te:
                 logger.warning(f"Ошибка сбора тира {tier} месячных делюг: {te}")
                 summary["errors"].append(f"monthly_claim_{tier}: {te}")
+
+        if summary["tiers_claimed"] > 0:
+            try:
+                from core.state_hub import state_hub as _global_hub
+                hub = self.state_hub or _global_hub
+                if hub is not None:
+                    hub.notify_mutation(self.account_id, "routine_action", reason="monthly_tier_claimed", extra_domains=["monthly", "profile"])
+            except Exception:
+                pass
 
         return summary
 
@@ -1202,6 +1239,15 @@ class RoutineWorker:
                 return {"status": "rejected", "result": paper_res}
 
             await self._log_action("claim_toilet_paper", "/api/daily/toilet-paper", 200, True, paper_res)
+            try:
+                from core.state_hub import state_hub as _global_hub
+                hub = self.state_hub or _global_hub
+                if hub is not None:
+                    if isinstance(paper_res, dict) and paper_res.get("balance") is not None:
+                        hub.patch_profile_resources(self.account_id, paper=paper_res.get("balance"))
+                    hub.notify_mutation(self.account_id, "routine_action", reason="toilet_paper_claimed", extra_domains=["profile", "notifications"])
+            except Exception:
+                pass
             from bot.notifier import dispatch_notification
             await dispatch_notification(
                 self.account_id,

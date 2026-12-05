@@ -3944,3 +3944,96 @@ async def test_scheduler_reschedule_boss_melee_dedup_and_cancel():
     assert ctrl._melee_timer_target_mono is None
     await asyncio.sleep(0)
     assert first_task.cancelled() or first_task.done()
+
+
+@pytest.mark.asyncio
+async def test_boss_claim_updates_state_hub_and_sse_before_telegram():
+    """Проверяет, что при завершении боя с боссом StateHub и SSE обновляются ДО отправки в Telegram и без лишних HTTP-запросов."""
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, patch
+    from core.state_hub import LiveStateHub
+    from workers.boss_worker import BossWorker
+
+    engine = await create_test_pg_engine()
+    hub = LiveStateHub()
+    q_acc1 = hub.subscribe(1)
+    hub.update_slice(1, "boss", {
+        "success": True,
+        "session": {"bossId": 10, "currentHp": 50, "maxHp": 1000, "title": "Кирпич"},
+        "hasReward": True,
+    })
+    while not q_acc1.empty():
+        q_acc1.get_nowait()
+
+    timeline = []
+    orig_update_slice = hub.update_slice
+
+    def tracked_update_slice(acc_id, slice_name, data, source_tag=None):
+        res = orig_update_slice(acc_id, slice_name, data, source_tag=source_tag)
+        if slice_name == "boss":
+            timeline.append(("sse_boss_update", acc_id, data.get("session"), data.get("hasReward")))
+        return res
+
+    hub.update_slice = tracked_update_slice
+
+    async def fake_dispatch(*args, **kwargs):
+        timeline.append(("telegram_dispatch", args[0]))
+        return {"saved": SimpleNamespace(id=1), "tg_sent": True}
+
+    boss_api = SimpleNamespace(
+        get_bootstrap=AsyncMock(return_value={
+            "state": "reward",
+            "hasReward": True,
+            "battle": {"bossId": 10, "sessionId": "s10", "currentHp": 0, "maxHp": 1000, "mode": "pacansky"},
+            "bosses": [{"id": 10, "name": "Кирпич", "hp": 1000}],
+        }),
+        claim_reward=AsyncMock(return_value={
+            "success": True,
+            "won": True,
+            "rewards": [{"currency": "cigarettes", "amount": 100}],
+            "drops": [],
+        }),
+        get_weapons=AsyncMock(return_value={}),
+    )
+    player_api = SimpleNamespace(
+        init_player=AsyncMock(return_value={"profile": {"cigarettes": 100}}),
+        invalidate_init_cache=lambda: None,
+    )
+    notifier = SimpleNamespace(notify=AsyncMock(return_value=True))
+    bw = BossWorker(
+        account_id=1,
+        boss_api=boss_api,
+        player_api=player_api,
+        db_engine=engine,
+        notifier=notifier,
+        state_hub=hub,
+        enable_jitter=False,
+    )
+    bw._load_live_battle_snapshot = AsyncMock(return_value=None)
+    bw._clear_live_battle_snapshot = AsyncMock(return_value=None)
+    bw._clear_active_boss_context = AsyncMock(return_value=None)
+
+    with patch("bot.notifier.dispatch_notification", side_effect=fake_dispatch):
+        claimed_cnt, _ = await bw._claim_pending_rewards(
+            bootstrap=await boss_api.get_bootstrap(),
+            results={"rewards_claimed": 0, "errors": []},
+            active_preset=None,
+            preset_steps=[],
+            claimed_keys_in_cycle=set(),
+        )
+
+    assert claimed_cnt == 1
+    assert timeline[0][0] == "sse_boss_update"
+    assert timeline[0][2] is None  # session обнулена
+    assert timeline[0][3] is False  # hasReward сброшен
+    assert ("telegram_dispatch", 1) in timeline
+    assert timeline.index(timeline[0]) < timeline.index(("telegram_dispatch", 1))
+    assert boss_api.claim_reward.await_count == 1
+
+    events = []
+    while not q_acc1.empty():
+        events.append(q_acc1.get_nowait())
+    assert any(e.get("type") == "slice_update" and e.get("slice") == "boss" and e.get("data", {}).get("session") is None for e in events)
+    assert any(e.get("type") == "domain_sync" and "boss" in (e.get("domains") or []) for e in events)
+
+    await dispose_test_pg_engine(engine)

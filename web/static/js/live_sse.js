@@ -166,8 +166,13 @@ const liveSyncClient = (() => {
     if (activeDomains.includes("menyala") && typeof loadMenyalaState === "function") {
       scheduleDomainRefetch("menyala", () => loadMenyalaState());
     }
-    if (activeDomains.includes("boss") && !patch.boss && typeof loadBoss === "function") {
-      scheduleDomainRefetch("boss", () => loadBoss());
+    if (activeDomains.includes("boss") && typeof loadBoss === "function") {
+      if (patch.boss && typeof patch.boss === "object" && typeof renderBossData === "function") {
+        const mergedBoss = { ...(liveSlices.data.boss || { success: true }), ...patch.boss };
+        renderBossData(mergedBoss);
+      } else if (!patch.boss) {
+        scheduleDomainRefetch("boss", () => loadBoss());
+      }
     }
     if (activeDomains.includes("routine") && !patch.routine && typeof loadRoutine === "function") {
       scheduleDomainRefetch("routine", () => loadRoutine());
@@ -224,10 +229,13 @@ const liveSyncClient = (() => {
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) {
       lastHiddenAt = Date.now();
-    } else if (lastHiddenAt > 0 && Date.now() - lastHiddenAt > 5000) {
-      lastHiddenAt = 0;
-      if (typeof pollDeltaFallback === "function") pollDeltaFallback();
-      resyncActiveSection();
+    } else {
+      flushPending();
+      if (lastHiddenAt > 0 && Date.now() - lastHiddenAt > 5000) {
+        lastHiddenAt = 0;
+        if (typeof pollDeltaFallback === "function") pollDeltaFallback();
+        resyncActiveSection();
+      }
     }
   });
 

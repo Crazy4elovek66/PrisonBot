@@ -377,3 +377,24 @@ console.log('SSE_NOTIF_JS_OK');
 """
     res = subprocess.run(["node"], input=script, capture_output=True, text=True, check=True)
     assert "SSE_NOTIF_JS_OK" in res.stdout
+
+
+@pytest.mark.asyncio
+async def test_state_hub_sse_strict_account_isolation():
+    """Проверяет строгую изоляцию SSE-подписчиков и срезов StateHub по account_id."""
+    from core.state_hub import LiveStateHub
+
+    hub = LiveStateHub()
+    q1 = hub.subscribe(1)
+    q2 = hub.subscribe(2)
+
+    hub.update_slice(1, "boss", {"success": True, "session": {"bossId": 10, "currentHp": 100}})
+    hub.notify_mutation(1, "boss_finished", reason="boss_victory")
+
+    ev1 = []
+    while not q1.empty():
+        ev1.append(q1.get_nowait())
+    assert len(ev1) >= 2
+    assert all(e.get("accountId") == 1 for e in ev1)
+    assert q2.empty()
+    assert hub.get_slice(2, "boss") is None

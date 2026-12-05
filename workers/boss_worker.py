@@ -472,6 +472,7 @@ class BossWorker(BossWatcherMixin, BossMeleeMixin, BossRewardsMixin, BossSummonM
                         meta_win["duration_formatted"] = dur_fmt
                         ev_key = f"boss_claim_{b_sid}"
                         parsed_win["event_key"] = ev_key
+                        self._sync_boss_state_immediate("victory", parsed=parsed_win)
                         vic_obj = {
                             "boss_name": meta_win.get("boss_name") or r_name,
                             "mode": r_mode,

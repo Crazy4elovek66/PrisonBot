@@ -586,7 +586,7 @@ class BossMeleeMixin:
                     self.state_hub.emit_change(
                         self.account_id,
                         ["boss"],
-                        patch={"meleeTimestamps": ts_map},
+                        patch={"boss": {"meleeTimestamps": ts_map}},
                         reason="boss_auto_melee",
                     )
 
@@ -655,6 +655,7 @@ class BossMeleeMixin:
                     personal_damage=resolved_hp.get("personal_damage"),
                 )
                 parsed["event_key"] = f"boss_defeat_{session_id}"
+                self._sync_boss_state_immediate("defeat")
                 from bot.notifier import dispatch_notification
                 await dispatch_notification(
                     self.account_id,

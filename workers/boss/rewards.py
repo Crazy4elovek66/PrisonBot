@@ -38,6 +38,65 @@ from workers.boss.melee import _extract_fight_session_key, _extract_fight_starte
 class BossRewardsMixin:
     """Сбор наград боссов, Pre/Post-Claim Diff, классификация исхода и длительность боя."""
 
+    def _sync_boss_state_immediate(
+        self,
+        outcome: str,
+        parsed: Optional[Dict[str, Any]] = None,
+        extra_domains: Optional[List[str]] = None,
+    ) -> None:
+        """
+        Мгновенно обновляет срез 'boss' в StateHub (обнуляя активную сессию) и рассылает
+        SSE (slice_update + domain_sync) ДО отправки Telegram-уведомления.
+        Работает строго по self.account_id без дополнительных HTTP-запросов к игре.
+        """
+        try:
+            from core.state_hub import state_hub as _global_hub
+            hub = getattr(self, "state_hub", None) or _global_hub
+            if hub is None:
+                return
+
+            boss_entry = hub.get_slice(self.account_id, "boss") if hasattr(hub, "get_slice") else None
+            if boss_entry is not None and isinstance(boss_entry.data, dict):
+                cleared = dict(boss_entry.data)
+            else:
+                cleared = {"success": True}
+            cleared["session"] = None
+            cleared["hasReward"] = False
+            cleared["activeBattle"] = None
+            cleared["outcome"] = outcome
+            cleared["lastFinishedAt"] = datetime.now(timezone.utc).isoformat()
+            if hasattr(hub, "update_slice"):
+                hub.update_slice(self.account_id, "boss", cleared)
+
+            ev_type = "boss_finished" if outcome in ("victory", "defeat") else "boss_claimed"
+            extra = ["profile", "talents", "notifications", "friends", "friends_stats"]
+            if extra_domains:
+                for ed in extra_domains:
+                    if ed and ed not in extra:
+                        extra.append(ed)
+            if isinstance(parsed, dict) and any(
+                str(d.get("kind") or d.get("type") or "").lower()
+                in ("tattoo", "tattoo_set", "clothing", "clothing_set", "room", "camera", "complect")
+                for d in (parsed.get("drops") or [])
+            ):
+                if "wardrobe" not in extra:
+                    extra.append("wardrobe")
+                try:
+                    from web.routes import _flight_cache
+                    _flight_cache.invalidate("wardrobe_overview")
+                    _flight_cache.invalidate(f"profile:{self.account_id}")
+                except Exception:
+                    pass
+            if hasattr(hub, "notify_mutation"):
+                hub.notify_mutation(
+                    self.account_id,
+                    ev_type,
+                    reason=f"boss_{outcome}",
+                    extra_domains=extra,
+                )
+        except Exception as sync_err:
+            logger.debug("Ошибка _sync_boss_state_immediate: %s", sync_err)
+
     async def _claim_pending_rewards(
         self,
         bootstrap: Dict[str, Any],
@@ -270,6 +329,7 @@ class BossRewardsMixin:
                         personal_damage=resolved_hp.get("personal_damage"),
                     )
                     defeat_parsed["event_key"] = defeat_key
+                    self._sync_boss_state_immediate("defeat")
                     from bot.notifier import dispatch_notification
                     await dispatch_notification(
                         self.account_id,
@@ -331,6 +391,8 @@ class BossRewardsMixin:
                     event_key = f"boss_claim_{b_sess_id}"
                     parsed["event_key"] = event_key
 
+                    self._sync_boss_state_immediate(outcome, parsed=parsed)
+
                     has_any_rewards = bool(parsed.get("rewards") or parsed.get("drops"))
                     if has_any_rewards:
                         from bot.notifier import dispatch_notification
@@ -376,32 +438,6 @@ class BossRewardsMixin:
                     if active_preset:
                         active_preset = await self._advance_preset_step(active_preset.id, preset_steps)
 
-                try:
-                    from core.state_hub import state_hub
-                    ev_type = "boss_finished" if outcome == "victory" else "boss_claimed"
-                    extra = ["profile", "talents", "notifications", "friends", "friends_stats"]
-                    if isinstance(parsed, dict) and any(
-                        str(d.get("kind") or d.get("type") or "").lower()
-                        in ("tattoo", "tattoo_set", "clothing", "clothing_set", "room", "camera", "complect")
-                        for d in (parsed.get("drops") or [])
-                    ):
-                        extra.append("wardrobe")
-                        try:
-                            from web.routes import _flight_cache
-                            _flight_cache.invalidate("wardrobe_overview")
-                            _flight_cache.invalidate(f"profile:{self.account_id}")
-                        except Exception:
-                            pass
-                    state_hub.notify_mutation(
-                        self.account_id,
-                        ev_type,
-                        payload={"boss": {"outcome": outcome}},
-                        reason=f"boss_{outcome}",
-                        extra_domains=extra,
-                    )
-                except Exception:
-                    pass
-
                 await self._jitter()
             except Exception as e:
                 err_low = str(e).lower()
@@ -434,6 +470,7 @@ class BossRewardsMixin:
                         personal_damage=resolved_hp.get("personal_damage"),
                     )
                     defeat_parsed["event_key"] = defeat_key
+                    self._sync_boss_state_immediate("defeat")
                     from bot.notifier import dispatch_notification
                     await dispatch_notification(
                         self.account_id,

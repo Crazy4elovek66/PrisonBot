@@ -1106,8 +1106,31 @@ class BossSummonMixin:
                                 "daily_limit": b_limit,
                             },
                         )
-                        if self.state_hub and hasattr(self.state_hub, "emit_change"):
-                            self.state_hub.emit_change(self.account_id, ["boss"], reason="boss_summoned")
+                        try:
+                            from core.state_hub import state_hub as _global_hub
+                            hub = self.state_hub or _global_hub
+                            if hub is not None and hasattr(hub, "update_slice"):
+                                boss_entry = hub.get_slice(self.account_id, "boss") if hasattr(hub, "get_slice") else None
+                                patched_boss = dict(boss_entry.data) if (boss_entry is not None and isinstance(boss_entry.data, dict)) else {"success": True}
+                                new_sess = dict(sess_obj) if isinstance(sess_obj, dict) else {}
+                                new_sess.setdefault("bossId", b_id_int)
+                                new_sess.setdefault("bossName", b_name)
+                                new_sess.setdefault("title", b_name)
+                                new_sess.setdefault("mode", b_mode)
+                                if new_sess.get("currentHp") is None:
+                                    fallback_hp = resolve_catalog_boss_max_hp(b_id_int, b_name, b_mode) or b_meta.get("hp") or b_meta.get("maxHp")
+                                    if fallback_hp:
+                                        new_sess["currentHp"] = int(fallback_hp)
+                                        new_sess.setdefault("maxHp", int(fallback_hp))
+                                patched_boss["session"] = new_sess
+                                patched_boss["hasReward"] = False
+                                hub.update_slice(self.account_id, "boss", patched_boss)
+                            if hub is not None and hasattr(hub, "notify_mutation"):
+                                hub.notify_mutation(self.account_id, "boss_summoned", reason="boss_summoned")
+                            elif self.state_hub and hasattr(self.state_hub, "emit_change"):
+                                self.state_hub.emit_change(self.account_id, ["boss"], reason="boss_summoned")
+                        except Exception as sync_err:
+                            logger.debug("Ошибка мгновенной синхронизации призыва босса: %s", sync_err)
                         refreshed = await self._fetch_bootstrap_ready()
                         return True, refreshed, active_preset
                     await self._record_daily_buy_block(
