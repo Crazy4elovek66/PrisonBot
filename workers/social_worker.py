@@ -878,16 +878,16 @@ class SocialWorker:
                 except Exception as ne:
                     logger.warning("Ошибка парсинга новостей: %s", ne)
 
-            # 5.3 Фоновый срез бригад (раз в 6 часов)
+            # 5.3 Фоновый срез бригад (раз в 15 минут с глобальным курсором)
             now_ts = time.time()
-            if now_ts - self._last_bg_guild_scan >= 6 * 3600:
+            if now_ts - self._last_bg_guild_scan >= 900:
                 try:
                     await self.raids_api.scan_active_guilds(
                         social_api=self.api,
                         db_engine=self.db_engine,
                         account_id=self.account_id,
-                        max_guilds=6,
-                        delay_range=(1.5, 3.0) if self.enable_jitter else (0.0, 0.0),
+                        max_guilds=15,
+                        delay_range=(0.25, 0.55) if self.enable_jitter else (0.0, 0.0),
                         force=False,
                         tier=getattr(config, "friends_parser_tier", "accessible") or "accessible",
                         min_authority=int(getattr(config, "friends_parser_min_authority", 0) or 0),

@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, timedelta
 import random
 import time
 from typing import Any, Dict, List, Optional, Set
@@ -795,7 +795,8 @@ async def bulk_upsert_tracked_candidates(
     players: List[Dict[str, Any]],
     source: str = "friends_harvest",
     engine: Optional[Any] = None,
-) -> int:
+    return_stats: bool = False,
+) -> Any:
     """
     Пакетное пополнение глобального справочника `tracked_candidates` без N+1 запросов.
     Дедуплицирует входной список по user_id, чтобы PostgreSQL ON CONFLICT DO UPDATE
@@ -831,7 +832,15 @@ async def bulk_upsert_tracked_candidates(
         poi = max(0, int(raw.get("poisonDamage") or (wep.get("poison") if isinstance(wep, dict) else 0) or 0))
         gun = max(0, int(raw.get("gunshotDamage") or (wep.get("gunshot") if isinstance(wep, dict) else 0) or 0))
         kni = max(0, int(raw.get("knifeDamage") or (wep.get("knife") if isinstance(wep, dict) else 0) or 0))
-        tot_dmg = max(0, int(raw.get("totalDamage") or raw.get("damage") or (poi + gun + kni) or 0))
+        tot_dmg = max(0, int(raw.get("totalDamage") or raw.get("bossDamage") or raw.get("damage") or raw.get("activityRating") or (poi + gun + kni) or 0))
+        gid_raw = raw.get("guildId") or raw.get("guild_id")
+        try:
+            gid_val = int(gid_raw) if gid_raw else None
+        except (TypeError, ValueError):
+            gid_val = None
+        gname_val = str(raw.get("guildName") or raw.get("guild_name") or "").strip()[:100] or None
+        camp_act = max(0, int(raw.get("campActivity") or raw.get("camp_activity") or 0))
+        talents_val = max(0, int(raw.get("talents") or raw.get("talentsCount") or 0))
         ob_info = parse_obshak_info(raw)
         ob_tier = str(ob_info.get("obshak_tier") or raw.get("obshak_type") or "unknown").strip().lower()
         if ob_tier in ("", "none") and not ob_info.get("has_obshak"):
@@ -842,49 +851,80 @@ async def bulk_upsert_tracked_candidates(
         if prev is None:
             dedup[uid] = {
                 "user_id": uid,
-                "nickname": nick or f"Игрок {uid}",
+                "nickname": (nick or f"Игрок {uid}")[:100],
                 "photo_url": photo,
+                "guild_id": gid_val,
+                "guild_name": gname_val,
                 "authority": auth,
+                "prev_authority": auth,
                 "level": lvl,
                 "poison_damage": poi,
                 "gunshot_damage": gun,
                 "knife_damage": kni,
                 "total_damage": tot_dmg,
+                "prev_total_damage": tot_dmg,
+                "camp_activity": camp_act,
+                "talents": talents_val,
                 "has_obshak": has_ob,
                 "obshak_type": ob_tier,
                 "obshak_checked_at": float(now_dt.timestamp()) if ob_tier != "unknown" else None,
                 "source": norm_src,
+                "is_active_recently": bool(camp_act > 0),
                 "first_seen_at": now_dt,
                 "last_seen_at": now_dt,
                 "last_snapshot_at": now_dt,
             }
         else:
             if nick and prev["nickname"].startswith("Игрок "):
-                prev["nickname"] = nick
+                prev["nickname"] = nick[:100]
             elif nick:
-                prev["nickname"] = nick
+                prev["nickname"] = nick[:100]
             if photo:
                 prev["photo_url"] = photo
+            if gid_val:
+                prev["guild_id"] = gid_val
+            if gname_val:
+                prev["guild_name"] = gname_val
             if auth > prev["authority"]:
                 prev["authority"] = auth
+                prev["prev_authority"] = auth
             if lvl > prev["level"]:
                 prev["level"] = lvl
             if tot_dmg > prev["total_damage"]:
                 prev["total_damage"] = tot_dmg
+                prev["prev_total_damage"] = tot_dmg
             if poi > prev["poison_damage"]:
                 prev["poison_damage"] = poi
+            if gun > prev["gunshot_damage"]:
+                prev["gunshot_damage"] = gun
+            if kni > prev["knife_damage"]:
+                prev["knife_damage"] = kni
+            if camp_act > prev["camp_activity"]:
+                prev["camp_activity"] = camp_act
+                prev["is_active_recently"] = True
+            if talents_val > prev["talents"]:
+                prev["talents"] = talents_val
             if ob_tier != "unknown":
                 prev["obshak_type"] = ob_tier
                 prev["has_obshak"] = has_ob
                 prev["obshak_checked_at"] = float(now_dt.timestamp())
 
     if not dedup:
-        return 0
+        return {"total_seen": 0, "new_added": 0, "updated": 0} if return_stats else 0
 
     eng = engine or get_engine()
     rows = list(dedup.values())
+    all_uids = list(dedup.keys())
+    existing_uids: Set[int] = set()
     chunk_size = 300
     async with get_session(eng) as session:
+        if return_stats and all_uids:
+            for i in range(0, len(all_uids), 500):
+                uid_chunk = all_uids[i : i + 500]
+                ex_res = await session.execute(
+                    select(TrackedCandidate.user_id).where(TrackedCandidate.user_id.in_(uid_chunk))
+                )
+                existing_uids.update(int(u) for u in ex_res.scalars().all())
         for i in range(0, len(rows), chunk_size):
             chunk = rows[i : i + chunk_size]
             ins = pg_insert(TrackedCandidate).values(chunk)
@@ -905,6 +945,11 @@ async def bulk_upsert_tracked_candidates(
                         func.nullif(ins.excluded.photo_url, ""),
                         TrackedCandidate.photo_url,
                     ),
+                    "guild_id": func.coalesce(ins.excluded.guild_id, TrackedCandidate.guild_id),
+                    "guild_name": func.coalesce(
+                        func.nullif(ins.excluded.guild_name, ""),
+                        TrackedCandidate.guild_name,
+                    ),
                     "authority": case(
                         (ins.excluded.authority > 0, ins.excluded.authority),
                         else_=TrackedCandidate.authority,
@@ -914,6 +959,34 @@ async def bulk_upsert_tracked_candidates(
                     "gunshot_damage": func.greatest(func.coalesce(TrackedCandidate.gunshot_damage, 0), ins.excluded.gunshot_damage),
                     "knife_damage": func.greatest(func.coalesce(TrackedCandidate.knife_damage, 0), ins.excluded.knife_damage),
                     "total_damage": func.greatest(func.coalesce(TrackedCandidate.total_damage, 0), ins.excluded.total_damage),
+                    "camp_activity": func.greatest(func.coalesce(TrackedCandidate.camp_activity, 0), ins.excluded.camp_activity),
+                    "talents": func.greatest(func.coalesce(TrackedCandidate.talents, 0), ins.excluded.talents),
+                    "authority_delta": case(
+                        (
+                            (TrackedCandidate.last_snapshot_at <= now_dt - timedelta(hours=6)) & (ins.excluded.authority > 0),
+                            func.greatest(0, ins.excluded.authority - func.coalesce(TrackedCandidate.prev_authority, 0)),
+                        ),
+                        else_=TrackedCandidate.authority_delta,
+                    ),
+                    "damage_delta": case(
+                        (
+                            TrackedCandidate.last_snapshot_at <= now_dt - timedelta(hours=6),
+                            func.greatest(0, ins.excluded.total_damage - func.coalesce(TrackedCandidate.prev_total_damage, 0)),
+                        ),
+                        else_=TrackedCandidate.damage_delta,
+                    ),
+                    "is_active_recently": case(
+                        (
+                            TrackedCandidate.last_snapshot_at <= now_dt - timedelta(hours=6),
+                            (
+                                ((ins.excluded.authority > 0) & (ins.excluded.authority > func.coalesce(TrackedCandidate.prev_authority, 0)))
+                                | (ins.excluded.total_damage > func.coalesce(TrackedCandidate.prev_total_damage, 0))
+                                | (ins.excluded.camp_activity > 0)
+                                | TrackedCandidate.is_active_recently
+                            ),
+                        ),
+                        else_=(ins.excluded.camp_activity > 0) | TrackedCandidate.is_active_recently,
+                    ),
                     "obshak_type": case(
                         (ins.excluded.obshak_type != "unknown", ins.excluded.obshak_type),
                         else_=case(
@@ -934,7 +1007,74 @@ async def bulk_upsert_tracked_candidates(
             )
             await session.execute(stmt)
         await session.commit()
+    if return_stats:
+        new_cnt = sum(1 for u in all_uids if u not in existing_uids)
+        return {"total_seen": len(rows), "new_added": new_cnt, "updated": len(rows) - new_cnt}
     return len(rows)
+
+
+DISCOVERY_CURSOR_SETTING_KEY = "discovery_cursor_state"
+
+
+async def get_discovery_cursor_state(engine: Optional[Any] = None) -> Dict[str, Any]:
+    """Читает глобальное состояние курсора обхода бригад и источников из GlobalSetting."""
+    import json
+    from core.models import GlobalSetting
+
+    eng = engine or get_engine()
+    default_state: Dict[str, Any] = {
+        "guild_cursor": 0,
+        "guild_scanned_at": {},
+        "masters_cursor": 0,
+        "last_guild_scan_ts": 0.0,
+        "last_tops_scan_ts": 0.0,
+        "source_stats": {},
+    }
+    try:
+        async with get_session(eng) as session:
+            row = (
+                await session.execute(
+                    select(GlobalSetting).where(GlobalSetting.key == DISCOVERY_CURSOR_SETTING_KEY)
+                )
+            ).scalar_one_or_none()
+            if row and row.value_json:
+                parsed = json.loads(row.value_json)
+                if isinstance(parsed, dict):
+                    default_state.update(parsed)
+    except Exception as e:
+        logger.debug("Ошибка чтения discovery_cursor_state: %s", e)
+    return default_state
+
+
+async def save_discovery_cursor_state(state: Dict[str, Any], engine: Optional[Any] = None) -> Dict[str, Any]:
+    """Атомарно сохраняет глобальное состояние курсора обхода в GlobalSetting."""
+    import json
+    from core.models import GlobalSetting
+
+    eng = engine or get_engine()
+    payload = dict(state or {})
+    gs = payload.get("guild_scanned_at")
+    if isinstance(gs, dict) and len(gs) > 2000:
+        sorted_items = sorted(gs.items(), key=lambda kv: float(kv[1] or 0), reverse=True)[:2000]
+        payload["guild_scanned_at"] = dict(sorted_items)
+
+    raw_json = json.dumps(payload, ensure_ascii=False)
+    async with get_session(eng) as session:
+        ins = pg_insert(GlobalSetting).values(
+            key=DISCOVERY_CURSOR_SETTING_KEY,
+            value_json=raw_json,
+            updated_at=datetime.utcnow(),
+        )
+        stmt = ins.on_conflict_do_update(
+            index_elements=["key"],
+            set_={
+                "value_json": ins.excluded.value_json,
+                "updated_at": ins.excluded.updated_at,
+            },
+        )
+        await session.execute(stmt)
+        await session.commit()
+    return payload
 
 
 async def select_interaction_targets_for_account(
@@ -954,7 +1094,7 @@ async def select_interaction_targets_for_account(
     1) Сначала игроки с известным authority > 0 по authority ASC, user_id ASC;
     2) Игроки с authority = 0 / NULL - только в конце (после исчерпания пула с authority > 0).
     """
-    from datetime import datetime, timedelta
+    from datetime import datetime, timedelta, timedelta
     from sqlalchemy import case
     from core.models import DailyInteractionTarget
 

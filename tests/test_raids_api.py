@@ -1038,3 +1038,130 @@ async def test_brigades_parser_retry_429_and_error_isolation(monkeypatch):
             assert c.brigade_name == "RetryGuild"
     finally:
         await dispose_test_pg_engine(engine)
+
+
+@pytest.mark.asyncio
+async def test_guild_parsing_bundle_shape_global_cursor_wrap_and_429_abort():
+    from core.database import init_db
+    from core.db.social_repo import get_discovery_cursor_state
+
+    engine = await create_test_pg_engine()
+    try:
+        await init_db(engine)
+        await ensure_test_account(engine, 1)
+
+        raids_api = RaidsAPI()
+        mock_social = MagicMock(spec=SocialAPI)
+        mock_social.get_recruitment_list = AsyncMock(
+            return_value={
+                "data": [
+                    {"guildId": 1, "name": "G1", "membersCount": 10, "level": 5},
+                    {"guildId": 2, "name": "G2", "membersCount": 10, "level": 6},
+                    {"guildId": 3, "name": "G3", "membersCount": 10, "level": 7},
+                    {"guildId": 4, "name": "G4", "membersCount": 10, "level": 8},
+                ]
+            }
+        )
+        mock_social.get_dungeon_guild_damage = AsyncMock(
+            return_value={"items": [{"guildId": 5, "name": "G5", "membersCount": 12, "level": 9}]}
+        )
+
+        # Проверка реального формата bundle.js (vht: t?.guild?.members)
+        async def _members(gid: int):
+            return {
+                "guild": {
+                    "guildId": gid,
+                    "members": [
+                        {"userId": 9100 + gid * 10 + 1, "nickname": f"P{gid}A", "authority": 15000},
+                        {"userId": 9100 + gid * 10 + 2, "nickname": f"P{gid}B", "authority": 25000},
+                    ],
+                }
+            }
+
+        mock_social.get_guild_members = AsyncMock(side_effect=_members)
+
+        # 1-й цикл сканирует 1..2 -> 4 новых игрока
+        r1 = await raids_api.scan_active_guilds(
+            mock_social, engine, account_id=1, max_guilds=2, delay_range=(0, 0), force=True
+        )
+        assert r1["success"] is True
+        assert r1["scannedGuilds"] == 2
+        assert r1["newAdded"] == 4
+        assert r1["nextCursor"] == 2
+
+        # 2-й цикл (даже от account_id=2!) не пересканирует 1..2, а идет к 3..4
+        r2 = await raids_api.scan_active_guilds(
+            mock_social, engine, account_id=2, max_guilds=2, delay_range=(0, 0), force=True
+        )
+        assert r2["success"] is True
+        assert r2["scannedGuilds"] == 2
+        assert r2["newAdded"] == 4
+        assert r2["nextCursor"] == 4
+
+        # 3-й цикл добирает 5-ю бригаду и сбрасывает курсор на 0
+        r3 = await raids_api.scan_active_guilds(
+            mock_social, engine, account_id=1, max_guilds=2, delay_range=(0, 0), force=True
+        )
+        assert r3["success"] is True
+        assert r3["scannedGuilds"] == 1
+        assert r3["newAdded"] == 2
+        assert r3["nextCursor"] == 0
+
+        st = await get_discovery_cursor_state(engine)
+        assert st["guild_cursor"] == 0
+        assert len(st["guild_scanned_at"]) == 5
+
+        # Проверка 429: прерывает батч с rate_limited, не роняя воркер
+        mock_social.get_guild_members = AsyncMock(side_effect=RuntimeError("429 Too Many Requests"))
+        r_429 = await raids_api.scan_active_guilds(
+            mock_social, engine, account_id=1, max_guilds=2, delay_range=(0, 0), force=True, rescan_ttl_sec=0
+        )
+        assert r_429["status"] == "rate_limited"
+        assert raids_api.rate_guard.is_circuit_open() is True
+    finally:
+        await dispose_test_pg_engine(engine)
+
+
+@pytest.mark.asyncio
+async def test_sync_tops_includes_prisons_tops_all_friend_top100_and_masters():
+    from sqlalchemy import select
+    from core.database import get_session, init_db
+    from core.models import TrackedCandidate
+
+    engine = await create_test_pg_engine()
+    try:
+        await init_db(engine)
+        await ensure_test_account(engine, 1)
+
+        raids_api = RaidsAPI()
+        mock_social = MagicMock(spec=SocialAPI)
+        mock_social.get_weekly_top = AsyncMock(return_value={"top": [{"userId": 7101, "nickname": "WTop", "damage": 5000}]})
+        mock_social.get_top_achievements = AsyncMock(return_value={"achievements": [{"userId": 7102, "nickname": "AchTop", "authority": 1000}]})
+        mock_social.get_friend_top100 = AsyncMock(return_value=[{"userId": 7103, "nickname": "F100", "authority": 90000}])
+        mock_social.get_prisons_tops_all = AsyncMock(
+            return_value={
+                "tops": [
+                    {
+                        "prisonId": 1,
+                        "dayTop": {"userId": 7104, "nickname": "DayKing", "authority": 50000},
+                        "nightTop": {"userId": 7105, "nickname": "NightKing", "authority": 60000},
+                    }
+                ]
+            }
+        )
+        mock_social.get_dungeon_run_ratings = AsyncMock(return_value={"items": [{"userId": 7106, "nickname": "DngRunner", "damage": 12000}]})
+        mock_social.get_masters_list = AsyncMock(return_value=[{"id": 1}, {"id": 2}])
+        mock_social.get_master_top = AsyncMock(
+            side_effect=lambda mid: [{"userId": 7110 + mid, "nickname": f"MasterTop{mid}", "authority": 30000}]
+        )
+
+        res = await raids_api.sync_weekly_top_and_achievements(mock_social, engine, account_id=1, force=True)
+        assert res["success"] is True
+        assert res["totalSeen"] == 8
+        assert res["newAdded"] == 8
+
+        async with get_session(engine) as session:
+            uids = set((await session.execute(select(TrackedCandidate.user_id))).scalars().all())
+            assert {7101, 7102, 7103, 7104, 7105, 7106, 7111, 7112}.issubset(uids)
+    finally:
+        await dispose_test_pg_engine(engine)

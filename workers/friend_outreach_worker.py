@@ -278,6 +278,44 @@ class FriendOutreachWorker:
         except RuntimeError:
             pass
 
+    async def run_discovery_pass(self) -> Dict[str, Any]:
+        """
+        Независимый от обогащения и лимитов заявок быстрый цикл пополнения глобальной базы игроков
+        (топы + бригады с глобальным курсором и защитой от 429).
+        """
+        if server_health_monitor.is_maintenance:
+            return {"status": "skipped", "reason": "maintenance"}
+        if self.raids_api is None or self.social_api is None:
+            return {"status": "skipped", "reason": "no_api"}
+
+        eng = self.db_engine or get_engine()
+        config = await get_or_create_config(self.account_id, eng)
+        if getattr(config, "is_paused", False):
+            return {"status": "skipped", "reason": "paused"}
+
+        tier = str(getattr(config, "friends_parser_tier", "accessible") or "accessible")
+        if hasattr(self.raids_api, "run_discovery_cycle"):
+            return await self.raids_api.run_discovery_cycle(
+                social_api=self.social_api,
+                db_engine=eng,
+                account_id=self.account_id,
+                max_guilds=20,
+                tier=tier,
+            )
+        tops_res = await self.raids_api.sync_weekly_top_and_achievements(
+            social_api=self.social_api,
+            db_engine=eng,
+            account_id=self.account_id,
+        )
+        guilds_res = await self.raids_api.scan_active_guilds(
+            social_api=self.social_api,
+            db_engine=eng,
+            account_id=self.account_id,
+            max_guilds=20,
+            tier=tier,
+        )
+        return {"tops": tops_res, "guilds": guilds_res}
+
     async def run_profile_enrichment_pass(
         self,
         batch_size: int = 25,
@@ -491,6 +529,17 @@ class FriendOutreachWorker:
                     )
                 except Exception as te:
                     logger.debug("Ошибка синхронизации weekly_top в FriendOutreachWorker: %s", te)
+                if hasattr(self.raids_api, "scan_active_guilds"):
+                    try:
+                        await self.raids_api.scan_active_guilds(
+                            social_api=self.social_api,
+                            db_engine=self.db_engine,
+                            account_id=self.account_id,
+                            max_guilds=15,
+                            tier=str(getattr(config, "friends_parser_tier", "accessible") or "accessible"),
+                        )
+                    except Exception as ge:
+                        logger.debug("Ошибка фонового скана бригад в FriendOutreachWorker: %s", ge)
 
             if str(criteria.get("obshak_filter") or "any").lower() != "any" and self.player_api is not None:
                 try:

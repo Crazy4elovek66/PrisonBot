@@ -1168,6 +1168,36 @@ class SocialAPI:
         resp.raise_for_status()
         return resp.json()
 
+    async def get_prisons_tops_all(self) -> Dict[str, Any]:
+        """Получение дневных и ночных топов по всем тюрьмам (GET /api/prisons/tops-all)."""
+        resp = await self.http.get("/api/prisons/tops-all")
+        resp.raise_for_status()
+        return resp.json()
+
+    async def get_dungeon_guild_damage(self, top_n: int = 50) -> Dict[str, Any]:
+        """Получение топа бригад по урону в подземелье (GET /api/dungeons/guild-damage?topN={top_n})."""
+        resp = await self.http.get(f"/api/dungeons/guild-damage?topN={int(top_n)}")
+        resp.raise_for_status()
+        return resp.json()
+
+    async def get_dungeon_run_ratings(self) -> Dict[str, Any]:
+        """Получение рейтинга прохождения подземелий (GET /api/dungeons/run/ratings)."""
+        resp = await self.http.get("/api/dungeons/run/ratings")
+        resp.raise_for_status()
+        return resp.json()
+
+    async def get_masters_list(self) -> Any:
+        """Получение списка мастеров (GET /api/masters)."""
+        resp = await self.http.get("/api/masters")
+        resp.raise_for_status()
+        return resp.json()
+
+    async def get_master_top(self, master_id: int) -> Any:
+        """Получение топа игроков по мастеру (GET /api/masters/{master_id}/top)."""
+        resp = await self.http.get(f"/api/masters/{int(master_id)}/top")
+        resp.raise_for_status()
+        return resp.json()
+
     async def get_monthly_state(self) -> Dict[str, Any]:
         """Получение состояния ежемесячного календаря наград."""
         resp = await self.http.get("/api/monthly/state")

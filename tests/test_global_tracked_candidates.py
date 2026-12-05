@@ -211,3 +211,45 @@ async def test_global_tracked_candidates_survives_account_delete_and_90d_prune()
             assert [c.user_id for c in cands_after_prune] == [60001]
     finally:
         await dispose_test_pg_engine(eng)
+
+
+@pytest.mark.asyncio
+async def test_global_bulk_upsert_dedup_and_per_account_daily_limit_unchanged():
+    """5. bulk_upsert_tracked_candidates дедуплицирует общий пул, а суточные лимиты заявок остаются строго per-account."""
+    from core.db.social_repo import bulk_upsert_tracked_candidates
+    from client.api.raids import OutreachRateGuard
+
+    eng = await create_test_pg_engine()
+    try:
+        await init_db(eng)
+        async with get_session(eng) as session:
+            session.add(Account(id=1, phone="tg:11", role="superadmin", status="active", is_active=True))
+            session.add(Account(id=2, phone="tg:12", role="user", status="active", is_active=True))
+            session.add(SentFriendRequest(account_id=1, target_user_id=70001, status="sent"))
+            await session.commit()
+
+        st1 = await bulk_upsert_tracked_candidates(
+            [{"userId": 70001, "nickname": "Shared1"}, {"userId": 70002, "nickname": "Shared2"}],
+            source="guild",
+            engine=eng,
+            return_stats=True,
+        )
+        assert st1["total_seen"] == 2
+        assert st1["new_added"] == 2
+
+        st2 = await bulk_upsert_tracked_candidates(
+            [{"userId": 70002, "nickname": "Shared2"}, {"userId": 70003, "nickname": "Shared3"}],
+            source="guild",
+            engine=eng,
+            return_stats=True,
+        )
+        assert st2["total_seen"] == 2
+        assert st2["new_added"] == 1
+
+        guard = OutreachRateGuard()
+        ok1, rem1, _ = await guard.can_send(1, daily_limit=1, db_engine=eng)
+        ok2, rem2, _ = await guard.can_send(2, daily_limit=1, db_engine=eng)
+        assert ok1 is False and rem1 == 0
+        assert ok2 is True and rem2 == 1
+    finally:
+        await dispose_test_pg_engine(eng)

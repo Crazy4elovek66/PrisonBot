@@ -937,6 +937,14 @@ def register_account_jobs(
             name=f"Background Profile & Obshak Enrichment for account {acc_id}",
             coalesce=True,
         )
+        _add_interval_job(
+            f"acc_{acc_id}_candidate_discovery",
+            friend_outreach_worker.run_discovery_pass,
+            extra_delay=20.0,
+            seconds=600,
+            name=f"Global Candidate Discovery for account {acc_id}",
+            coalesce=True,
+        )
 
     if state_hub is not None and hasattr(state_hub, "register_on_first_subscriber"):
         def _on_first_sse(connected_acc_id: int) -> None:

@@ -217,3 +217,46 @@ async def test_run_profile_enrichment_pass_and_429_backoff_and_coverage(tmp_path
         assert c1.obshak_type == "vor"
         assert c1.brigade_name == "TopClan"
     await dispose_test_pg_engine(engine)
+
+
+@pytest.mark.asyncio
+async def test_discovery_pass_runs_even_when_enrichment_locked_or_skipped():
+    from unittest.mock import MagicMock
+    from sqlalchemy import select
+    from client.api.raids import RaidsAPI
+    from client.api.social import SocialAPI
+    from core.models import Account
+
+    engine = await create_test_pg_engine()
+    try:
+        await init_db(engine)
+        async with get_session(engine) as session:
+            session.add(Account(id=1, phone="+79990000777", nickname="DiscAcc"))
+            await session.commit()
+        await get_or_create_config(1, engine)
+
+        mock_social = MagicMock(spec=SocialAPI)
+        mock_social.get_weekly_top = AsyncMock(return_value={"top": []})
+        mock_social.get_top_achievements = AsyncMock(return_value={"achievements": []})
+        mock_social.get_friend_top100 = AsyncMock(return_value=[])
+        mock_social.get_prisons_tops_all = AsyncMock(return_value={"tops": []})
+        mock_social.get_dungeon_run_ratings = AsyncMock(return_value={"items": []})
+        mock_social.get_masters_list = AsyncMock(return_value=[])
+        mock_social.get_recruitment_list = AsyncMock(return_value={"data": [{"guildId": 77, "name": "FastGuild", "membersCount": 5}]})
+        mock_social.get_dungeon_guild_damage = AsyncMock(return_value={"items": []})
+        mock_social.get_guild_members = AsyncMock(return_value={"members": [{"userId": 88771, "nickname": "FastDiscovered", "authority": 12000}]})
+
+        raids_api = RaidsAPI()
+        worker = FriendOutreachWorker(1, social_api=mock_social, player_api=None, raids_api=raids_api, db_engine=engine, enable_jitter=False)
+
+        # Имитируем занятый/заблокированный контур enrichment
+        async with worker._enrichment_lock:
+            disc_res = await worker.run_discovery_pass()
+            assert disc_res["guilds"]["newAdded"] == 1
+
+        async with get_session(engine) as session:
+            cand = (await session.execute(select(TrackedCandidate).where(TrackedCandidate.user_id == 88771))).scalar_one_or_none()
+            assert cand is not None
+            assert cand.nickname == "FastDiscovered"
+    finally:
+        await dispose_test_pg_engine(engine)

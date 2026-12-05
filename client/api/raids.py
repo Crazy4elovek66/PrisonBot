@@ -21,6 +21,7 @@ from core.database import get_session
 from core.models import SentFriendRequest, TrackedCandidate, BotConfig
 
 logger = logging.getLogger(__name__)
+_GLOBAL_DISCOVERY_LOCK = asyncio.Lock()
 
 
 def parse_damage_string(val_str: str) -> int:
@@ -323,8 +324,11 @@ def _extract_guild_members(raw: Any) -> List[Dict[str, Any]]:
     if isinstance(raw, list):
         items = raw
     elif isinstance(raw, dict):
+        nested_guild = raw.get("guild")
+        nested_members = nested_guild.get("members") if isinstance(nested_guild, dict) else None
         items = (
             raw.get("members")
+            or nested_members
             or raw.get("players")
             or raw.get("users")
             or raw.get("items")
@@ -415,21 +419,28 @@ class RaidsAPI:
         social_api: SocialAPI,
         db_engine: Any,
         account_id: int = 1,
-        max_guilds: int = 8,
-        delay_range: tuple[float, float] = (1.5, 3.0),
+        max_guilds: int = 20,
+        delay_range: tuple[float, float] = (0.25, 0.55),
         force: bool = False,
         tier: str = "accessible",
         min_authority: int = 0,
         max_authority: int = 0,
+        rescan_ttl_sec: int = 24 * 3600,
     ) -> Dict[str, Any]:
         """
-        Автономный игровой сканер активных бригад:
-        1. Проверяет кулдаун 300с.
-        2. Запрашивает список набора /api/guild/recruitment/list (не только топ-1, а все открытые бригады с ротацией).
-        3. По тиру (accessible / mid / top / custom) и ротации выбирает до max_guilds бригад.
+        Автономный игровой сканер активных бригад с глобальным персистентным курсором и TTL:
+        1. Проверяет кулдаун (300с) и предохранитель 429.
+        2. Собирает список бригад из /api/guild/recruitment/list и /api/dungeons/guild-damage.
+        3. Фильтрует уже недавно просканированные бригады (TTL 24ч) и выбирает до max_guilds с ротацией.
         4. Запрашивает участников каждой бригады /api/guild/{id}/members.
-        5. Сохраняет / обновляет кандидатов в TrackedCandidate с вычислением дельты за 6-24ч.
+        5. Пачкой сохраняет кандидатов через bulk_upsert_tracked_candidates и обновляет глобальный курсор.
         """
+        from core.db.social_repo import (
+            bulk_upsert_tracked_candidates,
+            get_discovery_cursor_state,
+            save_discovery_cursor_state,
+        )
+
         can_run, rem_cd = self.rate_guard.can_scan_guilds(force=force)
         if not can_run:
             return {
@@ -438,226 +449,201 @@ class RaidsAPI:
                 "cooldownSeconds": rem_cd,
                 "message": f"Кулдаун сканирования бригад: подождите {rem_cd} сек перед повторным запуском.",
             }
+        if self.rate_guard.is_circuit_open() and not force:
+            return {
+                "success": False,
+                "status": "circuit_open",
+                "message": "Сканирование бригад временно на паузе (защита от 429).",
+            }
 
-        auth_min, auth_max = resolve_authority_bounds(tier, min_authority, max_authority)
-
+        raw_guilds: List[Any] = []
         try:
             rec_res = await social_api.get_recruitment_list(limit=100)
             if isinstance(rec_res, list):
-                raw_guilds = rec_res
+                raw_guilds.extend(rec_res)
             elif isinstance(rec_res, dict):
-                raw_guilds = (
-                    rec_res.get("items")
-                    or rec_res.get("list")
-                    or rec_res.get("guilds")
-                    or rec_res.get("data")
-                    or []
-                )
-            else:
-                raw_guilds = []
+                data_part = rec_res.get("data")
+                if isinstance(data_part, list):
+                    raw_guilds.extend(data_part)
+                else:
+                    raw_guilds.extend(
+                        rec_res.get("items")
+                        or rec_res.get("list")
+                        or rec_res.get("guilds")
+                        or []
+                    )
         except Exception as e:
-            logger.warning(f"Ошибка получения списка набора бригад: {e}")
-            raw_guilds = []
+            logger.warning("[DISCOVERY] Ошибка получения списка набора бригад: %s", e)
 
-        guild_items = []
+        if hasattr(social_api, "get_dungeon_guild_damage"):
+            try:
+                dg_res = await social_api.get_dungeon_guild_damage(top_n=50)
+                if isinstance(dg_res, dict):
+                    dg_items = dg_res.get("items") or dg_res.get("guilds") or dg_res.get("data") or []
+                    if isinstance(dg_items, list):
+                        raw_guilds.extend(dg_items)
+                elif isinstance(dg_res, list):
+                    raw_guilds.extend(dg_res)
+            except Exception as e:
+                logger.debug("[DISCOVERY] Ошибка получения /api/dungeons/guild-damage: %s", e)
+
+        guild_by_id: Dict[int, Dict[str, Any]] = {}
         for g in raw_guilds:
-            if isinstance(g, dict):
-                gid = g.get("guildId") or g.get("id")
-                gname = g.get("name") or g.get("guildName") or f"Бригада #{gid}"
-                m_count = int(g.get("membersCount") or g.get("memberCount") or g.get("members") or 0)
-                g_level = int(g.get("level") or (g.get("emblem") or {}).get("lvl") or 1)
-                max_members = int(g.get("maxMembers") or 50)
-                if gid:
-                    guild_items.append({
-                        "guildId": int(gid),
-                        "name": str(gname),
-                        "membersCount": m_count,
-                        "level": g_level,
-                        "hasOpenSlots": m_count < max_members,
-                    })
+            if not isinstance(g, dict):
+                continue
+            gid = _safe_int(g.get("guildId") or g.get("id"))
+            if gid <= 0:
+                continue
+            gname = g.get("name") or g.get("guildName") or f"Бригада #{gid}"
+            m_count = _safe_int(g.get("membersCount") or g.get("memberCount") or g.get("members") or 0)
+            emblem = g.get("emblem") if isinstance(g.get("emblem"), dict) else {}
+            g_level = _safe_int(g.get("level") or emblem.get("lvl") or 1, 1)
+            max_members = max(1, _safe_int(g.get("maxMembers") or 50, 50))
+            prev_g = guild_by_id.get(gid)
+            if prev_g is None or m_count > prev_g["membersCount"]:
+                guild_by_id[gid] = {
+                    "guildId": gid,
+                    "name": str(gname),
+                    "membersCount": m_count,
+                    "level": g_level,
+                    "hasOpenSlots": m_count < max_members,
+                }
 
+        guild_items = list(guild_by_id.values())
         if not guild_items:
             return {
                 "success": True,
                 "status": "no_guilds",
                 "scannedGuilds": 0,
+                "totalSeen": 0,
+                "newAdded": 0,
                 "message": "Бригады для сканирования не найдены в ответе игры.",
             }
 
-        # Сортируем бригады в зависимости от тира, чтобы не упираться в один и тот же топ-1
         t_norm = str(tier or "accessible").lower().strip()
         if t_norm == "accessible":
-            # Предпочитаем доступные/средние открытые бригады (уровень 1..30) с активными слотами
-            tiered_guilds = [g for g in guild_items if g["membersCount"] >= 3 and g["level"] <= 35]
-            guild_items.sort(key=lambda x: (not x["hasOpenSlots"], x["level"], -x["membersCount"]))
-            valid_guilds = tiered_guilds if len(tiered_guilds) >= 3 else [g for g in guild_items if g["membersCount"] >= 3]
+            tiered_guilds = [g for g in guild_items if g["membersCount"] >= 2 and g["level"] <= 40]
+            guild_items.sort(key=lambda x: (not x["hasOpenSlots"], x["level"], -x["membersCount"], x["guildId"]))
+            valid_guilds = tiered_guilds if len(tiered_guilds) >= 3 else guild_items
         elif t_norm == "mid":
-            tiered_guilds = [g for g in guild_items if g["membersCount"] >= 3 and 10 <= g["level"] <= 45]
-            guild_items.sort(key=lambda x: (-x["level"], -x["membersCount"]))
-            valid_guilds = tiered_guilds if len(tiered_guilds) >= 3 else [g for g in guild_items if g["membersCount"] >= 3]
+            tiered_guilds = [g for g in guild_items if g["membersCount"] >= 2 and 10 <= g["level"] <= 50]
+            guild_items.sort(key=lambda x: (-x["level"], -x["membersCount"], x["guildId"]))
+            valid_guilds = tiered_guilds if len(tiered_guilds) >= 3 else guild_items
         else:
-            guild_items.sort(key=lambda x: (-x["level"], -x["membersCount"]))
-            valid_guilds = [g for g in guild_items if g["membersCount"] >= 3]
-
-        if not valid_guilds:
+            guild_items.sort(key=lambda x: (-x["level"], -x["membersCount"], x["guildId"]))
             valid_guilds = guild_items
 
-        # Читаем курсор ротации из BotConfig (fallback на self._guild_cursor)
-        cursor = self._guild_cursor
-        if db_engine:
-            try:
-                async with get_session(db_engine) as session:
-                    cfg_stmt = select(BotConfig.guild_scan_cursor).where(BotConfig.account_id == account_id)
-                    cursor_val = (await session.execute(cfg_stmt)).scalar_one_or_none()
-                    if cursor_val is not None:
-                        cursor = int(cursor_val)
-            except Exception as e:
-                logger.warning(f"Ошибка чтения курсора ротации бригад из БД: {e}")
+        async with _GLOBAL_DISCOVERY_LOCK:
+            cursor_state = await get_discovery_cursor_state(db_engine) if db_engine else {"guild_cursor": self._guild_cursor, "guild_scanned_at": {}}
+            cursor = int(cursor_state.get("guild_cursor") or self._guild_cursor or 0)
+            scanned_map: Dict[str, float] = dict(cursor_state.get("guild_scanned_at") or {})
+            now_ts = time.time()
 
-        total_g = len(valid_guilds)
-        count_to_scan = min(max_guilds, total_g)
-        selected_guilds = [
-            valid_guilds[(cursor + i) % total_g]
-            for i in range(count_to_scan)
-        ]
-        next_cursor = (cursor + count_to_scan) % total_g
-        self._guild_cursor = next_cursor
+            total_g = len(valid_guilds)
+            if cursor >= total_g:
+                cursor = 0
 
-        if db_engine:
-            try:
-                async with get_session(db_engine) as session:
-                    cfg_stmt = select(BotConfig).where(BotConfig.account_id == account_id)
-                    cfg = (await session.execute(cfg_stmt)).scalar_one_or_none()
-                    if cfg:
-                        cfg.guild_scan_cursor = next_cursor
-                        await session.commit()
-            except Exception as e:
-                logger.warning(f"Ошибка сохранения курсора ротации бригад в БД: {e}")
+            # Выбираем до max_guilds, пропуская недавно просканированные (TTL)
+            selected_guilds: List[Dict[str, Any]] = []
+            last_selected_pos: Optional[int] = None
+            checked = 0
+            idx_pos = cursor
+            while checked < total_g and len(selected_guilds) < max_guilds:
+                pos_mod = idx_pos % total_g
+                g_cand = valid_guilds[pos_mod]
+                last_ts = float(scanned_map.get(str(g_cand["guildId"])) or 0.0)
+                if rescan_ttl_sec <= 0 or (now_ts - last_ts) >= rescan_ttl_sec:
+                    selected_guilds.append(g_cand)
+                    last_selected_pos = pos_mod
+                idx_pos = (idx_pos + 1) % total_g
+                checked += 1
 
-        scanned_count = 0
-        now = datetime.utcnow()
+            # Если все бригады в пределах TTL - все равно берем следующий срез по курсору, не простаивая
+            if not selected_guilds:
+                count_to_scan = min(max_guilds, total_g)
+                selected_guilds = [valid_guilds[(cursor + i) % total_g] for i in range(count_to_scan)]
+                next_cursor = (cursor + count_to_scan) % total_g
+            else:
+                next_cursor = ((last_selected_pos if last_selected_pos is not None else cursor) + 1) % total_g
 
-        for idx, g_info in enumerate(selected_guilds):
-            if idx > 0 and delay_range[1] > 0:
-                await asyncio.sleep(random.uniform(delay_range[0], delay_range[1]))
+            scanned_count = 0
+            total_seen = 0
+            total_new_added = 0
+            rate_limited = False
+            collected_players: List[Dict[str, Any]] = []
 
-            try:
-                m_res = await _fetch_guild_members_with_retry(social_api, g_info["guildId"])
-                members = _extract_guild_members(m_res)
-            except Exception as e:
-                logger.warning(f"Не удалось получить участников бригады {g_info['guildId']}: {e}")
-                continue
+            for idx, g_info in enumerate(selected_guilds):
+                if idx > 0 and delay_range[1] > 0:
+                    await asyncio.sleep(random.uniform(delay_range[0], delay_range[1]))
 
-            scanned_count += 1
-            if not db_engine:
-                continue
+                gid = g_info["guildId"]
+                try:
+                    m_res = await _fetch_guild_members_with_retry(social_api, gid)
+                    members = _extract_guild_members(m_res)
+                except Exception as e:
+                    resp = getattr(e, "response", None)
+                    sc = getattr(resp, "status_code", None)
+                    err_low = str(e).lower()
+                    if sc == 429 or "429" in err_low or "too many" in err_low:
+                        logger.warning("[DISCOVERY] Получен 429 при сканировании бригады %s, прерываем батч с сохранением курсора", gid)
+                        self.rate_guard.record_error(429)
+                        rate_limited = True
+                        break
+                    logger.warning("[DISCOVERY] Не удалось получить участников бригады %s: %s", gid, e)
+                    continue
 
-            seen_in_tx: Dict[int, TrackedCandidate] = {}
-            async with get_session(db_engine) as session:
+                scanned_count += 1
+                scanned_map[str(gid)] = time.time()
                 for m in members:
                     if not isinstance(m, dict):
                         continue
-                    uid = m.get("userId") or m.get("id")
-                    if not uid:
+                    uid = _safe_int(m.get("userId") or m.get("id"))
+                    if uid <= 0:
                         continue
-                    uid_int = int(uid)
+                    row_copy = dict(m)
+                    row_copy.setdefault("guildId", gid)
+                    row_copy.setdefault("guildName", g_info["name"])
+                    collected_players.append(row_copy)
 
-                    authority = int(m.get("authority") or m.get("resources", {}).get("authority") or 0)
-                    level = int(m.get("level") or m.get("lvl") or 0)
-                    if level == 0 and authority > 0:
-                        level = calculate_level_from_authority(authority)
+            if collected_players and db_engine:
+                stats = await bulk_upsert_tracked_candidates(
+                    collected_players,
+                    source="guild",
+                    engine=db_engine,
+                    return_stats=True,
+                )
+                total_seen = int(stats.get("total_seen") or 0)
+                total_new_added = int(stats.get("new_added") or 0)
+            else:
+                total_seen = len(collected_players)
 
-                    boss_damage = int(m.get("bossDamage") or m.get("totalDamage") or m.get("activityRating") or 0)
-                    camp_activity = int(m.get("campActivity") or m.get("camp_activity") or 0)
-                    talents = int(m.get("talents") or m.get("talentsCount") or 0)
-
-                    wep_dmg = m.get("weaponDamage") or {}
-                    poi_dmg = int(wep_dmg.get("poison") or m.get("poisonDamage") or 0)
-                    gun_dmg = int(wep_dmg.get("gunshot") or m.get("gunshotDamage") or 0)
-                    kni_dmg = int(wep_dmg.get("knife") or m.get("knifeDamage") or 0)
-                    nick = m.get("nickname") or m.get("name") or f"Игрок {uid_int}"
-                    photo = m.get("photoUrl") or m.get("avatarUrl")
-
-                    cand = seen_in_tx.get(uid_int)
-                    if not cand:
-                        stmt = select(TrackedCandidate).where(
-                            TrackedCandidate.user_id == uid_int,
-                        )
-                        cand = (await session.execute(stmt)).scalar_one_or_none()
-
-                    if not cand:
-                        cand = TrackedCandidate(
-                            user_id=uid_int,
-                            nickname=nick,
-                            photo_url=photo,
-                            guild_id=g_info["guildId"],
-                            guild_name=g_info["name"],
-                            level=level,
-                            authority=authority,
-                            prev_authority=authority,
-                            authority_delta=0,
-                            poison_damage=poi_dmg,
-                            gunshot_damage=gun_dmg,
-                            knife_damage=kni_dmg,
-                            total_damage=boss_damage,
-                            prev_total_damage=boss_damage,
-                            damage_delta=0,
-                            camp_activity=camp_activity,
-                            talents=talents,
-                            score=0,
-                            source="guild",
-                            is_active_recently=(camp_activity > 0),
-                            first_seen_at=now,
-                            last_seen_at=now,
-                            last_snapshot_at=now,
-                        )
-                        cand.score = compute_candidate_score(cand, now)
-                        session.add(cand)
-                        seen_in_tx[uid_int] = cand
-                    else:
-                        seen_in_tx[uid_int] = cand
-                        cand.last_seen_at = now
-                        cand.nickname = nick or cand.nickname
-                        cand.guild_id = g_info["guildId"]
-                        cand.guild_name = g_info["name"]
-                        if photo:
-                            cand.photo_url = photo
-                        if level > 0:
-                            cand.level = max(cand.level, level)
-                        cand.camp_activity = max(cand.camp_activity, camp_activity)
-                        if talents > 0:
-                            cand.talents = max(cand.talents, talents)
-                        if poi_dmg > 0:
-                            cand.poison_damage = max(cand.poison_damage, poi_dmg)
-                        if gun_dmg > 0:
-                            cand.gunshot_damage = max(cand.gunshot_damage, gun_dmg)
-                        if kni_dmg > 0:
-                            cand.knife_damage = max(cand.knife_damage, kni_dmg)
-
-                        elapsed_sec = (now - cand.last_snapshot_at).total_seconds()
-                        if elapsed_sec >= 6 * 3600:
-                            a_delta = max(0, authority - cand.prev_authority) if authority > 0 else 0
-                            d_delta = max(0, boss_damage - cand.prev_total_damage)
-                            cand.authority_delta = a_delta
-                            cand.damage_delta = d_delta
-                            cand.is_active_recently = (d_delta > 0 or a_delta > 0 or cand.camp_activity > 0)
-                            if elapsed_sec >= 24 * 3600:
-                                if authority > 0:
-                                    cand.prev_authority = authority
-                                cand.prev_total_damage = boss_damage
-                                cand.last_snapshot_at = now
-                        elif cand.damage_delta > 0 or cand.authority_delta > 0 or cand.camp_activity > 0:
-                            cand.is_active_recently = True
-
-                        if boss_damage > 0:
-                            cand.total_damage = max(cand.total_damage, boss_damage)
-                        if authority > 0:
-                            cand.authority = authority
-                        cand.score = compute_candidate_score(cand, now)
-
-                await session.commit()
+            self._guild_cursor = next_cursor
+            if db_engine:
+                cursor_state["guild_cursor"] = next_cursor
+                cursor_state["guild_scanned_at"] = scanned_map
+                cursor_state["last_guild_scan_ts"] = time.time()
+                src_stats = dict(cursor_state.get("source_stats") or {})
+                prev_g_st = dict(src_stats.get("guilds") or {})
+                src_stats["guilds"] = {
+                    "total_seen": int(prev_g_st.get("total_seen") or 0) + total_seen,
+                    "new_added": int(prev_g_st.get("new_added") or 0) + total_new_added,
+                    "last_batch_seen": total_seen,
+                    "last_batch_new": total_new_added,
+                    "last_run_at": datetime.utcnow().isoformat() + "Z",
+                }
+                cursor_state["source_stats"] = src_stats
+                await save_discovery_cursor_state(cursor_state, db_engine)
 
         self.rate_guard.record_guild_scan()
+        logger.info(
+            "[DISCOVERY] source=guilds scanned_guilds=%s total_seen=%s new_added=%s cursor=%s/%s rate_limited=%s",
+            scanned_count,
+            total_seen,
+            total_new_added,
+            next_cursor,
+            total_g,
+            rate_limited,
+        )
 
         total_c = 0
         active_c = 0
@@ -671,12 +657,15 @@ class RaidsAPI:
                 active_c = int((await session.execute(a_stmt)).scalar() or 0)
 
         return {
-            "success": True,
-            "status": "ok",
+            "success": not rate_limited,
+            "status": "rate_limited" if rate_limited else "ok",
             "scannedGuilds": scanned_count,
+            "totalSeen": total_seen,
+            "newAdded": total_new_added,
+            "nextCursor": next_cursor,
             "totalCandidates": total_c,
             "activeCandidates": active_c,
-            "message": f"Просканировано {scanned_count} бригад. В базе: {total_c} кандидатов ({active_c} активных).",
+            "message": f"Просканировано {scanned_count} бригад (+{total_new_added} новых из {total_seen}). В базе: {total_c}.",
         }
 
     async def get_active_players_radar(
@@ -932,10 +921,20 @@ class RaidsAPI:
         force: bool = False,
     ) -> Dict[str, Any]:
         """
-        Синхронизирует TrackedCandidate с официальным еженедельным топом игры:
-        GET /api/weekly-top/top?limit=100 и GET /api/weekly-top/achievements?limit=100.
-        Считает damage_delta и authority_delta за окно 6-24ч, пересчитывает Candidate Score.
+        Массовая синхронизация TrackedCandidate со всеми подтвержденными топами игры:
+        - GET /api/weekly-top/top?limit=100
+        - GET /api/weekly-top/achievements?limit=100
+        - GET /api/friend/top100
+        - GET /api/prisons/tops-all (dayTop + nightTop по всем тюрьмам)
+        - GET /api/masters + GET /api/masters/{id}/top (ротация мастеров)
+        - GET /api/dungeons/run/ratings
         """
+        from core.db.social_repo import (
+            bulk_upsert_tracked_candidates,
+            get_discovery_cursor_state,
+            save_discovery_cursor_state,
+        )
+
         can_run, rem_cd = self.rate_guard.can_scan_weekly_top(force=force)
         if not can_run:
             return {
@@ -944,56 +943,123 @@ class RaidsAPI:
                 "cooldownSeconds": rem_cd,
                 "message": f"Кулдаун сканирования топа: подождите {rem_cd} сек.",
             }
+        if self.rate_guard.is_circuit_open() and not force:
+            return {
+                "success": False,
+                "status": "circuit_open",
+                "message": "Сканирование топов на паузе (защита от 429).",
+            }
 
-        top_entries = []
+        top_entries: List[tuple[Dict[str, Any], str]] = []
+
+        def _append_items(raw_items: Any, src_label: str) -> None:
+            if isinstance(raw_items, list):
+                for it in raw_items:
+                    if isinstance(it, dict):
+                        top_entries.append((it, src_label))
+
         try:
             top_res = await social_api.get_weekly_top(limit=100)
-            items = (
-                top_res.get("top") or top_res.get("items") or []
-                if isinstance(top_res, dict)
-                else top_res if isinstance(top_res, list) else []
-            )
-            for item in items:
-                if isinstance(item, dict):
-                    top_entries.append((item, "weekly_top"))
+            items = top_res.get("top") or top_res.get("items") or [] if isinstance(top_res, dict) else top_res
+            _append_items(items, "weekly_top")
         except Exception as e:
-            logger.warning(f"Ошибка загрузки weekly_top: {e}")
+            logger.warning("[DISCOVERY] Ошибка загрузки weekly_top: %s", e)
 
         try:
             ach_res = await social_api.get_top_achievements(limit=100)
-            items = (
-                ach_res.get("achievements") or ach_res.get("top") or ach_res.get("items") or []
-                if isinstance(ach_res, dict)
-                else ach_res if isinstance(ach_res, list) else []
-            )
-            for item in items:
-                if isinstance(item, dict):
-                    top_entries.append((item, "achievements"))
+            items = ach_res.get("achievements") or ach_res.get("top") or ach_res.get("items") or [] if isinstance(ach_res, dict) else ach_res
+            _append_items(items, "achievements")
         except Exception as e:
-            logger.warning(f"Ошибка загрузки top_achievements: {e}")
+            logger.warning("[DISCOVERY] Ошибка загрузки top_achievements: %s", e)
+
+        if hasattr(social_api, "get_friend_top100"):
+            try:
+                f100_res = await social_api.get_friend_top100()
+                items = f100_res.get("data") or f100_res.get("items") or f100_res.get("top") or [] if isinstance(f100_res, dict) else f100_res
+                _append_items(items, "weekly_top")
+            except Exception as e:
+                logger.debug("[DISCOVERY] Ошибка загрузки /api/friend/top100: %s", e)
+
+        if hasattr(social_api, "get_prisons_tops_all"):
+            try:
+                pt_res = await social_api.get_prisons_tops_all()
+                tops_list = pt_res.get("tops") if isinstance(pt_res, dict) else []
+                if isinstance(tops_list, list):
+                    for pr in tops_list:
+                        if not isinstance(pr, dict):
+                            continue
+                        for key_name in ("dayTop", "nightTop"):
+                            val = pr.get(key_name)
+                            if isinstance(val, dict):
+                                top_entries.append((val, "weekly_top"))
+                            elif isinstance(val, list):
+                                _append_items(val, "weekly_top")
+            except Exception as e:
+                logger.debug("[DISCOVERY] Ошибка загрузки /api/prisons/tops-all: %s", e)
+
+        if hasattr(social_api, "get_dungeon_run_ratings"):
+            try:
+                dr_res = await social_api.get_dungeon_run_ratings()
+                items = (
+                    dr_res.get("items") or dr_res.get("ratings") or dr_res.get("players") or dr_res.get("data") or []
+                    if isinstance(dr_res, dict)
+                    else dr_res
+                )
+                _append_items(items, "weekly_top")
+            except Exception as e:
+                logger.debug("[DISCOVERY] Ошибка загрузки /api/dungeons/run/ratings: %s", e)
+
+        if hasattr(social_api, "get_masters_list") and hasattr(social_api, "get_master_top"):
+            try:
+                m_res = await social_api.get_masters_list()
+                m_items = m_res.get("masters") or m_res.get("data") or m_res.get("items") or [] if isinstance(m_res, dict) else m_res
+                master_ids = [
+                    _safe_int(m.get("id") or m.get("masterId"))
+                    for m in (m_items if isinstance(m_items, list) else [])
+                    if isinstance(m, dict) and _safe_int(m.get("id") or m.get("masterId")) > 0
+                ]
+                if master_ids:
+                    c_state = await get_discovery_cursor_state(db_engine) if db_engine else {"masters_cursor": 0}
+                    m_cur = int(c_state.get("masters_cursor") or 0) % len(master_ids)
+                    batch_m = [master_ids[(m_cur + i) % len(master_ids)] for i in range(min(3, len(master_ids)))]
+                    for mid in batch_m:
+                        try:
+                            mt_res = await social_api.get_master_top(mid)
+                            mt_items = (
+                                mt_res.get("data") or mt_res.get("top") or mt_res.get("items") or []
+                                if isinstance(mt_res, dict)
+                                else mt_res
+                            )
+                            _append_items(mt_items, "weekly_top")
+                        except Exception as me:
+                            logger.debug("[DISCOVERY] Ошибка загрузки /api/masters/%s/top: %s", mid, me)
+                    if db_engine:
+                        c_state["masters_cursor"] = (m_cur + len(batch_m)) % len(master_ids)
+                        await save_discovery_cursor_state(c_state, db_engine)
+            except Exception as e:
+                logger.debug("[DISCOVERY] Ошибка загрузки /api/masters: %s", e)
 
         if not top_entries or not db_engine:
             self.rate_guard.record_weekly_top_scan()
-            return {"success": True, "synced": len(top_entries)}
-
-        now = datetime.utcnow()
-        synced_count = 0
+            return {"success": True, "synced": len(top_entries), "totalSeen": len(top_entries), "newAdded": 0}
 
         merged_by_uid: Dict[int, Dict[str, Any]] = {}
         for entry, src in top_entries:
-            uid = entry.get("userId") or entry.get("id")
-            if not uid:
+            uid_int = _safe_int(entry.get("userId") or entry.get("id"))
+            if uid_int <= 0:
                 continue
-            uid_int = int(uid)
-            dmg = int(entry.get("damage") or entry.get("totalDamage") or 0)
-            authority = int(entry.get("authority") or 0)
-            lvl = int(entry.get("level") or entry.get("lvl") or 0)
+            dmg = _safe_int(entry.get("damage") or entry.get("totalDamage"))
+            authority = _safe_int(entry.get("authority"))
+            lvl = _safe_int(entry.get("level") or entry.get("lvl"))
+            if lvl == 0 and authority > 0:
+                lvl = calculate_level_from_authority(authority)
             nick = entry.get("nickname") or entry.get("name") or f"Игрок {uid_int}"
             photo = entry.get("photoUrl") or entry.get("avatarUrl")
-            if uid_int not in merged_by_uid:
+            prev = merged_by_uid.get(uid_int)
+            if prev is None:
                 merged_by_uid[uid_int] = {
-                    "uid_int": uid_int,
-                    "damage": dmg,
+                    "userId": uid_int,
+                    "totalDamage": dmg,
                     "authority": authority,
                     "level": lvl,
                     "nickname": nick,
@@ -1001,99 +1067,80 @@ class RaidsAPI:
                     "source": src,
                 }
             else:
-                m = merged_by_uid[uid_int]
-                if dmg > m["damage"]:
-                    m["damage"] = dmg
-                if authority > m["authority"]:
-                    m["authority"] = authority
-                if lvl > m["level"]:
-                    m["level"] = lvl
-                if not m["photoUrl"] and photo:
-                    m["photoUrl"] = photo
+                if dmg > prev["totalDamage"]:
+                    prev["totalDamage"] = dmg
+                if authority > prev["authority"]:
+                    prev["authority"] = authority
+                if lvl > prev["level"]:
+                    prev["level"] = lvl
+                if not prev["photoUrl"] and photo:
+                    prev["photoUrl"] = photo
 
-        seen_in_tx: Dict[int, TrackedCandidate] = {}
-        async with get_session(db_engine) as session:
-            for uid_int, data in merged_by_uid.items():
-                dmg = data["damage"]
-                authority = data["authority"]
-                lvl = data["level"]
-                if lvl == 0 and authority > 0:
-                    lvl = calculate_level_from_authority(authority)
-                nick = data["nickname"]
-                photo = data["photoUrl"]
-                src = data["source"]
+        rows_for_upsert = list(merged_by_uid.values())
+        stats = await bulk_upsert_tracked_candidates(
+            rows_for_upsert,
+            source="weekly_top",
+            engine=db_engine,
+            return_stats=True,
+        )
+        synced_count = int(stats.get("total_seen") or 0)
+        new_added = int(stats.get("new_added") or 0)
 
-                cand = seen_in_tx.get(uid_int)
-                if not cand:
-                    stmt = select(TrackedCandidate).where(
-                        TrackedCandidate.user_id == uid_int,
-                    )
-                    cand = (await session.execute(stmt)).scalar_one_or_none()
-
-                if not cand:
-                    cand = TrackedCandidate(
-                        user_id=uid_int,
-                        nickname=nick,
-                        photo_url=photo,
-                        level=lvl,
-                        authority=authority,
-                        prev_authority=authority,
-                        authority_delta=0,
-                        total_damage=dmg,
-                        prev_total_damage=dmg,
-                        damage_delta=0,
-                        poison_damage=0,
-                        gunshot_damage=0,
-                        knife_damage=0,
-                        source=src,
-                        is_active_recently=(dmg > 0),
-                        first_seen_at=now,
-                        last_seen_at=now,
-                        last_snapshot_at=now,
-                    )
-                    cand.score = compute_candidate_score(cand, now)
-                    session.add(cand)
-                    seen_in_tx[uid_int] = cand
-                else:
-                    seen_in_tx[uid_int] = cand
-                    cand.last_seen_at = now
-                    cand.nickname = nick or cand.nickname
-                    if photo:
-                        cand.photo_url = photo
-                    if lvl > 0:
-                        cand.level = max(cand.level, lvl)
-                    if cand.poison_damage == 250 and cand.gunshot_damage == 60 and cand.knife_damage == 30:
-                        cand.poison_damage = 0
-                        cand.gunshot_damage = 0
-                        cand.knife_damage = 0
-                        cand.enriched_at = None
-
-                    elapsed_sec = (now - cand.last_snapshot_at).total_seconds()
-                    if elapsed_sec >= 6 * 3600:
-                        a_delta = max(0, authority - cand.prev_authority) if authority > 0 else 0
-                        d_delta = max(0, dmg - cand.prev_total_damage)
-                        cand.authority_delta = a_delta
-                        cand.damage_delta = d_delta
-                        cand.is_active_recently = (d_delta > 0 or dmg > 0 or a_delta > 0)
-                        if elapsed_sec >= 24 * 3600:
-                            if authority > 0:
-                                cand.prev_authority = authority
-                            cand.prev_total_damage = dmg
-                            cand.last_snapshot_at = now
-                    elif cand.damage_delta > 0 or dmg > 0 or cand.authority_delta > 0:
-                        cand.is_active_recently = True
-
-                    if dmg > 0:
-                        cand.total_damage = max(cand.total_damage, dmg)
-                    if authority > 0:
-                        cand.authority = authority
-                    cand.score = compute_candidate_score(cand, now)
-
-                synced_count += 1
-            await session.commit()
+        try:
+            c_state = await get_discovery_cursor_state(db_engine)
+            c_state["last_tops_scan_ts"] = time.time()
+            src_stats = dict(c_state.get("source_stats") or {})
+            prev_t_st = dict(src_stats.get("tops") or {})
+            src_stats["tops"] = {
+                "total_seen": int(prev_t_st.get("total_seen") or 0) + synced_count,
+                "new_added": int(prev_t_st.get("new_added") or 0) + new_added,
+                "last_batch_seen": synced_count,
+                "last_batch_new": new_added,
+                "last_run_at": datetime.utcnow().isoformat() + "Z",
+            }
+            c_state["source_stats"] = src_stats
+            await save_discovery_cursor_state(c_state, db_engine)
+        except Exception:
+            pass
 
         self.rate_guard.record_weekly_top_scan()
-        return {"success": True, "synced": synced_count}
+        logger.info(
+            "[DISCOVERY] source=tops total_seen=%s new_added=%s",
+            synced_count,
+            new_added,
+        )
+        return {
+            "success": True,
+            "synced": synced_count,
+            "totalSeen": synced_count,
+            "newAdded": new_added,
+        }
+
+    async def run_discovery_cycle(
+        self,
+        social_api: SocialAPI,
+        db_engine: Any,
+        account_id: int = 1,
+        max_guilds: int = 20,
+        tier: str = "accessible",
+    ) -> Dict[str, Any]:
+        """Быстрый цикл глобального Discovery (топы + бригады) без блокировки обогащением."""
+        tops_res: Dict[str, Any] = {}
+        guilds_res: Dict[str, Any] = {}
+        if social_api is not None:
+            tops_res = await self.sync_weekly_top_and_achievements(
+                social_api=social_api,
+                db_engine=db_engine,
+                account_id=account_id,
+            )
+            guilds_res = await self.scan_active_guilds(
+                social_api=social_api,
+                db_engine=db_engine,
+                account_id=account_id,
+                max_guilds=max_guilds,
+                tier=tier,
+            )
+        return {"tops": tops_res, "guilds": guilds_res}
 
     async def scan_news_for_candidates(
         self,
