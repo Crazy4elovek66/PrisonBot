@@ -1,133 +1,96 @@
-# ТЕХНИЧЕСКОЕ ЗАДАНИЕ: АВТОМАТИЧЕСКАЯ ОЧИСТКА НЕАВТОРИЗОВАННЫХ СЛОТОВ (`pending_auth`) ПО ТАЙМАУТУ (TTL 1 ЧАС)
+# ТЕХНИЧЕСКОЕ ЗАДАНИЕ: СНИЖЕНИЕ ЧАСТОТЫ `429` ПРИ СЛИВЕ ЭНЕРГИИ В `PrisonWorker` И ПОНИЖЕНИЕ ЛОГА `HTTP 400` ДЛЯ `/api/interaction/perform`
 
-Ты выступаешь в роли Senior Backend Python инженера (Python 3.10/3.11 / FastAPI / SQLAlchemy 2.0 / PostgreSQL 18 / APScheduler / Pytest).
+Ты выступаешь в роли Senior Backend Python инженера (Python 3.10/3.11 / SQLAlchemy 2.0 / PostgreSQL 18 / Asyncio / Pytest).
 
-После появления первого внешнего пользователя (`#4`, `pending_auth` без привязанной игровой сессии) возникла практическая задача управления емкостью платформы: если человек открыл бота/Mini App, занял слот (`Account` со статусом `pending_auth`), но так и не привязал игровую сессию в течение заданного времени (по умолчанию **1 час**), его пустой слот должен автоматически и полностью удаляться из базы данных, освобождая место для других пользователей.
+По результатам разбора боевого лога (`prisonbot-logs-2026-12-05T21-04-39.txt`) после выката `v3.18.4` выявлены две точечные причины лишнего шума и алертов:
+1. В `workers/prison_worker.py` при сливе энергии подряд (`POST /api/player/prison/<id>/work`) интервал между запросами оказывается слишком коротким (`~0.47-0.65с`), из-за чего игровой API возвращает `429 Too Many Requests` (`Too many requests. Slow down.`), а воркер логирует это как `[ERROR]`, провоцируя ложные алерты в Telegram при рабочем ретрае через 15 секунд.
+2. В `workers/routine_worker.py` (и любом другом месте вызова `POST /api/interaction/perform` для авто-взаимодействий «Качать бицуху» / «Кидать дрожжи») штатный игровой ответ `HTTP 400` (`Ты уже сегодня качнул бицуху этому игроку` / `Ты уже подкинул дрожжей этому игроку сегодня`) пишет повторяющиеся `[WARNING]` в `client.http_client`.
 
-Необходимо реализовать безопасный механизм автоматической очистки просроченных `pending_auth` слотов:
-1. В фоновом планировщике (`APScheduler`) с периодическим запуском (например, каждые 10 минут).
-2. «По требованию» (on-demand) непосредственно в момент проверки свободных слотов при входе нового пользователя - чтобы просроченный пустой слот никогда не блокировал регистрацию нового реального пользователя.
+Необходимо выполнить **строго точечные правки** по этим двум пунктам, не меняя логику выбора тюрем, расчетов энергии, авто-взаимодействий, `OutreachRateGuard`, клиентский Mini App и `version.json`.
 
 **Жесткие ограничения и правила безопасности:**
-- **Абсолютная защита авторизованных аккаунтов и админов:** ни при каких условиях не удалять аккаунты, у которых:
-  - `has_valid_session(SessionData) == True` (есть `access_token`, `refresh_token` или `init_data`);
-  - `status != "pending_auth"` (например `active`, `paused`, `blocked`, `banned`);
-  - `role == "superadmin"` или `owner_tg_id == settings.ADMIN_TG_ID` (при `ADMIN_TG_ID > 0`);
-  - аккаунт запущен в `AccountRuntimeRegistry`.
-- **Чистое каскадное удаление без FK-ошибок в PostgreSQL 18:** переиспользовать (или вынести в общий хелпер в `core/db/accounts_repo.py`) проверенную логику полного удаления аккаунта из БД (как в `test_admin_delete_account.py` / `web/admin_routes.py`), включая `BotConfig`, `SessionData` и связанные записи, а также очистку `StateHub` / кэшей при необходимости.
-- **Корректный повторный вход пользователя:** если удаленный по таймауту пользователь вернется позже и снова откроет бота/Mini App, система должна без ошибок создать для него новый слот `pending_auth` (при наличии свободного места) и провести его по штатному онбордингу.
-- **Не трогать клиентский Mini App, `version.json` и бизнес-логику воркеров:** файлы `web/static/*`, `core/version.py` и `version.json` не изменяются; не менять логику `BossWorker`, `Discovery`, `Enrichment`, `OutreachRateGuard` и `StatusGuard`.
+- **Минимальное вмешательство:** трогать только `workers/prison_worker.py`, вызов `/api/interaction/perform` (например, в `workers/routine_worker.py` / соответствующем методе API-клиента), регрессионные тесты и `RELEASE_NOTES.md`.
+- **Сохранение корректной логики слива энергии:** оставить существующий механизм повторного цикла / переноса остатка энергии при нехватке энергии или временном ограничении запроса, просто задав более бережную паузу между последовательными вызовами `/work` (`~1.2с`, с учетом уже существующего `GameHttpClient` rate-limiter) и не логируя транзиентный `429` с ретраем как тяжелый `[ERROR]`.
+- **Не трогать клиентский Mini App и `version.json`:** файлы `web/static/*`, `core/version.py` и `version.json` не изменяются.
 - **НЕ выполнять** `git commit`, `git push` и ручной SSH/SFTP-деплой на VPS.
-- В `RELEASE_NOTES.md` и рекомендованном сообщении коммита использовать строго нейтральные пользовательские формулировки (`<!-- bump: patch -->`) без упоминания БД, кэша, слотов, админ-панели, воркеров и внутренней архитектуры (обязательно проверить `test_release_notes_neutral_and_admin_zero_emoji`).
+- В `RELEASE_NOTES.md` и рекомендованном сообщении коммита использовать строго нейтральные пользовательские формулировки (`<!-- bump: patch -->`) без упоминания БД, кэша, воркеров, API-эндпоинтов, логов и внутренней архитектуры (обязательно проверить `test_release_notes_neutral_and_admin_zero_emoji`).
 - Во всех файлах, комментариях, текстах, тестах и `RELEASE_NOTES.md` использовать обычный дефис `-` вместо длинного тире.
 
 ---
 
 ## 1. ЦЕЛЬ И БИЗНЕС-ТРЕБОВАНИЯ
 
-### 1.1. Конфигурация таймаута (`core/config.py`)
-- Добавить настройку `PENDING_AUTH_SLOT_TTL_SECONDS: int = 3600` (1 час по умолчанию, читается из `.env` / окружения; при значении `<= 0` автоочистка отключена).
+### 1.1. Бережная пауза между ходками и корректный уровень лога при `429` в `workers/prison_worker.py`
+- Проверить цикл выполнения ходок (`POST /api/player/prison/<id>/work`) и обработку `HTTPStatusError` (`429`) в `workers/prison_worker.py`:
+  1. Между последовательными вызовами ходок в рамках цикла слива энергии добавить мягкую паузу (`~1.2с`), чтобы снизить вероятность `429 Too Many Requests` со стороны игрового сервера.
+  2. Если при выполнении ходки получен `429 Too Many Requests`, логировать это на уровне `WARNING` (а не `ERROR`), сохраняя штатный механизм повторного запуска/дослива остатка энергии. Другие HTTP-ошибки (например `5xx` или `401`/`403`) оставлять с прежним уровнем логирования.
 
-### 1.2. Каноническая функция полной очистки просроченных `pending_auth` слотов (`core/db/accounts_repo.py`)
-- Изучить существующую логику полного удаления аккаунта в `web/admin_routes.py` и `tests/test_admin_delete_account.py`, чтобы гарантировать отсутствие нарушений внешних ключей (`ForeignKeyViolationError`) в PostgreSQL 18.
-- Реализовать в `core/db/accounts_repo.py` функцию `cleanup_stale_pending_auth_accounts(engine, *, ttl_seconds: int, admin_tg_id: int = 0, runtime_registry=None, now: datetime | None = None) -> list[dict]`:
-  1. Если `ttl_seconds <= 0` - сразу вернуть `[]`.
-  2. Выбрать все аккаунты со статусом `Account.status == "pending_auth"`.
-  3. Для каждого кандидата проверить **все** защитные условия:
-     - `account.role != "superadmin"`;
-     - если `admin_tg_id > 0`, то `account.owner_tg_id != admin_tg_id`;
-     - `has_valid_session(session_data) is False`;
-     - если передан `runtime_registry`, аккаунт не активен в рантайме;
-     - вычислить опорное время активности `ref_time = max(created_at, terms_accepted_at)` (если `terms_accepted_at` заполнено, иначе `created_at` - чтобы пользователь, который принял оферту на 55-й минуте, не был удален через 5 минут посреди авторизации);
-     - удалить аккаунт **только** если `(now - ref_time).total_seconds() >= ttl_seconds` (с корректной нормализацией naive/aware UTC).
-  4. Выполнить полное удаление аккаунта и всех зависимых таблиц в транзакции (как при админском удалении), очистить `state_hub.invalidate_account(acc_id)` при наличии, и залогировать `INFO` запись `[SLOT_CLEANUP] Removed stale pending_auth account_id=... tg_id=... username=... age_sec=...`.
-  5. Вернуть список метаданных удаленных аккаунтов (`[{"id": ..., "owner_tg_id": ..., "username": ...}]`). Если удалять некого - не писать лишних логов.
-
-### 1.3. Интеграция в фоновый планировщик и точку проверки свободных слотов
-1. **Фоновая задача (`core/scheduler.py` / `web/app.py`):**
-   - Зарегистрировать глобальную периодическую задачу (интервал `10` минут, `max_instances=1`, `coalesce=True`, `misfire_grace_time=120`), вызывающую `cleanup_stale_pending_auth_accounts(...)`.
-   - Обернуть тело джобы в верхнеуровневый `try/except` с `logger.warning`, чтобы транзиентные сбои не вызывали спам traceback в `apscheduler.executors.default`.
-2. **On-demand очистка при нехватке слотов (`web/auth.py` / `bot/handlers.py`):**
-   - Найти место(а), где проверяется лимит свободных слотов (`MAX_ACCOUNTS` / `max_slots`) при первом входе нового пользователя.
-   - Если свободных слотов не хватает - сначала однократно вызвать `cleanup_stale_pending_auth_accounts(...)`, после чего пересчитать занятые слоты и только при реальном отсутствии свободных мест отказывать в регистрации.
+### 1.2. Тихий `DEBUG`-лог для штатного `HTTP 400` на `/api/interaction/perform`
+- Найти вызов `/api/interaction/perform` при массовых/рутинных взаимодействиях (`routine_worker.py` / API-клиент).
+- Передать `quiet_statuses=(400,)` (по аналогии с `quiet_statuses=(403, 404)` в `client/http_client.py`), чтобы штатные отказы «уже сегодня качнул бицуху / подкинул дрожжей» уходили в `DEBUG` вместо спама `WARNING` в логах.
+- Проверить, что сам подсчет успешно выполненных действий (`выполнено=...`) и остальная логика цикла взаимодействий не меняются.
 
 ---
 
 ## 2. КОНФИГУРАЦИЯ
 
 ### Изменяемые файлы
-- `core/config.py` - параметр `PENDING_AUTH_SLOT_TTL_SECONDS: int = 3600`.
-- `core/db/accounts_repo.py` - функция `cleanup_stale_pending_auth_accounts(...)` и (при необходимости) переиспользуемый хелпер полного каскадного удаления аккаунта из БД.
-- `core/scheduler.py` (или `web/app.py`) - регистрация глобальной периодической джобы очистки просроченных `pending_auth` слотов каждые 10 минут.
-- `web/auth.py` (и `bot/handlers.py`, если там есть проверка лимита слотов) - on-demand вызов очистки перед отказом по лимиту слотов.
-- `tests/test_admin_delete_account.py` и/или `tests/test_admin_panel.py` - регрессионные тесты на TTL-очистку и защиту авторизованных аккаунтов.
+- `workers/prison_worker.py` - пауза между ходками (`~1.2с`) и `WARNING` вместо `ERROR` при транзиентном `429` на `/work`.
+- `workers/routine_worker.py` (и/или API-клиент для `/api/interaction/perform`) - `quiet_statuses=(400,)` на вызове `/api/interaction/perform`.
+- `tests/test_prison_worker.py` и `tests/test_routine_worker.py` (или соответствующие существующие тесты воркеров) - регрессионные тесты.
 - `RELEASE_NOTES.md` - нейтральная пользовательская заметка (`<!-- bump: patch -->`).
 
 ---
 
 ## 3. ЛОГИКА / АРХИТЕКТУРА
 
-### 3.1. Алгоритм отбора и безопасного удаления
+### 3.1. Схема точечных исправлений
 ```text
-Триггер 1: Глобальная джоба APScheduler (раз в 10 мин)
-Триггер 2: On-demand при достижении лимита слотов новым пользователем
-  │
-  ▼
-cleanup_stale_pending_auth_accounts(ttl_seconds=3600)
-  ├── Выборка Account WHERE status == "pending_auth"
-  ├── Фильтры безопасности (ОБЯЗАТЕЛЬНЫ ВСЕ):
-  │     ├── role != "superadmin" И owner_tg_id != ADMIN_TG_ID
-  │     ├── has_valid_session(SessionData) == False
-  │     ├── не запущен в AccountRuntimeRegistry
-  │     └── now - max(created_at, terms_accepted_at) >= ttl_seconds
-  └── Каскадное удаление из PostgreSQL 18 + invalidate StateHub + INFO лог [SLOT_CLEANUP]
+1. workers/prison_worker.py:
+   └── Между последовательными /work -> пауза ~1.2с
+   └── При HTTP 429 -> logger.warning(...) вместо logger.error(...) + штатный ретрай/дослив
+2. /api/interaction/perform (рутинные взаимодействия):
+   └── quiet_statuses=(400,) -> штатный отказ "уже сегодня" пишется в DEBUG, а не в WARNING
 ```
 
 ### 3.2. Обновление `RELEASE_NOTES.md`
 ```markdown
 <!-- bump: patch -->
-Уточнен учет активных пользователей и добавлена автоматическая очистка незавершенных подключений.
+Повышена плавность выполнения ходок и уменьшен лишний шум в журнале при ежедневных взаимодействиях.
 ```
 
 ---
 
 ## 4. ТЕСТИРОВАНИЕ
 
-1. **Новые регрессионные тесты (`tests/test_admin_delete_account.py` / `tests/test_admin_panel.py`):**
-   - **Удаление просроченного `pending_auth` слота:** аккаунт `pending_auth` без сессии с `created_at = now - 65 мин` (включая кейс с принятым соглашением `terms_accepted_at = now - 61 мин`) полностью удаляется из `accounts`, `bot_configs` и зависимых таблиц без ошибок FK.
-   - **Сохранение свежего `pending_auth` слота и учет `terms_accepted_at`:** аккаунт `pending_auth`, созданный 70 минут назад, но принявший оферту 10 минут назад (`terms_accepted_at = now - 10 мин`), **НЕ удаляется**.
-   - **Жесткая защита авторизованных аккаунтов и админов:**
-     - аккаунт с валидной `SessionData` (даже если его статус по ошибке `pending_auth` и возраст > 2 часов) **НЕ удаляется**;
-     - аккаунт со статусом `active` / `paused` **НЕ удаляется**;
-     - аккаунт с `role="superadmin"` или `owner_tg_id == ADMIN_TG_ID` **НЕ удаляется**.
-   - **On-demand освобождение слота при регистрации:** при `max_slots` заполненных просроченным `pending_auth` аккаунтом вход нового пользователя автоматически очищает просроченный слот и успешно регистрирует нового пользователя.
-   - **Повторный вход удаленного пользователя:** после удаления просроченного `pending_auth` аккаунта повторный вход того же `tg_id` корректно создает новый слот без конфликтов.
-   - **Нейтральность `RELEASE_NOTES.md`:** прогон `test_release_notes_neutral_and_admin_zero_emoji`.
+1. **Новые регрессионные тесты:**
+   - В тестах `PrisonWorker`: при серии ходок выдерживается пауза между запросами (`~1.2с`), а при ответе `429 Too Many Requests` пишется `WARNING` (не `ERROR`), после чего цикл корректно планирует дослив остатка энергии.
+   - В тестах рутинных взаимодействий (`/api/interaction/perform`): при ответе `HTTP 400` («уже сегодня...») в `caplog` нет записей уровня `WARNING` от `client.http_client`, а счетчик выполненных действий и работа воркера сохраняются как раньше.
+   - Нейтральность `RELEASE_NOTES.md`: прогон `test_release_notes_neutral_and_admin_zero_emoji`.
 2. **Полный регрессионный прогон на PostgreSQL 18.7:**
-   - `python -m pytest -v tests/test_admin_delete_account.py tests/test_admin_panel.py tests/test_terms_and_dynamic_sync.py tests/test_phase3c_lifecycle_manager.py` -> `0 failed`, `0 errors`.
+   - `python -m pytest -v tests/test_prison_worker.py tests/test_routine_worker.py` -> `0 failed`, `0 errors`.
    - `python -m pytest -q tests/` -> `0 failed`, `0 errors`, без висячих схем `t_*` и таблиц в `public`.
 
 ---
 
 ## 5. ПОРЯДОК РЕАЛИЗАЦИИ ДЛЯ АГЕНТА
 
-- [ ] **Шаг 1. Анализ удаления аккаунтов и проверки лимита слотов**:
-  - Проверить текущую реализацию каскадного удаления аккаунта в `web/admin_routes.py` / `core/db/accounts_repo.py` и точки проверки свободных слотов в `web/auth.py` / `bot/handlers.py`.
-- [ ] **Шаг 2. Реализация TTL-очистки и интеграция**:
-  - Добавить `PENDING_AUTH_SLOT_TTL_SECONDS = 3600` в `core/config.py`.
-  - Реализовать `cleanup_stale_pending_auth_accounts(...)` в `core/db/accounts_repo.py` со всеми защитами (админ, валидная сессия, `max(created_at, terms_accepted_at)`, рантайм, каскадное удаление в PostgreSQL 18).
-  - Подключить периодическую джобу раз в 10 минут и on-demand вызов перед отказом по лимиту слотов.
+- [ ] **Шаг 1. Точечный анализ `prison_worker.py` и места вызова `/api/interaction/perform`**:
+  - Найти цикл ходок и обработку `429` в `workers/prison_worker.py`, а также вызов `/api/interaction/perform` в `workers/routine_worker.py` / клиенте.
+- [ ] **Шаг 2. Минимальные правки и обновление `RELEASE_NOTES.md`**:
+  - Добавить паузу `~1.2с` между ходками и `logger.warning` при `429` в `workers/prison_worker.py`.
+  - Добавить `quiet_statuses=(400,)` на вызове `/api/interaction/perform`.
   - Обновить `RELEASE_NOTES.md` (`<!-- bump: patch -->`), не трогая `web/static/*`, `core/version.py` и `version.json`.
-- [ ] **Шаг 3. Тесты и финальная верификация**:
-  - Написать регрессионные тесты по всем кейсам из раздела `4`.
+- [ ] **Шаг 3. Регрессионные тесты и финальная верификация**:
+  - Добавить тесты на паузу/429 в `PrisonWorker` и на `quiet_statuses=(400,)` при `/api/interaction/perform`.
   - Прогнать целевые тесты и полный `python -m pytest -q tests/` на PostgreSQL 18.7 (`0 failed`, `0 errors`).
   - Очистить `__pycache__` и `.pytest_cache`, убедиться в чистоте `prisonbot_test` и `git status --short` (`git commit` и `git push` НЕ делать!).
-  - В итоговом отчете указать: 1) параметры и защитные фильтры автоочистки, 2) точки интеграции (фоновая джоба + on-demand при проверке слотов), 3) результаты тестов и рекомендованное **нейтральное русскоязычное commit-сообщение**.
+  - В итоговом отчете кратко описать оба исправления, результаты тестов и рекомендованное **нейтральное русскоязычное commit-сообщение**.
 
 ### Команды верификации
 
 ```bash
-python -m pytest -v tests/test_admin_delete_account.py tests/test_admin_panel.py tests/test_terms_and_dynamic_sync.py tests/test_phase3c_lifecycle_manager.py
+python -m pytest -v tests/test_prison_worker.py tests/test_routine_worker.py
 python -m pytest -q tests/
 git status --short
 ```
