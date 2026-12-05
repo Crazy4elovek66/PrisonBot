@@ -572,3 +572,72 @@ console.log(JSON.stringify({ countText: countEl.textContent, html: tbody.innerHT
     assert "<script>alert(1)</script>" not in res["html"]
     assert "&lt;b&gt;Привет&lt;/b&gt;" in res["html"]
     assert "Исключен (Админ)" in res["html"]
+
+
+@pytest.mark.asyncio
+async def test_status_guard_header_counters_and_msk_timezone(monkeypatch):
+    from datetime import datetime
+    import httpx
+    from bot.handlers import bot_context
+    from core.config import settings
+    from core.db.engine import get_session, init_db
+    from core.models import Account, BotConfig, SessionData
+    from core.status_guard_settings import set_global_status_guard_enabled
+    from tests._db_helpers import create_test_pg_engine, dispose_test_pg_engine
+    from web.app import create_app
+
+    engine = await create_test_pg_engine()
+    app = create_app()
+    orig_engine = bot_context.db_engine
+    try:
+        await init_db(engine)
+        await set_global_status_guard_enabled(True, engine=engine, sync_all_configs=False)
+        enforced_utc = datetime(2026, 12, 4, 19, 24, 18)
+        async with get_session(engine) as session:
+            session.add_all([
+                Account(id=1, phone="+79990000301", nickname="Кодер", role="superadmin", owner_tg_id=437225657),
+                Account(id=2, phone="+79990000302", nickname="wick_mode", role="user", owner_tg_id=888111),
+            ])
+            await session.flush()
+            session.add_all([
+                SessionData(account_id=1, access_token="tok_adm"),
+                SessionData(account_id=2, access_token="tok_usr"),
+            ])
+            session.add_all([
+                BotConfig(
+                    account_id=1,
+                    status_guard_enabled=True,
+                    status_guard_text="Самые шустрые уже кайфуют @obwak_bot",
+                    status_guard_last_observed="B" * 55,
+                    thoughts_last_seen_text="B" * 55,
+                    thoughts_last_applied_at=enforced_utc,
+                    status_guard_last_enforced_at=enforced_utc,
+                ),
+                BotConfig(
+                    account_id=2,
+                    status_guard_enabled=True,
+                    thoughts_short_signature="@obwak_bot",
+                    thoughts_full_phrase="Все по красоте и на автомате @obwak_bot",
+                    status_guard_last_observed="Все по красоте и на автомате @obwak_bot",
+                    thoughts_last_seen_text="Все по красоте и на автомате @obwak_bot",
+                    thoughts_last_applied_at=enforced_utc,
+                    status_guard_last_enforced_at=enforced_utc,
+                ),
+            ])
+            await session.commit()
+
+        monkeypatch.setattr(settings, "WEB_ADMIN_TOKEN", "sg_cnt_tok")
+        bot_context.db_engine = engine
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            r = await client.get("/api/v1/admin/status-guard", headers={"X-Admin-Token": "sg_cnt_tok"})
+            assert r.status_code == 200
+            data = r.json()
+            assert data["applied_accounts"] == 1
+            assert data["lastEnforcedAt"] == "2026-12-04T19:24:18Z"
+            adm_u = next(u for u in data["users"] if u["account_id"] == 1)
+            assert adm_u["last_applied_at"] == "2026-12-04T19:24:18Z"
+            assert adm_u["is_synced"] is False
+    finally:
+        bot_context.db_engine = orig_engine
+        await dispose_test_pg_engine(engine)

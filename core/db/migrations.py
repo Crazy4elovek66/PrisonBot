@@ -348,8 +348,8 @@ def _migrate_cleanup_obsolete_boss_targets(connection) -> None:
 
 
 def _migrate_cleanup_garbage_status_texts(connection) -> None:
-    """Сбрасывает мусорные строки из повторяющихся символов B/В (например 'B'*55) в bot_configs."""
-    import re
+    """Сбрасывает синтетические мусорные строки (>= 15 одинаковых символов, например 'B'*55) в bot_configs."""
+    from client.api.player import _is_garbage_status_message
 
     bot_cfg_cols = _get_columns(connection, "bot_configs") or set()
     target_cols = [
@@ -359,7 +359,6 @@ def _migrate_cleanup_garbage_status_texts(connection) -> None:
     if not target_cols:
         return
 
-    garbage_re = re.compile(r"^[BВ]{20,}$")
     sel_cols = ", ".join(target_cols)
     rows = connection.execute(text(f"SELECT id, {sel_cols} FROM bot_configs")).fetchall()
     for row in rows:
@@ -367,7 +366,7 @@ def _migrate_cleanup_garbage_status_texts(connection) -> None:
         updates = {}
         for idx, col in enumerate(target_cols, start=1):
             val = row[idx]
-            if isinstance(val, str) and garbage_re.fullmatch(val.strip()):
+            if isinstance(val, str) and _is_garbage_status_message(val):
                 updates[col] = None if col == "thoughts_last_seen_text" else ""
         if updates:
             set_sql = ", ".join(f"{k} = :{k}" for k in updates)

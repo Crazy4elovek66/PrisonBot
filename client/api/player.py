@@ -12,7 +12,14 @@ from client.http_client import GameHttpClient
 logger = logging.getLogger(__name__)
 
 MAX_STATUS_MESSAGE_LENGTH = 55
+_MIN_GARBAGE_STATUS_LEN = 15
 _HTML_TAG_RE = re.compile(r"<.*?>")
+
+
+def _is_garbage_status_message(text: Any) -> bool:
+    """Возвращает True для синтетических/мусорных строк из >= 15 одинаковых символов (игнорируя пробелы)."""
+    compact = "".join(str(text or "").split())
+    return len(compact) >= _MIN_GARBAGE_STATUS_LEN and len(set(compact)) == 1
 
 CACHE_FILE_PATH = Path(__file__).resolve().parent.parent.parent / "storage" / "tattoo_clothing_cache.json"
 
@@ -120,7 +127,13 @@ class PlayerAPI:
                         return str(vsrc.get("statusMessage") or "")
         return ""
 
-    async def update_status_message(self, text: str) -> Dict[str, Any]:
+    async def update_status_message(
+        self,
+        text: str,
+        *,
+        source: str = "unknown",
+        account_id: Optional[int] = None,
+    ) -> Dict[str, Any]:
         """
         Обновляет «мысль» (статус) персонажа в игре.
         Контракт (bundle.js -> Ce.Q.PLAYER.SET_STATUS):
@@ -133,10 +146,48 @@ class PlayerAPI:
             raise ValueError(
                 f"Status message exceeds max length ({len(cleaned)} > {MAX_STATUS_MESSAGE_LENGTH})"
             )
+        if _is_garbage_status_message(cleaned):
+            logger.warning(
+                "[STATUS_WRITE_BLOCKED] account_id=%s source=%s reason=garbage_text text=%r",
+                account_id,
+                source,
+                cleaned,
+            )
+            raise ValueError("Refusing to write synthetic/garbage status message")
+
+        logger.info(
+            "[STATUS_WRITE] account_id=%s source=%s text=%r",
+            account_id,
+            source,
+            cleaned,
+        )
         resp = await self.http.post("/api/player/set-status", json={"text": cleaned})
         resp.raise_for_status()
         self.invalidate_init_cache()
-        return resp.json()
+        data = resp.json()
+        status_code = getattr(resp, "status_code", 200)
+        if isinstance(data, dict):
+            resp_success = data.get("success")
+            resp_msg = data.get("statusMessage")
+            logger.info(
+                "[STATUS_WRITE_RESULT] account_id=%s source=%s http=%s success=%s statusMessage=%r",
+                account_id,
+                source,
+                status_code,
+                resp_success,
+                resp_msg,
+            )
+            if resp_success is False:
+                raise RuntimeError(str(data.get("message") or "Game server rejected statusMessage update"))
+        else:
+            logger.info(
+                "[STATUS_WRITE_RESULT] account_id=%s source=%s http=%s raw=%r",
+                account_id,
+                source,
+                status_code,
+                data,
+            )
+        return data
 
     async def update_beard(self) -> Dict[str, Any]:
         """Проверка и бритье бороды."""

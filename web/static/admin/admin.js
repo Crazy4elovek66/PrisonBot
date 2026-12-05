@@ -738,9 +738,14 @@ function initAdminUi() {
       });
       renderStatusGuard(res);
       await loadStatusGuardSummary();
-      showAdminToast("Мысль применена в игре");
+      if (res && res.verified === false) {
+        showAdminToast(res.detail || `Мысль не подтверждена в игре: ${res.observed || "-"}`, "err");
+      } else {
+        showAdminToast("Мысль применена и подтверждена в игре");
+      }
     } catch (err) {
-      showAdminToast(err.message, "err");
+      showAdminToast(err.message || "Не удалось применить мысль", "err");
+      await loadStatusGuardSummary();
     }
   });
 

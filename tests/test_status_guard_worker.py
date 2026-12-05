@@ -110,7 +110,11 @@ async def test_status_guard_worker_lifecycle(tmp_path, monkeypatch):
     res_enforced = await worker.run_cycle()
     assert res_enforced["status"] == "ok"
     assert res_enforced["enforced"] is True
-    player_api.update_status_message.assert_awaited_once_with("Моя мысль")
+    player_api.update_status_message.assert_awaited_once_with(
+        "Моя мысль",
+        source="status_guard_worker",
+        account_id=1,
+    )
     state_hub.notify_mutation.assert_called_once()
 
     async with get_session(engine) as session:
@@ -154,9 +158,13 @@ async def test_admin_status_guard_endpoints_and_acl(tmp_path, monkeypatch):
     orig_player_api = bot_context.player_api
     orig_sg_worker = getattr(bot_context, "status_guard_worker", None)
 
+    mock_state = {"msg": "Игровая мысль"}
     mock_player_api = AsyncMock()
-    mock_player_api.get_status_message = AsyncMock(return_value="Игровая мысль")
-    mock_player_api.update_status_message = AsyncMock(return_value={"success": True, "statusMessage": "Новая мысль"})
+    mock_player_api.get_status_message = AsyncMock(side_effect=lambda force=False: mock_state["msg"])
+    def _mock_set(t, **kw):
+        mock_state["msg"] = t
+        return {"success": True, "statusMessage": t}
+    mock_player_api.update_status_message = AsyncMock(side_effect=_mock_set)
 
     bot_context.db_engine = engine
     bot_context.player_api = mock_player_api
@@ -384,7 +392,11 @@ async def test_three_level_thoughts_modes_auto_transition_and_api(monkeypatch):
             assert th_off["max_user_len"] == 55
             assert th_off["effective_preview"] == "Д" * 52
             assert "@obwak_bot" not in th_off["effective_preview"]
-            off_usr_api.update_status_message.assert_awaited_once_with("Д" * 52)
+            off_usr_api.update_status_message.assert_awaited_once_with(
+                "Д" * 52,
+                source="thoughts_patch",
+                account_id=usr_id,
+            )
 
         # Сбрасываем custom_text и включаем глобальный режим (enabled=True)
         async with get_session(engine) as session:
@@ -432,7 +444,7 @@ async def test_three_level_thoughts_modes_auto_transition_and_api(monkeypatch):
         # 3. Обычный аккаунт с пустым текстом -> Уровень 3 (полная фраза из пула)
         usr_api = AsyncMock()
         usr_api.get_status_message = AsyncMock(return_value="")
-        usr_api.update_status_message = AsyncMock(side_effect=lambda t: {"success": True, "statusMessage": t})
+        usr_api.update_status_message = AsyncMock(side_effect=lambda t, **kw: {"success": True, "statusMessage": t})
         usr_worker = StatusGuardWorker(account_id=usr_id, player_api=usr_api, db_engine=engine, write_cooldown_sec=60.0)
         res_u1 = await usr_worker.run_cycle()
         assert res_u1["status"] == "ok" and res_u1["enforced"] is True
@@ -608,9 +620,12 @@ async def test_admin_status_guard_manual_apply_and_migration_cleans_garbage(monk
         # POST /api/v1/admin/status-guard/apply вручную применяет мысль админа и синхронизирует /admin
         monkeypatch.setattr(settings, "WEB_ADMIN_TOKEN", "adm_apply_tok")
         monkeypatch.setattr(bot_context, "db_engine", engine)
+        adm_state = {"msg": "Ручная мысль админа"}
         adm_api = AsyncMock()
-        adm_api.update_status_message = AsyncMock(side_effect=lambda t: {"success": True, "statusMessage": t})
-        adm_api.get_status_message = AsyncMock(return_value="Считано из игры вручную")
+        adm_api.update_status_message = AsyncMock(
+            side_effect=lambda t, **kw: {"success": True, "statusMessage": t}
+        )
+        adm_api.get_status_message = AsyncMock(side_effect=lambda force=False: adm_state["msg"])
         monkeypatch.setattr(bot_context, "player_api", adm_api)
         monkeypatch.setattr(bot_context, "status_guard_worker", None)
         monkeypatch.setattr(runtime_registry.get_or_create(adm_id), "player_api", adm_api)
@@ -625,10 +640,15 @@ async def test_admin_status_guard_manual_apply_and_migration_cleans_garbage(monk
             assert r_apply.status_code == 200
             body = r_apply.json()
             assert body["success"] is True
+            assert body["verified"] is True
             assert body["applied"] == "Ручная мысль админа"
             assert body["lastObserved"] == "Ручная мысль админа"
             assert body["last_observed"] == "Ручная мысль админа"
-            adm_api.update_status_message.assert_awaited_once_with("Ручная мысль админа")
+            adm_api.update_status_message.assert_awaited_once_with(
+                "Ручная мысль админа",
+                source="admin_manual_apply",
+                account_id=adm_id,
+            )
 
             # Обычный пользователь не затронут
             usr_check = await get_or_create_config(usr_id, engine)
@@ -650,6 +670,7 @@ async def test_admin_status_guard_manual_apply_and_migration_cleans_garbage(monk
             assert adm_row["last_checked_at"] is not None
 
             # Кнопка «Считать из игры» синхронно обновляет оба блока
+            adm_state["msg"] = "Считано из игры вручную"
             r_sync = client.post(
                 f"/api/v1/admin/status-guard/sync?account_id={adm_id}",
                 headers={"X-Admin-Token": "adm_apply_tok"},
@@ -668,5 +689,72 @@ async def test_admin_status_guard_manual_apply_and_migration_cleans_garbage(monk
             assert sg_json2["last_observed"] == "Считано из игры вручную"
             assert adm_row2["current_thought"] == "Считано из игры вручную"
             assert adm_row2["in_game_text"] == "Считано из игры вручную"
+    finally:
+        await dispose_test_pg_engine(engine)
+
+
+@pytest.mark.asyncio
+async def test_player_api_rejects_garbage_status_and_server_rejection():
+    mock_http = AsyncMock()
+    api = PlayerAPI(http_client=mock_http)
+
+    for garbage in ("B" * 55, "A" * 20, "1" * 15, "B " * 20):
+        with pytest.raises(ValueError, match="synthetic/garbage"):
+            await api.update_status_message(garbage, source="test", account_id=1)
+    mock_http.post.assert_not_awaited()
+
+    resp_fail = MagicMock()
+    resp_fail.status_code = 200
+    resp_fail.raise_for_status = MagicMock()
+    resp_fail.json.return_value = {"success": False, "message": "Denied"}
+    mock_http.post = AsyncMock(return_value=resp_fail)
+    with pytest.raises(RuntimeError, match="Denied"):
+        await api.update_status_message("Нормальная мысль", source="test", account_id=1)
+
+
+@pytest.mark.asyncio
+async def test_admin_manual_apply_post_verification_mismatch_keeps_applied_at_untouched(monkeypatch):
+    from fastapi.testclient import TestClient
+    from bot.handlers import bot_context
+    from core.config import settings
+    from core.runtime_registry import runtime_registry
+    from web.app import create_app
+
+    engine = await create_test_pg_engine()
+    try:
+        await init_db(engine)
+        async with get_session(engine) as session:
+            session.add(Account(id=1, phone="+79990000999", nickname="Coder", role="superadmin", owner_tg_id=437225657))
+            session.add(BotConfig(account_id=1, status_guard_enabled=True, status_guard_text="Целевая мысль"))
+            await session.commit()
+
+        adm_api = AsyncMock()
+        adm_api.update_status_message = AsyncMock(return_value={"success": True, "statusMessage": "Целевая мысль"})
+        adm_api.get_status_message = AsyncMock(return_value="B" * 55)
+
+        monkeypatch.setattr(settings, "WEB_ADMIN_TOKEN", "verify_fail_tok")
+        monkeypatch.setattr(bot_context, "db_engine", engine)
+        monkeypatch.setattr(bot_context, "player_api", adm_api)
+        monkeypatch.setattr(bot_context, "status_guard_worker", None)
+        monkeypatch.setattr(runtime_registry.get_or_create(1), "player_api", adm_api)
+        monkeypatch.setattr(runtime_registry.get_or_create(1), "db_engine", engine)
+
+        with TestClient(create_app()) as client:
+            r = client.post(
+                "/api/v1/admin/status-guard/apply?account_id=1",
+                headers={"X-Admin-Token": "verify_fail_tok"},
+                json={"text": "Целевая мысль"},
+            )
+            assert r.status_code == 502
+            body = r.json()
+            assert body["verified"] is False
+            assert body["observed"] == "B" * 55
+            assert "Игра не сохранила новую мысль" in body["detail"]
+
+        cfg_after = await get_or_create_config(1, engine)
+        assert cfg_after.thoughts_last_applied_at is None
+        assert cfg_after.status_guard_last_enforced_at is None
+        assert cfg_after.thoughts_last_seen_text == "B" * 55
+        assert cfg_after.status_guard_last_observed == "B" * 55
     finally:
         await dispose_test_pg_engine(engine)

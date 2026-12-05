@@ -8,7 +8,7 @@ from typing import Any, Dict, Optional, Tuple
 
 from sqlalchemy import select, update
 
-from client.api.player import MAX_STATUS_MESSAGE_LENGTH
+from client.api.player import MAX_STATUS_MESSAGE_LENGTH, _is_garbage_status_message
 from core.config import (
     ADMIN_DEFAULT_THOUGHT,
     FULL_THOUGHT_PHRASES,
@@ -442,6 +442,9 @@ class StatusGuardWorker:
         prev_custom_text: str = "",
     ) -> Dict[str, Any]:
         try:
+            if is_admin:
+                return {"status": "skipped", "reason": "admin_exempt", "target": target}
+
             cached = None if force else self._get_fresh_cached_status()
             actual_raw = cached if cached is not None else await self.player_api.get_status_message(force=True)
             actual = str(actual_raw or "")
@@ -466,7 +469,7 @@ class StatusGuardWorker:
                             short_signature=short_signature,
                             full_phrase=full_phrase,
                         )
-                    elif observed_trimmed and observed_trimmed not in FULL_THOUGHT_PHRASES:
+                    elif observed_trimmed and observed_trimmed not in FULL_THOUGHT_PHRASES and not _is_garbage_status_message(observed_trimmed):
                         # Пользователь ввел свой текст в игре -> извлекаем чистый текст и переводим в Уровень 2
                         extracted = strip_known_thought_suffix(observed_trimmed, short_signature)
                         max_user = get_user_thoughts_max_len(False, short_signature)
@@ -519,7 +522,24 @@ class StatusGuardWorker:
                     "observed": actual,
                 }
 
-            res = await self.player_api.update_status_message(target)
+            if _is_garbage_status_message(target):
+                logger.warning(
+                    "[STATUS_GUARD_BLOCKED] account_id=%s reason=garbage_target target=%r",
+                    self.account_id,
+                    target,
+                )
+                return {
+                    "status": "skipped",
+                    "reason": "garbage_target",
+                    "target": target,
+                    "observed": actual,
+                }
+
+            res = await self.player_api.update_status_message(
+                target,
+                source="status_guard_worker",
+                account_id=self.account_id,
+            )
             if isinstance(res, dict) and res.get("success") is False:
                 raise RuntimeError(res.get("message") or "Failed to update statusMessage")
 

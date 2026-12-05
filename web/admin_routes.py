@@ -125,7 +125,7 @@ def _serialize_status_guard(cfg: BotConfig) -> Dict[str, Any]:
         "intervalMinutes": int(getattr(cfg, "status_guard_interval_minutes", 3) or 3),
         "lastObserved": observed if observed is not None else "",
         "last_observed": observed,
-        "lastEnforcedAt": last_enforced.isoformat() if last_enforced else None,
+        "lastEnforcedAt": (last_enforced.isoformat() + "Z") if last_enforced else None,
         "lastCheckedAt": (last_checked.isoformat() + "Z") if last_checked else None,
         "maxLength": MAX_STATUS_MESSAGE_LENGTH,
     }
@@ -959,8 +959,6 @@ async def get_admin_status_guard(account_id: int = 1) -> Dict[str, Any]:
                     enabled_accounts += 1
                 if is_en or has_txt:
                     customized_accounts += 1
-                if getattr(c, "status_guard_last_enforced_at", None) is not None:
-                    applied_accounts += 1
 
             # Один оптимизированный SQL-запрос только по авторизованным аккаунтам (без запросов к игровому API)
             auth_stmt = (
@@ -1002,6 +1000,8 @@ async def get_admin_status_guard(account_id: int = 1) -> Dict[str, Any]:
                     and target_th
                     and " ".join(str(seen_th).split()).strip() == " ".join(str(target_th).split()).strip()
                 )
+                if is_synced and not is_adm:
+                    applied_accounts += 1
                 disp_name = acc_row.nickname or acc_row.owner_username or f"#{acc_row.id}"
                 users_list.append({
                     "account_id": int(acc_row.id),
@@ -1198,7 +1198,8 @@ async def apply_admin_status_guard(
     account_id: int = 1,
 ) -> Dict[str, Any]:
     """Принудительно применяет целевую мысль админского аккаунта в игре вручную из /admin."""
-    from client.api.player import MAX_STATUS_MESSAGE_LENGTH
+    from fastapi.responses import JSONResponse
+    from client.api.player import MAX_STATUS_MESSAGE_LENGTH, _is_garbage_status_message
 
     engine = _get_engine()
     target_account_id, _ = await _resolve_admin_account(engine, account_id)
@@ -1211,6 +1212,11 @@ async def apply_admin_status_guard(
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
                 detail=f"Текст мысли не должен превышать {MAX_STATUS_MESSAGE_LENGTH} символов",
+            )
+        if _is_garbage_status_message(target):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Недопустимая синтетическая строка мысли",
             )
         async with get_session(engine) as session:
             await session.execute(
@@ -1226,28 +1232,108 @@ async def apply_admin_status_guard(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail="Укажите текст мысли персонажа",
         )
+    if _is_garbage_status_message(target):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Недопустимая синтетическая строка мысли",
+        )
 
     player_api = _get_account_player_api(target_account_id)
     if player_api is None:
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="PlayerAPI недоступен")
 
-    res = await player_api.update_status_message(target)
+    try:
+        res = await player_api.update_status_message(
+            target,
+            source="admin_manual_apply",
+            account_id=target_account_id,
+        )
+    except ValueError as ve:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(ve))
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=str(exc) or "Игровой сервер отклонил обновление статуса",
+        )
+
     if isinstance(res, dict) and res.get("success") is False:
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail=res.get("message") or "Игровой сервер отклонил обновление статуса",
         )
 
-    applied_text = str(res.get("statusMessage") if isinstance(res, dict) and res.get("statusMessage") is not None else target)
-    applied_clean = applied_text[:128]
+    # Пост-верификация фактической мысли в игре через get_status_message(force=True)
+    observed_text = ""
+    if hasattr(player_api, "get_status_message"):
+        try:
+            obs_raw = await player_api.get_status_message(force=True)
+            observed_text = str(obs_raw or "").strip()
+        except Exception as obs_err:
+            logger.warning("[STATUS_VERIFY_ERROR] account_id=%s err=%s", target_account_id, obs_err)
+    if not observed_text and isinstance(res, dict) and res.get("statusMessage") is not None:
+        observed_text = str(res.get("statusMessage") or "").strip()
+
+    norm_target = " ".join(target.split()).strip()
+    norm_observed = " ".join(observed_text.split()).strip()
+    verified = bool(norm_observed == norm_target)
     now_dt = datetime.utcnow()
+    observed_clean = observed_text[:128]
+
+    if not verified:
+        logger.warning(
+            "[STATUS_VERIFY_FAILED] account_id=%s target=%r observed=%r raw_resp=%r",
+            target_account_id,
+            target,
+            observed_text,
+            res,
+        )
+        async with get_session(engine) as session:
+            await session.execute(
+                update(BotConfig)
+                .where(BotConfig.account_id == target_account_id)
+                .values(
+                    thoughts_last_seen_text=observed_clean,
+                    status_guard_last_observed=observed_clean,
+                    thoughts_last_checked_at=now_dt,
+                )
+            )
+            session.add(
+                ActionLog(
+                    account_id=target_account_id,
+                    action_type="status_guard_enforce",
+                    endpoint="/api/player/set-status",
+                    status_code=200,
+                    success=False,
+                    details={
+                        "target": target,
+                        "observed": observed_text,
+                        "verified": False,
+                        "manual": True,
+                        "raw_resp": res if isinstance(res, dict) else str(res),
+                    },
+                )
+            )
+            await session.commit()
+
+        _update_state_hub_status(target_account_id, observed_text)
+        return JSONResponse(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            content={
+                "success": False,
+                "verified": False,
+                "observed": observed_text,
+                "target": target,
+                "detail": f"Игра не сохранила новую мысль: фактически в игре '{observed_text or '-'}'",
+            },
+        )
+
     async with get_session(engine) as session:
         await session.execute(
             update(BotConfig)
             .where(BotConfig.account_id == target_account_id)
             .values(
-                thoughts_last_seen_text=applied_clean,
-                status_guard_last_observed=applied_clean,
+                thoughts_last_seen_text=observed_clean,
+                status_guard_last_observed=observed_clean,
                 thoughts_last_checked_at=now_dt,
                 thoughts_last_applied_at=now_dt,
                 status_guard_last_enforced_at=now_dt,
@@ -1260,11 +1346,11 @@ async def apply_admin_status_guard(
                 endpoint="/api/player/set-status",
                 status_code=200,
                 success=True,
-                details={"target": target, "applied": applied_text, "manual": True},
+                details={"target": target, "applied": observed_text, "verified": True, "manual": True},
             )
         )
 
-    _update_state_hub_status(target_account_id, applied_text)
+    _update_state_hub_status(target_account_id, observed_text)
     cfg = await get_or_create_config(target_account_id, engine)
     actor = await get_admin_actor(request=request) or "admin"
     await log_admin_action(
@@ -1273,10 +1359,17 @@ async def apply_admin_status_guard(
         actor,
         "status_guard_apply",
         target="status_guard",
-        after={"applied": applied_clean},
+        after={"applied": observed_clean},
         ip_address=get_client_ip(request),
     )
-    return {"success": True, "applied": applied_text, **_serialize_status_guard(cfg)}
+    return {
+        "success": True,
+        "verified": True,
+        "observed": observed_text,
+        "target": target,
+        "applied": observed_text,
+        **_serialize_status_guard(cfg),
+    }
 
 
 # ============================================================================

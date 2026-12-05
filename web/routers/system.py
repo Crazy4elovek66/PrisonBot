@@ -562,11 +562,17 @@ async def update_thoughts(payload: Dict[str, Any] = Body(...), account_id: int =
             apply_result = await sg_worker.run_cycle(force=False)
         except Exception as sg_err:
             apply_result = {"status": "deferred", "reason": str(sg_err)}
-    elif getattr(rt, "player_api", None) is not None:
+    elif not is_adm and getattr(rt, "player_api", None) is not None:
         try:
             p_api = rt.player_api
             if hasattr(p_api, "update_status_message"):
-                await p_api.update_status_message(thoughts_data["effective_preview"])
+                res = await p_api.update_status_message(
+                    thoughts_data["effective_preview"],
+                    source="thoughts_patch",
+                    account_id=account_id,
+                )
+                if isinstance(res, dict) and res.get("success") is False:
+                    raise RuntimeError(res.get("message") or "Game rejected status update")
                 now_ap = datetime.utcnow()
                 async with get_session(engine) as session:
                     await session.execute(
