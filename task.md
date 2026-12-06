@@ -1,84 +1,163 @@
-# ТЕХНИЧЕСКОЕ ЗАДАНИЕ: СИНХРОННЫЙ БАМП ВЕРСИИ СТАТИЧЕСКИХ АССЕТОВ (`20261206_01` / `prisonbot-assets-v79`) ДЛЯ СБРОСА КЭША SERVICE WORKER
+# ТЕХНИЧЕСКОЕ ЗАДАНИЕ: УСТРАНЕНИЕ ЕЖЕСЕКУНДНОГО СПАМА `/api/sani/state` И `/api/sani/config`, УМНЫЙ ЛОКАЛЬНЫЙ ТАЙМЕР ДЫХАЛКИ И ТОЧЕЧНАЯ ПОЛИРОВКА ПО СЛЕПКУ `v3.19.0`
 
-Ты выступаешь в роли Senior Full-Stack инженера (Python / FastAPI / Vanilla JavaScript / PWA Service Worker / Pytest).
+Ты выступаешь в роли Senior Principal Full-Stack & SRE инженера (Python 3.10/3.11 / FastAPI / SQLAlchemy 2.0 / PostgreSQL 18 / Vanilla JavaScript / PWA Service Worker / Pytest).
 
-В рамках предыдущей задачи были изменены клиентские файлы `web/static/js/fitting_room.js`, `web/static/js/friends.js`, `web/static/styles.css` и `web/static/index.html`, но синхронный бамп версий статических ассетов (`ASSET_VERSION` и `ASSET_CACHE_NAME`) не был выполнен. Без этого Service Worker в Telegram Mini App продолжит отдавать пользователям старые кэшированные JS и CSS.
+**Контекст текущего состояния (`ObwakBot`, `v3.19.0`, `599 passed`):**
+- Платформа стабильно работает в многопользовательском режиме на 4 активных аккаунтах (`#1`, `#3`, `#5`, `#7`), база игроков выросла до `6 030 / 6 030` (100% обогащения), автоочередь боссов крутится строго по кругу, все 8 предохранителей в статусе `OK`.
+- **Критическая проблема в боевом слепке (`v3.19.0`):** в логах зафиксирован непрерывный ежесекундный спам парными запросами `GET /api/sani/state` + `GET /api/sani/config` (`120` запросов/мин, `7 200` запросов/час), из-за чего CPU вырос до `7.9%` и аккаунт `#7` уже поймал первый `{"success":false,"error":"Too many requests. Slow down."}`.
+- **Вторичные мелочи из того же слепка:**
+  1. У аккаунта `#7` при поражении на боссе Змей 3 раза записался `boss_buy_circuit_breaker (HTTP 400: Reward not claimed)` в `ActionLog` до того, как награда забралась.
+  2. У аккаунта `#1` две ошибки `accept_friend` в `ActionLog` из-за того, что у отправителя заявки достигнут лимит `5000` друзей.
+  3. В разделе 7 диагностического слепка (`core/admin_snapshot.py`) расхождение счетчиков `StatusGuard`: `Включено: 2 | Применено в игре: 4`.
 
-Необходимо выполнить строго точечный синхронный бамп версий ассетов до `20261206_01` / `prisonbot-assets-v79` и обновить связанные проверки в тестах, не меняя никакой бизнес-логики и не затрагивая `version.json` и `RELEASE_NOTES.md`.
+**Главная архитектурная цель по модулю «Санки»:**
+Тайминг восстановления дыхалки в игре постоянный и заранее известен системе. Необходимо полностью убрать постоянный опрос игры:
+- В UI отображение таймера и текущей дыхалки должно оставаться **точным и плавным** (локальный пересчет на клиенте и сервере без запросов к игровому API).
+- Бот в фоне сам отсчитывает накопление дыхалки после каждого заезда/слива и **не дергает игру**, пока расчетная дыхалка не достигнет порога заезда (например, `10` дыхалки или заданного минимума для старта) - только в этот момент бот сверяется с игрой, делает заезд, фиксирует новый остаток и таймер, и снова спокойно копит дыхалку без лишних запросов.
+- Запрос `/api/sani/config` (статичный справочник события) кэшируется глобально на процесс.
 
 **Жесткие ограничения и правила безопасности:**
-- **Никаких изменений в бизнес-логике и UI:** менять только строки версий ассетов (`20261205_01` -> `20261206_01` и `prisonbot-assets-v78` -> `prisonbot-assets-v79`) и соответствующие ожидания в тестах.
-- **Не трогать `version.json` и `RELEASE_NOTES.md`:** `RELEASE_NOTES.md` уже содержит актуальную заметку `<!-- bump: minor -->` от предыдущего шага.
+- **Ничего не сломать в существующей логике:** не ломать механику заездов, автопокупку санок, расчет буста/силы толчка, отображение карточек в разделе «Санки», автоочередь боссов, `OutreachRateGuard`, `StatusGuard` и обе темы UI («Бетон и Медь» и «Морозная»).
+- **Многопользовательская изоляция (Multi-User First):** состояние дыхалки, таймеры, cooldown и single-flight для `/api/sani/state` строго изолированы по `account_id`; кэш `/api/sani/config` общий, так как конфиг события не зависит от аккаунта.
+- **Синхронный бамп версий ассетов:** так как меняется `web/static/js/sled.js`, обязательно выполнить синхронный бамп до `ASSET_VERSION = "20261206_02"` (`web/static/app.js`, `web/static/index.html`, `core/version.py`) и `ASSET_CACHE_NAME = "prisonbot-assets-v80"` (`web/static/sw.js`) + обновить тесты версий. Файл `version.json` НЕ менять!
+- **Запрет Emoji и пустых кнопок:** сохранить 100% прохождение `tests/test_ui_theme.py` и `test_release_notes_neutral_and_admin_zero_emoji`.
 - **НЕ выполнять** `git commit`, `git push` и ручной SSH/SFTP-деплой на VPS.
-- Во всех правках и отчете использовать обычный дефис `-` вместо длинного тире.
+- Во всех файлах, комментариях, тестах и `RELEASE_NOTES.md` использовать обычный дефис `-` вместо длинного тире.
 
 ---
 
 ## 1. ЦЕЛЬ И БИЗНЕС-ТРЕБОВАНИЯ
 
-1. Синхронно обновить версию статических ассетов с `20261205_01` на `20261206_01` во всех точках:
-   - `web/static/app.js` (`ASSET_VERSION = "20261206_01"` и любые ссылки с `?v=20261205_01`, если есть);
-   - `web/static/index.html` (все подключения `?v=20261205_01` -> `?v=20261206_01`);
-   - `core/version.py` (`ASSET_VERSION = "20261206_01"`).
-2. Обновить имя кэша Service Worker в `web/static/sw.js`:
-   - `ASSET_CACHE_NAME = "prisonbot-assets-v79"` (было `prisonbot-assets-v78`).
-3. Обновить ожидания версий ассетов и имени кэша во всех тестах, проверяющих синхронность версий (найти все вхождения `20261205_01` и `prisonbot-assets-v78` по `tests/`).
+### 1.1. Аудит источника спама и 3-уровневая защита в модуле «Санки»
+Проинспектировать `web/static/js/sled.js`, `web/routers/sled.py`, `client/api/sled.py` и `workers/sled_worker.py` и внедрить комплексную защиту на всех трех уровнях:
+
+1. **Уровень 1 - Фронтенд (`web/static/js/sled.js`), точный локальный таймер без опроса игры:**
+   - Найти и устранить точную причину ежесекундного вызова `/api/v1/sled/state` (например, `setInterval` на 1с, вызывающий `loadSledState(true)` при достижении таймером `0` или при каждой отрисовке).
+   - Сохранить плавное и точное отображение таймера восстановления дыхалки и ее текущего количества:
+     - использовать известный постоянный интервал восстановления одной единицы дыхалки из ответа сервера (`regen_interval_sec` / `staminaRegenInterval` / вычисленный шаг);
+     - когда локальный обратный отсчет доходит до `0` и `stamina < max_stamina`: локально увеличивать отображаемую дыхалку на `+1` и перезапускать отсчет на полный интервал восстановления **без отправки HTTP-запроса на сервер**;
+     - когда `stamina >= max_stamina` - таймер останавливается в состоянии «Полная» / `00:00` без каких-либо запросов.
+   - Убрать автоматический polling по секундному таймеру:
+     - актуальное состояние после заездов/покупок поступает через `SSE` (`StateHub`) и при открытии вкладки «Санки» (однократная загрузка из кэша сервера, без `force=true`);
+     - для ручной кнопки обновления или редкого ресинка добавить `inFlight`-флаг и клиентский cooldown (не чаще 1 раза в `15` секунд), а при свернутой вкладке (`document.hidden`) или неактивном разделе «Санки» не делать никаких запросов.
+
+2. **Уровень 2 - Умный фоновый воркер (`workers/sled_worker.py`), режим «копим 10 дыхалки, не дергая игру»:**
+   - Реализовать per-account локальный трекер состояния дыхалки (на базе последнего полученного ответа игры в `StateHub` / памяти воркера: `stamina`, `max_stamina`, `regen_interval_sec`, `next_regen_at`, `synced_at`).
+   - В начале каждого цикла `SledWorker` для аккаунта:
+     - если автозаезды и автопокупка выключены -> не делать запросов в игру;
+     - если в памяти уже есть опорная точка (`synced_at` свежее, например, `45` минут) -> локально вычислить расчетную текущую дыхалку: `predicted_stamina = min(max_stamina, last_stamina + elapsed_regens)`;
+     - определить порог запуска заезда `target_stamina` (например, `10` или настроенный пользователем порог / стоимость заезда, если она известна из `config`/настроек);
+     - **если `predicted_stamina < target_stamina`** (дыхалка еще копится и до 10 не дошла) -> **не дергать `/api/sani/state`**, тихо завершить тик с `DEBUG`-логом (`[Sled Acc N] Копим дыхалку локально: ~X/10, до заезда ~MM:SS`);
+     - **когда `predicted_stamina >= target_stamina`** (или после старта процесса нет опорной точки / истек редкий safety-sync TTL `45` мин) -> выполнить 1 реальный запрос `/api/sani/state` для сверки с игрой, при наличии нужной дыхалки провести заезд (или серию заездов, если дыхалки >= 10), затем зафиксировать свежее состояние и точный таймер после слива дыхалки, обновить `StateHub`/SSE и снова перейти в режим тихого накопления без запросов к игре.
+   - Убедиться, что после любого ручного заезда/покупки через веб-интерфейс (`web/routers/sled.py`) опорная точка в `StateHub` сразу обновляется, чтобы воркер и UI видели точный остаток и таймер без лишнего запроса.
+
+3. **Уровень 3 - Серверная броня (`web/routers/sled.py`, `client/api/sled.py`):**
+   - В `client/api/sled.py`:
+     - добавить глобальный in-memory кэш для `GET /api/sani/config` с TTL **30 минут (`1800s`)** и `asyncio.Lock` (single-flight), чтобы статичный справочник события запрашивался ~2 раза в час на все аккаунты суммарно, а не каждую секунду.
+   - В `web/routers/sled.py`:
+     - добавить per-account **cooldown (`5` секунд)** и **single-flight (`asyncio.Lock`)** на `GET /api/v1/sled/state` (включая запросы с `?force=true`, чтобы защитить сервер даже от старых открытых вкладок до обновления Service Worker);
+     - если в `StateHub` есть свежий снимок состояния санок (моложе `5` секунд для `force=true` или моложе `60` секунд для обычного `GET`), возвращать его из `StateHub` с **локально пересчитанными** на текущий момент `stamina` и `seconds_to_next_regen` - `0` запросов в игровой API.
+
+### 1.2. Точечная полировка 3 мелочей из слепка `v3.19.0` (без изменения базовой логики)
+1. **`Reward not claimed` на боссах (`workers/boss/summon.py`):**
+   - Проверить, почему у аккаунта `#7` в `17:32` при поражении на Змее 3 раза записался `boss_buy_circuit_breaker (HTTP 400: Reward not claimed)` в `ActionLog`: убедиться, что если `Reward not claimed` возник при попытке докупки/призыва, бот сначала пробует забрать зависшую награду и **не пишет** ошибку `boss_buy_circuit_breaker` в `ActionLog` до того, как попытка сбора награды действительно провалилась (и при неуспешном первом claim делает мягкий пропуск слота без спама 3 одинаковых записей за 1 секунду).
+2. **Лимит `5000` друзей при автоприеме (`workers/social_worker.py`):**
+   - Когда при `accept_friend` игра возвращает ошибку о достижении лимита `5000` друзей у отправителя (`"максимальное количество друзей"` / `"5000"`): не писать повторные ошибки `accept_friend` в `ActionLog`; аккуратно отклонить такую зависшую заявку (или добавить отправителя в per-account временный skip-кэш с TTL 24ч) и залогировать на уровне `INFO`.
+3. **Счетчик `StatusGuard` в диагностическом слепке (`core/admin_snapshot.py`):**
+   - Исправить подсчет строки `Аккаунтов всего: X | Изменено/настроено: Y | Включено: Z | Применено в игре: W` в разделе 7 слепка так, чтобы `Применено в игре` не превышало логически число настроенных/включенных аккаунтов (сверить с реальным смыслом поля в `web/admin_routes.py` и `core/admin_snapshot.py`).
 
 ---
 
 ## 2. КОНФИГУРАЦИЯ
 
-### Изменяемые файлы
-- `web/static/app.js` - обновление `ASSET_VERSION` до `"20261206_01"`.
-- `web/static/index.html` - обновление query-параметров `?v=20261206_01`.
-- `core/version.py` - обновление `ASSET_VERSION` до `"20261206_01"`.
-- `web/static/sw.js` - обновление `ASSET_CACHE_NAME` до `"prisonbot-assets-v79"`.
-- Тесты версий ассетов в `tests/` (`test_asset_cache.py`, `test_improvements_v2.py`, `test_phase2d_frontend_modules.py`, `test_post_launch_fixes.py`, `test_pre_phase2_fixes.py`, `test_ui_theme.py`, `test_web_endpoints.py` - все файлы, где зафиксированы `20261205_01` / `prisonbot-assets-v78`).
+### Проверяемые и изменяемые файлы
+- `web/static/js/sled.js` - локальный пересчет таймера и дыхалки без ежесекундных запросов к серверу, `inFlight` + cooldown, отключение поллинга в фоне.
+- `client/api/sled.py` - глобальный TTL-кэш (`30 мин`) + single-flight для `/api/sani/config`.
+- `web/routers/sled.py` - per-account cooldown (`5с` для `force=true`, `60с` для обычного GET), single-flight и локальная экстраполяция таймера дыхалки из `StateHub`.
+- `workers/sled_worker.py` - умное локальное отслеживание накопления дыхалки до порога заезда (`10` дыхалки) без лишних запросов `/api/sani/state`, сверка и заезд только по достижении порога (плюс safety-sync раз в 45 мин).
+- `workers/boss/summon.py` - исключение спама `boss_buy_circuit_breaker` в `ActionLog` при `Reward not claimed`.
+- `workers/social_worker.py` - мягкая обработка лимита `5000` друзей при `accept_friend` без засорения `ActionLog`.
+- `core/admin_snapshot.py` - исправление подсчета `Применено в игре` в разделе `StatusGuard`.
+- `web/static/app.js`, `web/static/index.html`, `web/static/sw.js`, `core/version.py` - синхронный бамп до `ASSET_VERSION = "20261206_02"` и `ASSET_CACHE_NAME = "prisonbot-assets-v80"`.
+- `tests/test_sled_event.py`, `tests/test_boss_auto_buy_keys_fix.py`, `tests/test_social_worker.py` (или профильный тест), `tests/test_admin_snapshot.py`, а также тесты версий ассетов.
+- `RELEASE_NOTES.md` - нейтральная пользовательская заметка (`<!-- bump: patch -->`).
 
 ---
 
 ## 3. ЛОГИКА / АРХИТЕКТУРА
 
+### 3.1. Схема работы модуля «Санки» без спама
 ```text
-core/version.py:       ASSET_VERSION    = "20261206_01"
-web/static/app.js:     ASSET_VERSION    = "20261206_01"
-web/static/index.html: ?v=20261206_01   (все статические ресурсы)
-web/static/sw.js:      ASSET_CACHE_NAME = "prisonbot-assets-v79"
+1. /api/sani/config (статичный справочник):
+   └── Глобальный кэш в client/api/sled.py (TTL 30 мин, single-flight) -> ~2 запроса/час на всех
+
+2. SledWorker (per-account, на каждом тике планировщика):
+   ├── Есть опорная точка (synced_at < 45 мин):
+   │     ├── predicted = min(max_stamina, last_stamina + elapsed // regen_interval_sec)
+   │     ├── Если predicted < target_stamina (10) -> 0 запросов в игру, ждем накопления
+   │     └── Если predicted >= target_stamina -> 1 GET /api/sani/state -> заезд(ы) -> обновить StateHub + SSE
+   └── Нет опорной точки (первый старт) -> 1 GET /api/sani/state -> сохранить опорную точку
+
+3. GET /api/v1/sled/state (веб-роутер, per-account):
+   ├── Single-flight lock по account_id
+   ├── Если кэш в StateHub свежий (< 5с при force=true, < 60с обычно) -> отдать с локально пересчитанным таймером (0 запросов в игру)
+   └── Иначе -> 1 GET /api/sani/state -> обновить StateHub
+
+4. web/static/js/sled.js (UI-таймер):
+   ├── Локальный тик 1с: плавно уменьшает secondsToNext -> при 0 делает stamina + 1 (до max) и сбрасывает таймер на regenIntervalSec
+   └── 0 автоматических HTTP-запросов на тике таймера; синхронизация приходит по SSE после реальных заездов/действий
 ```
 
-Проверить через поиск по репозиторию, что в `web/static/`, `core/version.py` и `tests/` не осталось ни одного устаревшего вхождения `20261205_01` или `prisonbot-assets-v78`.
+### 3.2. Обновление `RELEASE_NOTES.md`
+```markdown
+<!-- bump: patch -->
+Оптимизировано обновление таймера в событии Санки и улучшена обработка заявок в друзья и наград с боссов.
+```
 
 ---
 
 ## 4. ТЕСТИРОВАНИЕ
 
-1. Проверка синтаксиса JS:
-   - `node --check web/static/app.js` -> код `0`.
-   - `node --check web/static/sw.js` -> код `0`.
-2. Целевой прогон тестов синхронности ассетов и фронтенда:
-   - `python -m pytest -v tests/test_asset_cache.py tests/test_improvements_v2.py tests/test_phase2d_frontend_modules.py tests/test_post_launch_fixes.py tests/test_pre_phase2_fixes.py tests/test_ui_theme.py tests/test_web_endpoints.py tests/test_versioning.py` -> `0 failed`, `0 errors`.
-3. Полный регрессионный прогон на PostgreSQL 18.7:
+1. **Новые регрессионные тесты по модулю «Санки» (`tests/test_sled_event.py` + Node.js VM-тест `sled.js`):**
+   - **Кэширование `/api/sani/config`:** 10 последовательных/параллельных вызовов для разных `account_id` делают ровно `1` реальный HTTP-запрос `/api/sani/config`.
+   - **Серверная броня `/api/v1/sled/state`:** серия из 5 вызовов `GET /api/v1/sled/state?force=true` за 1 секунду делает ровно `1` запрос в игру; последующие 4 возвращают актуальный локально пересчитанный таймер из `StateHub` (`0` лишних запросов в игру); аккаунты изолированы по `account_id`.
+   - **Умный `SledWorker`:** после заезда (дыхалка `0/10`, интервал восстановления известный) последующие тики воркера в течение периода накопления делают `0` запросов `/api/sani/state`; как только расчетная дыхалка достигает `10`, воркер делает ровно 1 сверку `/api/sani/state` и запускает заезд.
+   - **Клиентский таймер (`sled.js`):** при достижении обратным отсчетом `0` счетчик дыхалки локально инкрементируется (`+1`) и таймер сбрасывается на интервал восстановления без вызова `apiFetch` (`0` сетевых запросов).
+2. **Регрессионные тесты на 3 точечные правки:**
+   - `Reward not claimed` при докупке ключа не засоряет `ActionLog` множественными записями `boss_buy_circuit_breaker`.
+   - `accept_friend` при ответе о лимите `5000` друзей обрабатывается мягко без записи ошибки в `ActionLog` и без зацикливания на том же пользователе.
+   - `core/admin_snapshot.py` корректно считает показатели `StatusGuard` в разделе 7.
+3. **Синхронность ассетов, синтаксис JS и полный прогон на PostgreSQL 18.7:**
+   - `node --check` для `web/static/app.js`, всех `web/static/js/*.js`, `web/static/sw.js`, `web/static/admin/admin.js` -> код `0`.
+   - Проверка синхронности `20261206_02` / `prisonbot-assets-v80` (`0` оставшихся вхождений `20261206_01` / `prisonbot-assets-v79`).
+   - `test_ui_theme.py` и `test_release_notes_neutral_and_admin_zero_emoji` -> `passed`.
    - `python -m pytest -q tests/` -> `0 failed`, `0 errors`, без висячих схем `t_*` и таблиц в `public`.
 
 ---
 
 ## 5. ПОРЯДОК РЕАЛИЗАЦИИ ДЛЯ АГЕНТА
 
-- [ ] **Шаг 1. Поиск и синхронный бамп**:
-  - Найти все вхождения `20261205_01` и `prisonbot-assets-v78` в `web/static/`, `core/version.py` и `tests/`.
-  - Обновить их на `20261206_01` и `prisonbot-assets-v79` соответственно, не меняя `version.json` и `RELEASE_NOTES.md`.
-- [ ] **Шаг 2. Верификация и очистка**:
-  - Прогнать `node --check web/static/app.js` и `node --check web/static/sw.js`.
-  - Прогнать целевые тесты и полный `python -m pytest -q tests/` на PostgreSQL 18.7 (`0 failed`, `0 errors`).
+- [ ] **Шаг 1. Диагностика источника 1-секундного спама и аудит 3 мелочей**:
+  - Найти точную причину ежесекундных запросов `/api/sani/state` + `/api/sani/config` в `web/static/js/sled.js`, `web/routers/sled.py`, `client/api/sled.py`, `workers/sled_worker.py`.
+  - Проверить `workers/boss/summon.py` (`Reward not claimed`), `workers/social_worker.py` (лимит `5000` друзей) и `core/admin_snapshot.py` (`StatusGuard`).
+- [ ] **Шаг 2. Реализация 3-уровневой оптимизации «Санок» и 3 точечных правок**:
+  - Внедрить глобальный кэш `/api/sani/config` (30 мин), per-account cooldown/single-flight на `/api/v1/sled/state`, умное локальное накопление дыхалки до 10 в `workers/sled_worker.py` и плавный локальный таймер без поллинга в `web/static/js/sled.js`.
+  - Внести 3 точечные правки (`summon.py`, `social_worker.py`, `admin_snapshot.py`) без изменения базовой логики.
+  - Синхронно обновить `ASSET_VERSION = "20261206_02"` (`app.js`, `index.html`, `core/version.py`) и `ASSET_CACHE_NAME = "prisonbot-assets-v80"` (`sw.js`), обновить тесты версий и `RELEASE_NOTES.md` (`<!-- bump: patch -->`), не трогая `version.json`.
+- [ ] **Шаг 3. Тесты и финальная верификация**:
+  - Добавить регрессионные тесты по всем пунктам.
+  - Прогнать `node --check`, целевые тесты и полный `python -m pytest -q tests/` на PostgreSQL 18.7 (`0 failed`, `0 errors`).
   - Очистить `__pycache__` и `.pytest_cache`, убедиться в чистоте `prisonbot_test` и `git status --short` (`git commit` и `git push` НЕ делать!).
-  - В итоговом отчете подтвердить, что все 4 файла ассетов синхронизированы (`20261206_01` / `prisonbot-assets-v79`), и указать результаты прогона тестов.
+  - В итоговом отчете указать: 1) что именно вызывало ежесекундный спам `/api/sani/state`, 2) как работает локальный таймер и режим накопления дыхалки до 10 без запросов, 3) детали 3 точечных правок, 4) результаты всех проверок и рекомендованное **нейтральное русскоязычное commit-сообщение**.
 
 ### Команды верификации
 
 ```bash
 node --check web/static/app.js
+for f in web/static/js/*.js; do node --check "$f"; done
 node --check web/static/sw.js
-python -m pytest -v tests/test_asset_cache.py tests/test_improvements_v2.py tests/test_phase2d_frontend_modules.py tests/test_post_launch_fixes.py tests/test_pre_phase2_fixes.py tests/test_ui_theme.py tests/test_web_endpoints.py tests/test_versioning.py
+node --check web/static/admin/admin.js
+python -m pytest -v tests/test_sled_event.py tests/test_boss_auto_buy_keys_fix.py tests/test_admin_snapshot.py tests/test_ui_theme.py tests/test_asset_cache.py tests/test_versioning.py tests/test_web_hardening.py
 python -m pytest -q tests/
 git status --short
 ```
