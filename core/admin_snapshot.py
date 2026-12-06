@@ -467,7 +467,9 @@ async def build_admin_diagnostic_snapshot_md(
         if getattr(c, "status_guard_enabled", False) or bool(str(getattr(c, "status_guard_text", "") or "").strip())
     )
     sg_applied = sum(
-        1 for c in auth_cfgs if getattr(c, "status_guard_last_enforced_at", None) is not None
+        1
+        for c in auth_cfgs
+        if getattr(c, "status_guard_enabled", False) and getattr(c, "status_guard_last_enforced_at", None) is not None
     )
     lines.append("## 7. Мысль персонажа (StatusGuard)")
     lines.append(

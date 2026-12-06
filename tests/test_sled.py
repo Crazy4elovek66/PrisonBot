@@ -414,6 +414,8 @@ async def test_sled_warm_and_stale_state_hub_cache(monkeypatch):
     """
     import time as _time
     from web.deps import _get_hub
+    from web.routers import sled as _sled_r
+    _sled_r._SLED_LAST_FORCE_FETCH_TS.clear()
 
     engine = await create_test_pg_engine()
     await init_db(engine)
@@ -686,3 +688,154 @@ async def test_sled_worker_auto_buy_sled_tracked_durability_and_no_idle_races():
         api2.buy_sled.assert_not_awaited()
     finally:
         await dispose_test_pg_engine(engine)
+
+
+@pytest.mark.asyncio
+async def test_sled_config_global_cache_30m_and_singleflight():
+    """10 вызовов get_config() для разных account_id делают ровно 1 запрос GET /api/sani/config."""
+    import asyncio
+    from unittest.mock import AsyncMock, MagicMock
+    from client.api.sled import SledAPI, clear_sled_config_cache
+
+    clear_sled_config_cache()
+    try:
+        http = MagicMock()
+        http.get = AsyncMock(return_value=MagicMock(
+            raise_for_status=lambda: None,
+            json=lambda: {"success": True, "sleds": [{"id": 1, "price": 0, "durability": 10}]},
+        ))
+        apis = [SledAPI(http) for _ in range(10)]
+        results = await asyncio.gather(*(a.get_config() for a in apis))
+        assert len(results) == 10
+        assert all(r.get("success") is True for r in results)
+        assert http.get.await_count == 1
+    finally:
+        clear_sled_config_cache()
+
+
+@pytest.mark.asyncio
+async def test_sled_state_router_cooldown_singleflight_and_account_isolation(monkeypatch):
+    """5 вызовов GET /api/v1/sled/state?force=true за 1с делают 1 запрос в игру; аккаунты изолированы."""
+    import time
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, MagicMock
+    from core.state_hub import LiveStateHub
+    from web.routers import sled as sled_router
+
+    hub = LiveStateHub()
+    sled_router._SLED_LAST_FORCE_FETCH_TS.clear()
+    now_ts = int(time.time())
+
+    def _mk_api():
+        api = MagicMock()
+        api.get_state = AsyncMock(return_value={
+            "active": True,
+            "day": 2,
+            "breath": 4,
+            "maxBreath": 200,
+            "breathRestoreSec": 144,
+            "breathAt": now_ts,
+            "tokens": 10,
+            "parts": 5,
+            "level": 1,
+        })
+        api.get_config = AsyncMock(return_value={"sleds": []})
+        return api
+
+    api_1 = _mk_api()
+    api_3 = _mk_api()
+    rt_map = {
+        1: SimpleNamespace(account_id=1, sled_api=api_1, sled_worker=None, db_engine=None),
+        3: SimpleNamespace(account_id=3, sled_api=api_3, sled_worker=None, db_engine=None),
+    }
+    monkeypatch.setattr(sled_router, "get_runtime", lambda aid: rt_map[int(aid)])
+    monkeypatch.setattr(sled_router, "_get_hub", lambda aid: hub)
+
+    for _ in range(5):
+        r1 = await sled_router.get_sled_state(force=True, account_id=1)
+        assert r1["success"] is True
+        assert r1["breath"]["current"] >= 4
+
+    assert api_1.get_state.await_count == 1
+    assert api_3.get_state.await_count == 0
+
+    r3 = await sled_router.get_sled_state(force=True, account_id=3)
+    assert r3["success"] is True
+    assert api_3.get_state.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_sled_worker_local_breath_accumulation_until_threshold():
+    """После заезда при 0/10 дыхалки последующие тики не дергают игру до накопления >= 10."""
+    import time
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, MagicMock
+    from core.state_hub import LiveStateHub
+    from workers.sled_worker import SledWorker
+
+    now_ts = int(time.time())
+    api = MagicMock()
+    api.get_state = AsyncMock(return_value=_sample_live_state(breath=2, breath_at=now_ts))
+    api.get_config = AsyncMock(return_value=_sample_live_config())
+
+    hub = LiveStateHub()
+    w = SledWorker(account_id=1, sled_api=api, state_hub=hub, inter_race_delay_sec=0.0)
+    cfg = SimpleNamespace(is_paused=False, sleep_mode_enabled=False, auto_sled_enabled=True, auto_sled_buy_sled=False, sled_push_power="normal")
+
+    # 1-й тик: нет опорной точки -> 1 запрос get_state (дыхалка 2/10)
+    res1 = await w.run_cycle(config=cfg)
+    assert res1["races_done"] == 0
+    assert api.get_state.await_count == 1
+
+    # 2-й тик: дыхалка < 10 -> 0 запросов к игре
+    res2 = await w.run_cycle(config=cfg)
+    assert res2.get("skipped_local_accumulation") is True
+    assert api.get_state.await_count == 1
+
+    # Имитируем, что по локальному времени прошло >= 10 интервалов (10 дыхалки накопилось)
+    w._breath_anchor["synced_ts"] = now_ts - 2000
+    w._breath_anchor["next_regen_at_ts"] = now_ts - 2000
+    res3 = await w.run_cycle(config=cfg)
+    assert res3["status"] == "ok"
+    assert api.get_state.await_count == 2
+
+
+def test_sled_js_local_timer_increments_without_apifetch():
+    """Node.js VM: при достижении таймером 0 дыхалка локально +1 без вызова apiFetch."""
+    import subprocess
+    from pathlib import Path
+
+    js_text = (Path(__file__).resolve().parents[1] / "web" / "static" / "js" / "sled.js").read_text(encoding="utf-8")
+    start_idx = js_text.index("let _sledLastState = null;")
+    end_idx = js_text.index("function _renderSledPowerSelector(")
+    snippet = js_text[start_idx:end_idx]
+
+    script = f"""
+const elements = {{
+  "sled-breath-value": {{ textContent: "" }},
+  "sled-breath-timer": {{ textContent: "" }},
+  "sled-breath-progress-fill": {{ style: {{ width: "" }} }},
+  "btn-sled-race": {{ disabled: false }},
+}};
+const document = {{ getElementById: (id) => elements[id] || null }};
+let apiCalls = 0;
+function apiFetch() {{ apiCalls++; return Promise.resolve({{}}); }}
+{snippet}
+_sledBreathTracker = {{
+  baseCurrent: 4,
+  max: 200,
+  costPerRace: 10,
+  intervalSec: 144,
+  nextRegenAtMs: Date.now() - 1000,
+  serverOffsetMs: 0,
+  active: true,
+}};
+_updateSledBreathTimerTick();
+if (elements["sled-breath-value"].textContent !== "5 / 200") {{
+  throw new Error("Expected 5 / 200, got " + elements["sled-breath-value"].textContent);
+}}
+if (apiCalls !== 0) throw new Error("Expected 0 apiFetch calls, got " + apiCalls);
+console.log("SLED_TIMER_VM_OK");
+"""
+    res = subprocess.run(["node"], input=script, capture_output=True, text=True, check=True)
+    assert "SLED_TIMER_VM_OK" in res.stdout

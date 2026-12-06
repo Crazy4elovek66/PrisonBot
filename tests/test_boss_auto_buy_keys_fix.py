@@ -887,3 +887,54 @@ async def test_reward_not_claimed_never_blocklists_and_retries_once():
     assert ok_fail is False
     worker._record_daily_buy_block.assert_not_awaited()
     assert cfg.boss_buy_blocklist == {}
+
+
+@pytest.mark.asyncio
+async def test_start_battle_reward_not_claimed_no_circuit_breaker_log():
+    """Reward not claimed при start_battle не записывает boss_buy_circuit_breaker и не блокирует босса."""
+    _TEMP_BUY_COOLDOWN.clear()
+    req_start = httpx.Request("POST", "https://example.test/api/boss/start-attack")
+    resp_rnc = httpx.Response(400, json={"success": False, "message": "Reward not claimed"}, request=req_start)
+
+    boss_api = MagicMock()
+    boss_api.get_all_bosses = AsyncMock(return_value=[{
+        "id": 2,
+        "name": "Сизый",
+        "dailyWins": 1,
+        "dailyLimit": 7,
+        "requiredKeyBossId": None,
+        "requiredKeysCount": 0,
+        "ownedKeysCount": 0,
+        "missingKeysCount": 0,
+        "isLocked": False,
+        "canAttack": True,
+        "modesAccess": {"pacansky": {"available": True, "canAttack": True, "requiredKeysCount": 0}},
+    }])
+    boss_api.start_battle = AsyncMock(side_effect=httpx.HTTPStatusError("400", request=req_start, response=resp_rnc))
+    boss_api.get_bootstrap = AsyncMock(return_value={"state": "idle"})
+
+    cfg = SimpleNamespace(
+        is_paused=False,
+        sleep_mode_enabled=False,
+        auto_boss_enabled=True,
+        auto_boss_summon=True,
+        boss_auto_buy_keys=False,
+        boss_buy_blocklist={},
+        boss_targets=[{"bossId": 2, "mode": "pacansky", "limit": 7, "enabled": True, "name": "Сизый"}],
+    )
+    worker = BossWorker(account_id=971, boss_api=boss_api, enable_jitter=False)
+    worker._load_fresh_boss_config = AsyncMock(return_value=cfg)
+    worker._record_daily_buy_block = AsyncMock()
+    worker._claim_pending_rewards = AsyncMock(return_value=(0, None))
+
+    ok, _, _ = await worker._try_summon_next_boss(
+        {"playerStats": {"keys": {}, "dailyWins": {"2": 1}}},
+        cfg,
+        {"prisons": []},
+        None,
+        [],
+        {"summoned_bosses": []},
+    )
+    assert ok is False
+    worker._record_daily_buy_block.assert_not_awaited()
+    assert cfg.boss_buy_blocklist == {}

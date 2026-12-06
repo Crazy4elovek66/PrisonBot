@@ -12,6 +12,8 @@ Fail-Closed: платные покупки (/coffee, /shop/sled, /shop/part, /re
 
 from __future__ import annotations
 
+import asyncio
+import copy
 import logging
 import time
 from datetime import datetime
@@ -325,6 +327,19 @@ def select_best_affordable_sled(
     return candidates[0]
 
 
+_SLED_CONFIG_CACHE: Optional[Dict[str, Any]] = None
+_SLED_CONFIG_CACHE_TS: float = 0.0
+_SLED_CONFIG_LOCKS: Dict[int, asyncio.Lock] = {}
+SLED_CONFIG_TTL_SEC: float = 1800.0
+
+
+def clear_sled_config_cache() -> None:
+    """Сбрасывает глобальный кэш /api/sani/config (для тестов и принудительного обновления)."""
+    global _SLED_CONFIG_CACHE, _SLED_CONFIG_CACHE_TS
+    _SLED_CONFIG_CACHE = None
+    _SLED_CONFIG_CACHE_TS = 0.0
+
+
 class SledAPI:
     """Асинхронный клиент API события «Санки» (/api/sani/*)."""
 
@@ -337,11 +352,30 @@ class SledAPI:
         data = resp.json()
         return data if isinstance(data, dict) else {}
 
-    async def get_config(self) -> Dict[str, Any]:
-        resp = await self._http.get("/api/sani/config")
-        resp.raise_for_status()
-        data = resp.json()
-        return data if isinstance(data, dict) else {}
+    async def get_config(self, force: bool = False) -> Dict[str, Any]:
+        global _SLED_CONFIG_CACHE, _SLED_CONFIG_CACHE_TS
+        now_m = time.monotonic()
+        if not force and _SLED_CONFIG_CACHE is not None and (now_m - _SLED_CONFIG_CACHE_TS) < SLED_CONFIG_TTL_SEC:
+            return copy.deepcopy(_SLED_CONFIG_CACHE)
+
+        loop_id = id(asyncio.get_running_loop())
+        lock = _SLED_CONFIG_LOCKS.get(loop_id)
+        if lock is None:
+            lock = asyncio.Lock()
+            _SLED_CONFIG_LOCKS[loop_id] = lock
+
+        async with lock:
+            now_m = time.monotonic()
+            if not force and _SLED_CONFIG_CACHE is not None and (now_m - _SLED_CONFIG_CACHE_TS) < SLED_CONFIG_TTL_SEC:
+                return copy.deepcopy(_SLED_CONFIG_CACHE)
+            resp = await self._http.get("/api/sani/config")
+            resp.raise_for_status()
+            data = resp.json()
+            if isinstance(data, dict) and data:
+                _SLED_CONFIG_CACHE = copy.deepcopy(data)
+                _SLED_CONFIG_CACHE_TS = time.monotonic()
+                return copy.deepcopy(_SLED_CONFIG_CACHE)
+            return data if isinstance(data, dict) else {}
 
     async def start_race(self) -> Dict[str, Any]:
         resp = await self._http.post("/api/sani/race/start", json={})

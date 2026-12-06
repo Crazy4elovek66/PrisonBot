@@ -1192,13 +1192,33 @@ class BossSummonMixin:
                                 logger.debug("Не удалось сохранить boss_queue_cursor: %s", cur_err)
                         refreshed = await self._fetch_bootstrap_ready()
                         return True, refreshed, active_preset
+                    err_msg_s = str((summon_res or {}).get("message") or (summon_res or {}).get("error") or "start_battle_rejected")
+                    if "reward not claimed" in err_msg_s.lower():
+                        logger.info("Призыв босса %s отложен (Reward not claimed) - пропуск без блок-листа.", b_id_int)
+                        try:
+                            boot_now = await self.api.get_bootstrap(force=True)
+                            if isinstance(boot_now, dict):
+                                await self._claim_pending_rewards(boot_now, {"rewards_claimed": 0, "errors": []}, None, [], set())
+                        except Exception:
+                            pass
+                        continue
                     await self._record_daily_buy_block(
                         config,
                         b_id_int,
                         b_mode,
-                        str((summon_res or {}).get("message") or (summon_res or {}).get("error") or "start_battle_rejected"),
+                        err_msg_s,
                     )
                 except Exception as err:
+                    err_body_s = str(getattr(getattr(err, "response", None), "text", "") or "")
+                    if "reward not claimed" in f"{err} {err_body_s}".lower():
+                        logger.info("Призыв босса %s отложен (Reward not claimed) - пропуск без блок-листа.", b_id_int)
+                        try:
+                            boot_now = await self.api.get_bootstrap(force=True)
+                            if isinstance(boot_now, dict):
+                                await self._claim_pending_rewards(boot_now, {"rewards_claimed": 0, "errors": []}, None, [], set())
+                        except Exception:
+                            pass
+                        continue
                     logger.warning(f"Не удалось призвать босса {b_id_int}, пробуем следующего: {err}")
                     if bought_in_step or self._is_business_start_rejection(err):
                         from core.admin_snapshot import format_http_error_short

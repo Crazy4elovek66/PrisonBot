@@ -918,7 +918,12 @@ class SocialAPI:
                 "remove_from_list": False,
                 "status_code": status_code,
             }
-        if "у этого игрока" in low or "он не может принять" in low or ("target" in low and "limit" in low):
+        if (
+            "у этого игрока" in low
+            or "у игрока" in low
+            or "он не может принять" in low
+            or ("target" in low and "limit" in low)
+        ):
             return {
                 "success": False,
                 "code": "target_friends_limit_reached",

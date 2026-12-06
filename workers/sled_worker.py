@@ -59,12 +59,79 @@ class SledWorker:
         self._config_cache: Optional[Dict[str, Any]] = None
         self._cached_run_id: Optional[int] = None
         self._last_race_summary: Optional[Dict[str, Any]] = None
+        self._breath_anchor: Optional[Dict[str, Any]] = None
 
-    def _publish_state(self, parsed: Dict[str, Any], reason: str = "sled_updated") -> None:
+    SAFETY_SYNC_TTL_SEC = 2700.0  # 45 мин
+
+    def _update_breath_anchor(self, parsed: Dict[str, Any]) -> None:
+        if not isinstance(parsed, dict):
+            return
+        breath = parsed.get("breath") or {}
+        now_ts = int(time.time())
+        self._breath_anchor = {
+            "active": bool(parsed.get("active")),
+            "stamina": max(0, int(breath.get("current") or 0)),
+            "max_stamina": max(1, int(breath.get("max") or 200)),
+            "cost": max(1, int(breath.get("cost_per_race") or 10)),
+            "interval_sec": max(1, int(breath.get("regen_interval_sec") or 144)),
+            "next_regen_at_ts": breath.get("next_regen_at_ts"),
+            "next_regen_in_sec": int(breath.get("next_regen_in_sec") or 0),
+            "synced_ts": int(parsed.get("server_now_ts") or now_ts),
+            "synced_mono": time.monotonic(),
+            "parsed": parsed,
+        }
+
+    def _predict_stamina_from_anchor(self) -> Optional[Dict[str, Any]]:
+        anchor = self._breath_anchor
+        if anchor is None and self.state_hub is not None and hasattr(self.state_hub, "get_domain_state"):
+            dom = self.state_hub.get_domain_state(self.account_id, "sled")
+            if dom is not None and isinstance(getattr(dom, "data", None), dict) and dom.data:
+                mono_ts = float(getattr(dom, "monotonic_ts", 0.0) or 0.0)
+                if mono_ts > 0.0 and (time.monotonic() - mono_ts) < self.SAFETY_SYNC_TTL_SEC:
+                    self._update_breath_anchor(dom.data)
+                    anchor = self._breath_anchor
+        if anchor is None:
+            return None
+        if (time.monotonic() - float(anchor["synced_mono"])) >= self.SAFETY_SYNC_TTL_SEC:
+            return None
+        if not anchor["active"]:
+            return {"active": False, "predicted": 0, "cost": anchor["cost"], "wait_sec": 0}
+
+        cur = anchor["stamina"]
+        max_b = anchor["max_stamina"]
+        cost = anchor["cost"]
+        interval_sec = anchor["interval_sec"]
+        now_ts = int(time.time())
+        next_at = anchor.get("next_regen_at_ts")
+        if cur < max_b:
+            if next_at is not None:
+                next_at_i = int(next_at)
+                if now_ts >= next_at_i:
+                    gained = ((now_ts - next_at_i) // interval_sec) + 1
+                    cur = min(max_b, cur + gained)
+                    next_rem = max(1, interval_sec - ((now_ts - next_at_i) % interval_sec))
+                else:
+                    next_rem = max(1, next_at_i - now_ts)
+            else:
+                elapsed = max(0, now_ts - int(anchor["synced_ts"]))
+                gained = elapsed // interval_sec
+                cur = min(max_b, cur + gained)
+                next_rem = max(1, interval_sec - (elapsed % interval_sec))
+        else:
+            next_rem = 0
+
+        needed = max(0, cost - cur)
+        wait_sec = (next_rem + max(0, needed - 1) * interval_sec) if needed > 0 else 0
+        return {"active": True, "predicted": cur, "cost": cost, "wait_sec": wait_sec}
+
+    def _publish_state(self, parsed: Dict[str, Any], reason: str = "sled_updated", emit_mutation: bool = True) -> None:
+        self._update_breath_anchor(parsed)
         hub = self.state_hub
         if hub is None:
             return
         try:
+            if emit_mutation and hasattr(hub, "notify_mutation"):
+                hub.notify_mutation(self.account_id, reason, extra_domains=["player", "sled"])
             if hasattr(hub, "set_domain_data"):
                 hub.set_domain_data(self.account_id, "sled", parsed)
             if hasattr(hub, "update_slice"):
@@ -84,8 +151,6 @@ class SledWorker:
                         "sled_max_durability": int((parsed.get("sled") or {}).get("max_durability") or 0),
                     },
                 )
-            if hasattr(hub, "notify_mutation"):
-                hub.notify_mutation(self.account_id, reason, extra_domains=["player", "sled"])
         except Exception as exc:
             logger.debug("SledWorker publish_state failed: %s", exc)
 
@@ -351,6 +416,36 @@ class SledWorker:
             if not force and config is not None and not getattr(config, "auto_sled_enabled", False):
                 return {"status": "skipped", "reason": "disabled"}
 
+            if not force:
+                pred = self._predict_stamina_from_anchor()
+                if pred is not None:
+                    if not pred["active"]:
+                        return {"status": "ok", "active": False, "races_done": 0, "skipped_local_accumulation": True}
+                    if pred["predicted"] < pred["cost"]:
+                        mm = pred["wait_sec"] // 60
+                        ss = pred["wait_sec"] % 60
+                        logger.debug(
+                            "[Sled Acc %s] Копим дыхалку локально: ~%s/%s, до заезда ~%02d:%02d",
+                            self.account_id,
+                            pred["predicted"],
+                            pred["cost"],
+                            mm,
+                            ss,
+                        )
+                        if self.on_wakeup_schedule is not None and pred["wait_sec"] > 0:
+                            try:
+                                w_sec = max(self.MIN_WAKEUP_DELAY_SEC, float(pred["wait_sec"] + 5))
+                                self.on_wakeup_schedule("sled", datetime.now(timezone.utc) + timedelta(seconds=w_sec))
+                            except Exception:
+                                pass
+                        return {
+                            "status": "ok",
+                            "active": True,
+                            "races_done": 0,
+                            "skipped_local_accumulation": True,
+                            "predicted_stamina": pred["predicted"],
+                        }
+
             try:
                 raw_state = await self.sled_api.get_state()
                 await server_health_monitor.record_success()
@@ -360,7 +455,7 @@ class SledWorker:
                     config_payload=self._config_cache,
                     last_race=self._last_race_summary,
                 )
-                self._publish_state(parsed, reason="sled_updated")
+                self._publish_state(parsed, reason="sled_updated", emit_mutation=False)
 
                 if not parsed["active"]:
                     return {"status": "ok", "active": False, "races_done": 0, "state": parsed}

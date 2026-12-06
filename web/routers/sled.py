@@ -116,30 +116,73 @@ def _refresh_cached_breath(cached_parsed: Dict[str, Any]) -> Dict[str, Any]:
     return out
 
 
+_SLED_STATE_LOCKS: Dict[tuple, asyncio.Lock] = {}
+_SLED_LAST_FORCE_FETCH_TS: Dict[int, float] = {}
+SLED_FORCE_COOLDOWN_SEC: float = 5.0
+SLED_NORMAL_CACHE_TTL_SEC: float = 60.0
+
+
+def _get_sled_state_lock(account_id: int) -> asyncio.Lock:
+    loop_id = id(asyncio.get_running_loop())
+    key = (int(account_id), loop_id)
+    lock = _SLED_STATE_LOCKS.get(key)
+    if lock is None:
+        lock = asyncio.Lock()
+        _SLED_STATE_LOCKS[key] = lock
+    return lock
+
+
 @router.get("/sled/state")
 async def get_sled_state(force: bool = False, account_id: int = 1) -> Dict[str, Any]:
-    """Возвращает состояние события «Санки» для текущего account_id (из StateHub или свежее из игры)."""
+    """Возвращает состояние события «Санки» для текущего account_id (из StateHub с локальным пересчетом или из игры с single-flight и cooldown)."""
     rt = get_runtime(account_id)
     cfg = await get_or_create_config(account_id, rt.db_engine) if rt.db_engine is not None else None
     hub = _get_hub(account_id)
 
-    parsed: Optional[Dict[str, Any]] = None
-    if not force:
+    def _try_cached_from_hub(max_age: float, allow_dirty: bool) -> Optional[Dict[str, Any]]:
         dom = hub.get_domain_state(account_id, "sled")
-        if _is_domain_fresh(dom):
-            parsed = _refresh_cached_breath(dom.data)
+        if dom is None or not isinstance(getattr(dom, "data", None), dict) or not dom.data:
+            return None
+        if not allow_dirty and bool(getattr(dom, "dirty", False)):
+            return None
+        mono_ts = float(getattr(dom, "monotonic_ts", 0.0) or 0.0)
+        if mono_ts <= 0.0:
+            return None
+        if (time.monotonic() - mono_ts) < max_age:
+            return _refresh_cached_breath(dom.data)
+        return None
+
+    def _can_use_force_cooldown() -> bool:
+        last_f = _SLED_LAST_FORCE_FETCH_TS.get((id(hub), int(account_id)), 0.0)
+        return last_f > 0.0 and (time.monotonic() - last_f) < SLED_FORCE_COOLDOWN_SEC
+
+    parsed: Optional[Dict[str, Any]] = None
+    if force:
+        if _can_use_force_cooldown():
+            parsed = _try_cached_from_hub(SLED_FORCE_COOLDOWN_SEC, allow_dirty=True)
+    else:
+        parsed = _try_cached_from_hub(SLED_NORMAL_CACHE_TTL_SEC, allow_dirty=False)
 
     if parsed is None:
-        s_api = _get_sled_api(account_id)
-        worker = _get_sled_worker(account_id, s_api)
-        raw_state = await s_api.get_state()
-        cfg_payload = await worker._ensure_event_config(raw_state)
-        parsed = parse_sled_state(
-            raw_state,
-            config_payload=cfg_payload,
-            last_race=getattr(worker, "_last_race_summary", None),
-        )
-        worker._publish_state(parsed, reason="sled_updated")
+        async with _get_sled_state_lock(account_id):
+            if force:
+                if _can_use_force_cooldown():
+                    parsed = _try_cached_from_hub(SLED_FORCE_COOLDOWN_SEC, allow_dirty=True)
+            else:
+                parsed = _try_cached_from_hub(SLED_NORMAL_CACHE_TTL_SEC, allow_dirty=False)
+            if parsed is None:
+                s_api = _get_sled_api(account_id)
+                worker = _get_sled_worker(account_id, s_api)
+                raw_state = await s_api.get_state()
+                cfg_payload = await worker._ensure_event_config(raw_state)
+                parsed = parse_sled_state(
+                    raw_state,
+                    config_payload=cfg_payload,
+                    last_race=getattr(worker, "_last_race_summary", None),
+                )
+                worker._publish_state(parsed, reason="sled_updated", emit_mutation=False)
+                if force:
+                    _SLED_LAST_FORCE_FETCH_TS[(id(hub), int(account_id))] = time.monotonic()
 
     return {
         "success": True,

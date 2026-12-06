@@ -500,8 +500,8 @@ class SocialWorker:
                                     logger.info("Достигнут собственный лимит друзей (5000) - заявка %s оставлена без изменений.", f_uid)
                                     break
                                 if err_code == "target_friends_limit_reached":
-                                    self._target_limit_cooldown[f_uid] = time.monotonic() + 21600.0
-                                    logger.debug("У отправителя %s достигнут лимит друзей (5000) - кулдаун 6ч.", f_uid)
+                                    self._target_limit_cooldown[f_uid] = time.monotonic() + 86400.0
+                                    logger.info("У отправителя %s достигнут лимит друзей (5000) - пропуск на 24ч.", f_uid)
                                     continue
                                 if acc_res.get("remove_from_list"):
                                     stale_removed_ids.append(f_uid)
@@ -521,7 +521,12 @@ class SocialWorker:
                             })
                             await self._jitter()
                         except Exception as fe:
-                            logger.warning("Ошибка принятия друга %s: %s", f_uid, fe)
+                            fe_low = str(fe).lower()
+                            if "максимальное количество друзей" in fe_low or "5000" in fe_low or "target_friends_limit" in fe_low:
+                                self._target_limit_cooldown[f_uid] = time.monotonic() + 86400.0
+                                logger.info("У отправителя %s достигнут лимит друзей (5000) - пропуск на 24ч.", f_uid)
+                            else:
+                                logger.warning("Ошибка принятия друга %s: %s", f_uid, fe)
                     elif auto_decline:
                         try:
                             dec_res = await self.api.decline_friend(f_uid)

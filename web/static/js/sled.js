@@ -205,15 +205,32 @@ function renderSledState(data) {
   }
 }
 
+let _sledLoadInFlight = false;
+let _sledLastLoadMs = 0;
+const SLED_REFRESH_COOLDOWN_MS = 15000;
+
 async function loadSledState(force = false) {
+  if (typeof document !== "undefined" && document.hidden) return;
+  if (_sledLoadInFlight) return;
+  const nowMs = Date.now();
+  if (force && _sledLastLoadMs > 0 && (nowMs - _sledLastLoadMs) < SLED_REFRESH_COOLDOWN_MS) {
+    return;
+  }
+  if (!force && _sledLastState && _sledLastLoadMs > 0 && (nowMs - _sledLastLoadMs) < 5000) {
+    return;
+  }
+  _sledLoadInFlight = true;
   try {
     const url = force ? "/sled/state?force=true" : "/sled/state";
     const data = await apiFetch(url);
     if (data && data.success) {
+      _sledLastLoadMs = Date.now();
       renderSledState(data);
     }
   } catch (err) {
     console.warn("loadSledState error:", err);
+  } finally {
+    _sledLoadInFlight = false;
   }
 }
 

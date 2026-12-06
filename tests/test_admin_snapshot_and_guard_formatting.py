@@ -147,3 +147,35 @@ def test_admin_ui_has_snapshot_export_button():
     assert 'id="btn-admin-export-snapshot"' in html
     assert "/api/v1/admin/export/snapshot?log_limit=1000" in js
     assert "mode_label" in js
+
+
+@pytest.mark.asyncio
+async def test_snapshot_status_guard_applied_never_exceeds_enabled():
+    """Проверяет, что в разделе 7 слепка Применено в игре не превышает Включено."""
+    from datetime import datetime
+    from core.admin_snapshot import build_admin_diagnostic_snapshot_md
+    from core.database import get_session, init_db
+    from core.models import Account, BotConfig, SessionData
+    from tests._db_helpers import create_test_pg_engine, dispose_test_pg_engine
+
+    eng = await create_test_pg_engine()
+    await init_db(eng)
+    try:
+        now_dt = datetime.utcnow()
+        async with get_session(eng) as session:
+            for aid in (1, 3, 5, 7):
+                session.add(Account(id=aid, phone=f"tg:{aid}", nickname=f"Acc{aid}", status="active", is_active=True))
+            await session.flush()
+            for aid in (1, 3, 5, 7):
+                session.add(SessionData(account_id=aid, access_token=f"tok{aid}"))
+                session.add(BotConfig(
+                    account_id=aid,
+                    status_guard_enabled=(aid in (3, 5)),
+                    status_guard_last_enforced_at=now_dt,
+                ))
+            await session.commit()
+
+        md = await build_admin_diagnostic_snapshot_md(eng)
+        assert "Включено: `2` | Применено в игре: `2`" in md
+    finally:
+        await dispose_test_pg_engine(eng)
