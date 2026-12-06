@@ -294,7 +294,7 @@ class BossRewardsMixin:
                     f"Итог боя с боссом '{resolved_boss_name}': outcome={outcome}, "
                     f"rewards={parsed.get('rewards')}, drops={parsed.get('drops')}"
                 )
-                await self._log_action("claim_boss_reward", "/api/boss/claim", 200, outcome == "victory", {
+                await self._log_action("claim_boss_reward", "/api/boss/claim", 200, True, {
                     "outcome": outcome,
                     "claim_res": claim_res,
                 })

@@ -672,70 +672,97 @@ class BossSummonMixin:
         for idx in range(missing_keys):
             if idx > 0 and getattr(self, "enable_jitter", True):
                 await asyncio.sleep(random.uniform(0.9, 1.3))
-            try:
-                res = await self.api.buy_key(target_boss_id)
-                if isinstance(res, dict) and res.get("success") is False:
-                    buy_err_reason = str(res.get("message") or "success=false")
-                    if "reward not claimed" in buy_err_reason.lower() and await _try_claim_pending_reward_on_buy():
+            retried_reward_claim = False
+            while True:
+                try:
+                    res = await self.api.buy_key(target_boss_id)
+                    if isinstance(res, dict) and res.get("success") is False:
+                        buy_err_reason = str(res.get("message") or "success=false")
+                        if "reward not claimed" in buy_err_reason.lower():
+                            if not retried_reward_claim:
+                                retried_reward_claim = True
+                                if await _try_claim_pending_reward_on_buy():
+                                    continue
+                            logger.info(
+                                "Автодокуп ключей (босс ID=%s %s): пропуск тика без блок-листа - не забрана награда (%s)",
+                                target_boss_id,
+                                spec["name"],
+                                buy_err_reason,
+                            )
+                            buy_err_reason = "reward_not_claimed_retry_later"
+                            break
+                        await self._log_action(
+                            "buy_boss_key",
+                            "/api/boss/buy-keys",
+                            400,
+                            False,
+                            {"boss_id": target_boss_id, "key_boss_id": key_boss_id, "boss_name": spec["name"], "error": buy_err_reason},
+                        )
+                        await self._record_daily_buy_block(
+                            config,
+                            target_boss_id,
+                            mode_key,
+                            buy_err_reason,
+                            now_msk=now_msk,
+                        )
+                        break
+                    bought += 1
+                    await self._log_action(
+                        "buy_boss_key",
+                        "/api/boss/buy-keys",
+                        200,
+                        True,
+                        {
+                            "boss_id": target_boss_id,
+                            "key_boss_id": key_boss_id,
+                            "boss_name": spec["name"],
+                            "currency": currency,
+                            "price": price,
+                            "target_boss_id": target_boss_id,
+                        },
+                    )
+                    break
+                except Exception as err:
+                    status_code = err.response.status_code if isinstance(err, httpx.HTTPStatusError) and err.response is not None else 400
+                    err_body = ""
+                    if isinstance(err, httpx.HTTPStatusError) and err.response is not None:
+                        err_body = str(getattr(err.response, "text", "") or "")
+                    err_combined = f"{err} {err_body}".lower()
+                    if "reward not claimed" in err_combined:
+                        if not retried_reward_claim:
+                            retried_reward_claim = True
+                            if await _try_claim_pending_reward_on_buy():
+                                continue
+                        logger.info(
+                            "Автодокуп ключей (босс ID=%s %s): пропуск тика без блок-листа - не забрана награда (HTTP %s)",
+                            target_boss_id,
+                            spec["name"],
+                            status_code,
+                        )
+                        buy_err_reason = "reward_not_claimed_retry_later"
                         break
                     await self._log_action(
                         "buy_boss_key",
                         "/api/boss/buy-keys",
-                        400,
+                        status_code,
                         False,
-                        {"boss_id": target_boss_id, "key_boss_id": key_boss_id, "boss_name": spec["name"], "error": buy_err_reason},
+                        {"boss_id": target_boss_id, "key_boss_id": key_boss_id, "boss_name": spec["name"], "error": str(err)},
                     )
-                    await self._record_daily_buy_block(
-                        config,
-                        target_boss_id,
-                        mode_key,
-                        buy_err_reason,
-                        now_msk=now_msk,
-                    )
+                    if self._is_transient_buy_error(err):
+                        _TEMP_BUY_COOLDOWN[cd_key] = time.monotonic() + TEMP_BUY_COOLDOWN_SEC
+                        buy_err_reason = f"temp_buy_cooldown (retry_in={int(TEMP_BUY_COOLDOWN_SEC)}s, err={type(err).__name__})"
+                    else:
+                        from core.admin_snapshot import format_http_error_short
+                        buy_err_reason = format_http_error_short(err)
+                        await self._record_daily_buy_block(
+                            config,
+                            target_boss_id,
+                            mode_key,
+                            buy_err_reason,
+                            now_msk=now_msk,
+                        )
                     break
-                bought += 1
-                await self._log_action(
-                    "buy_boss_key",
-                    "/api/boss/buy-keys",
-                    200,
-                    True,
-                    {
-                        "boss_id": target_boss_id,
-                        "key_boss_id": key_boss_id,
-                        "boss_name": spec["name"],
-                        "currency": currency,
-                        "price": price,
-                        "target_boss_id": target_boss_id,
-                    },
-                )
-            except Exception as err:
-                status_code = err.response.status_code if isinstance(err, httpx.HTTPStatusError) and err.response is not None else 400
-                err_body = ""
-                if isinstance(err, httpx.HTTPStatusError) and err.response is not None:
-                    err_body = str(getattr(err.response, "text", "") or "")
-                err_combined = f"{err} {err_body}".lower()
-                if status_code == 400 and "reward not claimed" in err_combined and await _try_claim_pending_reward_on_buy():
-                    break
-                await self._log_action(
-                    "buy_boss_key",
-                    "/api/boss/buy-keys",
-                    status_code,
-                    False,
-                    {"boss_id": target_boss_id, "key_boss_id": key_boss_id, "boss_name": spec["name"], "error": str(err)},
-                )
-                if self._is_transient_buy_error(err):
-                    _TEMP_BUY_COOLDOWN[cd_key] = time.monotonic() + TEMP_BUY_COOLDOWN_SEC
-                    buy_err_reason = f"temp_buy_cooldown (retry_in={int(TEMP_BUY_COOLDOWN_SEC)}s, err={type(err).__name__})"
-                else:
-                    from core.admin_snapshot import format_http_error_short
-                    buy_err_reason = format_http_error_short(err)
-                    await self._record_daily_buy_block(
-                        config,
-                        target_boss_id,
-                        mode_key,
-                        buy_err_reason,
-                        now_msk=now_msk,
-                    )
+            if buy_err_reason:
                 break
 
         if bought > 0:

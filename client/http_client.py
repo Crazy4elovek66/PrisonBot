@@ -294,6 +294,7 @@ class GameHttpClient:
             quiet_set = set()
         attempt = 0
         backoff = 1.0
+        protocol_retried = False
 
         while True:
             now_rl = time.time()
@@ -410,6 +411,22 @@ class GameHttpClient:
             except GameMaintenanceError:
                 raise
             except httpx.TransportError as e:
+                if isinstance(e, (httpx.LocalProtocolError, httpx.RemoteProtocolError)) and not protocol_retried:
+                    protocol_retried = True
+                    if self._custom_client is None and self._client is not None:
+                        try:
+                            await self._client.aclose()
+                        except Exception:
+                            pass
+                        self._client = None
+                        client = await self._get_client()
+                    logger.debug(
+                        "Сброс HTTP-клиента после %s для %s, безопасный ретрай",
+                        type(e).__name__,
+                        url,
+                    )
+                    attempt = max(0, attempt - 1)
+                    continue
                 if self.health_monitor is not None:
                     in_maint = await self.health_monitor.record_failure(exc=e)
                     if in_maint and not bypass_maintenance_gate:

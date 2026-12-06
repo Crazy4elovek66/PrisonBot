@@ -1094,3 +1094,73 @@ async def test_friends_conversion_analytics_and_incoming_row(tmp_path):
     excluded = await get_outreach_excluded_ids(1, engine=engine)
     assert 2001 in excluded
     await dispose_test_pg_engine(engine)
+
+
+@pytest.mark.asyncio
+async def test_friends_5000_own_limit_notifies_once_and_target_limit_cooldown():
+    """
+    Блок 4:
+    1) При собственном лимите 5000 (friends_limit_reached) заявка не принимается и не отклоняется,
+       отправляется уведомление (категория social) 1 раз без дубля на повторном тике.
+    2) При target_friends_limit_reached отправитель уходит в кулдаун и не долбит API повторно,
+       уведомление о собственном лимите не отправляется.
+    """
+    from unittest.mock import patch
+    from types import SimpleNamespace
+    from workers.social_worker import SocialWorker
+
+    engine = await create_test_pg_engine()
+    await init_db(engine)
+    try:
+        async with get_session(engine) as session:
+            from core.models import Account, BotConfig
+            session.add(Account(id=1, phone="tg:1", nickname="Hero", status="active", is_active=True))
+            await session.flush()
+            session.add(BotConfig(account_id=1, auto_friends=True, friend_accept_all=True))
+            await session.commit()
+
+        # Кейс 1: собственный лимит 5000
+        api_own = MagicMock()
+        api_own.get_enriched_friend_requests = AsyncMock(return_value=[{"userId": 8801, "nickname": "Друг8801"}])
+        api_own.get_friend_requests = AsyncMock(return_value=[{"userId": 8801, "nickname": "Друг8801"}])
+        api_own.accept_friend = AsyncMock(return_value={"success": False, "code": "friends_limit_reached", "message": "limit"})
+        api_own.decline_friend = AsyncMock()
+        notifier = SimpleNamespace(notify=AsyncMock(return_value=True))
+        sw_own = SocialWorker(account_id=1, social_api=api_own, notifier=notifier, db_engine=engine, enable_jitter=False)
+
+        dispatched = []
+
+        async def fake_dispatch(acc_id, parsed, **kwargs):
+            dispatched.append((acc_id, parsed, kwargs.get("tg_text")))
+            return {"saved": True, "tg_sent": True}
+
+        with patch("bot.notifier.dispatch_notification", side_effect=fake_dispatch):
+            await sw_own.check_incoming_friend_requests()
+            await sw_own.check_incoming_friend_requests()
+
+        api_own.decline_friend.assert_not_awaited()
+        assert len(dispatched) == 1
+        assert dispatched[0][1]["category"] == "social"
+        assert "5000" in dispatched[0][1]["subtitle"]
+
+        # Кейс 2: лимит у отправителя (target_friends_limit_reached) -> кулдаун и 0 уведомлений о своем лимите
+        api_tgt = MagicMock()
+        api_tgt.get_enriched_friend_requests = AsyncMock(return_value=[{"userId": 9901, "nickname": "Отправитель9901"}])
+        api_tgt.get_friend_requests = AsyncMock(return_value=[{"userId": 9901, "nickname": "Отправитель9901"}])
+        api_tgt.accept_friend = AsyncMock(return_value={"success": False, "code": "target_friends_limit_reached", "message": "target limit"})
+        sw_tgt = SocialWorker(account_id=1, social_api=api_tgt, notifier=notifier, db_engine=engine, enable_jitter=False)
+
+        dispatched_tgt = []
+
+        async def fake_dispatch_2(acc_id, parsed, **kwargs):
+            dispatched_tgt.append(parsed)
+            return {"saved": True, "tg_sent": True}
+
+        with patch("bot.notifier.dispatch_notification", side_effect=fake_dispatch_2):
+            await sw_tgt.check_incoming_friend_requests()
+            await sw_tgt.check_incoming_friend_requests()
+
+        assert api_tgt.accept_friend.await_count == 1
+        assert len(dispatched_tgt) == 0
+    finally:
+        await dispose_test_pg_engine(engine)

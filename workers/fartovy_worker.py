@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import httpx
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, Optional
 
@@ -225,7 +226,14 @@ class FartovyWorker:
 
                     # 1. Активная бонус-игра «Козёл»
                     if st["bonus_active"] or st["bonus_boxes_remaining"] > 0:
-                        box_res = await self.fartovy_api.open_bonus_box(side="left", super_game=True)
+                        try:
+                            box_res = await self.fartovy_api.open_bonus_box(side="left", super_game=True)
+                        except httpx.HTTPStatusError as box_err:
+                            err_txt = str(getattr(box_err.response, "text", "") or box_err).lower()
+                            if "open_all_bonus_boxes_first" in err_txt or (box_err.response is not None and box_err.response.status_code == 400):
+                                logger.debug("Фартовый: бонус-игра требует закрытия шага (%s), завершение цикла.", err_txt[:120])
+                                break
+                            raise
                         bonuses_triggered += 1
                         b_data = (box_res.get("data") if isinstance(box_res, dict) else None) or box_res or {}
                         win_amt = int(b_data.get("win") or b_data.get("redWin") or 0)
@@ -243,7 +251,17 @@ class FartovyWorker:
                     # 2. Фриспины «Колокол воли» или зеленые спички
                     if st["free_spins_left"] > 0 or st["green_matches"] >= 1:
                         is_free_spin = st["free_spins_left"] > 0
-                        spin_res = await self.fartovy_api.spin(bet=1, allow_paid=False)
+                        try:
+                            spin_res = await self.fartovy_api.spin(bet=1, allow_paid=False)
+                        except httpx.HTTPStatusError as spin_err:
+                            err_txt = str(getattr(spin_err.response, "text", "") or spin_err).lower()
+                            if "open_all_bonus_boxes_first" in err_txt:
+                                try:
+                                    await self.fartovy_api.open_bonus_box(side="left", super_game=True)
+                                except Exception:
+                                    pass
+                                break
+                            raise
                         if isinstance(spin_res, dict) and spin_res.get("skipped"):
                             break
                         if is_free_spin:

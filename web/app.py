@@ -593,7 +593,11 @@ def create_app() -> FastAPI:
                 return FileResponse(candidate, headers={"Cache-Control": "public, max-age=86400"})
         except Exception:
             pass
-        return await proxy_game_asset(request=request, path=f"assets/{rest_path}")
+        try:
+            thumb_val = int(request.query_params.get("thumb", 0) or 0)
+        except (TypeError, ValueError):
+            thumb_val = 0
+        return await proxy_game_asset(request=request, path=f"assets/{rest_path}", thumb=thumb_val)
 
     @app.get("/robots.txt", include_in_schema=False)
     async def serve_robots_txt():

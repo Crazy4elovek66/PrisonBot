@@ -813,3 +813,77 @@ async def test_strict_queue_order_makhno_auto_buy_before_lyutyi_with_keys():
     assert ok_3 is True
     boss_api.buy_key.assert_not_awaited()
     boss_api.start_battle.assert_awaited_once_with(boss_id=4, mode="pacansky")
+
+
+@pytest.mark.asyncio
+async def test_reward_not_claimed_never_blocklists_and_retries_once():
+    """
+    Блок 1: При HTTP 400 'Reward not claimed' на buy_boss_key выполняется сбор награды + 1 ретрай,
+    и даже если награда не забралась / ретрай не удался - босс НЕ попадает в boss_buy_blocklist.
+    """
+    _TEMP_BUY_COOLDOWN.clear()
+    req_buy = httpx.Request("POST", "https://example.test/api/boss/buy-keys")
+    resp_rnc = httpx.Response(400, json={"success": False, "message": "Reward not claimed"}, request=req_buy)
+
+    boss_api = MagicMock()
+    # 1-й вызов -> Reward not claimed, после сбора награды 2-й вызов (ретрай) -> success
+    boss_api.buy_key = AsyncMock(
+        side_effect=[
+            httpx.HTTPStatusError("400", request=req_buy, response=resp_rnc),
+            {"success": True},
+        ]
+    )
+    boss_api.get_bootstrap = AsyncMock(return_value={"state": "idle"})
+    player_api = MagicMock()
+    player_api.init_player = AsyncMock(return_value={"currencies": {"rubles": 500, "paper": 0}})
+    player_api.invalidate_init_cache = MagicMock()
+
+    cfg = SimpleNamespace(
+        boss_auto_buy_keys=True,
+        boss_auto_buy_keys_ids=[3],
+        boss_auto_buy_min_rubles=0,
+        boss_auto_buy_min_paper=0,
+        boss_buy_blocklist={},
+    )
+    b_meta = {
+        "id": 3,
+        "dailyWins": 2,
+        "dailyLimit": 7,
+        "requiredKeyBossId": 2,
+        "requiredKeysCount": 1,
+        "ownedKeysCount": 0,
+        "missingKeysCount": 1,
+        "isLocked": False,
+        "canAttack": False,
+        "attackBlockReason": "Не хватает ключей",
+        "modesAccess": {"pacansky": {"available": True, "canAttack": False, "reason": "Не хватает ключей", "requiredKeysCount": 1}},
+    }
+
+    worker = BossWorker(account_id=961, boss_api=boss_api, player_api=player_api, enable_jitter=False)
+    worker._claim_pending_rewards = AsyncMock(return_value=(1, None))
+    worker._record_daily_buy_block = AsyncMock()
+
+    ok = await worker._maybe_auto_buy_keys_for_boss(
+        cfg,
+        b_meta,
+        {"currencies": {"rubles": 500}, "playerStats": {"keys": {"2": 0}}},
+        mode="pacansky",
+    )
+    assert ok is True
+    assert boss_api.buy_key.await_count == 2
+    worker._record_daily_buy_block.assert_not_awaited()
+
+    # Даже если сбор награды вернул 0 и ретрай невозможен -> босс НЕ попадает в boss_buy_blocklist
+    boss_api.buy_key = AsyncMock(side_effect=httpx.HTTPStatusError("400", request=req_buy, response=resp_rnc))
+    worker._claim_pending_rewards = AsyncMock(return_value=(0, None))
+    b_meta["missingKeysCount"] = 1
+    b_meta["canAttack"] = False
+    ok_fail = await worker._maybe_auto_buy_keys_for_boss(
+        cfg,
+        b_meta,
+        {"currencies": {"rubles": 500}, "playerStats": {"keys": {"2": 0}}},
+        mode="pacansky",
+    )
+    assert ok_fail is False
+    worker._record_daily_buy_block.assert_not_awaited()
+    assert cfg.boss_buy_blocklist == {}

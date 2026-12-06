@@ -306,3 +306,59 @@ def test_room_thumbnails_catalog_and_webp_thumb_proxy(tmp_path, monkeypatch):
     r2 = client.get("/api/v1/assets/proxy?path=assets/PrisonV3/RoomCameraUrl/99/1.png&thumb=1")
     assert r2.status_code == 200
     assert r2.headers.get("X-Asset-Cache") == "HIT-THUMB"
+
+
+@pytest.mark.asyncio
+async def test_root_assets_default_avatar_poker_400_and_fartovy_open_boxes(monkeypatch):
+    """
+    Блок 6:
+    1) GET /assets/avatars/default.png не падает с TypeError/500.
+    2) POST /api/v1/poker/play при HTTP 400 от игры возвращает 400 с текстом ошибки.
+    3) FartovyWorker при HTTP 400 open_all_bonus_boxes_first завершает цикл без падения.
+    """
+    import httpx
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, MagicMock
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from web.app import create_app
+    from web.routers.games import router as games_router
+    from workers.fartovy_worker import FartovyWorker
+
+    # 1. /assets/avatars/default.png
+    monkeypatch.setattr("web.routers.assets._fetch_asset_from_cdn", AsyncMock(return_value=(None, None)))
+    app = create_app()
+    with TestClient(app) as client:
+        r_av = client.get("/assets/avatars/default.png")
+        assert r_av.status_code in (200, 404)
+
+    # 2. /api/v1/poker/play -> HTTP 400 от игры возвращается как 400
+    req_pk = httpx.Request("POST", "https://example.test/api/poker/start?mode=soap")
+    resp_pk = httpx.Response(400, json={"message": "Недостаточно мыла"}, request=req_pk)
+    monkeypatch.setattr(
+        "client.api.poker.play_free_poker_game",
+        AsyncMock(side_effect=httpx.HTTPStatusError("400", request=req_pk, response=resp_pk)),
+    )
+    monkeypatch.setattr(
+        "web.routers.games.get_runtime",
+        lambda aid: SimpleNamespace(poker_api=MagicMock(), player_api=MagicMock(), db_engine=None),
+    )
+    g_app = FastAPI()
+    g_app.include_router(games_router, prefix="/api/v1")
+    with TestClient(g_app) as g_client:
+        r_pk = g_client.post("/api/v1/poker/play", json={"mode": "soap", "allow_paid": True})
+        assert r_pk.status_code == 400
+        assert "Недостаточно мыла" in r_pk.json()["detail"]
+
+    # 3. FartovyWorker open_all_bonus_boxes_first -> чистый выход без Exception
+    req_fv = httpx.Request("POST", "https://example.test/api/slots-game/bonus/open-box")
+    resp_fv = httpx.Response(400, json={"error": "open_all_bonus_boxes_first"}, request=req_fv)
+    fartovy_api = MagicMock()
+    fartovy_api.get_state = AsyncMock(return_value={"bonusActive": True, "bonusBoxesRemaining": 1, "greenMatches": 0, "freeSpinsLeft": 0})
+    fartovy_api.open_bonus_box = AsyncMock(side_effect=httpx.HTTPStatusError("400", request=req_fv, response=resp_fv))
+
+    fw = FartovyWorker(account_id=999, fartovy_api=fartovy_api, db_engine=None, enable_jitter=False)
+    monkeypatch.setattr("workers.fartovy_worker.get_or_create_config", AsyncMock(return_value=SimpleNamespace(is_paused=False, auto_fartovy=True, sleep_mode_enabled=False)))
+    monkeypatch.setattr("workers.fartovy_worker.is_worker_active", lambda cfg: True)
+    res_fv = await fw.run_cycle()
+    assert res_fv["status"] == "ok"

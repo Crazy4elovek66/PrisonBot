@@ -325,7 +325,8 @@ class StatusGuardWorker:
             else bool(getattr(cfg, "status_guard_enabled", False))
         )
         cfg_enabled = bool(getattr(cfg, "status_guard_enabled", False))
-        if not global_enabled or not cfg_enabled:
+        is_disabled = (not global_enabled) if self.db_engine is not None else (not global_enabled or not cfg_enabled)
+        if is_disabled:
             # При наличии свежего среза в StateHub можно пассивно зафиксировать мысль без HTTP-запроса
             cached = self._get_fresh_cached_status()
             if cached is not None and self.db_engine is not None:

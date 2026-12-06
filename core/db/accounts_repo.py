@@ -93,13 +93,17 @@ async def get_account_classification_stats(
         )
         authorized_ids = {int(aid) for aid in (await session.execute(auth_stmt)).scalars().all() if aid is not None}
 
-        if not runtimes:
+        if runtimes:
+            active_rt_ids = [aid for aid in active_rt_ids if aid in authorized_ids]
+            active_accounts = len(active_rt_ids)
+        else:
             active_stmt = (
                 select(Account.id)
                 .outerjoin(BotConfig, BotConfig.account_id == Account.id)
                 .where(
                     Account.is_active.is_(True),
                     Account.status != "deleted",
+                    Account.id.in_(authorized_ids) if authorized_ids else Account.id == -1,
                     or_(Account.status.in_(ACTIVE_SLOT_STATUSES), Account.role == "superadmin"),
                     or_(BotConfig.id.is_(None), BotConfig.is_paused.is_(False)),
                 )
@@ -665,7 +669,7 @@ async def _cleanup_stale_pending_auth_in_session(
     cand_rows = list(
         (
             await session.execute(
-                select(Account).where(Account.status == "pending_auth").order_by(Account.id.asc())
+                select(Account).where(Account.status.in_(["pending_auth", "active"])).order_by(Account.id.asc())
             )
         ).scalars().all()
     )
@@ -701,7 +705,8 @@ async def _cleanup_stale_pending_auth_in_session(
             continue
         if runtime_registry is not None:
             try:
-                if runtime_registry.get(acc_id, fallback_default=False) is not None:
+                rt = runtime_registry.get(acc_id, fallback_default=False)
+                if rt is not None and bool(getattr(rt, "is_started", True)):
                     continue
             except Exception:
                 pass

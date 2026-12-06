@@ -346,8 +346,16 @@ async def build_admin_diagnostic_snapshot_md(
             lbl = str(a.nickname or (f"@{a.owner_username.lstrip('@')}" if a.owner_username else f"Аккаунт #{aid}")).strip()
             acc_labels[aid] = lbl
             cfg = configs_by_acc.get(aid)
-            st_lbl = "paused" if (cfg and cfg.is_paused) else ("active" if a.is_active else str(a.status or "inactive"))
             auth_ok = "OK" if aid in auth_acc_ids else "NO"
+            raw_status = str(getattr(a, "status", "") or "").strip().lower()
+            if raw_status == "pending_auth" or (aid not in auth_acc_ids and raw_status not in ("deleted", "waitlisted", "paused")):
+                st_lbl = "pending_auth"
+            elif cfg and cfg.is_paused:
+                st_lbl = "paused"
+            elif a.is_active:
+                st_lbl = "active"
+            else:
+                st_lbl = str(a.status or "inactive")
             b_on = "ON" if (cfg and (cfg.auto_boss_enabled or cfg.auto_boss_summon)) else "OFF"
             p_on = "ON" if (cfg and (cfg.auto_prison or cfg.auto_masters)) else "OFF"
             f_on = "ON" if (cfg and cfg.auto_friends) else "OFF"

@@ -312,7 +312,10 @@ async def test_cleanup_stale_pending_auth_accounts_protections_ondemand_and_rere
                 ),
             ])
             await session.flush()
-            session.add(SessionData(account_id=3, access_token="valid_tok_3"))
+            session.add_all([
+                SessionData(account_id=3, access_token="valid_tok_3"),
+                SessionData(account_id=4, access_token="valid_tok_4"),
+            ])
             for aid in (1, 2, 3, 4, 5, 6, 7):
                 session.add(BotConfig(account_id=aid))
             await session.execute(
@@ -366,5 +369,49 @@ async def test_cleanup_stale_pending_auth_accounts_protections_ondemand_and_rere
         register_global_maintenance_job(sched, eng)
         job_ids = {j.id for j in sched.get_jobs()}
         assert "cleanup_stale_pending_auth_global" in job_ids
+    finally:
+        await dispose_test_pg_engine(eng)
+
+
+@pytest.mark.asyncio
+async def test_stale_pending_and_broken_active_without_session_cleanup_and_snapshot():
+    """
+    Блок 3: Аккаунт без SessionData (terms_accepted_at=None, статус pending_auth или битый active)
+    не считается active в get_accounts_stats / слепке и корректно удаляется cleanup_stale_pending_auth_accounts.
+    """
+    from datetime import datetime, timedelta
+    from core.admin_snapshot import build_admin_diagnostic_snapshot_md
+    from core.db.accounts_repo import cleanup_stale_pending_auth_accounts, get_account_classification_stats
+    from core.models import Account, SessionData
+
+    eng = await create_test_pg_engine()
+    await init_db(eng)
+    try:
+        old_dt = datetime.utcnow() - timedelta(hours=3)
+        async with get_session(eng) as session:
+            session.add_all([
+                Account(id=1, phone="tg:1", nickname="Admin", role="superadmin", status="active", is_active=True, created_at=old_dt),
+                Account(id=6, phone="tg:6006", owner_tg_id=6006, nickname="Dmitriy", role="user", status="pending_auth", is_active=True, created_at=old_dt, terms_accepted_at=None),
+                Account(id=7, phone="tg:7007", owner_tg_id=7007, nickname="BrokenActive", role="user", status="active", is_active=True, created_at=old_dt, terms_accepted_at=None),
+            ])
+            await session.flush()
+            session.add(SessionData(account_id=1, access_token="tok1"))
+            await session.commit()
+
+        stats_before = await get_account_classification_stats(engine=eng)
+        assert stats_before["active_accounts"] == 1
+        assert stats_before["pending_auth_accounts"] == 2
+
+        md = await build_admin_diagnostic_snapshot_md(eng)
+        assert "| 6 | Dmitriy | - | pending_auth | NO |" in md
+        assert "| 7 | BrokenActive | - | pending_auth | NO |" in md
+
+        removed = await cleanup_stale_pending_auth_accounts(engine=eng, ttl_seconds=3600, admin_tg_id=0)
+        removed_ids = {r["id"] for r in removed}
+        assert removed_ids == {6, 7}
+
+        stats_after = await get_account_classification_stats(engine=eng)
+        assert stats_after["registered_accounts"] == 1
+        assert stats_after["active_accounts"] == 1
     finally:
         await dispose_test_pg_engine(eng)

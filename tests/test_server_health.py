@@ -197,3 +197,41 @@ def test_global_server_health_monitor_isolated_step2():
     assert server_health_monitor.status == "online"
     assert server_health_monitor._failure_timestamps == []
     assert server_health_monitor.probe_fn is None
+
+
+@pytest.mark.asyncio
+async def test_http_client_local_protocol_error_resets_client_and_retries_without_maintenance():
+    """
+    Блок 5: Одиночный httpx.LocalProtocolError сбрасывает HTTP-клиент и прозрачно повторяет запрос
+    без перевода ServerHealthMonitor в режим техработ.
+    """
+    from unittest.mock import AsyncMock, MagicMock
+    from client.http_client import GameHttpClient
+    from core.server_health import ServerHealthMonitor
+
+    auth_provider = MagicMock()
+    auth_provider.get_valid_token = AsyncMock(return_value="tok")
+    monitor = ServerHealthMonitor(failure_threshold=3, failure_window_sec=30.0)
+
+    calls = {"n": 0, "closed": False}
+
+    class FakeClient:
+        async def request(self, method, url, headers=None, **kwargs):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise httpx.LocalProtocolError("Invalid state when sending")
+            return httpx.Response(200, json={"ok": True}, request=httpx.Request(method, f"https://example.test{url}"))
+
+        async def aclose(self):
+            calls["closed"] = True
+
+    hc = GameHttpClient(auth_provider=auth_provider, base_url="https://example.test", health_monitor=monitor, enable_rate_limiter=False)
+    hc._client = FakeClient()
+    hc._get_client = AsyncMock(side_effect=lambda: hc._client or FakeClient())
+
+    resp = await hc.get("/api/player/init")
+    assert resp.status_code == 200
+    assert calls["n"] == 2
+    assert calls["closed"] is True
+    assert monitor.is_maintenance is False
+    assert monitor.to_dict()["consecutive_failures"] == 0

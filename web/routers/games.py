@@ -152,14 +152,29 @@ async def post_poker_play(payload: Dict[str, Any] = Body(default_factory=dict), 
         if not hc:
             raise HTTPException(status_code=503, detail="PokerAPI not available")
         poker_api = PokerAPI(hc)
-    res = await play_free_poker_game(
-        poker_api=poker_api,
-        player_api=getattr(get_runtime(account_id), "player_api", None),
-        account_id=account_id,
-        allow_paid=allow_paid,
-        mode=mode,
-        db_engine=get_runtime(account_id).db_engine,
-    )
+    import httpx
+    try:
+        res = await play_free_poker_game(
+            poker_api=poker_api,
+            player_api=getattr(get_runtime(account_id), "player_api", None),
+            account_id=account_id,
+            allow_paid=allow_paid,
+            mode=mode,
+            db_engine=get_runtime(account_id).db_engine,
+        )
+    except httpx.HTTPStatusError as e:
+        detail = "Ошибка игры в Покер"
+        if e.response is not None:
+            try:
+                err_json = e.response.json()
+                if isinstance(err_json, dict):
+                    detail = str(err_json.get("message") or err_json.get("error") or err_json.get("detail") or detail)
+            except Exception:
+                txt = str(getattr(e.response, "text", "") or "").strip()
+                if txt:
+                    detail = txt[:240]
+        status_out = e.response.status_code if e.response is not None and 400 <= e.response.status_code < 500 else 400
+        raise HTTPException(status_code=status_out, detail=detail)
     if res.get("success"):
         _update_game_resources_hub(account_id, {"poker_chips": int(res.get("chips_left") or 0)})
         await _sync_after_inventory_mutation(account_id, refresh_poker=False)

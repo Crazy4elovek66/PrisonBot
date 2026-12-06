@@ -342,12 +342,17 @@ async def proxy_game_asset(
             headers={"Retry-After": str(retry_after)},
         )
 
+    try:
+        thumb_flag = int(thumb or 0)
+    except (TypeError, ValueError):
+        thumb_flag = 0
+
     path_hash, ext = asset_cache_key_and_ext(clean_path)
     base_headers = {
         "Cache-Control": "public, max-age=31536000, immutable",
         "Access-Control-Allow-Origin": "*",
         "Access-Control-Allow-Methods": "GET, OPTIONS",
-        "ETag": f'"{path_hash}{"_t160" if int(thumb or 0) == 1 else ""}"',
+        "ETag": f'"{path_hash}{"_t160" if thumb_flag == 1 else ""}"',
     }
 
     local_icon = _find_local_icon(clean_path)
@@ -364,7 +369,7 @@ async def proxy_game_asset(
     mgr = _resolve_asset_manager()
     fetcher = _resolve_routes_override("_fetch_asset_from_cdn", _fetch_asset_from_cdn)
 
-    if int(thumb or 0) == 1:
+    if thumb_flag == 1:
         if ext in (".json", ".atlas", ".bundle", ".skel"):
             if room_fallback.exists():
                 return FileResponse(room_fallback, media_type="image/webp", headers={**base_headers, "X-Asset-Cache": "FALLBACK-THUMB"})

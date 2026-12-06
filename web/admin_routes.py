@@ -1171,36 +1171,100 @@ async def update_admin_status_guard(
 
 @admin_router.post("/status-guard/sync")
 async def sync_admin_status_guard(request: Request, account_id: int = 1) -> Dict[str, Any]:
-    """Считывает актуальную мысль персонажа из игры (только админ)."""
+    """Считывает актуальную мысль персонажа из игры для всех авторизованных пользователей (только админ)."""
+    from sqlalchemy import and_, or_
+    from core.models import SessionData
+
     engine = _get_engine()
     target_account_id, _ = await _resolve_admin_account(engine, account_id)
     await get_or_create_config(target_account_id, engine)
 
-    worker = _get_account_sg_worker(target_account_id)
-    player_api = _get_account_player_api(target_account_id)
+    # Собираем все авторизованные аккаунты с валидной SessionData (и не deleted)
+    async with get_session(engine) as session:
+        auth_rows = (
+            await session.execute(
+                select(Account.id)
+                .join(SessionData, SessionData.account_id == Account.id)
+                .where(
+                    Account.status != "deleted",
+                    or_(
+                        and_(SessionData.access_token.isnot(None), SessionData.access_token != ""),
+                        and_(SessionData.refresh_token.isnot(None), SessionData.refresh_token != ""),
+                        and_(SessionData.init_data.isnot(None), SessionData.init_data != ""),
+                    ),
+                )
+                .order_by(Account.id.asc())
+            )
+        ).scalars().all()
+        auth_ids = [int(aid) for aid in auth_rows if aid is not None]
 
+    if target_account_id not in auth_ids:
+        auth_ids.insert(0, target_account_id)
+
+    try:
+        from core.runtime_registry import runtime_registry
+    except Exception:
+        runtime_registry = None
+
+    synced_accounts: List[Dict[str, Any]] = []
+    target_observed = ""
+    target_synced = False
     now_dt = datetime.utcnow()
-    if worker is not None and int(getattr(worker, "account_id", target_account_id)) == target_account_id:
-        observed = str(await worker.sync_from_game() or "")
-    elif player_api is not None:
-        observed = str(await player_api.get_status_message(force=True) or "")
-    else:
+
+    for aid in auth_ids:
+        worker = None
+        player_api = None
+        if runtime_registry is not None:
+            try:
+                rt = runtime_registry.get(aid, fallback_default=False)
+                if rt is not None:
+                    worker = getattr(rt, "status_guard_worker", None)
+                    player_api = getattr(rt, "player_api", None)
+            except Exception:
+                pass
+        if aid == target_account_id:
+            if worker is None:
+                worker = _get_account_sg_worker(aid)
+            if player_api is None:
+                player_api = _get_account_player_api(aid)
+
+        observed_val: Optional[str] = None
+        if worker is not None and int(getattr(worker, "account_id", aid)) == aid:
+            try:
+                observed_val = str(await worker.sync_from_game() or "")
+            except Exception as sync_err:
+                logger.debug("status_guard_sync worker error for account_id=%s: %s", aid, sync_err)
+        elif player_api is not None:
+            try:
+                observed_val = str(await player_api.get_status_message(force=True) or "")
+            except Exception as api_err:
+                logger.debug("status_guard_sync player_api error for account_id=%s: %s", aid, api_err)
+
+        if observed_val is None:
+            continue
+
+        obs_clean = observed_val[:128]
+        await get_or_create_config(aid, engine)
+        async with get_session(engine) as session:
+            await session.execute(
+                update(BotConfig)
+                .where(BotConfig.account_id == aid)
+                .values(
+                    thoughts_last_seen_text=obs_clean,
+                    status_guard_last_observed=obs_clean,
+                    thoughts_last_checked_at=now_dt,
+                )
+            )
+            await session.commit()
+        _update_state_hub_status(aid, observed_val)
+        synced_accounts.append({"account_id": aid, "observed": obs_clean})
+        if aid == target_account_id:
+            target_observed = observed_val
+            target_synced = True
+
+    if not target_synced and not synced_accounts:
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="PlayerAPI недоступен")
 
-    obs_clean = observed[:128]
-    async with get_session(engine) as session:
-        await session.execute(
-            update(BotConfig)
-            .where(BotConfig.account_id == target_account_id)
-            .values(
-                thoughts_last_seen_text=obs_clean,
-                status_guard_last_observed=obs_clean,
-                thoughts_last_checked_at=now_dt,
-            )
-        )
-        await session.commit()
-
-    _update_state_hub_status(target_account_id, observed)
     cfg = await get_or_create_config(target_account_id, engine)
     actor = await get_admin_actor(request=request) or "admin"
     await log_admin_action(
@@ -1209,10 +1273,16 @@ async def sync_admin_status_guard(request: Request, account_id: int = 1) -> Dict
         actor,
         "status_guard_sync",
         target="status_guard",
-        after={"observed": obs_clean},
+        after={"observed": target_observed[:128], "synced_count": len(synced_accounts)},
         ip_address=get_client_ip(request),
     )
-    return {"success": True, "observed": observed, **_serialize_status_guard(cfg)}
+    return {
+        "success": True,
+        "observed": target_observed,
+        "synced_count": len(synced_accounts),
+        "synced_accounts": synced_accounts,
+        **_serialize_status_guard(cfg),
+    }
 
 
 @admin_router.post("/status-guard/apply")

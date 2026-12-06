@@ -61,6 +61,8 @@ class SocialWorker:
         self._last_bg_guild_scan: float = 0.0
         self._last_idle_friend_req_check_mono: float = 0.0
         self._friend_req_lock: asyncio.Lock = asyncio.Lock()
+        self._target_limit_cooldown: Dict[int, float] = {}
+        self._own_limit_notified: Dict[int, float] = {}
 
     async def _jitter(self, min_sec: Optional[float] = None, max_sec: Optional[float] = None) -> None:
         if self.enable_jitter:
@@ -458,13 +460,49 @@ class SocialWorker:
                             passes = False
 
                     if passes:
+                        if time.monotonic() < self._target_limit_cooldown.get(f_uid, 0.0):
+                            continue
                         try:
                             acc_res = await self.api.accept_friend(f_uid)
                             if isinstance(acc_res, dict) and acc_res.get("success") is False:
                                 err_code = acc_res.get("code")
                                 if err_code == "friends_limit_reached":
-                                    logger.warning("Достигнут лимит друзей — остановка автоприема заявок.")
+                                    now_m = time.monotonic()
+                                    if now_m >= self._own_limit_notified.get(f_uid, 0.0):
+                                        self._own_limit_notified[f_uid] = now_m + 86400.0
+                                        msg_text = (
+                                            f"Новая заявка в друзья от {f_nick}, но у вас уже достигнут лимит друзей (5000). "
+                                            "Заявка оставлена без изменений - освободите место, чтобы принять её."
+                                        )
+                                        try:
+                                            from bot.notifier import dispatch_notification
+                                            await dispatch_notification(
+                                                self.account_id,
+                                                {
+                                                    "category": "social",
+                                                    "event_type": "friend_limit",
+                                                    "title": "Лимит друзей (5000)",
+                                                    "subtitle": msg_text,
+                                                    "meta_json": {
+                                                        "from_user_id": f_uid,
+                                                        "nickname": f_nick,
+                                                        "limit": 5000,
+                                                    },
+                                                },
+                                                db_engine=self.db_engine,
+                                                notifier=self.notifier,
+                                                state_hub=self.state_hub,
+                                                tg_text=f"👥 {msg_text}",
+                                                config=config,
+                                            )
+                                        except Exception as notif_err:
+                                            logger.debug("Ошибка уведомления о лимите друзей: %s", notif_err)
+                                    logger.info("Достигнут собственный лимит друзей (5000) - заявка %s оставлена без изменений.", f_uid)
                                     break
+                                if err_code == "target_friends_limit_reached":
+                                    self._target_limit_cooldown[f_uid] = time.monotonic() + 21600.0
+                                    logger.debug("У отправителя %s достигнут лимит друзей (5000) - кулдаун 6ч.", f_uid)
+                                    continue
                                 if acc_res.get("remove_from_list"):
                                     stale_removed_ids.append(f_uid)
                                 logger.info("Заявка %s не принята (%s): %s", f_uid, err_code, acc_res.get("message"))

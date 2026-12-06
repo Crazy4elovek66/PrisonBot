@@ -758,3 +758,82 @@ async def test_admin_manual_apply_post_verification_mismatch_keeps_applied_at_un
         assert cfg_after.status_guard_last_observed == "B" * 55
     finally:
         await dispose_test_pg_engine(engine)
+
+
+@pytest.mark.asyncio
+async def test_status_guard_runs_for_all_authorized_accounts_and_bulk_sync(monkeypatch):
+    """
+    Блок 2: StatusGuardWorker работает для всех авторизованных аккаунтов (#1, #3, #5) при global_enabled=True,
+    а POST /api/v1/admin/status-guard/sync считывает мысль для всех авторизованных аккаунтов.
+    """
+    from types import SimpleNamespace
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from sqlalchemy import select
+    from core.models import Account, BotConfig, SessionData
+    from core.status_guard_settings import set_global_status_guard_enabled, invalidate_status_guard_cache
+    from web.admin_routes import admin_router, require_admin
+
+    engine = await create_test_pg_engine()
+    await init_db(engine)
+    invalidate_status_guard_cache()
+    try:
+        async with get_session(engine) as session:
+            session.add_all([
+                Account(id=1, phone="tg:1", nickname="Admin", role="superadmin", status="active", is_active=True),
+                Account(id=3, phone="tg:3", nickname="Samurai", role="user", status="active", is_active=True),
+                Account(id=5, phone="tg:5", nickname="Adidas", role="user", status="active", is_active=True),
+            ])
+            await session.flush()
+            session.add_all([
+                SessionData(account_id=1, access_token="tok1"),
+                SessionData(account_id=3, access_token="tok3"),
+                SessionData(account_id=5, access_token="tok5"),
+                # Имитация конфига нового аккаунта, созданного со status_guard_enabled=False
+                BotConfig(account_id=3, status_guard_enabled=False, status_guard_text="Мысль #3"),
+                BotConfig(account_id=5, status_guard_enabled=False, status_guard_text="Мысль #5"),
+            ])
+            await session.commit()
+
+        await set_global_status_guard_enabled(True, engine=engine, sync_all_configs=False)
+
+        api_5 = AsyncMock()
+        api_5.get_status_message = AsyncMock(return_value="Чужая")
+        api_5.update_status_message = AsyncMock(return_value={"success": True, "statusMessage": "Мысль #5"})
+        w5 = StatusGuardWorker(account_id=5, player_api=api_5, db_engine=engine)
+        res_5 = await w5.run_cycle()
+        assert res_5["status"] == "ok"
+        api_5.update_status_message.assert_awaited_once_with("Мысль #5", source="status_guard_worker", account_id=5)
+
+        # Проверяем массовый /api/v1/admin/status-guard/sync по всем авторизованным аккаунтам
+        rt_map = {
+            1: SimpleNamespace(account_id=1, status_guard_worker=None, player_api=SimpleNamespace(get_status_message=AsyncMock(return_value="Мысль админа"))),
+            3: SimpleNamespace(account_id=3, status_guard_worker=None, player_api=SimpleNamespace(get_status_message=AsyncMock(return_value="Актуальная #3"))),
+            5: SimpleNamespace(account_id=5, status_guard_worker=None, player_api=SimpleNamespace(get_status_message=AsyncMock(return_value="Актуальная #5"))),
+        }
+        from core.runtime_registry import runtime_registry
+        monkeypatch.setattr(runtime_registry, "get", lambda aid, fallback_default=False: rt_map.get(int(aid)))
+        monkeypatch.setattr("web.admin_routes._get_engine", lambda: engine)
+
+        app = FastAPI()
+        app.dependency_overrides[require_admin] = lambda: SimpleNamespace(account_id=1, is_superadmin=True, role="superadmin")
+        app.include_router(admin_router)
+
+        with TestClient(app) as client:
+            resp = client.post("/api/v1/admin/status-guard/sync")
+            assert resp.status_code == 200
+            data = resp.json()
+            assert data["success"] is True
+            assert data["synced_count"] == 3
+            assert {x["account_id"] for x in data["synced_accounts"]} == {1, 3, 5}
+
+        async with get_session(engine) as session:
+            c3 = (await session.execute(select(BotConfig).where(BotConfig.account_id == 3))).scalar_one()
+            c5 = (await session.execute(select(BotConfig).where(BotConfig.account_id == 5))).scalar_one()
+            assert c3.status_guard_last_observed == "Актуальная #3"
+            assert c5.status_guard_last_observed == "Актуальная #5"
+            assert c3.thoughts_last_checked_at is not None
+            assert c5.thoughts_last_checked_at is not None
+    finally:
+        invalidate_status_guard_cache()
+        await dispose_test_pg_engine(engine)
