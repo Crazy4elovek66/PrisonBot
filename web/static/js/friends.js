@@ -103,6 +103,7 @@ async function loadFriendsSummary(opts = {}) {
 
 // --- 4.8.2 Friends Audit & Cleanup ---
 let currentAuditSort = (typeof localStorage !== "undefined" && localStorage.getItem("prisonbot_audit_sort")) || "damage_7d";
+let currentAuditSortDir = (typeof localStorage !== "undefined" && localStorage.getItem("prisonbot_audit_sort_dir")) || "desc";
 let currentAuditFilter = "all";
 let currentAuditSearch = "";
 let auditAllFriends = [];
@@ -120,9 +121,63 @@ function getAuditStatusMeta(status) {
   return map[status] || map.candidate;
 }
 
+function normalizeAuditColumnSort(sortKey, sortDir) {
+  const dir = sortDir === "asc" ? "asc" : "desc";
+  if (sortKey === "conversion_desc" || sortKey === "usefulness_desc") return { col: "conversion", dir: "desc" };
+  if (sortKey === "conversion_asc" || sortKey === "usefulness_asc") return { col: "conversion", dir: "asc" };
+  if (sortKey === "conversion") return { col: "conversion", dir };
+  if (sortKey === "total_damage") return { col: "total_damage", dir };
+  if (sortKey === "avg_damage") return { col: "avg_damage", dir };
+  if (sortKey === "inactive" || sortKey === "inactive_days") return { col: "inactive", dir };
+  return { col: null, dir };
+}
+
+function updateAuditSortColumnsUI() {
+  const norm = normalizeAuditColumnSort(currentAuditSort, currentAuditSortDir);
+  document.querySelectorAll(".audit-sort-col").forEach(btn => {
+    const col = btn.getAttribute("data-sort-col");
+    const isActive = norm.col === col;
+    btn.classList.toggle("active", isActive);
+    const arrowEl = btn.querySelector(".audit-sort-arrow");
+    if (arrowEl) {
+      arrowEl.textContent = isActive ? (norm.dir === "asc" ? "↑" : "↓") : "";
+    }
+  });
+}
+
+function toggleAuditColumnSort(colKey) {
+  const norm = normalizeAuditColumnSort(currentAuditSort, currentAuditSortDir);
+  if (norm.col === colKey) {
+    currentAuditSortDir = norm.dir === "desc" ? "asc" : "desc";
+  } else {
+    currentAuditSortDir = "desc";
+  }
+  if (colKey === "conversion") {
+    currentAuditSort = currentAuditSortDir === "asc" ? "conversion_asc" : "conversion_desc";
+  } else {
+    currentAuditSort = colKey;
+  }
+  try {
+    localStorage.setItem("prisonbot_audit_sort", currentAuditSort);
+    localStorage.setItem("prisonbot_audit_sort_dir", currentAuditSortDir);
+  } catch (_) { }
+  const sel = document.getElementById("audit-sort-select");
+  if (sel) {
+    const hasOpt = Array.from(sel.options || []).some(o => o.value === currentAuditSort);
+    if (hasOpt) sel.value = currentAuditSort;
+  }
+  updateAuditSortColumnsUI();
+  if (typeof liveSlices !== "undefined" && liveSlices?.data?.friends_stats) {
+    renderFriendsAuditData(liveSlices.data.friends_stats);
+  }
+  return { sort: currentAuditSort, dir: currentAuditSortDir };
+}
+
 function filterAndSortAuditFriends(friends, filterStatus, searchText, sortKey) {
+  const sortDir = (arguments.length > 4 && arguments[4]) ? arguments[4] : "desc";
   const list = Array.isArray(friends) ? friends.slice() : [];
   const q = String(searchText || "").trim().toLowerCase();
+  const dirMul = sortDir === "asc" ? -1 : 1;
 
   const filtered = list.filter(f => {
     if (filterStatus && filterStatus !== "all") {
@@ -142,23 +197,23 @@ function filterAndSortAuditFriends(friends, filterStatus, searchText, sortKey) {
 
   if (sortKey === "candidates_first") {
     const order = { candidate: 0, low_damage: 1, newbie_protected: 2, active: 3, whitelisted: 4 };
-    filtered.sort((a, b) => (order[a.status] ?? 9) - (order[b.status] ?? 9) || (a.totalDamageToMyBosses || 0) - (b.totalDamageToMyBosses || 0));
-  } else if (sortKey === "conversion_desc" || sortKey === "usefulness_desc") {
-    filtered.sort((a, b) => (b.conversionPct || 0) - (a.conversionPct || 0) || (b.totalDamageToMyBosses || 0) - (a.totalDamageToMyBosses || 0) || (b.bossHitsCount || 0) - (a.bossHitsCount || 0));
-  } else if (sortKey === "conversion_asc" || sortKey === "usefulness_asc") {
-    filtered.sort((a, b) => (a.conversionPct || 0) - (b.conversionPct || 0) || (a.totalDamageToMyBosses || 0) - (b.totalDamageToMyBosses || 0) || (b.daysInactive || 0) - (a.daysInactive || 0));
+    filtered.sort((a, b) => (order[a.status] ?? 9) - (order[b.status] ?? 9) || (Number(a.totalDamageToMyBosses) || 0) - (Number(b.totalDamageToMyBosses) || 0));
+  } else if (sortKey === "conversion_desc" || sortKey === "usefulness_desc" || (sortKey === "conversion" && dirMul > 0)) {
+    filtered.sort((a, b) => (Number(b.conversionPct) || 0) - (Number(a.conversionPct) || 0) || (Number(b.totalDamageToMyBosses) || 0) - (Number(a.totalDamageToMyBosses) || 0) || (Number(b.bossHitsCount) || 0) - (Number(a.bossHitsCount) || 0));
+  } else if (sortKey === "conversion_asc" || sortKey === "usefulness_asc" || (sortKey === "conversion" && dirMul < 0)) {
+    filtered.sort((a, b) => (Number(a.conversionPct) || 0) - (Number(b.conversionPct) || 0) || (Number(a.totalDamageToMyBosses) || 0) - (Number(b.totalDamageToMyBosses) || 0) || (Number(b.daysInactive) || 0) - (Number(a.daysInactive) || 0));
   } else if (sortKey === "total_damage") {
-    filtered.sort((a, b) => (b.totalDamageToMyBosses || 0) - (a.totalDamageToMyBosses || 0));
+    filtered.sort((a, b) => dirMul * ((Number(b.totalDamageToMyBosses) || 0) - (Number(a.totalDamageToMyBosses) || 0)));
   } else if (sortKey === "avg_damage") {
-    filtered.sort((a, b) => (b.avgDamage || 0) - (a.avgDamage || 0));
+    filtered.sort((a, b) => dirMul * ((Number(b.avgDamage) || 0) - (Number(a.avgDamage) || 0)));
   } else if (sortKey === "hits") {
-    filtered.sort((a, b) => (b.bossHitsCount || 0) - (a.bossHitsCount || 0));
+    filtered.sort((a, b) => dirMul * ((Number(b.bossHitsCount) || 0) - (Number(a.bossHitsCount) || 0)));
   } else if (sortKey === "authority") {
-    filtered.sort((a, b) => (b.authority || 0) - (a.authority || 0));
+    filtered.sort((a, b) => dirMul * ((Number(b.authority) || 0) - (Number(a.authority) || 0)));
   } else if (sortKey === "inactive" || sortKey === "inactive_days") {
-    filtered.sort((a, b) => (b.daysInactive || 0) - (a.daysInactive || 0));
+    filtered.sort((a, b) => dirMul * ((Number(b.daysInactive) || 0) - (Number(a.daysInactive) || 0)));
   } else {
-    filtered.sort((a, b) => (b.damage7d || 0) - (a.damage7d || 0) || (b.totalDamageToMyBosses || 0) - (a.totalDamageToMyBosses || 0));
+    filtered.sort((a, b) => (Number(b.damage7d) || 0) - (Number(a.damage7d) || 0) || (Number(b.totalDamageToMyBosses) || 0) - (Number(a.totalDamageToMyBosses) || 0));
   }
   return filtered;
 }
@@ -229,7 +284,8 @@ function renderFriendsAuditData(data) {
   }
 
   updateAuditSelectionButtons();
-  const friends = filterAndSortAuditFriends(auditAllFriends, currentAuditFilter, currentAuditSearch, currentAuditSort);
+  const _sortDirSafe = (typeof currentAuditSortDir !== "undefined") ? currentAuditSortDir : "desc";
+  const friends = filterAndSortAuditFriends(auditAllFriends, currentAuditFilter, currentAuditSearch, currentAuditSort, _sortDirSafe);
 
   const patchCard = (card, f) => {
     const isWl = Boolean(f.isWhitelisted);
@@ -613,9 +669,22 @@ const _auditSortSel = document.getElementById("audit-sort-select");
 if (_auditSortSel && currentAuditSort) _auditSortSel.value = currentAuditSort;
 _auditSortSel?.addEventListener("change", (e) => {
   currentAuditSort = e.target.value || "damage_7d";
-  try { localStorage.setItem("prisonbot_audit_sort", currentAuditSort); } catch (_) { }
+  currentAuditSortDir = currentAuditSort === "conversion_asc" ? "asc" : "desc";
+  try {
+    localStorage.setItem("prisonbot_audit_sort", currentAuditSort);
+    localStorage.setItem("prisonbot_audit_sort_dir", currentAuditSortDir);
+  } catch (_) { }
+  updateAuditSortColumnsUI();
   if (liveSlices.data.friends_stats) renderFriendsAuditData(liveSlices.data.friends_stats);
 });
+
+document.querySelectorAll(".audit-sort-col").forEach(btn => {
+  btn.addEventListener("click", () => {
+    const col = btn.getAttribute("data-sort-col");
+    if (col) toggleAuditColumnSort(col);
+  });
+});
+updateAuditSortColumnsUI();
 
 document.getElementById("btn-audit-select-candidates")?.addEventListener("click", () => {
   auditAllFriends

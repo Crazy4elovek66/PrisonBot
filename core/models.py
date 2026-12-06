@@ -211,6 +211,7 @@ class BotConfig(Base):
     friends_parser_max_authority = Column(BigInteger, default=0, nullable=False)
     raid_tg_channels = Column(JSON, default=list, nullable=False)
     guild_scan_cursor = Column(Integer, default=0, nullable=False)
+    boss_queue_cursor = Column(Integer, default=0, nullable=False)
     outreach_criteria = Column(JSON, default=dict, nullable=False)
 
     # Friend Cleanup

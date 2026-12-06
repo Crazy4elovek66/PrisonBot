@@ -17,6 +17,8 @@ CATEGORY_NAMES = {
     4: "Засекречено",
 }
 
+_LIVE_BOSS_OVERLAY: Dict[int, Dict[str, Any]] = {}
+
 BOSS_MODE_LABELS = {
     "pacansky": "Пацанский",
     "blotnoy": "Блатной",
@@ -158,7 +160,7 @@ class BossAPI:
                     if live_base_hp > 0:
                         target["baseHp"] = live_base_hp
                         target["hp"] = live_base_hp
-                    live_modes = boss_data.get("modes") or boss_data.get("battleModes")
+                    live_modes = boss_data.get("modes") or boss_data.get("battleModes") or item.get("modes") or item.get("battleModes")
                     if isinstance(live_modes, dict) and live_modes:
                         merged_modes = dict(target.get("modes") or {})
                         for mk, mv in live_modes.items():
@@ -170,14 +172,45 @@ class BossAPI:
                                 elif live_base_hp > 0 and int(cur_m.get("hp") or 0) <= 0:
                                     cur_m["hp"] = int(live_base_hp * BOSS_MODE_MULTIPLIERS.get(mk, 1))
                                 for fk in ("isSolo", "currencies", "items", "rewards"):
-                                    if fk in mv and mv[fk] is not None:
+                                    if fk in mv and mv[fk]:
                                         cur_m[fk] = mv[fk]
+                                # Нормализуем rewards -> items/currencies если items/currencies пустые
+                                if isinstance(mv.get("rewards"), list) and mv["rewards"] and not cur_m.get("items"):
+                                    norm_items = []
+                                    norm_cur = list(cur_m.get("currencies") or [])
+                                    for rw in mv["rewards"]:
+                                        if not isinstance(rw, dict):
+                                            continue
+                                        r_type = str(rw.get("type") or rw.get("kind") or "").lower()
+                                        if r_type in ("currency", "cigarettes", "sugar", "rubles", "paper", "soap", "authority", "sprats"):
+                                            norm_cur.append({
+                                                "currency": rw.get("currency") or r_type,
+                                                "label": rw.get("label") or rw.get("name") or r_type,
+                                                "amount": int(rw.get("amount") or 0),
+                                            })
+                                        else:
+                                            norm_items.append({
+                                                "kind": r_type or "item",
+                                                "id": rw.get("tattooId") or rw.get("clothingId") or rw.get("cameraId") or rw.get("id"),
+                                                "name": rw.get("name") or rw.get("title") or "Награда",
+                                                "previewUrl": rw.get("previewUrl") or rw.get("imageUrl") or "",
+                                            })
+                                    if norm_items:
+                                        cur_m["items"] = norm_items
+                                    if norm_cur:
+                                        cur_m["currencies"] = norm_cur
                                 merged_modes[mk] = cur_m
                         target["modes"] = merged_modes
                     elif live_base_hp > 0 and isinstance(target.get("modes"), dict):
                         for mk, mv in target["modes"].items():
                             if isinstance(mv, dict) and int(mv.get("hp") or 0) <= 0:
                                 mv["hp"] = int(live_base_hp * BOSS_MODE_MULTIPLIERS.get(mk, 1))
+                    if cid == 4 and int(target.get("baseHp") or 0) > 0:
+                        _LIVE_BOSS_OVERLAY[int(b_id)] = {
+                            "baseHp": int(target.get("baseHp") or 0),
+                            "hp": int(target.get("hp") or target.get("baseHp") or 0),
+                            "modes": dict(target.get("modes") or {}),
+                        }
                     if isinstance(boss_data.get("battleModes"), list) and boss_data["battleModes"]:
                         target["battleModes"] = list(boss_data["battleModes"])
                     if "keysRequired" in boss_data:
@@ -231,6 +264,15 @@ class BossAPI:
                         "unlockReason": boss_data.get("unlockReason"),
                         "cooldownSeconds": int(boss_data.get("cooldownSeconds") or 0),
                     }
+
+        for ov_id, ov_data in _LIVE_BOSS_OVERLAY.items():
+            if ov_id in bosses_by_id:
+                tgt = bosses_by_id[ov_id]
+                if int(tgt.get("baseHp") or 0) <= 0 and int(ov_data.get("baseHp") or 0) > 0:
+                    tgt["baseHp"] = ov_data["baseHp"]
+                    tgt["hp"] = ov_data["hp"]
+                if isinstance(ov_data.get("modes"), dict) and ov_data["modes"]:
+                    tgt["modes"] = dict(ov_data["modes"])
 
         all_bosses = list(bosses_by_id.values())
         all_bosses.sort(key=lambda x: (x.get("categoryId", 1), x.get("sortOrder", 999), x.get("id", 0)))

@@ -521,6 +521,14 @@ async function loadAtlas(folder, name, type) {
 }
 
 function buildBackBeardLayer(beardImg) {
+  const BACK_BEARD_TRIMS = {
+    1: { x: 382, y: 19, width: 192, height: 168 },
+    2: { x: 389, y: 15, width: 187, height: 161 },
+    3: { x: 388, y: 11, width: 189, height: 179 },
+    4: { x: 378, y: 9, width: 209, height: 187 },
+    5: { x: 369, y: 7, width: 220, height: 213 },
+  };
+  const beardPhase = arguments.length > 1 ? arguments[1] : 0;
   const w = Number(beardImg?.naturalWidth || beardImg?.width || 0);
   const h = Number(beardImg?.naturalHeight || beardImg?.height || 0);
   if (w >= 700 && h >= 1000) {
@@ -543,14 +551,20 @@ function buildBackBeardLayer(beardImg) {
       resolution: { legacyWidth: 410, density: 1 },
     };
   }
-  // Триммированный спрайт затылка/волос (например 192x168): позиционируем на область головы, а не в ноги (0, 0)
+  // Точные координаты трима из bundle.js (sourceWidth=880, sourceHeight=1232) по фазе затылка
   const backDensity = (FITTING_CONFIG.density.bodyBack && FITTING_CONFIG.density.bodyBack.density) || (880 / 410);
   const invDensity = 1 / backDensity;
-  const cx2x = 382 + (w > 0 ? w / 2 : 96);
-  const top2x = 19;
+  const phaseNum = Number(beardPhase) || 0;
+  let trim = BACK_BEARD_TRIMS[phaseNum] || null;
+  if (!trim && w > 0 && h > 0) {
+    trim = Object.values(BACK_BEARD_TRIMS).find(t => t.width === w && t.height === h) || null;
+  }
+  const trimX = trim ? trim.x : 382;
+  const trimY = trim ? trim.y : 19;
+  const cx2x = trimX + (w > 0 ? w / 2 : (trim ? trim.width / 2 : 96));
   return {
     x: (cx2x - 880) * invDensity * 1.192,
-    y: (top2x - 1232) * invDensity * 1.192,
+    y: (trimY - 1232) * invDensity * 1.192,
     scale: 1.192 * invDensity,
     origin: [0.5, 0],
     img: beardImg,
@@ -1039,17 +1053,16 @@ async function prepareFittingRoomLayers(currentToken = null) {
       }
     }
 
-    // 2c. Beard / back hair (drawn strictly BEFORE clothingBackZones as in PlayerSpriteBack)
+    // 2c. Beard / back hair (drawn strictly BEFORE clothingBackZones as in PlayerSpriteBack; beardPhase=0 -> лысая голова)
     const beardPhase = Number(charLayers.beardPhase) || 0;
     if (beardPhase > 0) {
-      const beardUrl = `assets/PrisonV3/Beard/BardDayBack/${beardPhase}.png`;
-      let beardImg = await getCanvasImage(beardUrl);
+      let beardImg = await getCanvasImage(`assets/Beard/BardDayBack/${beardPhase}.png`);
       if (!beardImg) {
-        beardImg = await getCanvasImage(`assets/Beard/BardDayBack/${beardPhase}.png`);
+        beardImg = await getCanvasImage(`assets/PrisonV3/Beard/BardDayBack/${beardPhase}.png`);
       }
       if (currentToken && currentToken !== fittingRenderToken) return;
       if (beardImg) {
-        layers.push(buildBackBeardLayer(beardImg));
+        layers.push(buildBackBeardLayer(beardImg, beardPhase));
       }
     }
 

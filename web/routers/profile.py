@@ -616,6 +616,18 @@ async def action_routine_collect(payload: Dict[str, Any] = Body(...), account_id
                 raise HTTPException(503, "PlayerAPI not available")
             endpoint = "/api/beard/update"
             res = await player_api.update_beard()
+            if hasattr(player_api, "invalidate_init_cache"):
+                try:
+                    player_api.invalidate_init_cache()
+                except Exception:
+                    pass
+            _flight_cache.invalidate(f"wardrobe_overview:{account_id}")
+            _flight_cache.invalidate(f"profile:{account_id}")
+            new_phase = int(res.get("beardPhase") or 0) if isinstance(res, dict) else 0
+            try:
+                _get_hub(account_id).patch_profile_resources(account_id, beardPhase=new_phase)
+            except Exception:
+                pass
             parsed = DropParser.parse_other(
                 title="Бритье бороды",
                 subtitle="Борода успешно сбрита",

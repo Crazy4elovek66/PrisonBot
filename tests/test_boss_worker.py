@@ -4037,3 +4037,120 @@ async def test_boss_claim_updates_state_hub_and_sse_before_telegram():
     assert any(e.get("type") == "domain_sync" and "boss" in (e.get("domains") or []) for e in events)
 
     await dispose_test_pg_engine(engine)
+
+
+@pytest.mark.asyncio
+async def test_boss_queue_persistent_cursor_rotation_and_account_isolation():
+    """
+    Проверяет строгий персистентный курсор автоочереди боссов (A -> B -> C -> A),
+    пропуск босса при исчерпании лимита и полную изоляцию курсора между account_id=1 и account_id=3.
+    """
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, MagicMock
+    from sqlalchemy import select
+    from core.database import get_or_create_config
+    from core.models import Account, BotConfig
+    from workers.boss_worker import BossWorker
+
+    engine = await create_test_pg_engine()
+    await init_db(engine)
+    try:
+        async with get_session(engine) as session:
+            session.add_all([
+                Account(id=1, phone="tg:1", nickname="Acc1", status="active", is_active=True),
+                Account(id=3, phone="tg:3", nickname="Acc3", status="active", is_active=True),
+            ])
+            await session.flush()
+            queue_targets = [
+                {"bossId": 2, "mode": "pacansky", "limit": 7, "enabled": True, "name": "Сизый"},
+                {"bossId": 3, "mode": "pacansky", "limit": 7, "enabled": True, "name": "Махно"},
+                {"bossId": 4, "mode": "pacansky", "limit": 7, "enabled": True, "name": "Лютый"},
+            ]
+            session.add_all([
+                BotConfig(account_id=1, auto_boss_enabled=True, auto_boss_summon=True, boss_targets=queue_targets, boss_queue_cursor=0),
+                BotConfig(account_id=3, auto_boss_enabled=True, auto_boss_summon=True, boss_targets=queue_targets, boss_queue_cursor=0),
+            ])
+            await session.commit()
+
+        def _mk_boss(bid, name, wins=0):
+            return {
+                "id": bid,
+                "name": name,
+                "dailyWins": wins,
+                "dailyLimit": 7,
+                "requiredKeyBossId": None,
+                "requiredKeysCount": 0,
+                "ownedKeysCount": 0,
+                "missingKeysCount": 0,
+                "isLocked": False,
+                "canAttack": wins < 7,
+                "modesAccess": {"pacansky": {"available": True, "canAttack": wins < 7, "requiredKeysCount": 0}},
+            }
+
+        boss_api_1 = MagicMock()
+        boss_api_1.get_all_bosses = AsyncMock(return_value=[_mk_boss(2, "Сизый"), _mk_boss(3, "Махно"), _mk_boss(4, "Лютый")])
+        boss_api_1.start_battle = AsyncMock(return_value={"success": True, "sessionId": "s1"})
+        bw1 = BossWorker(account_id=1, boss_api=boss_api_1, db_engine=engine, enable_jitter=False)
+        bw1._fetch_bootstrap_ready = AsyncMock(return_value={"playerStats": {"keys": {}, "dailyWins": {"2": 0, "3": 0, "4": 0}}})
+
+        boot_ok = {"playerStats": {"keys": {}, "dailyWins": {"2": 0, "3": 0, "4": 0}}}
+        cfg1 = await get_or_create_config(1, engine)
+        # A -> B -> C -> A
+        summoned_order = []
+        for _ in range(4):
+            ok, _, _ = await bw1._try_summon_next_boss(boot_ok, cfg1, {"prisons": []}, None, [], {"summoned_bosses": []})
+            assert ok is True
+            summoned_order.append(boss_api_1.start_battle.await_args.kwargs["boss_id"])
+            cfg1 = await get_or_create_config(1, engine)
+        assert summoned_order == [2, 3, 4, 2]
+
+        # Проверяем, что курсор account_id=3 остался независимым (0 -> призовет 2)
+        boss_api_3 = MagicMock()
+        boss_api_3.get_all_bosses = AsyncMock(return_value=[_mk_boss(2, "Сизый"), _mk_boss(3, "Махно"), _mk_boss(4, "Лютый")])
+        boss_api_3.start_battle = AsyncMock(return_value={"success": True, "sessionId": "s3"})
+        bw3 = BossWorker(account_id=3, boss_api=boss_api_3, db_engine=engine, enable_jitter=False)
+        bw3._fetch_bootstrap_ready = AsyncMock(return_value=boot_ok)
+        cfg3 = await get_or_create_config(3, engine)
+        assert int(cfg3.boss_queue_cursor) == 0
+        ok3, _, _ = await bw3._try_summon_next_boss(boot_ok, cfg3, {"prisons": []}, None, [], {"summoned_bosses": []})
+        assert ok3 is True
+        assert boss_api_3.start_battle.await_args.kwargs["boss_id"] == 2
+
+        # Если у B (id=3) исчерпан лимит, очередь account_id=1 (cursor=1 -> B) переходит на C (id=4)
+        async with get_session(engine) as session:
+            c1 = (await session.execute(select(BotConfig).where(BotConfig.account_id == 1))).scalar_one()
+            assert c1.boss_queue_cursor == 1
+        boss_api_1.get_all_bosses = AsyncMock(return_value=[_mk_boss(2, "Сизый"), _mk_boss(3, "Махно", wins=7), _mk_boss(4, "Лютый")])
+        boot_lim = {"playerStats": {"keys": {}, "dailyWins": {"2": 1, "3": 7, "4": 0}}}
+        ok_skip, _, _ = await bw1._try_summon_next_boss(boot_lim, await get_or_create_config(1, engine), {"prisons": []}, None, [], {"summoned_bosses": []})
+        assert ok_skip is True
+        assert boss_api_1.start_battle.await_args.kwargs["boss_id"] == 4
+    finally:
+        await dispose_test_pg_engine(engine)
+
+
+@pytest.mark.asyncio
+async def test_secret_kirpich_cat4_has_nonzero_hp_and_drops():
+    """Проверяет, что засекреченный Кирпич (id=59, categoryId=4) имеет ненулевые HP и дроп даже при активной сессии."""
+    from unittest.mock import AsyncMock, MagicMock
+    from client.api.boss import BossAPI
+
+    http = MagicMock()
+    api = BossAPI(http)
+
+    async def fake_list(category_id=1):
+        if category_id == 4:
+            return {"success": False, "message": "Session in progress"}
+        return {"bosses": []}
+
+    api.get_boss_list = AsyncMock(side_effect=fake_list)
+    bosses = await api.get_all_bosses()
+    sec = [b for b in bosses if b.get("id") == 59]
+    assert len(sec) == 1
+    b59 = sec[0]
+    assert b59["categoryId"] == 4
+    assert b59["baseHp"] > 0
+    assert b59["modes"]["pacansky"]["hp"] > 0
+    assert len(b59["modes"]["pacansky"]["items"]) > 0
+    assert b59["modes"]["blotnoy"]["hp"] > 0
+    assert len(b59["modes"]["blotnoy"]["items"]) > 0

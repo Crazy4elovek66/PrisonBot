@@ -755,3 +755,42 @@ def test_mask_and_face_clothing_layers_and_fitting_room_js():
     assert 'overEyes: (z === "1" || z === "2")' in js_text
     assert 'zone3Layer = { ...offset, img: cImg, overEyes: true }' in js_text
     assert "function applyClothingSuppressionRules(zonesMap, previewedZones = null)" in js_text
+
+
+def test_wardrobe_prisons_filter_includes_othello_and_kosti():
+    """Проверяет, что _classify_wardrobe_source относит и Отелло (А. Централ), и Кости (Кресты) к prisons."""
+    from web.routers.wardrobe import _classify_wardrobe_source
+
+    assert _classify_wardrobe_source('Выпадает в тюрьме: "А. Централ" в дневных: ходках', "", 'Комплект "Отелло"') == "prisons"
+    assert _classify_wardrobe_source('Выпадает в тюрьме: "Кресты" в дневных: ходках', "", 'Комплект "Кости"') == "prisons"
+
+
+def test_wardrobe_beard_phase_and_back_hair_alignment_js():
+    """Проверяет передачу beardPhase и выравнивание/скрытие волос сзади в fitting_room.js по триму bundle.js."""
+    import subprocess
+    from pathlib import Path
+    from web.routers.profile import _build_character_layers
+
+    shaved = _build_character_layers({"beardPhase": 0})
+    grown = _build_character_layers({"beardPhase": 5})
+    assert shaved["beardPhase"] == 0
+    assert grown["beardPhase"] == 5
+
+    js_path = Path(__file__).resolve().parents[1] / "web" / "static" / "js" / "fitting_room.js"
+    js_text = js_path.read_text(encoding="utf-8")
+    start_idx = js_text.index("function buildBackBeardLayer(")
+    end_idx = js_text.index("function drawLayer(")
+    snippet = js_text[start_idx:end_idx]
+
+    script = f"""
+const FITTING_CONFIG = {{ density: {{ bodyBack: {{ legacyWidth: 410, density: 880 / 410 }} }} }};
+{snippet}
+const l1 = buildBackBeardLayer({{ naturalWidth: 192, naturalHeight: 168 }}, 1);
+const l5 = buildBackBeardLayer({{ naturalWidth: 220, naturalHeight: 213 }}, 5);
+if (Math.abs(l5.x - ((369 + 110) - 880) * (410 / 880) * 1.192) > 0.01) throw new Error('phase 5 x mismatch');
+if (Math.abs(l5.y - (7 - 1232) * (410 / 880) * 1.192) > 0.01) throw new Error('phase 5 y mismatch');
+if (l1.origin[0] !== 0.5 || l1.origin[1] !== 0) throw new Error('origin mismatch');
+console.log('BACK_BEARD_ALIGN_OK');
+"""
+    res = subprocess.run(["node"], input=script, capture_output=True, text=True, check=True)
+    assert "BACK_BEARD_ALIGN_OK" in res.stdout

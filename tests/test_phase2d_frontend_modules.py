@@ -174,3 +174,50 @@ def test_phase2d_web_app_serves_modules_and_proxy_headers():
             assert r.status_code == 200
             assert "no-cache" in r.headers.get("cache-control", "")
             assert "X-Forwarded-Prefix" in r.headers.get("vary", "")
+
+
+def test_friends_audit_clickable_column_sort_js():
+    """Проверяет кликабельную сортировку по колонкам (Сумм. урон, Ср. урон, Бои % конв, Неактивен) в friends.js."""
+    import subprocess
+    from pathlib import Path
+
+    js_path = Path(__file__).resolve().parents[1] / "web" / "static" / "js" / "friends.js"
+    js_text = js_path.read_text(encoding="utf-8")
+    start_idx = js_text.index("let currentAuditSort =")
+    end_idx = js_text.index("function updateAuditSelectionButtons(")
+    snippet = js_text[start_idx:end_idx]
+
+    script = f"""
+const localStorage = {{ _m: {{}}, getItem(k) {{ return this._m[k] || null; }}, setItem(k, v) {{ this._m[k] = String(v); }} }};
+const document = {{ querySelectorAll() {{ return []; }}, getElementById() {{ return null; }} }};
+{snippet}
+const sample = [
+  {{ userId: 1, nickname: 'A', status: 'active', totalDamageToMyBosses: 1000, avgDamage: 200, conversionPct: 20, daysInactive: 2 }},
+  {{ userId: 2, nickname: 'B', status: 'active', totalDamageToMyBosses: 9000, avgDamage: 900, conversionPct: 80, daysInactive: 10 }},
+  {{ userId: 3, nickname: 'C', status: 'active', totalDamageToMyBosses: 500, avgDamage: 500, conversionPct: 50, daysInactive: 1 }},
+];
+
+toggleAuditColumnSort('total_damage');
+let r1 = filterAndSortAuditFriends(sample, 'all', '', currentAuditSort, currentAuditSortDir);
+if (r1.map(x => x.userId).join(',') !== '2,1,3') throw new Error('total_damage desc failed: ' + r1.map(x => x.userId));
+
+toggleAuditColumnSort('total_damage');
+let r2 = filterAndSortAuditFriends(sample, 'all', '', currentAuditSort, currentAuditSortDir);
+if (r2.map(x => x.userId).join(',') !== '3,1,2') throw new Error('total_damage asc failed: ' + r2.map(x => x.userId));
+
+toggleAuditColumnSort('avg_damage');
+let r3 = filterAndSortAuditFriends(sample, 'all', '', currentAuditSort, currentAuditSortDir);
+if (r3.map(x => x.userId).join(',') !== '2,3,1') throw new Error('avg_damage desc failed');
+
+toggleAuditColumnSort('conversion');
+let r4 = filterAndSortAuditFriends(sample, 'all', '', currentAuditSort, currentAuditSortDir);
+if (r4.map(x => x.userId).join(',') !== '2,3,1') throw new Error('conversion desc failed');
+
+toggleAuditColumnSort('inactive');
+let r5 = filterAndSortAuditFriends(sample, 'all', '', currentAuditSort, currentAuditSortDir);
+if (r5.map(x => x.userId).join(',') !== '2,1,3') throw new Error('inactive desc failed');
+
+console.log('AUDIT_SORT_OK');
+"""
+    res = subprocess.run(["node"], input=script, capture_output=True, text=True, check=True)
+    assert "AUDIT_SORT_OK" in res.stdout

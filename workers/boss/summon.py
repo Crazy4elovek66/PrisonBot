@@ -971,8 +971,18 @@ class BossSummonMixin:
                 if t:
                     normalized_targets.append(t)
 
+            if not normalized_targets:
+                break
+
+            cursor_raw = getattr(config, "boss_queue_cursor", None)
+            if cursor_raw is None:
+                cursor_raw = getattr(self, "_boss_queue_cursor", 0)
+            start_idx = int(cursor_raw or 0) % len(normalized_targets)
+            ordered_indices = [(start_idx + off) % len(normalized_targets) for off in range(len(normalized_targets))]
+
             restart_selection = False
-            for q_idx, target in enumerate(normalized_targets):
+            for q_idx in ordered_indices:
+                target = normalized_targets[q_idx]
                 b_id_int = target["bossId"]
                 b_mode = target["mode"]
                 b_limit = int(target.get("limit") or 7)
@@ -1163,6 +1173,23 @@ class BossSummonMixin:
                                 self.state_hub.emit_change(self.account_id, ["boss"], reason="boss_summoned")
                         except Exception as sync_err:
                             logger.debug("Ошибка мгновенной синхронизации призыва босса: %s", sync_err)
+                        next_cursor = (q_idx + 1) % len(normalized_targets)
+                        self._boss_queue_cursor = next_cursor
+                        try:
+                            setattr(config, "boss_queue_cursor", next_cursor)
+                        except Exception:
+                            pass
+                        if self.db_engine is not None:
+                            try:
+                                async with get_session(self.db_engine) as db_sess:
+                                    await db_sess.execute(
+                                        update(BotConfig)
+                                        .where(BotConfig.account_id == self.account_id)
+                                        .values(boss_queue_cursor=next_cursor)
+                                    )
+                                    await db_sess.commit()
+                            except Exception as cur_err:
+                                logger.debug("Не удалось сохранить boss_queue_cursor: %s", cur_err)
                         refreshed = await self._fetch_bootstrap_ready()
                         return True, refreshed, active_preset
                     await self._record_daily_buy_block(

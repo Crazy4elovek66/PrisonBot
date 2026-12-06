@@ -58854,20 +58854,49 @@
     "title": "Кирпич",
     "categoryId": 4,
     "categoryName": "Засекречено",
-    "baseHp": 0,
-    "hp": 0,
+    "baseHp": 1000000,
+    "hp": 1000000,
     "modes": {
       "pacansky": {
-        "hp": 0,
+        "hp": 1000000,
         "isSolo": false,
-        "currencies": [],
-        "items": []
+        "currencies": [
+          {
+            "currency": "authority",
+            "label": "Авторитет",
+            "amount": 150
+          }
+        ],
+        "items": [
+          {
+            "kind": "clothing",
+            "name": "Случайная шмотка (гарант)",
+            "previewUrl": "/static/assets/icons/complect.webp"
+          },
+          {
+            "kind": "tattoo",
+            "name": "Случайная наколка",
+            "previewUrl": "/static/assets/icons/room_reward.webp"
+          }
+        ]
       },
       "blotnoy": {
-        "hp": 0,
+        "hp": 3000000,
         "isSolo": false,
-        "currencies": [],
-        "items": []
+        "currencies": [
+          {
+            "currency": "authority",
+            "label": "Авторитет",
+            "amount": 450
+          }
+        ],
+        "items": [
+          {
+            "kind": "tattoo",
+            "name": "Наколка «Кровавой жатвы»",
+            "previewUrl": "/static/assets/icons/room_reward.webp"
+          }
+        ]
       }
     },
     "battleModes": [

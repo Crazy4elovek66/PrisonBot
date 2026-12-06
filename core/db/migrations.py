@@ -61,6 +61,7 @@ def _migrate_bot_configs(connection) -> None:
         ("friend_outreach_only_active", "BOOLEAN DEFAULT 1 NOT NULL"),
         ("raid_tg_channels", "JSON DEFAULT '[]' NOT NULL"),
         ("guild_scan_cursor", "INTEGER DEFAULT 0 NOT NULL"),
+        ("boss_queue_cursor", "INTEGER DEFAULT 0 NOT NULL"),
         ("friend_filter_mode", "VARCHAR(10) DEFAULT 'and' NOT NULL"),
         ("auto_parse_news_raids", "BOOLEAN DEFAULT 0 NOT NULL"),
         ("auto_friend_cleanup", "BOOLEAN DEFAULT 0 NOT NULL"),

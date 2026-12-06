@@ -64,30 +64,36 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 def _classify_wardrobe_source(desc: str, sdesc: str, sname: str) -> str:
-    text = f"{desc} {sdesc} {sname}".lower()
-    if "убийство" in text or "босс" in text:
-        return "bosses"
-    if "комбо" in text:
-        return "combo"
-    if "слепого кольщика" in text or "кольщик" in text:
-        return "kolsik"
-    if any(k in text for k in ["покер", "карт", "колес", "фартов", "кост", "чемодан"]):
-        return "gambling"
-    if "заруб" in text:
-        return "zaruby"
-    if "лагер" in text:
-        return "camps"
-    if "баул" in text:
-        return "baul"
-    if any(k in text for k in ["тюрьм", "ходк", "зон", "централ", "крест", "бутырк"]):
+    src_text = f"{desc} {sdesc}".lower()
+    full_text = f"{src_text} {sname}".lower()
+    # Сначала проверяем точный источник получения (desc / sourceDescription), чтобы имя сета вроде «Кости» не перебивало «Тюрьмы»
+    if any(k in src_text for k in ["тюрьм", "ходк", "а. централ", "централ", "крест", "бутырк", "софийк", "в. пятак", "пятак"]):
         return "prisons"
-    if "мастер" in text:
+    if "убийство" in src_text or "босс" in src_text:
+        return "bosses"
+    if "комбо" in full_text:
+        return "combo"
+    if "слепого кольщика" in full_text or "кольщик" in full_text:
+        return "kolsik"
+    if any(k in src_text for k in ["покер", "карт", "колес", "фартов", "чемодан", "игр", "бросок кост", "в кост"]):
+        return "gambling"
+    if "заруб" in full_text:
+        return "zaruby"
+    if "лагер" in full_text:
+        return "camps"
+    if "баул" in full_text:
+        return "baul"
+    if "убийство" in full_text or "босс" in full_text:
+        return "bosses"
+    if any(k in full_text for k in ["тюрьм", "ходк", "зон", "централ", "крест", "бутырк"]):
+        return "prisons"
+    if "мастер" in full_text:
         return "masters"
-    if "достижен" in text:
+    if "достижен" in full_text:
         return "achievements"
-    if "посылк" in text:
+    if "посылк" in full_text:
         return "parcels"
-    if any(k in text for k in ["акци", "событи", "варить", "шкафчик"]):
+    if any(k in full_text for k in ["акци", "событи", "варить", "шкафчик"]):
         return "events"
     return "other"
 
@@ -235,6 +241,12 @@ def _build_wardrobe_sets(
                 "isSet": bool(itm.get("isSet", True)),
                 "parts": [],
             }
+
+        part_source = _classify_wardrobe_source(itm.get("description") or "", itm.get("sourceDescription") or "", sname)
+        if sets_map[sname]["sourceCategory"] == "other" and part_source != "other":
+            sets_map[sname]["sourceCategory"] = part_source
+            if not sets_map[sname]["sourceText"]:
+                sets_map[sname]["sourceText"] = itm.get("description") or itm.get("sourceDescription") or ""
 
         iid = itm.get("id")
         is_owned = iid in owned_ids
