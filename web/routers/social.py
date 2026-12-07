@@ -174,7 +174,10 @@ async def _handle_friendship_decision(
             msg = str(res.get("message") or "Не удалось обработать заявку")
             remove_from_list = bool(res.get("remove_from_list", False))
             status_code = int(res.get("status_code") or 400)
-            await _log_action(account_id, action_type, endpoint, status_code, False, {"code": code, "message": msg})
+            if code == "target_friends_limit_reached":
+                logger.info("Пропуск accept_friend для account_id=%s fromUserId=%s: лимит 5000 у отправителя", account_id, from_user_id)
+            else:
+                await _log_action(account_id, action_type, endpoint, status_code, False, {"code": code, "message": msg})
             if remove_from_list:
                 _sync_social_request_decision(account_id, int(from_user_id), accepted=(code == "already_friends"))
             friends_count = await _get_current_friends_count(account_id)
@@ -220,7 +223,10 @@ async def _handle_friendship_decision(
             except Exception:
                 err_json = None
             classified = SocialAPI.classify_friendship_error(e.response.status_code, e.response.text or "", err_json)
-            await _log_action(account_id, action_type, endpoint, e.response.status_code, False, classified)
+            if classified.get("code") == "target_friends_limit_reached":
+                logger.info("Пропуск accept_friend (HTTPStatusError) для account_id=%s fromUserId=%s: лимит 5000 у отправителя", account_id, from_user_id)
+            else:
+                await _log_action(account_id, action_type, endpoint, e.response.status_code, False, classified)
             if classified.get("remove_from_list"):
                 _sync_social_request_decision(account_id, int(from_user_id), accepted=(classified.get("code") == "already_friends"))
             return {

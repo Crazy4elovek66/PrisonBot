@@ -211,6 +211,8 @@ class FartovyWorker:
                 spins_done = 0
                 free_spins_done = 0
                 bonuses_triggered = 0
+                opened_box_ids: set[int] = set()
+                bonus_sync_retries = 0
 
                 for _ in range(30):
                     raw_info = await self.fartovy_api.get_state()
@@ -224,26 +226,53 @@ class FartovyWorker:
                         config=config,
                     )
 
-                    # 1. Активная бонус-игра «Козёл»
+                    # 1. Активная бонус-игра «Козёл» (сначала все закрытые коробки boxId 1..4, затем superGame)
                     if st["bonus_active"] or st["bonus_boxes_remaining"] > 0:
+                        unopened_ids = [
+                            int(bid)
+                            for bid in (st.get("unopened_bonus_box_ids") or [])
+                            if int(bid) not in opened_box_ids
+                        ]
+                        if not unopened_ids and st["bonus_boxes_remaining"] > 0:
+                            unopened_ids = [bid for bid in (1, 2, 3, 4) if bid not in opened_box_ids]
+
+                        target_box_id: Optional[int] = unopened_ids[0] if unopened_ids else None
                         try:
-                            box_res = await self.fartovy_api.open_bonus_box(side="left", super_game=True)
+                            if target_box_id is not None:
+                                box_res = await self.fartovy_api.open_bonus_box(box_id=target_box_id)
+                                opened_box_ids.add(target_box_id)
+                            else:
+                                box_res = await self.fartovy_api.open_bonus_box(side="left", super_game=True)
                         except httpx.HTTPStatusError as box_err:
                             err_txt = str(getattr(box_err.response, "text", "") or box_err).lower()
-                            if "open_all_bonus_boxes_first" in err_txt or (box_err.response is not None and box_err.response.status_code == 400):
+                            if "open_all_bonus_boxes_first" in err_txt:
+                                bonus_sync_retries += 1
+                                if bonus_sync_retries <= 2:
+                                    logger.debug("Фартовый: нужно сначала открыть обычные коробки, перечитываем состояние.")
+                                    continue
+                                logger.debug("Фартовый: бонус-игра требует закрытия коробок (%s), завершение цикла.", err_txt[:120])
+                                break
+                            if box_err.response is not None and box_err.response.status_code == 400:
+                                if target_box_id is not None:
+                                    opened_box_ids.add(target_box_id)
+                                    bonus_sync_retries += 1
+                                    if bonus_sync_retries <= 4:
+                                        continue
                                 logger.debug("Фартовый: бонус-игра требует закрытия шага (%s), завершение цикла.", err_txt[:120])
                                 break
                             raise
+                        bonus_sync_retries = 0
                         bonuses_triggered += 1
                         b_data = (box_res.get("data") if isinstance(box_res, dict) else None) or box_res or {}
                         win_amt = int(b_data.get("win") or b_data.get("redWin") or 0)
-                        await self._notify_bonus(
-                            "Фартовый: бонус-игра «Козёл»!",
-                            f"Бонус пройден автоматически. Получено красных спичек: +{win_amt}",
-                            "fartovy_goat",
-                            box_res if isinstance(box_res, dict) else {},
-                            send_tg=False,
-                        )
+                        if target_box_id is None:
+                            await self._notify_bonus(
+                                "Фартовый: бонус-игра «Козёл»!",
+                                f"Бонус пройден автоматически. Получено красных спичек: +{win_amt}",
+                                "fartovy_goat",
+                                box_res if isinstance(box_res, dict) else {},
+                                send_tg=False,
+                            )
                         if self.enable_jitter:
                             await asyncio.sleep(0.8)
                         continue
@@ -256,10 +285,9 @@ class FartovyWorker:
                         except httpx.HTTPStatusError as spin_err:
                             err_txt = str(getattr(spin_err.response, "text", "") or spin_err).lower()
                             if "open_all_bonus_boxes_first" in err_txt:
-                                try:
-                                    await self.fartovy_api.open_bonus_box(side="left", super_game=True)
-                                except Exception:
-                                    pass
+                                bonus_sync_retries += 1
+                                if bonus_sync_retries <= 2:
+                                    continue
                                 break
                             raise
                         if isinstance(spin_res, dict) and spin_res.get("skipped"):

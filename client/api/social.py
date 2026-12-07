@@ -686,6 +686,7 @@ class SocialAPI:
     def __init__(self, http_client: GameHttpClient):
         self.http = http_client
         self._player_view_cache = _SHARED_PLAYER_VIEW_CACHE
+        self._target_limit_cooldown: Dict[int, float] = {}
 
     async def get_gifts_inbox(self) -> Dict[str, Any]:
         """Получение списка входящих подарков."""
@@ -1009,7 +1010,21 @@ class SocialAPI:
 
     async def accept_friend(self, from_user_id: int) -> Dict[str, Any]:
         """Принятие заявки в друзья (POST /api/friendship/accept-request?fromUserId={from_user_id})."""
-        return await self._post_friendship_action(f"/api/friendship/accept-request?fromUserId={from_user_id}")
+        uid = int(from_user_id)
+        now_m = time.monotonic()
+        if now_m < self._target_limit_cooldown.get(uid, 0.0):
+            return {
+                "success": False,
+                "code": "target_friends_limit_reached",
+                "message": "У этого игрока уже максимальное количество друзей (5000).",
+                "remove_from_list": False,
+                "status_code": 400,
+                "cached_skip": True,
+            }
+        res = await self._post_friendship_action(f"/api/friendship/accept-request?fromUserId={uid}")
+        if isinstance(res, dict) and res.get("code") == "target_friends_limit_reached":
+            self._target_limit_cooldown[uid] = time.monotonic() + 86400.0
+        return res
 
     async def decline_friend(self, from_user_id: int) -> Dict[str, Any]:
         """Отклонение заявки в друзья (POST /api/friendship/decline-request?fromUserId={from_user_id})."""

@@ -14,6 +14,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, Optional
 
+import httpx
 from sqlalchemy import update
 
 from client.api.sled import (
@@ -508,6 +509,24 @@ class SledWorker:
                 }
             except GameMaintenanceError:
                 return {"status": "skipped", "reason": "maintenance"}
+            except httpx.HTTPStatusError as exc:
+                sc = exc.response.status_code if exc.response is not None else 0
+                if sc == 429:
+                    backoff_sec = 90
+                    logger.warning(
+                        "SledWorker HTTP 429 for account %s, backoff %ss (anchor preserved): %s",
+                        self.account_id,
+                        backoff_sec,
+                        exc,
+                    )
+                    if self.on_wakeup_schedule is not None:
+                        try:
+                            self.on_wakeup_schedule("sled", datetime.now(timezone.utc) + timedelta(seconds=backoff_sec))
+                        except Exception:
+                            pass
+                    return {"status": "rate_limited", "retry_after_sec": backoff_sec, "error": str(exc)}
+                logger.warning("SledWorker error for account %s: %s", self.account_id, exc)
+                return {"status": "error", "error": str(exc)}
             except Exception as exc:
                 logger.warning("SledWorker error for account %s: %s", self.account_id, exc)
                 return {"status": "error", "error": str(exc)}

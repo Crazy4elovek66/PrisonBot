@@ -1,3 +1,4 @@
+import pytest
 from fastapi.testclient import TestClient
 
 from core.config import settings
@@ -111,3 +112,31 @@ def test_unhandled_500_exception_sanitized():
         assert "/srv/app" not in resp.text
         assert "RuntimeError" not in resp.text
         assert "secret db error" not in resp.text
+
+
+@pytest.mark.asyncio
+async def test_global_http_429_handler_on_fartovy_spin(monkeypatch):
+    """При httpx.HTTPStatusError(429) из /api/v1/fartovy/spin FastAPI возвращает 429 JSON, а не 500."""
+    from types import SimpleNamespace
+    import httpx
+    from httpx import AsyncClient, ASGITransport
+    from web.app import create_app
+    from core.config import settings
+    from web.routers import games as games_router
+
+    monkeypatch.setattr(settings, "WEB_ADMIN_TOKEN", "test_429_token")
+
+    async def fake_spin(**kwargs):
+        req = httpx.Request("POST", "https://game.test/api/slots-game/spin")
+        resp = httpx.Response(429, json={"error": "Too Many Requests"}, request=req)
+        raise httpx.HTTPStatusError("429 Too Many Requests", request=req, response=resp)
+
+    fake_f_api = SimpleNamespace(spin=fake_spin)
+    monkeypatch.setattr(games_router, "get_runtime", lambda aid: SimpleNamespace(fartovy_api=fake_f_api, db_engine=None))
+
+    app = create_app()
+    transport = ASGITransport(app=app, raise_app_exceptions=False)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        resp = await client.post("/api/v1/fartovy/spin?account_id=1", headers={"X-Admin-Token": "test_429_token"})
+    assert resp.status_code == 429
+    assert "ограничил частоту" in resp.json().get("detail", "")

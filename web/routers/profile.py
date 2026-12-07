@@ -10,6 +10,7 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, status
 from fastapi.responses import JSONResponse, StreamingResponse
+import httpx
 from pydantic import BaseModel
 from sqlalchemy import delete, func, select, update
 
@@ -330,11 +331,22 @@ async def get_live_profile(account_id: int = 1, force: bool = Query(False)) -> D
         _last_live_player_data[account_id] = player_data
         _last_live_biz_data[account_id] = businesses_data
     except Exception as e:
+        is_429 = isinstance(e, httpx.HTTPStatusError) and e.response is not None and e.response.status_code == 429
         if account_id in _last_live_player_data:
             logger.warning("Using cached player profile due to error: %s", e)
             player_data = _last_live_player_data[account_id]
             businesses_data = _last_live_biz_data.get(account_id, {})
         else:
+            hub_slice = hub.get_slice(account_id, "profile", max_age_seconds=3600.0, source_tag=tag)
+            if is_429 and hub_slice is not None and isinstance(hub_slice.data, dict):
+                logger.warning("Using StateHub profile cache due to upstream 429: %s", e)
+                return hub_slice.data
+            if is_429:
+                logger.warning("Upstream HTTP 429 in live profile gather: %s", e)
+                raise HTTPException(
+                    status_code=429,
+                    detail="Игровой сервер временно ограничил частоту запросов. Попробуйте через несколько секунд.",
+                )
             logger.error("Error in live profile gather: %s", e)
             raise HTTPException(status_code=502, detail=f"Failed to fetch player profile: {e}")
 
@@ -1474,6 +1486,17 @@ async def action_exchange_collection(payload: Dict[str, Any] = Body(...), accoun
         res = await player_api.exchange_collection(int(collection_id), prison_id=prison_id, user_id=user_id)
         await _log_action(account_id, "exchange_collection", "/api/collection/player/vparit", 200, True, res)
         return {"success": True, "result": res}
+    except httpx.HTTPStatusError as e:
+        sc = e.response.status_code if e.response is not None else 502
+        detail = str(e)
+        try:
+            err_json = e.response.json() if e.response is not None else {}
+            if isinstance(err_json, dict) and (err_json.get("error") or err_json.get("message") or err_json.get("detail")):
+                detail = str(err_json.get("error") or err_json.get("message") or err_json.get("detail"))
+        except Exception:
+            pass
+        await _log_action(account_id, "exchange_collection", "/api/collection/player/vparit", sc, False, {"error": detail})
+        raise HTTPException(status_code=sc if 400 <= sc < 500 else 502, detail=detail)
     except Exception as e:
         await _log_action(account_id, "exchange_collection", "/api/collection/player/vparit", 500, False, {"error": str(e)})
         raise HTTPException(status_code=500, detail=str(e))

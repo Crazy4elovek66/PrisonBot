@@ -45,7 +45,18 @@ def parse_fartovy_state(raw_payload: Any, now_utc: Optional[datetime] = None) ->
     orange = int(st.get("slotsOrenge") or st.get("slotsOrange") or 0)
     free_spins = int(st.get("freeSpins") or 0)
     bonus_active = bool(st.get("bonusActive"))
+    bonus_boxes = st.get("bonusBoxes")
+    unopened_box_ids: List[int] = []
+    if isinstance(bonus_boxes, list) and len(bonus_boxes) > 0:
+        for idx, val in enumerate(bonus_boxes[:4]):
+            try:
+                if int(val or 0) == 0:
+                    unopened_box_ids.append(idx + 1)
+            except (TypeError, ValueError):
+                unopened_box_ids.append(idx + 1)
     bonus_boxes_rem = int(st.get("bonusBoxesRemaining") or 0)
+    if bonus_boxes_rem <= 0 and unopened_box_ids:
+        bonus_boxes_rem = len(unopened_box_ids)
 
     ref_now = now_utc or datetime.now(timezone.utc)
     if ref_now.tzinfo is None:
@@ -81,7 +92,8 @@ def parse_fartovy_state(raw_payload: Any, now_utc: Optional[datetime] = None) ->
         "free_spins_left": free_spins,
         "bonus_active": bonus_active,
         "bonus_boxes_remaining": bonus_boxes_rem,
-        "bonus_boxes": st.get("bonusBoxes"),
+        "bonus_boxes": bonus_boxes,
+        "unopened_bonus_box_ids": unopened_box_ids,
         "rubles": int(st.get("rubles") or 0),
         "combo_top": data.get("comboTop") or [],
     }
@@ -181,10 +193,19 @@ class FartovyAPI:
         resp.raise_for_status()
         return resp.json()
 
-    async def open_bonus_box(self, side: str = "left", super_game: bool = True) -> Dict[str, Any]:
+    async def open_bonus_box(
+        self,
+        side: str = "left",
+        super_game: bool = True,
+        box_id: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        if box_id is not None:
+            payload: Dict[str, Any] = {"boxId": max(1, min(4, int(box_id)))}
+        else:
+            payload = {"superGame": bool(super_game), "side": side}
         resp = await self.http.post(
             "/api/slots-game/bonus/open-box",
-            json={"superGame": bool(super_game), "side": side},
+            json=payload,
         )
         resp.raise_for_status()
         return resp.json()

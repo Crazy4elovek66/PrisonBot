@@ -839,3 +839,36 @@ console.log("SLED_TIMER_VM_OK");
 """
     res = subprocess.run(["node"], input=script, capture_output=True, text=True, check=True)
     assert "SLED_TIMER_VM_OK" in res.stdout
+
+
+@pytest.mark.asyncio
+async def test_sled_worker_429_preserves_anchor_and_schedules_backoff():
+    """При HTTP 429 в SledWorker опорная точка _breath_anchor сохраняется и ставится backoff wake-up."""
+    import time
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, MagicMock
+    import httpx
+    from workers.sled_worker import SledWorker
+
+    now_ts = int(time.time())
+    req = httpx.Request("POST", "https://game.test/api/sani/race/start")
+    resp = httpx.Response(429, json={"error": "rate_limited"}, request=req)
+
+    api = MagicMock()
+    api.get_state = AsyncMock(return_value=_sample_live_state(breath=12, breath_at=now_ts))
+    api.get_config = AsyncMock(return_value=_sample_live_config())
+    api.start_race = AsyncMock(side_effect=httpx.HTTPStatusError("429", request=req, response=resp))
+
+    scheduled = []
+    w = SledWorker(
+        account_id=1,
+        sled_api=api,
+        on_wakeup_schedule=lambda name, dt: scheduled.append((name, dt)),
+        inter_race_delay_sec=0.0,
+    )
+    cfg = SimpleNamespace(is_paused=False, sleep_mode_enabled=False, auto_sled_enabled=True, auto_sled_buy_sled=False, sled_push_power="normal")
+    res = await w.run_cycle(config=cfg)
+    assert res["status"] == "rate_limited"
+    assert res["retry_after_sec"] == 90
+    assert w._breath_anchor is not None
+    assert len(scheduled) == 1 and scheduled[0][0] == "sled"

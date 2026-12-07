@@ -303,19 +303,23 @@ class FriendOutreachWorker:
                     max_guilds=20,
                     tier=tier,
                 )
-            tops_res = await self.raids_api.sync_weekly_top_and_achievements(
-                social_api=self.social_api,
-                db_engine=eng,
-                account_id=self.account_id,
-            )
-            guilds_res = await self.raids_api.scan_active_guilds(
-                social_api=self.social_api,
-                db_engine=eng,
-                account_id=self.account_id,
-                max_guilds=20,
-                tier=tier,
-            )
-            return {"tops": tops_res, "guilds": guilds_res}
+            from client.api.raids import _GLOBAL_DISCOVERY_LOCK
+            if _GLOBAL_DISCOVERY_LOCK.locked():
+                return {"status": "skipped", "reason": "global_discovery_locked"}
+            async with _GLOBAL_DISCOVERY_LOCK:
+                tops_res = await self.raids_api.sync_weekly_top_and_achievements(
+                    social_api=self.social_api,
+                    db_engine=eng,
+                    account_id=self.account_id,
+                )
+                guilds_res = await self.raids_api.scan_active_guilds(
+                    social_api=self.social_api,
+                    db_engine=eng,
+                    account_id=self.account_id,
+                    max_guilds=20,
+                    tier=tier,
+                )
+                return {"tops": tops_res, "guilds": guilds_res}
         except Exception as exc:
             logger.warning("[DISCOVERY] Сбой фонового цикла для account_id=%s: %s", self.account_id, exc)
             return {"status": "error", "error": str(exc)[:200]}

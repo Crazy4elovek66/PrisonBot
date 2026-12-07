@@ -129,3 +129,60 @@ async def test_fartovy_goat_bonus_notification_dedup_and_reset(tmp_path):
         assert cnt == 2
 
     await dispose_test_pg_engine(engine)
+
+
+@pytest.mark.asyncio
+async def test_fartovy_bonus_opens_unopened_boxes_before_supergame():
+    """FartovyWorker сначала открывает все неоткрытые boxId (1..4), и только потом superGame."""
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from workers.fartovy_worker import FartovyWorker
+
+    states = [
+        {"data": {"state": {"slotsGrass": 0, "bonusActive": True, "bonusBoxesRemaining": 2, "bonusBoxes": [1, 0, 0, 1]}}},
+        {"data": {"state": {"slotsGrass": 0, "bonusActive": True, "bonusBoxesRemaining": 1, "bonusBoxes": [1, 1, 0, 1]}}},
+        {"data": {"state": {"slotsGrass": 0, "bonusActive": True, "bonusBoxesRemaining": 0, "bonusBoxes": [1, 1, 1, 1]}}},
+        {"data": {"state": {"slotsGrass": 0, "bonusActive": False, "bonusBoxesRemaining": 0}}},
+    ]
+    opened_calls = []
+
+    class _FakeFartovyAPI:
+        async def get_state(self):
+            return states.pop(0) if len(states) > 1 else states[0]
+
+        async def open_bonus_box(self, side="left", super_game=True, box_id=None):
+            opened_calls.append({"box_id": box_id, "super_game": super_game, "side": side})
+            return {"success": True, "data": {"win": 50}}
+
+    worker = FartovyWorker(account_id=1, fartovy_api=_FakeFartovyAPI(), enable_jitter=False)
+    cfg = SimpleNamespace(is_paused=False, sleep_mode_enabled=False, auto_fartovy_enabled=True)
+    res = await worker.run_cycle(config=cfg)
+    assert res["status"] == "ok"
+    assert res["bonuses_triggered"] == 3
+    assert opened_calls[0]["box_id"] == 2
+    assert opened_calls[1]["box_id"] == 3
+    assert opened_calls[2]["box_id"] is None and opened_calls[2]["super_game"] is True
+
+
+@pytest.mark.asyncio
+async def test_exchange_collection_uses_player_vparit_without_dead_404_fallback():
+    """exchange_collection ходит строго в /api/collection/player/vparit с userId и не дергает /api/collection/vparit."""
+    from unittest.mock import AsyncMock, MagicMock
+    from client.api.player import PlayerAPI
+
+    posted = []
+
+    async def fake_post(url, json=None):
+        posted.append((url, json))
+        return MagicMock(raise_for_status=lambda: None, json=lambda: {"success": True})
+
+    http = MagicMock()
+    http.post = AsyncMock(side_effect=fake_post)
+    p_api = PlayerAPI(http)
+    p_api.init_player = AsyncMock(return_value={"userId": 777123})
+
+    res = await p_api.exchange_collection(collection_id=15, prison_id=4)
+    assert res["success"] is True
+    assert len(posted) == 1
+    assert posted[0][0] == "/api/collection/player/vparit"
+    assert posted[0][1] == {"collectionId": 15, "prisonId": 4, "userId": 777123}

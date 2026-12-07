@@ -1164,3 +1164,57 @@ async def test_friends_5000_own_limit_notifies_once_and_target_limit_cooldown():
         assert len(dispatched_tgt) == 0
     finally:
         await dispose_test_pg_engine(engine)
+
+
+@pytest.mark.asyncio
+async def test_accept_friend_5000_target_limit_zero_action_log_errors_and_24h_cache(monkeypatch):
+    """Ошибка лимита 5000 у отправителя кэшируется на 24ч в SocialAPI и не пишет ошибок в ActionLog."""
+    from types import SimpleNamespace
+    from sqlalchemy import select
+    from client.api.social import SocialAPI
+    from core.models import ActionLog
+    from web.routers import social as social_router
+
+    class _Resp:
+        def __init__(self, status_code, data):
+            self.status_code = status_code
+            self._data = data
+            self.text = str(data)
+        def json(self):
+            return self._data
+
+    http_calls = 0
+
+    class _FakeHttp:
+        async def post(self, url):
+            nonlocal http_calls
+            http_calls += 1
+            return _Resp(400, {"success": False, "message": "У этого игрока уже максимальное количество друзей (5000)."})
+
+    api = SocialAPI(_FakeHttp())
+    r1 = await api.accept_friend(555001)
+    r2 = await api.accept_friend(555001)
+    assert r1["code"] == "target_friends_limit_reached"
+    assert r2["code"] == "target_friends_limit_reached"
+    assert r2.get("cached_skip") is True
+    assert http_calls == 1
+
+    engine = await create_test_pg_engine()
+    await init_db(engine)
+    await ensure_test_account(engine, 1)
+    try:
+        monkeypatch.setattr(social_router, "get_runtime", lambda aid: SimpleNamespace(social_api=api, db_engine=engine))
+        monkeypatch.setattr(social_router, "_get_current_friends_count", AsyncMock(return_value=100))
+        res_web = await social_router._handle_friendship_decision(account_id=1, from_user_id=555001, accepted=True)
+        assert res_web["success"] is False
+        assert res_web["code"] == "target_friends_limit_reached"
+
+        async with get_session(engine) as session:
+            errs = (
+                await session.execute(
+                    select(ActionLog).where(ActionLog.action_type == "accept_friend", ActionLog.success.is_(False))
+                )
+            ).scalars().all()
+            assert errs == []
+    finally:
+        await dispose_test_pg_engine(engine)

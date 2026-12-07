@@ -5,6 +5,7 @@ import os
 import re
 import traceback
 from pathlib import Path
+import httpx
 from typing import Optional
 from urllib.parse import unquote, urlparse
 from fastapi import FastAPI, Request
@@ -325,6 +326,24 @@ def create_app() -> FastAPI:
         openapi_url="/openapi.json" if settings.EXPOSE_API_DOCS else None,
         lifespan=lifespan,
     )
+
+    @app.exception_handler(httpx.HTTPStatusError)
+    async def upstream_http_status_handler(request: Request, exc: httpx.HTTPStatusError):
+        status_code = exc.response.status_code if exc.response is not None else 502
+        if status_code == 429:
+            logger.warning(
+                "Upstream HTTP 429 on %s %s: %s",
+                request.method,
+                request.url.path,
+                exc,
+            )
+            return JSONResponse(
+                status_code=429,
+                content={
+                    "detail": "Игровой сервер временно ограничил частоту запросов. Попробуйте через несколько секунд."
+                },
+            )
+        return await unhandled_exception_handler(request, exc)
 
     @app.exception_handler(Exception)
     async def unhandled_exception_handler(request: Request, exc: Exception):

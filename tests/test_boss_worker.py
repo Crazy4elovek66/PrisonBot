@@ -4154,3 +4154,31 @@ async def test_secret_kirpich_cat4_has_nonzero_hp_and_drops():
     assert len(b59["modes"]["pacansky"]["items"]) > 0
     assert b59["modes"]["blotnoy"]["hp"] > 0
     assert len(b59["modes"]["blotnoy"]["items"]) > 0
+
+
+@pytest.mark.asyncio
+async def test_boss_bootstrap_single_flight_and_short_ttl():
+    """Два одновременных вызова get_bootstrap(force=False) делают ровно 1 HTTP-запрос, force=True обновляет."""
+    import asyncio
+    from unittest.mock import AsyncMock, MagicMock
+    from client.api.boss import BossAPI
+
+    calls = 0
+
+    async def fake_get(url):
+        nonlocal calls
+        calls += 1
+        await asyncio.sleep(0.03)
+        return MagicMock(raise_for_status=lambda: None, json=lambda: {"state": "idle", "calls": calls})
+
+    http = MagicMock()
+    http.get = AsyncMock(side_effect=fake_get)
+    api = BossAPI(http)
+
+    r1, r2 = await asyncio.gather(api.get_bootstrap(force=False), api.get_bootstrap(force=False))
+    assert calls == 1
+    assert r1["calls"] == 1 and r2["calls"] == 1
+
+    r3 = await api.get_bootstrap(force=True)
+    assert calls == 2
+    assert r3["calls"] == 2

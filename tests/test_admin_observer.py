@@ -310,3 +310,39 @@ def test_main_and_web_app_lifecycle_startup_order():
     stop_idx = web_app_src.find('"Система остановлена"')
     assert stop_idx != -1
     assert "version=ver" in web_app_src[stop_idx : stop_idx + 120]
+
+
+def test_admin_observer_filters_single_transient_aiogram_dispatcher_errors():
+    """1-2 одиночных сбоя aiogram.dispatcher не шлют алерт, 3-й за 5 минут отправляет алерт."""
+    import logging
+    from unittest.mock import MagicMock
+    from core.admin_observer import AdminObserver, AdminObserverLogHandler
+
+    obs = AdminObserver()
+    obs.is_enabled = MagicMock(return_value=True)
+    obs.emit = MagicMock(return_value=True)
+    handler = AdminObserverLogHandler(obs)
+
+    def _make_record(msg: str, logger_name: str = "aiogram.dispatcher"):
+        return logging.LogRecord(
+            name=logger_name,
+            level=logging.ERROR,
+            pathname=__file__,
+            lineno=1,
+            msg=msg,
+            args=(),
+            exc_info=None,
+        )
+
+    handler.emit(_make_record("Failed to fetch updates - TelegramNetworkError: Connection reset by peer"))
+    handler.emit(_make_record("Failed to fetch updates - TelegramServerError: Bad Gateway"))
+    assert obs.emit.call_count == 0
+
+    handler.emit(_make_record("Failed to fetch updates - TelegramRetryAfter: 5"))
+    assert obs.emit.call_count == 1
+    assert obs.emit.call_args[0][0] == "УЧАЩЕНИЕ ОШИБКИ"
+
+    # Реальная ошибка другого модуля доставляется мгновенно
+    handler.emit(_make_record("Unhandled DB crash", logger_name="web.app"))
+    assert obs.emit.call_count == 2
+    assert obs.emit.call_args[0][0] == "НОВАЯ ОШИБКА"

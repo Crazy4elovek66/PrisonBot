@@ -22,6 +22,9 @@ from core.models import SentFriendRequest, TrackedCandidate, BotConfig
 
 logger = logging.getLogger(__name__)
 _GLOBAL_DISCOVERY_LOCK = asyncio.Lock()
+_GLOBAL_DISCOVERY_CURSOR_LOCK = asyncio.Lock()
+_GLOBAL_DISCOVERY_LAST_RUN_MONO: float = 0.0
+GLOBAL_DISCOVERY_COOLDOWN_SEC: float = 240.0
 _GLOBAL_ENRICHMENT_LOCK = asyncio.Lock()
 _IN_FLIGHT_ENRICHMENT_IDS: Set[int] = set()
 
@@ -529,7 +532,7 @@ class RaidsAPI:
             guild_items.sort(key=lambda x: (-x["level"], -x["membersCount"], x["guildId"]))
             valid_guilds = guild_items
 
-        async with _GLOBAL_DISCOVERY_LOCK:
+        async with _GLOBAL_DISCOVERY_CURSOR_LOCK:
             cursor_state = await get_discovery_cursor_state(db_engine) if db_engine else {"guild_cursor": self._guild_cursor, "guild_scanned_at": {}}
             cursor = int(cursor_state.get("guild_cursor") or self._guild_cursor or 0)
             scanned_map: Dict[str, float] = dict(cursor_state.get("guild_scanned_at") or {})
@@ -1119,24 +1122,39 @@ class RaidsAPI:
         account_id: int = 1,
         max_guilds: int = 20,
         tier: str = "accessible",
+        force: bool = False,
     ) -> Dict[str, Any]:
-        """Быстрый цикл глобального Discovery (топы + бригады) без блокировки обогащением."""
-        tops_res: Dict[str, Any] = {}
-        guilds_res: Dict[str, Any] = {}
-        if social_api is not None:
-            tops_res = await self.sync_weekly_top_and_achievements(
-                social_api=social_api,
-                db_engine=db_engine,
-                account_id=account_id,
-            )
-            guilds_res = await self.scan_active_guilds(
-                social_api=social_api,
-                db_engine=db_engine,
-                account_id=account_id,
-                max_guilds=max_guilds,
-                tier=tier,
-            )
-        return {"tops": tops_res, "guilds": guilds_res}
+        """Быстрый цикл глобального Discovery (топы + бригады) с глобальным lock и cooldown."""
+        global _GLOBAL_DISCOVERY_LAST_RUN_MONO
+        if not force and _GLOBAL_DISCOVERY_LOCK.locked():
+            return {"status": "skipped", "reason": "global_discovery_locked"}
+
+        async with _GLOBAL_DISCOVERY_LOCK:
+            now_m = time.monotonic()
+            if (
+                not force
+                and _GLOBAL_DISCOVERY_LAST_RUN_MONO > 0.0
+                and (now_m - _GLOBAL_DISCOVERY_LAST_RUN_MONO) < GLOBAL_DISCOVERY_COOLDOWN_SEC
+            ):
+                rem = max(1, int(GLOBAL_DISCOVERY_COOLDOWN_SEC - (now_m - _GLOBAL_DISCOVERY_LAST_RUN_MONO)))
+                return {"status": "skipped", "reason": "global_discovery_cooldown", "cooldownSeconds": rem}
+            _GLOBAL_DISCOVERY_LAST_RUN_MONO = now_m
+            tops_res: Dict[str, Any] = {}
+            guilds_res: Dict[str, Any] = {}
+            if social_api is not None:
+                tops_res = await self.sync_weekly_top_and_achievements(
+                    social_api=social_api,
+                    db_engine=db_engine,
+                    account_id=account_id,
+                )
+                guilds_res = await self.scan_active_guilds(
+                    social_api=social_api,
+                    db_engine=db_engine,
+                    account_id=account_id,
+                    max_guilds=max_guilds,
+                    tier=tier,
+                )
+            return {"tops": tops_res, "guilds": guilds_res}
 
     async def scan_news_for_candidates(
         self,

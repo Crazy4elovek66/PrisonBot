@@ -305,22 +305,28 @@ class PlayerAPI:
         user_id: Optional[int] = None,
     ) -> Dict[str, Any]:
         """Обмен собранной коллекции (впарить) через /api/collection/player/vparit."""
-        payload: Dict[str, Any] = {"collectionId": collection_id}
-        if prison_id is not None:
-            payload["prisonId"] = prison_id
-        if user_id is not None:
-            payload["userId"] = user_id
+        resolved_uid = user_id
+        if resolved_uid is None:
+            try:
+                init_data = await self.init_player()
+                if isinstance(init_data, dict):
+                    resolved_uid = (
+                        init_data.get("userId")
+                        or (init_data.get("user") or {}).get("id")
+                        or (init_data.get("player") or {}).get("userId")
+                    )
+            except Exception:
+                resolved_uid = None
 
-        # Пробуем актуальный путь /api/collection/player/vparit, при 404 делаем fallback
-        try:
-            resp = await self.http.post("/api/collection/player/vparit", json=payload)
-            resp.raise_for_status()
-            return resp.json()
-        except Exception as e:
-            logger.warning("Primary exchange endpoint failed, trying fallback /api/collection/vparit: %s", e)
-            resp = await self.http.post("/api/collection/vparit", json={"collectionId": collection_id})
-            resp.raise_for_status()
-            return resp.json()
+        payload: Dict[str, Any] = {"collectionId": int(collection_id)}
+        if prison_id is not None:
+            payload["prisonId"] = int(prison_id)
+        if resolved_uid is not None:
+            payload["userId"] = int(resolved_uid)
+
+        resp = await self.http.post("/api/collection/player/vparit", json=payload)
+        resp.raise_for_status()
+        return resp.json()
 
     async def get_bauls_stat(self) -> Dict[str, Any]:
         """Статистика баулов."""

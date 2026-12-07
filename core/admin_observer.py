@@ -282,6 +282,24 @@ class AdminObserverLogHandler(logging.Handler):
         self._seen_at: Dict[str, float] = {}
         self._spikes: Dict[str, Deque[float]] = {}
         self._spike_cooldown_until: Dict[str, float] = {}
+        self._transient_aiogram_ts: Deque[float] = deque()
+
+    @staticmethod
+    def _is_transient_aiogram_error(rec_name: str, exc_type: str, msg_raw: str, tb_tail: str) -> bool:
+        if not (rec_name == "aiogram.dispatcher" or rec_name.startswith("aiogram.dispatcher.")):
+            return False
+        haystack = f"{exc_type} {msg_raw} {tb_tail}".lower()
+        transient_markers = (
+            "telegramnetworkerror",
+            "telegramservererror",
+            "telegramretryafter",
+            "connection reset by peer",
+            "serverdisconnectederror",
+            "bad gateway",
+            "clientoserror",
+            "cannot connect to host",
+        )
+        return any(m in haystack for m in transient_markers)
 
     def _evict_if_needed(self) -> None:
         while len(self._seen_at) >= _MAX_TRACKED_SIGNATURES:
@@ -313,6 +331,33 @@ class AdminObserverLogHandler(logging.Handler):
             spike_count = max(2, int(getattr(settings, "ADMIN_OBSERVER_ERROR_SPIKE_COUNT", 5) or 5))
             spike_window = max(30, int(getattr(settings, "ADMIN_OBSERVER_ERROR_SPIKE_WINDOW_SEC", 300) or 300))
             spike_cooldown = max(60, int(getattr(settings, "ADMIN_OBSERVER_ERROR_COOLDOWN_SEC", 900) or 900))
+
+            if self._is_transient_aiogram_error(rec_name, exc_type, msg_raw, tb_tail):
+                q_tr = self._transient_aiogram_ts
+                q_tr.append(now)
+                cutoff_tr = now - spike_window
+                while q_tr and q_tr[0] < cutoff_tr:
+                    q_tr.popleft()
+                if len(q_tr) < 3:
+                    return
+                tr_key = "aiogram.dispatcher|transient_polling"
+                if now >= self._spike_cooldown_until.get(tr_key, 0.0):
+                    self._spike_cooldown_until[tr_key] = now + spike_cooldown
+                    tr_details: Dict[str, Any] = {
+                        "Модуль": rec_name or "aiogram.dispatcher",
+                        "Тип": exc_type,
+                        "Детали": sanitize_text(msg_raw, max_len=400),
+                        "Повторов": f"{len(q_tr)} за {max(1, spike_window // 60)} мин",
+                    }
+                    if tb_tail:
+                        tr_details["Фрагмент"] = tb_tail
+                    self.observer.emit(
+                        "УЧАЩЕНИЕ ОШИБКИ",
+                        f"{rec_name} ({len(q_tr)}x)",
+                        tr_details,
+                        level="ERROR",
+                    )
+                return
 
             last_seen = self._seen_at.get(sig)
             is_new = last_seen is None or (now - last_seen) > _NEW_ERROR_TTL_SEC

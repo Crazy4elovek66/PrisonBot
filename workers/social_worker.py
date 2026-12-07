@@ -521,7 +521,8 @@ class SocialWorker:
                             })
                             await self._jitter()
                         except Exception as fe:
-                            fe_low = str(fe).lower()
+                            resp_txt = str(getattr(getattr(fe, "response", None), "text", "") or "")
+                            fe_low = f"{fe} {resp_txt}".lower()
                             if "максимальное количество друзей" in fe_low or "5000" in fe_low or "target_friends_limit" in fe_low:
                                 self._target_limit_cooldown[f_uid] = time.monotonic() + 86400.0
                                 logger.info("У отправителя %s достигнут лимит друзей (5000) - пропуск на 24ч.", f_uid)

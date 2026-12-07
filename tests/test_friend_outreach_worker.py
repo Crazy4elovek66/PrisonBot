@@ -348,3 +348,47 @@ async def test_enrichment_anti_dup_404_skip_timeout_and_disabled_outreach():
     finally:
         _IN_FLIGHT_ENRICHMENT_IDS.clear()
         await dispose_test_pg_engine(engine)
+
+
+@pytest.mark.asyncio
+async def test_discovery_pass_global_lock_and_cooldown_skips_parallel_accounts(monkeypatch):
+    """Два параллельных run_discovery_pass от разных аккаунтов не сканируют бригады одновременно."""
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, MagicMock
+    import client.api.raids as raids_mod
+    from client.api.raids import RaidsAPI
+    from workers.friend_outreach_worker import FriendOutreachWorker
+    import workers.friend_outreach_worker as fow_mod
+
+    raids_mod._GLOBAL_DISCOVERY_LAST_RUN_MONO = 0.0
+    raids_api = RaidsAPI()
+    calls = {"tops": 0, "guilds": 0}
+
+    async def slow_tops(**kwargs):
+        calls["tops"] += 1
+        await asyncio.sleep(0.05)
+        return {"success": True}
+
+    async def slow_guilds(**kwargs):
+        calls["guilds"] += 1
+        await asyncio.sleep(0.05)
+        return {"success": True}
+
+    raids_api.sync_weekly_top_and_achievements = slow_tops
+    raids_api.scan_active_guilds = slow_guilds
+
+    monkeypatch.setattr(fow_mod, "get_or_create_config", AsyncMock(return_value=SimpleNamespace(is_paused=False, friends_parser_tier="accessible")))
+    w1 = FriendOutreachWorker(account_id=1, raids_api=raids_api, social_api=MagicMock(), db_engine="fake")
+    w3 = FriendOutreachWorker(account_id=3, raids_api=raids_api, social_api=MagicMock(), db_engine="fake")
+
+    r1, r3 = await asyncio.gather(w1.run_discovery_pass(), w3.run_discovery_pass())
+    assert calls["tops"] == 1
+    assert calls["guilds"] == 1
+    statuses = {r.get("status") for r in (r1, r3)}
+    assert "skipped" in statuses
+    # Повторный последовательный вызов в пределах глобального cooldown тоже пропускается
+    r_cd = await w3.run_discovery_pass()
+    assert r_cd["status"] == "skipped"
+    assert r_cd["reason"] == "global_discovery_cooldown"
+    raids_mod._GLOBAL_DISCOVERY_LAST_RUN_MONO = 0.0

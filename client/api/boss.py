@@ -1,7 +1,9 @@
 import logging
 import asyncio
+import copy
 import json
 import random
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, Any, Optional, List, Tuple
@@ -81,12 +83,33 @@ class BossAPI:
 
     def __init__(self, http_client: GameHttpClient):
         self.http = http_client
+        self._bootstrap_lock = asyncio.Lock()
+        self._bootstrap_cache: Optional[Dict[str, Any]] = None
+        self._bootstrap_cache_ts: float = 0.0
+        self._bootstrap_ttl_sec: float = 4.0
 
-    async def get_bootstrap(self) -> Dict[str, Any]:
-        """Получение текущего состояния босса, сессии боя и наград."""
-        resp = await self.http.get("/api/boss/bootstrap")
-        resp.raise_for_status()
-        return resp.json()
+    def invalidate_bootstrap_cache(self) -> None:
+        """Сбрасывает короткий TTL-кэш /api/boss/bootstrap после мутаций боя."""
+        self._bootstrap_cache = None
+        self._bootstrap_cache_ts = 0.0
+
+    async def get_bootstrap(self, force: bool = False) -> Dict[str, Any]:
+        """Получение текущего состояния босса, сессии боя и наград (per-account single-flight + TTL)."""
+        async with self._bootstrap_lock:
+            now_m = time.monotonic()
+            if (
+                not force
+                and self._bootstrap_cache is not None
+                and (now_m - self._bootstrap_cache_ts) < self._bootstrap_ttl_sec
+            ):
+                return copy.deepcopy(self._bootstrap_cache)
+            resp = await self.http.get("/api/boss/bootstrap")
+            resp.raise_for_status()
+            data = resp.json()
+            if isinstance(data, dict):
+                self._bootstrap_cache = copy.deepcopy(data)
+                self._bootstrap_cache_ts = time.monotonic()
+            return data
 
     async def get_weapons(self) -> Dict[str, Any]:
         """Получение состояния оружия, таймеров ударов и экипированных слотов."""
@@ -103,6 +126,7 @@ class BossAPI:
         payload = {"weapon": weapon, "count": count}
         resp = await self.http.post("/api/boss/use-weapon", json=payload)
         resp.raise_for_status()
+        self.invalidate_bootstrap_cache()
         return resp.json()
 
     async def claim_reward(self, claim_id: Optional[str] = None) -> Dict[str, Any]:
@@ -113,6 +137,7 @@ class BossAPI:
         payload = {"claimId": claim_id} if claim_id else {}
         resp = await self.http.post("/api/boss/claim", json=payload)
         resp.raise_for_status()
+        self.invalidate_bootstrap_cache()
         return resp.json()
 
     async def get_friend_damage(self) -> Dict[str, Any]:
@@ -607,6 +632,7 @@ class BossAPI:
         }
         resp = await self.http.post("/api/boss/start-attack", json=payload)
         resp.raise_for_status()
+        self.invalidate_bootstrap_cache()
         return resp.json()
 
     async def get_boss_buffs(self) -> Dict[str, Any]:
