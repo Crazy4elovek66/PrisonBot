@@ -17,7 +17,11 @@ from sqlalchemy import select
 
 from client.api.sled import (
     SledAPI,
+    VALID_SLED_BUILD_PRESETS,
     VALID_SLED_PUSH_POWERS,
+    build_current_sled_parts_summary,
+    build_sled_presets_summary,
+    normalize_sled_build_preset,
     normalize_sled_push_power,
     parse_sled_state,
 )
@@ -184,11 +188,38 @@ async def get_sled_state(force: bool = False, account_id: int = 1) -> Dict[str, 
                 if force:
                     _SLED_LAST_FORCE_FETCH_TS[(id(hub), int(account_id))] = time.monotonic()
 
+    cfg_payload = getattr(rt.sled_worker, "_config_cache", None) if getattr(rt, "sled_worker", None) is not None else None
+    if cfg_payload is None:
+        try:
+            s_api_tmp = _get_sled_api(account_id)
+            if hasattr(s_api_tmp, "get_config"):
+                from client.api.sled import _SLED_CONFIG_CACHE
+                cfg_payload = _SLED_CONFIG_CACHE
+        except Exception:
+            cfg_payload = None
+
+    current_parts_ids = list((parsed.get("sled") or {}).get("parts") or [])
+    build_preset_val = normalize_sled_build_preset(getattr(cfg, "sled_build_preset", "best_efficiency")) if cfg is not None else "best_efficiency"
     return {
         "success": True,
         "account_id": account_id,
         "auto_sled_enabled": bool(getattr(cfg, "auto_sled_enabled", False)) if cfg is not None else False,
         "auto_sled_buy_sled": bool(getattr(cfg, "auto_sled_buy_sled", False)) if cfg is not None else False,
+        "sled_auto_build": bool(getattr(cfg, "sled_auto_build", False)) if cfg is not None else False,
+        "sled_build_preset": build_preset_val,
+        "auto_build": bool(getattr(cfg, "sled_auto_build", False)) if cfg is not None else False,
+        "build_preset": build_preset_val,
+        "presets": build_sled_presets_summary(cfg_payload, current_part_ids=current_parts_ids),
+        "current_build": {
+            "parts": build_current_sled_parts_summary(cfg_payload, current_part_ids=current_parts_ids),
+            "stats": {
+                "speed": int((parsed.get("sled") or {}).get("speed") or 0),
+                "reliability": int((parsed.get("sled") or {}).get("reliability") or 0),
+                "handling": int((parsed.get("sled") or {}).get("handling") or 0),
+                "durability": int((parsed.get("sled") or {}).get("durability") or 0),
+                "max_durability": int((parsed.get("sled") or {}).get("max_durability") or 0),
+            },
+        },
         "sled_push_power": normalize_sled_push_power(getattr(cfg, "sled_push_power", "normal")) if cfg is not None else "normal",
         "sled_tracked_id": getattr(cfg, "sled_tracked_id", None) if cfg is not None else None,
         "sled_tracked_durability": int(getattr(cfg, "sled_tracked_durability", 0) or 0) if cfg is not None else 0,
@@ -265,6 +296,17 @@ async def patch_sled_config(
         updates["auto_sled_enabled"] = bool(payload["auto_sled_enabled"])
     if "auto_sled_buy_sled" in payload:
         updates["auto_sled_buy_sled"] = bool(payload["auto_sled_buy_sled"])
+    if "sled_auto_build" in payload:
+        updates["sled_auto_build"] = bool(payload["sled_auto_build"])
+
+    if "sled_build_preset" in payload:
+        raw_preset = str(payload["sled_build_preset"] or "").strip().lower()
+        if raw_preset not in VALID_SLED_BUILD_PRESETS:
+            raise HTTPException(
+                status_code=422,
+                detail=f"sled_build_preset must be one of {VALID_SLED_BUILD_PRESETS}",
+            )
+        updates["sled_build_preset"] = raw_preset
 
     if "sled_push_power" in payload:
         raw_power = str(payload["sled_push_power"] or "").strip().lower()
@@ -290,6 +332,8 @@ async def patch_sled_config(
         await session.refresh(cfg)
         res_enabled = bool(getattr(cfg, "auto_sled_enabled", False))
         res_buy_sled = bool(getattr(cfg, "auto_sled_buy_sled", False))
+        res_auto_build = bool(getattr(cfg, "sled_auto_build", False))
+        res_build_preset = normalize_sled_build_preset(getattr(cfg, "sled_build_preset", "best_efficiency"))
         res_power = normalize_sled_push_power(getattr(cfg, "sled_push_power", "normal"))
         is_paused = bool(getattr(cfg, "is_paused", False))
 
@@ -299,7 +343,15 @@ async def patch_sled_config(
     hub.emit_change(
         account_id,
         ["config"],
-        patch={"config": {"auto_sled_enabled": res_enabled, "auto_sled_buy_sled": res_buy_sled, "sled_push_power": res_power}},
+        patch={
+            "config": {
+                "auto_sled_enabled": res_enabled,
+                "auto_sled_buy_sled": res_buy_sled,
+                "sled_auto_build": res_auto_build,
+                "sled_build_preset": res_build_preset,
+                "sled_push_power": res_power,
+            }
+        },
         reason="sled_config_update",
     )
 
@@ -315,5 +367,63 @@ async def patch_sled_config(
         "account_id": account_id,
         "auto_sled_enabled": res_enabled,
         "auto_sled_buy_sled": res_buy_sled,
+        "sled_auto_build": res_auto_build,
+        "sled_build_preset": res_build_preset,
         "sled_push_power": res_power,
+    }
+
+
+_SLED_APPLY_PRESET_TS: Dict[int, float] = {}
+
+
+@router.post("/sled/apply-preset")
+async def post_sled_apply_preset(
+    payload: Dict[str, Any] = Body(default_factory=dict),
+    account_id: int = 1,
+) -> Dict[str, Any]:
+    """Ручное применение выбранного пресета сборки саней (per-account lock + 5s cooldown)."""
+    now_m = time.monotonic()
+    last_ts = _SLED_APPLY_PRESET_TS.get(int(account_id), 0.0)
+    if last_ts > 0.0 and (now_m - last_ts) < 5.0:
+        raise HTTPException(status_code=429, detail="Подождите несколько секунд перед повторной сборкой.")
+
+    rt = get_runtime(account_id)
+    cfg = await get_or_create_config(account_id, rt.db_engine) if rt.db_engine is not None else None
+    raw_preset = payload.get("preset") if isinstance(payload, dict) else None
+    if raw_preset is not None:
+        norm_p = str(raw_preset).strip().lower()
+        if norm_p not in VALID_SLED_BUILD_PRESETS:
+            raise HTTPException(status_code=422, detail=f"preset must be one of {VALID_SLED_BUILD_PRESETS}")
+        preset_key = norm_p
+    else:
+        preset_key = normalize_sled_build_preset(getattr(cfg, "sled_build_preset", "best_efficiency")) if cfg is not None else "best_efficiency"
+
+    s_api = _get_sled_api(account_id)
+    worker = _get_sled_worker(account_id, s_api)
+    _SLED_APPLY_PRESET_TS[int(account_id)] = now_m
+
+    async with worker._lock:
+        raw_state = await s_api.get_state()
+        cfg_payload = await worker._ensure_event_config(raw_state)
+        parsed_before = parse_sled_state(raw_state, config_payload=cfg_payload)
+        if not parsed_before["active"]:
+            raise HTTPException(status_code=400, detail="Событие «Санки» сейчас неактивно")
+        if (parsed_before.get("sled") or {}).get("on_plank"):
+            raise HTTPException(status_code=400, detail="Сначала купите санки, затем устанавливайте детали")
+        _, parsed_after, apply_res = await worker.apply_build_preset(
+            raw_state,
+            parsed_before,
+            cfg,
+            force_preset_key=preset_key,
+            force_enable=True,
+        )
+
+    current_parts_ids = list((parsed_after.get("sled") or {}).get("parts") or [])
+    return {
+        "success": True,
+        "account_id": account_id,
+        "preset": preset_key,
+        "apply_result": apply_res,
+        "presets": build_sled_presets_summary(cfg_payload, current_part_ids=current_parts_ids),
+        **parsed_after,
     }

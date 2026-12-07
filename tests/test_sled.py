@@ -165,8 +165,8 @@ async def test_sled_worker_auto_drain_push_power_wakeup_and_fail_closed():
     server_health_monitor._state.is_maintenance = False
     assert api.get_state.await_count == 0
 
-    # Fail-Closed: никаких методов платных покупок (дыхалки за мыло, тюнинга, ремонта, сундуков) в SledAPI нет
-    for forbidden in ("buy_energy", "buy_part", "repair_sled", "open_chest"):
+    # Fail-Closed: никаких методов платных покупок (дыхалки за мыло, ремонта, сундуков) в SledAPI нет
+    for forbidden in ("buy_energy", "repair_sled", "open_chest"):
         assert not hasattr(SledAPI, forbidden)
 
 
@@ -872,3 +872,159 @@ async def test_sled_worker_429_preserves_anchor_and_schedules_backoff():
     assert res["retry_after_sec"] == 90
     assert w._breath_anchor is not None
     assert len(scheduled) == 1 and scheduled[0][0] == "sled"
+
+
+def _sample_parts_config() -> dict:
+    return {
+        **_sample_live_config(),
+        "baseStats": {"speed": 60, "reliability": 140, "handling": 140, "durability": 10},
+        "parts": [
+            {"partId": 101, "slot": "wheel", "rank": 1, "price": 100, "minLevel": 1, "speed": 5, "reliability": 0, "handling": 0, "durability": 5},
+            {"partId": 102, "slot": "wheel", "rank": 2, "price": 200, "minLevel": 2, "speed": 10, "reliability": -10, "handling": 0, "durability": 10},
+            {"partId": 103, "slot": "wheel", "rank": 3, "price": 300, "minLevel": 3, "speed": 0, "reliability": -15, "handling": 20, "durability": 15},
+            {"partId": 104, "slot": "wheel", "rank": 4, "price": 500, "minLevel": 5, "speed": -10, "reliability": 25, "handling": 10, "durability": 20},
+            {"partId": 105, "slot": "wheel", "rank": 5, "price": 700, "minLevel": 7, "speed": -20, "reliability": 30, "handling": 15, "durability": 25},
+            {"partId": 106, "slot": "wheel", "rank": 6, "price": 1000, "minLevel": 10, "speed": -30, "reliability": 10, "handling": 35, "durability": 30},
+
+            {"partId": 201, "slot": "frame", "rank": 1, "price": 100, "minLevel": 1, "speed": 5, "reliability": 5, "handling": 0, "durability": 10},
+            {"partId": 202, "slot": "frame", "rank": 2, "price": 200, "minLevel": 2, "speed": 10, "reliability": 0, "handling": -5, "durability": 15},
+            {"partId": 203, "slot": "frame", "rank": 3, "price": 300, "minLevel": 3, "speed": 0, "reliability": 20, "handling": -15, "durability": 20},
+            {"partId": 204, "slot": "frame", "rank": 4, "price": 500, "minLevel": 5, "speed": 25, "reliability": 0, "handling": -20, "durability": 25},
+            {"partId": 205, "slot": "frame", "rank": 5, "price": 700, "minLevel": 7, "speed": -15, "reliability": 30, "handling": 5, "durability": 30},
+            {"partId": 206, "slot": "frame", "rank": 6, "price": 1000, "minLevel": 10, "speed": -40, "reliability": 50, "handling": 10, "durability": 40},
+
+            {"partId": 301, "slot": "runners", "rank": 1, "price": 100, "minLevel": 1, "speed": 5, "reliability": 0, "handling": 5, "durability": 5},
+            {"partId": 302, "slot": "runners", "rank": 2, "price": 200, "minLevel": 2, "speed": 10, "reliability": 5, "handling": -5, "durability": 10},
+            {"partId": 303, "slot": "runners", "rank": 3, "price": 300, "minLevel": 3, "speed": -10, "reliability": 15, "handling": 5, "durability": 15},
+            {"partId": 304, "slot": "runners", "rank": 4, "price": 500, "minLevel": 5, "speed": 20, "reliability": -10, "handling": 0, "durability": 20},
+            {"partId": 305, "slot": "runners", "rank": 5, "price": 700, "minLevel": 7, "speed": 25, "reliability": 0, "handling": -15, "durability": 25},
+            {"partId": 306, "slot": "runners", "rank": 6, "price": 1000, "minLevel": 10, "speed": 40, "reliability": 5, "handling": -35, "durability": 35},
+
+            {"partId": 401, "slot": "kit", "rank": 1, "price": 100, "minLevel": 1, "speed": 5, "reliability": 0, "handling": 0, "durability": 5},
+            {"partId": 402, "slot": "kit", "rank": 2, "price": 200, "minLevel": 2, "speed": 10, "reliability": -5, "handling": 5, "durability": 10},
+            {"partId": 403, "slot": "kit", "rank": 3, "price": 300, "minLevel": 3, "speed": -10, "reliability": 20, "handling": 5, "durability": 15},
+            {"partId": 404, "slot": "kit", "rank": 4, "price": 500, "minLevel": 5, "speed": 15, "reliability": -15, "handling": 10, "durability": 20},
+            {"partId": 405, "slot": "kit", "rank": 5, "price": 700, "minLevel": 7, "speed": 30, "reliability": -35, "handling": 10, "durability": 25},
+            {"partId": 406, "slot": "kit", "rank": 6, "price": 1000, "minLevel": 10, "speed": -40, "reliability": 10, "handling": 40, "durability": 35},
+            # Платная/невалидная деталь (должна быть отфильтрована fail-closed)
+            {"partId": 999, "slot": "kit", "rank": 99, "price": 1, "priceRubles": 50, "speed": 999, "reliability": 999, "handling": 999, "durability": 999},
+        ],
+    }
+
+
+def test_sled_presets_resolution_all_4_and_paid_currency_filtered():
+    """Все 4 пресета корректно выбирают 4 детали, считают статы и игнорируют донатную цену."""
+    from client.api.sled import resolve_sled_preset
+
+    cfg = _sample_parts_config()
+    eff = resolve_sled_preset(cfg, "best_efficiency", current_part_ids=[103, 203, 301, 401])
+    assert eff["part_ids"] == [103, 203, 306, 405]
+    assert eff["stats"]["speed"] == 130  # 60 + 0 + 0 + 40 + 30
+    assert eff["stats"]["reliability"] == 115  # 140 - 15 + 20 + 5 - 35
+    assert eff["stats"]["handling"] == 120  # 140 + 20 - 15 - 35 + 10
+    assert eff["missing_cost"] == 1700  # 1000 + 700
+    assert eff["already_installed"] is False
+
+    bal = resolve_sled_preset(cfg, "ideal_balance")
+    assert bal["part_ids"] == [103, 206, 306, 405]
+    assert bal["stats"]["speed"] == 90
+    assert bal["stats"]["reliability"] == 145
+    assert bal["stats"]["handling"] == 145
+
+    spd = resolve_sled_preset(cfg, "max_speed")
+    assert spd["part_ids"] == [102, 204, 306, 405]
+    assert spd["stats"]["speed"] == 165
+
+    rel = resolve_sled_preset(cfg, "max_reliability")
+    assert rel["part_ids"] == [105, 206, 303, 403]
+    assert rel["stats"]["reliability"] == 255
+    assert 999 not in rel["part_ids"]
+
+
+@pytest.mark.asyncio
+async def test_sled_worker_auto_build_idempotent_and_budget_guard():
+    """SledWorker: 0 запросов при установленном пресете, автосборка при включенном тумблере и пропуск при нехватке шестеренок."""
+    import time
+
+    now_ts = int(time.time())
+    cfg_payload = _sample_parts_config()
+
+    # 1. Идемпотентность: все 4 детали best_efficiency [103, 203, 306, 405] уже стоят -> 0 buy_part
+    api_same = MagicMock(spec=SledAPI)
+    st_same = {**_sample_live_state(breath=12, breath_at=now_ts), "level": 12, "details": 5000, "sled": {"parts": [103, 203, 306, 405], "durability": 50, "maxDurability": 50, "stats": {}}}
+    api_same.get_state = AsyncMock(return_value=st_same)
+    api_same.get_config = AsyncMock(return_value=cfg_payload)
+    api_same.buy_part = AsyncMock()
+    api_same.start_race = AsyncMock(return_value={"race": {"seq": 1, "startedAtMs": now_ts * 1000, "boostUntilMs": 0, "opponents": []}, "breath": 2, "breathAt": now_ts})
+    api_same.select_boost = AsyncMock(return_value={"boost": 2})
+    api_same.finish_race = AsyncMock(return_value={"seq": 1, "outcome": "win", "points": 7000, "level": 12, "details": 5000, "sled": st_same["sled"], "tokens": {}, "breath": 2, "breathAt": now_ts, "reward": {"points": 10, "details": 0, "tokens": {}}})
+
+    w_same = SledWorker(account_id=101, sled_api=api_same, inter_race_delay_sec=0.0)
+    cfg_on = SimpleNamespace(is_paused=False, sleep_mode_enabled=False, auto_sled_enabled=True, auto_sled_buy_sled=False, sled_auto_build=True, sled_build_preset="best_efficiency", sled_push_power="normal", sled_tracked_durability=50)
+    await w_same.run_cycle(config=cfg_on)
+    api_same.buy_part.assert_not_awaited()
+
+    # 2. Тумблер выключен -> 0 buy_part
+    st_diff = {**_sample_live_state(breath=12, breath_at=now_ts), "level": 12, "details": 5000, "sled": {"parts": [101, 201, 301, 401], "durability": 50, "maxDurability": 50, "stats": {}}}
+    api_off = MagicMock(spec=SledAPI)
+    api_off.get_state = AsyncMock(return_value=st_diff)
+    api_off.get_config = AsyncMock(return_value=cfg_payload)
+    api_off.buy_part = AsyncMock()
+    api_off.start_race = AsyncMock(return_value={"race": {"seq": 1, "startedAtMs": now_ts * 1000, "boostUntilMs": 0, "opponents": []}, "breath": 2, "breathAt": now_ts})
+    api_off.select_boost = AsyncMock(return_value={"boost": 2})
+    api_off.finish_race = AsyncMock(return_value={"seq": 1, "outcome": "win", "points": 7000, "level": 12, "details": 5000, "sled": st_diff["sled"], "tokens": {}, "breath": 2, "breathAt": now_ts, "reward": {"points": 10, "details": 0, "tokens": {}}})
+    w_off = SledWorker(account_id=102, sled_api=api_off, inter_race_delay_sec=0.0)
+    cfg_off = SimpleNamespace(is_paused=False, sleep_mode_enabled=False, auto_sled_enabled=True, auto_sled_buy_sled=False, sled_auto_build=False, sled_build_preset="best_efficiency", sled_push_power="normal", sled_tracked_durability=50)
+    await w_off.run_cycle(config=cfg_off)
+    api_off.buy_part.assert_not_awaited()
+
+    # 3. Тумблер включен, budget 650 шестеренок: [103 (300), 203 (300)] куплены, 306 (1000) и 405 (700) пропущены без ошибки
+    bought_ids = []
+
+    async def fake_buy_part(pid: int):
+        bought_ids.append(pid)
+        return {"success": True, "sled": {"parts": [103 if 103 in bought_ids else 101, 203 if 203 in bought_ids else 201, 301, 401], "durability": 50, "maxDurability": 50, "stats": {}}}
+
+    st_buy = {**_sample_live_state(breath=12, breath_at=now_ts), "level": 12, "details": 650, "sled": {"parts": [101, 201, 301, 401], "durability": 50, "maxDurability": 50, "stats": {}}}
+    api_buy = MagicMock(spec=SledAPI)
+    api_buy.get_state = AsyncMock(return_value=st_buy)
+    api_buy.get_config = AsyncMock(return_value=cfg_payload)
+    api_buy.buy_part = AsyncMock(side_effect=fake_buy_part)
+    api_buy.start_race = AsyncMock(return_value={"race": {"seq": 1, "startedAtMs": now_ts * 1000, "boostUntilMs": 0, "opponents": []}, "breath": 2, "breathAt": now_ts})
+    api_buy.select_boost = AsyncMock(return_value={"boost": 2})
+    api_buy.finish_race = AsyncMock(return_value={"seq": 1, "outcome": "win", "points": 7000, "level": 12, "details": 50, "sled": dict(st_buy["sled"]), "tokens": {}, "breath": 2, "breathAt": now_ts, "reward": {"points": 10, "details": 0, "tokens": {}}})
+
+    w_buy = SledWorker(account_id=103, sled_api=api_buy, inter_race_delay_sec=0.0)
+    await w_buy.run_cycle(config=cfg_on)
+    assert bought_ids == [103, 203]
+
+
+@pytest.mark.asyncio
+async def test_sled_config_auto_build_multiuser_isolation(monkeypatch):
+    """Настройки sled_auto_build и sled_build_preset изолированы между account 1 и account 3."""
+    from web.routers import sled as sled_router
+
+    engine = await create_test_pg_engine()
+    await init_db(engine)
+    try:
+        async with get_session(engine) as session:
+            session.add_all([
+                Account(id=1, phone="tg:1", nickname="A1", status="active", is_active=True),
+                Account(id=3, phone="tg:3", nickname="A3", status="active", is_active=True),
+            ])
+            await session.commit()
+
+        rt1 = SimpleNamespace(account_id=1, db_engine=engine, sled_api=None, sled_worker=None, scheduler_controller=None)
+        rt3 = SimpleNamespace(account_id=3, db_engine=engine, sled_api=None, sled_worker=None, scheduler_controller=None)
+        monkeypatch.setattr(sled_router, "get_runtime", lambda aid: rt1 if int(aid) == 1 else rt3)
+
+        r1 = await sled_router.patch_sled_config({"sled_auto_build": True, "sled_build_preset": "max_speed"}, account_id=1)
+        assert r1["sled_auto_build"] is True
+        assert r1["sled_build_preset"] == "max_speed"
+
+        cfg1 = await get_or_create_config(1, engine)
+        cfg3 = await get_or_create_config(3, engine)
+        assert cfg1.sled_auto_build is True and cfg1.sled_build_preset == "max_speed"
+        assert cfg3.sled_auto_build is False and cfg3.sled_build_preset == "best_efficiency"
+    finally:
+        await dispose_test_pg_engine(engine)

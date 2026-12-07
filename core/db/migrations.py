@@ -85,6 +85,8 @@ def _migrate_bot_configs(connection) -> None:
         ("auto_sled_enabled", "BOOLEAN DEFAULT 0 NOT NULL"),
         ("sled_push_power", "VARCHAR(16) DEFAULT 'normal' NOT NULL"),
         ("auto_sled_buy_sled", "BOOLEAN DEFAULT 0 NOT NULL"),
+        ("sled_auto_build", "BOOLEAN DEFAULT 0 NOT NULL"),
+        ("sled_build_preset", "VARCHAR(32) DEFAULT 'best_efficiency' NOT NULL"),
         ("sled_tracked_id", "INTEGER"),
         ("sled_tracked_durability", "INTEGER DEFAULT 0 NOT NULL"),
         ("outreach_criteria", "JSON DEFAULT '{}' NOT NULL"),

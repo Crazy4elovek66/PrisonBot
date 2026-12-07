@@ -20,9 +20,11 @@ from sqlalchemy import update
 from client.api.sled import (
     SledAPI,
     get_min_unlocked_sled_cost,
+    normalize_sled_build_preset,
     normalize_sled_push_power,
     parse_race_result,
     parse_sled_state,
+    resolve_sled_preset,
     select_best_affordable_sled,
 )
 from core.database import get_or_create_config, get_session, is_worker_active
@@ -261,6 +263,121 @@ class SledWorker:
         except Exception as exc:
             logger.debug("SledWorker ActionLog sled_buy failed: %s", exc)
 
+    async def _log_part_install_action(self, part_id: int, slot: str, price: int, preset_key: str) -> None:
+        if self.db_engine is None:
+            return
+        try:
+            async with get_session(self.db_engine) as session:
+                session.add(
+                    ActionLog(
+                        account_id=self.account_id,
+                        action_type="sled_part_install",
+                        endpoint="/api/sani/shop/part",
+                        status_code=200,
+                        success=True,
+                        details={
+                            "part_id": int(part_id),
+                            "slot": str(slot),
+                            "price_details": int(price),
+                            "preset": str(preset_key),
+                        },
+                    )
+                )
+                await session.commit()
+        except Exception as exc:
+            logger.debug("SledWorker ActionLog sled_part_install failed: %s", exc)
+
+    async def apply_build_preset(
+        self,
+        raw_state: Dict[str, Any],
+        parsed: Dict[str, Any],
+        config: Optional[Any],
+        *,
+        force_preset_key: Optional[str] = None,
+        force_enable: bool = False,
+    ) -> tuple[Dict[str, Any], Dict[str, Any], Dict[str, Any]]:
+        """
+        Проверяет 4 слота саней и при необходимости устанавливает недостающие детали пресета.
+        Fail-Closed: тратит только шестеренки (details), никогда не покупает уже установленную деталь.
+        Если все 4 детали уже установлены -> 0 запросов к игре.
+        """
+        if not force_enable and (config is None or not bool(getattr(config, "sled_auto_build", False))):
+            return raw_state, parsed, {"applied": False, "reason": "disabled", "installed_count": 0}
+
+        sled_info = parsed.get("sled") or {}
+        if sled_info.get("on_plank") or parsed.get("active_race") is not None:
+            return raw_state, parsed, {"applied": False, "reason": "on_plank_or_active_race", "installed_count": 0}
+
+        preset_key = normalize_sled_build_preset(
+            force_preset_key if force_preset_key is not None else getattr(config, "sled_build_preset", "best_efficiency")
+        )
+        current_parts = list(sled_info.get("parts") or [])
+        resolved = resolve_sled_preset(self._config_cache, preset_key, current_part_ids=current_parts)
+        if not resolved.get("parts"):
+            return raw_state, parsed, {"applied": False, "reason": "no_parts_in_config", "installed_count": 0}
+        if resolved.get("already_installed"):
+            return raw_state, parsed, {"applied": False, "reason": "already_installed", "installed_count": 0}
+
+        level = int(parsed.get("level") or 0)
+        details = int(parsed.get("parts") or 0)
+        merged_raw = dict(raw_state)
+        installed_parts: List[int] = []
+
+        for part in resolved["parts"]:
+            if part.get("installed"):
+                continue
+            if str(part.get("currency") or "").lower() != "details":
+                continue
+            min_lvl = int(part.get("min_level") or 0)
+            price = max(0, int(part.get("price") or 0))
+            if level < min_lvl or details < price:
+                continue
+            try:
+                res = await self.sled_api.buy_part(int(part["part_id"]))
+                await server_health_monitor.record_success()
+            except GameMaintenanceError:
+                raise
+            except Exception as exc:
+                logger.warning(
+                    "SledWorker buy_part(%s) failed for account %s: %s",
+                    part.get("part_id"),
+                    self.account_id,
+                    exc,
+                )
+                continue
+
+            if not isinstance(res, dict) or res.get("error") or res.get("success") is False:
+                continue
+
+            for key in ("sled", "details"):
+                if key in res and res[key] is not None:
+                    merged_raw[key] = res[key]
+            if "details" in res and res["details"] is not None:
+                details = int(res["details"])
+            else:
+                details = max(0, details - price)
+
+            installed_parts.append(int(part["part_id"]))
+            await self._log_part_install_action(int(part["part_id"]), str(part["slot"]), price, preset_key)
+            if self.inter_race_delay_sec > 0:
+                await asyncio.sleep(min(0.6, max(0.4, self.inter_race_delay_sec * 0.4)))
+
+        if not installed_parts:
+            return raw_state, parsed, {"applied": False, "reason": "insufficient_gears_or_level", "installed_count": 0}
+
+        new_parsed = parse_sled_state(
+            merged_raw,
+            config_payload=self._config_cache,
+            last_race=self._last_race_summary,
+        )
+        self._publish_state(new_parsed, reason="sled_updated")
+        return merged_raw, new_parsed, {
+            "applied": True,
+            "preset": preset_key,
+            "installed_count": len(installed_parts),
+            "installed_part_ids": installed_parts,
+        }
+
     async def _ensure_sled_before_race(
         self,
         raw_state: Dict[str, Any],
@@ -471,6 +588,7 @@ class SledWorker:
                 push_power = normalize_sled_push_power(getattr(config, "sled_push_power", "normal"))
                 cost = max(1, int(parsed["breath"]["cost_per_race"] or 10))
                 races_done = 0
+                build_checked_in_cycle = False
 
                 while (
                     (parsed.get("active_race") is not None or parsed["breath"]["current"] >= cost)
@@ -487,6 +605,9 @@ class SledWorker:
                                 "races_done": races_done,
                                 "state": parsed,
                             }
+                        if not build_checked_in_cycle:
+                            build_checked_in_cycle = True
+                            raw_state, parsed, _ = await self.apply_build_preset(raw_state, parsed, config)
                     raw_state, parsed, _ = await self.execute_single_race(
                         raw_state, push_power=push_power, config=config
                     )

@@ -13,6 +13,8 @@ let _sledBreathTracker = {
   active: false,
 };
 let _sledRaceInFlight = false;
+let _sledApplyPresetInFlight = false;
+let _sledSelectedPreset = "best_efficiency";
 
 function _fmtMmSs(totalSec) {
   const sec = Math.max(0, Math.floor(Number(totalSec) || 0));
@@ -200,8 +202,67 @@ function renderSledState(data) {
   if (data.sled_push_power !== undefined) {
     _renderSledPowerSelector(data.sled_push_power);
   }
+  const buildCb = document.getElementById("sled-auto-build-toggle");
+  if (buildCb && (data.sled_auto_build !== undefined || data.auto_build !== undefined)) {
+    buildCb.checked = Boolean(data.sled_auto_build ?? data.auto_build);
+  }
+  if (data.sled_build_preset !== undefined || data.build_preset !== undefined) {
+    _sledSelectedPreset = String(data.sled_build_preset ?? data.build_preset ?? "best_efficiency");
+  }
+  _renderSledBuildPresetUI(data);
   if (src.last_race !== undefined || data.race_result !== undefined) {
     _renderSledLastRace(data.race_result || src.last_race);
+  }
+}
+
+function _renderSledBuildPresetUI(data) {
+  const src = data || _sledLastState || {};
+  const presets = Array.isArray(src.presets) ? src.presets : [];
+  document.querySelectorAll(".sled-preset-btn").forEach((btn) => {
+    const key = btn.getAttribute("data-preset");
+    btn.classList.toggle("is-active", key === _sledSelectedPreset);
+  });
+
+  const previewEl = document.getElementById("sled-preset-preview");
+  const applyBtn = document.getElementById("btn-sled-apply-preset");
+  const statusEl = document.getElementById("sled-build-status");
+  const presetObj = presets.find((p) => p && p.key === _sledSelectedPreset) || presets[0] || null;
+  if (!presetObj) {
+    if (previewEl) previewEl.textContent = "Характеристики пресета загрузятся после обновления состояния события.";
+    if (applyBtn) applyBtn.disabled = true;
+    if (statusEl) statusEl.textContent = "";
+    return;
+  }
+
+  if (previewEl) {
+    const partsHtml = (presetObj.parts || [])
+      .map((p) => {
+        const cls = p.installed ? "sled-part-chip is-installed" : "sled-part-chip";
+        const mark = p.installed ? "установлено" : `${p.price} шест.`;
+        return `<div class="${cls}">${escapeHtml(p.slot_label)}: ${escapeHtml(p.name)} (${escapeHtml(mark)})</div>`;
+      })
+      .join("");
+    const st = presetObj.stats || {};
+    previewEl.innerHTML =
+      `<div class="sled-preset-parts">${partsHtml}</div>` +
+      `<div class="sled-preset-stats-line">Итого: Скорость ${Number(st.speed) || 0} / Надежность ${Number(st.reliability) || 0} / Управление ${Number(st.handling) || 0}</div>`;
+  }
+
+  const sled = src.sled && typeof src.sled === "object" ? src.sled : {};
+  const gears = Number(src.parts) || 0;
+  const missingCost = Number(presetObj.missing_cost) || 0;
+  if (sled.on_plank) {
+    if (applyBtn) applyBtn.disabled = true;
+    if (statusEl) statusEl.textContent = "Сначала нужны целые санки";
+  } else if (presetObj.already_installed) {
+    if (applyBtn) applyBtn.disabled = true;
+    if (statusEl) statusEl.textContent = "Сборка уже установлена";
+  } else if (gears < missingCost) {
+    if (applyBtn) applyBtn.disabled = true;
+    if (statusEl) statusEl.textContent = `Недостаточно шестеренок (нужно ${missingCost}, есть ${gears})`;
+  } else {
+    if (applyBtn) applyBtn.disabled = _sledApplyPresetInFlight;
+    if (statusEl) statusEl.textContent = `Стоимость доустановки: ${missingCost} шестеренок`;
   }
 }
 
@@ -251,6 +312,14 @@ async function updateSledConfig(patch) {
       }
       if (res.sled_push_power !== undefined) {
         _renderSledPowerSelector(res.sled_push_power);
+      }
+      if (res.sled_auto_build !== undefined) {
+        const buildCb = document.getElementById("sled-auto-build-toggle");
+        if (buildCb) buildCb.checked = Boolean(res.sled_auto_build);
+      }
+      if (res.sled_build_preset !== undefined) {
+        _sledSelectedPreset = String(res.sled_build_preset);
+        _renderSledBuildPresetUI(_sledLastState);
       }
       showToast("Настройки события «Санки» сохранены", "success");
     } else if (res && res.detail) {
@@ -315,6 +384,49 @@ function initSledModule() {
       _renderSledPowerSelector(power);
       updateSledConfig({ sled_push_power: power });
     });
+  });
+
+  const buildCb = document.getElementById("sled-auto-build-toggle");
+  buildCb?.addEventListener("change", () => {
+    updateSledConfig({ sled_auto_build: Boolean(buildCb.checked) });
+  });
+
+  document.querySelectorAll(".sled-preset-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const preset = btn.getAttribute("data-preset") || "best_efficiency";
+      _sledSelectedPreset = preset;
+      _renderSledBuildPresetUI(_sledLastState);
+      updateSledConfig({ sled_build_preset: preset });
+    });
+  });
+
+  document.getElementById("btn-sled-apply-preset")?.addEventListener("click", async () => {
+    if (_sledApplyPresetInFlight) return;
+    _sledApplyPresetInFlight = true;
+    const applyBtn = document.getElementById("btn-sled-apply-preset");
+    if (applyBtn) {
+      applyBtn.disabled = true;
+      applyBtn.textContent = "Сборка...";
+    }
+    try {
+      const res = await apiFetch("/sled/apply-preset", {
+        method: "POST",
+        body: JSON.stringify({ preset: _sledSelectedPreset }),
+      });
+      if (res && res.success) {
+        renderSledState(res);
+        const cnt = Number((res.apply_result || {}).installed_count) || 0;
+        showToast(cnt > 0 ? `Установлено деталей: ${cnt}` : "Сборка актуальна", "success");
+      } else if (res && res.detail) {
+        showToast(String(res.detail), "error");
+      }
+    } catch (err) {
+      showToast(err.message || "Не удалось применить пресет", "error");
+    } finally {
+      _sledApplyPresetInFlight = false;
+      if (applyBtn) applyBtn.textContent = "Собрать сейчас";
+      _renderSledBuildPresetUI(_sledLastState);
+    }
   });
 
   document.addEventListener("visibilitychange", () => {

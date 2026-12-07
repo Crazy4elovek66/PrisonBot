@@ -40,6 +40,52 @@ SLED_BOOST_LABELS: Dict[str, str] = {
 
 VALID_SLED_PUSH_POWERS = ("weak", "normal", "strong")
 
+SLED_PART_SLOTS = ("wheel", "frame", "runners", "kit")
+SLED_PART_SLOT_LABELS: Dict[str, str] = {
+    "wheel": "Руль",
+    "frame": "Сиденье",
+    "runners": "Полозья",
+    "kit": "Спойлер",
+}
+VALID_SLED_BUILD_PRESETS = ("best_efficiency", "ideal_balance", "max_speed", "max_reliability")
+SLED_BUILD_PRESET_META: Dict[str, Dict[str, Any]] = {
+    "best_efficiency": {
+        "key": "best_efficiency",
+        "title": "Лучший КПД",
+        "subtitle": "Быстрый баланс",
+        "recommended": True,
+        "description": "Оптимальный фарм: высокий разгон (+70) при сохранении надежности и управляемости.",
+    },
+    "ideal_balance": {
+        "key": "ideal_balance",
+        "title": "Идеальный баланс",
+        "subtitle": "Стабильный ход",
+        "recommended": False,
+        "description": "Уверенный прирост скорости (+30) с высокой надежностью и управляемостью.",
+    },
+    "max_speed": {
+        "key": "max_speed",
+        "title": "Макс. скорость",
+        "subtitle": "Предельный разгон",
+        "recommended": False,
+        "description": "Максимальный разгон (+105) для быстрого прорыва по трассе.",
+    },
+    "max_reliability": {
+        "key": "max_reliability",
+        "title": "Макс. надежность",
+        "subtitle": "Максимум прочности",
+        "recommended": False,
+        "description": "Максимальная надежность и прочность саней для долгих серий заездов.",
+    },
+}
+
+
+def normalize_sled_build_preset(value: Optional[str]) -> str:
+    raw = str(value or "").strip().lower()
+    if raw in VALID_SLED_BUILD_PRESETS:
+        return raw
+    return "best_efficiency"
+
 
 def normalize_sled_push_power(value: Optional[str]) -> str:
     raw = str(value or "").strip().lower()
@@ -327,6 +373,189 @@ def select_best_affordable_sled(
     return candidates[0]
 
 
+def extract_parts_catalog(config_payload: Optional[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Извлекает каталог деталей саней по 4 слотам строго за шестеренки (details)."""
+    cfg = config_payload if isinstance(config_payload, dict) else {}
+    parts_raw = cfg.get("parts") if isinstance(cfg.get("parts"), list) else []
+    catalog: List[Dict[str, Any]] = []
+    for item in parts_raw:
+        if not isinstance(item, dict):
+            continue
+        pid = _safe_int(item.get("partId") or item.get("id"), 0)
+        slot = str(item.get("slot") or item.get("type") or "").strip().lower()
+        if pid <= 0 or slot not in SLED_PART_SLOTS:
+            continue
+        if item.get("priceSoap") or item.get("priceRubles") or item.get("priceSugar"):
+            continue
+        currency = str(item.get("currency") or "details").strip().lower()
+        if currency not in ("details", "detail", "gears"):
+            continue
+        price = max(0, _safe_int(item.get("price") if item.get("price") is not None else item.get("cost"), 0))
+        rank = max(0, _safe_int(item.get("rank"), 0))
+        min_level = max(0, _safe_int(item.get("minLevel") if item.get("minLevel") is not None else item.get("unlockLevel"), 0))
+        spd = _safe_int(item.get("speed"), 0)
+        rel = _safe_int(item.get("reliability"), 0)
+        han = _safe_int(item.get("handling"), 0)
+        dur = _safe_int(item.get("durability"), 0)
+        slot_label = SLED_PART_SLOT_LABELS.get(slot, slot)
+        catalog.append({
+            "part_id": pid,
+            "slot": slot,
+            "slot_label": slot_label,
+            "name": str(item.get("name") or f"{slot_label} ({price})"),
+            "rank": rank,
+            "price": price,
+            "currency": "details",
+            "min_level": min_level,
+            "speed": spd,
+            "reliability": rel,
+            "handling": han,
+            "durability": dur,
+        })
+    return catalog
+
+
+def compute_sled_stats_from_parts(
+    config_payload: Optional[Dict[str, Any]],
+    part_ids: List[int],
+) -> Dict[str, int]:
+    """Считает характеристики саней по формуле игры из baseStats и выбранных деталей."""
+    cfg = config_payload if isinstance(config_payload, dict) else {}
+    base_stats = cfg.get("baseStats") if isinstance(cfg.get("baseStats"), dict) else {}
+    spd = _safe_int(base_stats.get("speed"), 60)
+    rel = _safe_int(base_stats.get("reliability"), 140)
+    han = _safe_int(base_stats.get("handling"), 140)
+    dur = _safe_int(base_stats.get("durability"), 10)
+    if not part_ids:
+        return {"speed": 0, "reliability": 0, "handling": 0, "durability": 0}
+    by_id = {p["part_id"]: p for p in extract_parts_catalog(cfg)}
+    for pid in part_ids:
+        p = by_id.get(_safe_int(pid, 0))
+        if p:
+            spd = max(1, spd + p["speed"])
+            rel = max(1, rel + p["reliability"])
+            han = max(1, han + p["handling"])
+            dur = max(1, dur + p["durability"])
+    return {
+        "speed": max(1, spd),
+        "reliability": max(1, rel),
+        "handling": max(1, han),
+        "durability": max(1, dur),
+    }
+
+
+def _pick_slot_part(
+    slot_parts: List[Dict[str, Any]],
+    *,
+    target_price: Optional[int] = None,
+    top: bool = False,
+    best_reliability: bool = False,
+) -> Optional[Dict[str, Any]]:
+    if not slot_parts:
+        return None
+    ordered = sorted(slot_parts, key=lambda p: (p["price"], p["rank"], p["part_id"]))
+    if top:
+        return max(ordered, key=lambda p: (p["rank"], p["price"], p["part_id"]))
+    if best_reliability:
+        return max(ordered, key=lambda p: (p["reliability"], p["durability"], p["speed"], -p["price"]))
+    if target_price is not None:
+        exact = [p for p in ordered if p["price"] == int(target_price)]
+        if exact:
+            return exact[0]
+        return min(ordered, key=lambda p: (abs(p["price"] - int(target_price)), -p["rank"]))
+    return ordered[-1]
+
+
+def resolve_sled_preset(
+    config_payload: Optional[Dict[str, Any]],
+    preset_key: Optional[str],
+    current_part_ids: Optional[List[int]] = None,
+) -> Dict[str, Any]:
+    """Разрешает целевые 4 детали пресета поверх /api/sani/config и оценивает остаток стоимости."""
+    norm_key = normalize_sled_build_preset(preset_key)
+    meta = dict(SLED_BUILD_PRESET_META[norm_key])
+    catalog = extract_parts_catalog(config_payload)
+    by_slot: Dict[str, List[Dict[str, Any]]] = {s: [] for s in SLED_PART_SLOTS}
+    for p in catalog:
+        by_slot[p["slot"]].append(p)
+
+    current_set = {_safe_int(pid, 0) for pid in (current_part_ids or []) if _safe_int(pid, 0) > 0}
+
+    chosen: Dict[str, Optional[Dict[str, Any]]] = {}
+    if norm_key == "best_efficiency":
+        chosen["wheel"] = _pick_slot_part(by_slot["wheel"], target_price=300)
+        chosen["frame"] = _pick_slot_part(by_slot["frame"], target_price=300)
+        chosen["runners"] = _pick_slot_part(by_slot["runners"], top=True)
+        chosen["kit"] = _pick_slot_part(by_slot["kit"], target_price=700)
+    elif norm_key == "ideal_balance":
+        chosen["wheel"] = _pick_slot_part(by_slot["wheel"], target_price=300)
+        chosen["frame"] = _pick_slot_part(by_slot["frame"], top=True)
+        chosen["runners"] = _pick_slot_part(by_slot["runners"], top=True)
+        chosen["kit"] = _pick_slot_part(by_slot["kit"], target_price=700)
+    elif norm_key == "max_speed":
+        chosen["wheel"] = _pick_slot_part(by_slot["wheel"], target_price=200)
+        chosen["frame"] = _pick_slot_part(by_slot["frame"], target_price=500)
+        chosen["runners"] = _pick_slot_part(by_slot["runners"], top=True)
+        chosen["kit"] = _pick_slot_part(by_slot["kit"], target_price=700)
+    else:  # max_reliability
+        for slot in SLED_PART_SLOTS:
+            chosen[slot] = _pick_slot_part(by_slot[slot], best_reliability=True)
+
+    parts_list: List[Dict[str, Any]] = []
+    chosen_ids: List[int] = []
+    missing_cost = 0
+    total_cost = 0
+    for slot in SLED_PART_SLOTS:
+        p = chosen.get(slot)
+        if p is None:
+            continue
+        is_inst = p["part_id"] in current_set
+        total_cost += p["price"]
+        if not is_inst:
+            missing_cost += p["price"]
+        chosen_ids.append(p["part_id"])
+        parts_list.append({**p, "installed": is_inst})
+
+    stats = compute_sled_stats_from_parts(config_payload, chosen_ids) if chosen_ids else {
+        "speed": 0, "reliability": 0, "handling": 0, "durability": 0
+    }
+    already_installed = bool(parts_list) and all(p["installed"] for p in parts_list)
+    return {
+        **meta,
+        "parts": parts_list,
+        "part_ids": chosen_ids,
+        "stats": stats,
+        "total_cost": total_cost,
+        "missing_cost": missing_cost,
+        "already_installed": already_installed,
+    }
+
+
+def build_sled_presets_summary(
+    config_payload: Optional[Dict[str, Any]],
+    current_part_ids: Optional[List[int]] = None,
+) -> List[Dict[str, Any]]:
+    return [
+        resolve_sled_preset(config_payload, key, current_part_ids=current_part_ids)
+        for key in VALID_SLED_BUILD_PRESETS
+    ]
+
+
+def build_current_sled_parts_summary(
+    config_payload: Optional[Dict[str, Any]],
+    current_part_ids: Optional[List[int]] = None,
+) -> List[Dict[str, Any]]:
+    by_id = {p["part_id"]: p for p in extract_parts_catalog(config_payload)}
+    out: List[Dict[str, Any]] = []
+    for pid in current_part_ids or []:
+        p = by_id.get(_safe_int(pid, 0))
+        if p:
+            out.append(dict(p))
+    slot_order = {s: i for i, s in enumerate(SLED_PART_SLOTS)}
+    out.sort(key=lambda p: slot_order.get(p["slot"], 99))
+    return out
+
+
 _SLED_CONFIG_CACHE: Optional[Dict[str, Any]] = None
 _SLED_CONFIG_CACHE_TS: float = 0.0
 _SLED_CONFIG_LOCKS: Dict[int, asyncio.Lock] = {}
@@ -399,6 +628,13 @@ class SledAPI:
     async def buy_sled(self, sled_id: int) -> Dict[str, Any]:
         """Покупка санок строго за шестеренки (детальки) через POST /api/sani/shop/sled."""
         resp = await self._http.post("/api/sani/shop/sled", json={"sledId": int(sled_id)})
+        resp.raise_for_status()
+        data = resp.json()
+        return data if isinstance(data, dict) else {}
+
+    async def buy_part(self, part_id: int) -> Dict[str, Any]:
+        """Покупка/установка детали саней строго за шестеренки через POST /api/sani/shop/part."""
+        resp = await self._http.post("/api/sani/shop/part", json={"partId": int(part_id)})
         resp.raise_for_status()
         data = resp.json()
         return data if isinstance(data, dict) else {}
