@@ -318,7 +318,21 @@ html[data-theme="winter"] .sled-breath-card {
   border-color: rgba(125, 211, 252, 0.32);
   background: rgba(15, 28, 46, 0.55);
 }
-html[data-theme="winter"] .sled-power-btn.is-active {
+html[data-theme="winter"] .sled-power-btn.is-active,
+html[data-theme="winter"] .sled-preset-btn.is-active {
   border-color: #7dd3fc;
   background: rgba(56, 189, 248, 0.22);
+}
+html[data-theme="winter"] .sled-preset-btn.is-active .sled-preset-title {
+  color: #e0f2fe;
+}
+html[data-theme="winter"] .sled-preset-badge {
+  background: rgba(56, 189, 248, 0.18);
+  border-color: rgba(125, 211, 252, 0.45);
+  color: #bae6fd;
+}
+html[data-theme="winter"] .sled-preset-btn.is-active .sled-preset-badge {
+  background: rgba(56, 189, 248, 0.32);
+  border-color: rgba(125, 211, 252, 0.75);
+  color: #f0f9ff;
 }

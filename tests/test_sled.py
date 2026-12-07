@@ -1028,3 +1028,17 @@ async def test_sled_config_auto_build_multiuser_isolation(monkeypatch):
         assert cfg3.sled_auto_build is False and cfg3.sled_build_preset == "best_efficiency"
     finally:
         await dispose_test_pg_engine(engine)
+
+
+def test_sled_preset_active_highlight_in_both_themes_and_js():
+    """Проверяет подсветку .sled-preset-btn.is-active в обеих темах и aria-pressed в sled.js."""
+    styles_css = (ROOT / "web" / "static" / "styles.css").read_text(encoding="utf-8")
+    copper_css = (ROOT / "web" / "static" / "theme_concrete_copper.css").read_text(encoding="utf-8")
+    winter_css = (ROOT / "web" / "static" / "theme_winter.css").read_text(encoding="utf-8")
+    sled_js = (ROOT / "web" / "static" / "js" / "sled.js").read_text(encoding="utf-8")
+
+    assert ".sled-preset-btn.is-active" in styles_css
+    assert 'html[data-theme="concrete-copper"] .sled-preset-btn.is-active' in copper_css
+    assert 'html[data-theme="winter"] .sled-preset-btn.is-active' in winter_css
+    assert 'btn.classList.toggle("is-active", isSel)' in sled_js
+    assert 'btn.setAttribute("aria-pressed", isSel ? "true" : "false")' in sled_js

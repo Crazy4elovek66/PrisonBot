@@ -220,7 +220,9 @@ function _renderSledBuildPresetUI(data) {
   const presets = Array.isArray(src.presets) ? src.presets : [];
   document.querySelectorAll(".sled-preset-btn").forEach((btn) => {
     const key = btn.getAttribute("data-preset");
-    btn.classList.toggle("is-active", key === _sledSelectedPreset);
+    const isSel = key === _sledSelectedPreset;
+    btn.classList.toggle("is-active", isSel);
+    btn.setAttribute("aria-pressed", isSel ? "true" : "false");
   });
 
   const previewEl = document.getElementById("sled-preset-preview");
@@ -429,6 +431,7 @@ function initSledModule() {
     }
   });
 
+  _renderSledBuildPresetUI(_sledLastState);
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "visible") _updateSledBreathTimerTick();
   });
