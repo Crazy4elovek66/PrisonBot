@@ -947,7 +947,7 @@ async def get_active_players(
     cfg = await get_or_create_config(account_id, get_runtime(account_id).db_engine)
     safety = await _raids_api.rate_guard.get_safety_status(
         account_id=account_id,
-        daily_limit=getattr(cfg, "friend_outreach_daily_limit", 50),
+        daily_limit=getattr(cfg, "friend_outreach_daily_limit", 100),
         db_engine=get_runtime(account_id).db_engine,
     )
 
@@ -1025,7 +1025,7 @@ async def get_safety_status_endpoint(account_id: int = 1) -> Dict[str, Any]:
     cfg = await get_or_create_config(account_id, get_runtime(account_id).db_engine)
     safety = await _raids_api.rate_guard.get_safety_status(
         account_id=account_id,
-        daily_limit=getattr(cfg, "friend_outreach_daily_limit", 50),
+        daily_limit=getattr(cfg, "friend_outreach_daily_limit", 100),
         db_engine=get_runtime(account_id).db_engine,
     )
     return {"success": True, "safety": safety}
@@ -1100,7 +1100,7 @@ async def action_send_friend_request(
     cfg = await get_or_create_config(account_id, get_runtime(account_id).db_engine)
     allowed, rem, reason = await _raids_api.rate_guard.can_send(
         account_id=account_id,
-        daily_limit=getattr(cfg, "friend_outreach_daily_limit", 50),
+        daily_limit=getattr(cfg, "friend_outreach_daily_limit", 100),
         db_engine=get_runtime(account_id).db_engine,
     )
     if not allowed:
@@ -1166,7 +1166,7 @@ async def action_send_friend_batch(
     cfg = await get_or_create_config(account_id, get_runtime(account_id).db_engine)
     allowed, rem, reason = await _raids_api.rate_guard.can_send(
         account_id=account_id,
-        daily_limit=getattr(cfg, "friend_outreach_daily_limit", 50),
+        daily_limit=getattr(cfg, "friend_outreach_daily_limit", 100),
         db_engine=get_runtime(account_id).db_engine,
     )
     if not allowed:

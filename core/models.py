@@ -204,7 +204,7 @@ class BotConfig(Base):
     # Friend Outreach & Limits (Safe Auto-Friend Radar)
     auto_friend_outreach = Column(Boolean, default=False, nullable=False)
     auto_parse_news_raids = Column(Boolean, default=False, nullable=False)
-    friend_outreach_daily_limit = Column(Integer, default=50, nullable=False)
+    friend_outreach_daily_limit = Column(Integer, default=100, nullable=False)
     friend_outreach_min_damage = Column(BigInteger, default=0, nullable=False)
     friend_outreach_max_damage = Column(BigInteger, default=0, nullable=False)
     friend_outreach_only_active = Column(Boolean, default=True, nullable=False)

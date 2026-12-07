@@ -55,31 +55,47 @@ function renderFriendsSummaryData(data) {
       tbody,
       sources,
       s => s.source,
-      s => `${s.source}|${s.sent}|${s.accepted}|${s.conversionRate}|${s.avgDamage}`,
+      s => `${s.source}|${s.sent}|${s.accepted}|${s.conversionRate}|${s.totalDamage || 0}|${s.avgDamage}`,
       s => {
         const extraSrcLabels = {
+          outreach_news_raids: "Исходящие заявки",
           incoming: "Входящие заявки",
           brigades: "Бригады",
           weekly_top: "Топ недели",
           achievements: "Топ ачивок",
           tg_raids: "TG-каналы",
         };
-        const srcName = s.source_label || extraSrcLabels[s.source] || SOURCE_LABELS[s.source] || s.source || "Неизвестно";
+        const isOutreachRow = s.source === "outreach_news_raids";
+        const srcName = isOutreachRow
+          ? "Исходящие заявки"
+          : (s.source_label || extraSrcLabels[s.source] || SOURCE_LABELS[s.source] || s.source || "Неизвестно");
+        const srcSub = isOutreachRow ? '<div style="font-size: 10px; font-weight: 400; color: var(--muted-foreground);">Новости и рейды</div>' : "";
+        const dmgVal = isOutreachRow
+          ? (Number(s.totalDamage) > 0 ? Number(s.totalDamage) : (Number(s.avgDamage) > 0 ? Number(s.avgDamage) : 0))
+          : (Number(s.avgDamage) || 0);
+        const dmgTitle = isOutreachRow
+          ? `Урон от принятых корешей: ${formatNum(Number(s.totalDamage) || 0)}`
+          : "";
         const tr = document.createElement("tr");
+        if (isOutreachRow) tr.className = "friends-outreach-source-row";
         tr.innerHTML = `
-          <td class="col-src" style="text-align: left; font-weight: 600;">${escapeHtml(srcName)}</td>
+          <td class="col-src" style="text-align: left; font-weight: 600;">${escapeHtml(srcName)}${srcSub}</td>
           <td class="col-sent" style="text-align: right;">${s.sent}</td>
           <td class="col-acc" style="text-align: right; color: #22c55e;">${s.accepted}</td>
           <td class="col-rate" style="text-align: right; font-weight: 700;">${s.conversionRate}%</td>
-          <td class="col-dmg" style="text-align: right; color: #fbbf24;">${s.avgDamage > 0 ? formatNum(s.avgDamage) : '-'}</td>
+          <td class="col-dmg" style="text-align: right; color: #fbbf24;" title="${escapeHtml(dmgTitle)}">${dmgVal > 0 ? formatNum(dmgVal) : '-'}</td>
         `;
         return tr;
       },
       (tr, s) => {
+        const isOutreachRow = s.source === "outreach_news_raids";
+        const dmgVal = isOutreachRow
+          ? (Number(s.totalDamage) > 0 ? Number(s.totalDamage) : (Number(s.avgDamage) > 0 ? Number(s.avgDamage) : 0))
+          : (Number(s.avgDamage) || 0);
         setTextIfChanged(tr.querySelector(".col-sent"), s.sent);
         setTextIfChanged(tr.querySelector(".col-acc"), s.accepted);
         setTextIfChanged(tr.querySelector(".col-rate"), `${s.conversionRate}%`);
-        setTextIfChanged(tr.querySelector(".col-dmg"), s.avgDamage > 0 ? formatNum(s.avgDamage) : '-');
+        setTextIfChanged(tr.querySelector(".col-dmg"), dmgVal > 0 ? formatNum(dmgVal) : '-');
       },
       '<tr><td colspan="5" style="text-align: center; color: var(--muted-foreground); padding: 8px;">Нет данных по отправленным заявкам</td></tr>'
     );

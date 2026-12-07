@@ -545,13 +545,15 @@ class FriendOutreachWorker:
                     logger.debug("Ошибка синхронизации weekly_top в FriendOutreachWorker: %s", te)
                 if hasattr(self.raids_api, "scan_active_guilds"):
                     try:
-                        await self.raids_api.scan_active_guilds(
-                            social_api=self.social_api,
-                            db_engine=self.db_engine,
-                            account_id=self.account_id,
-                            max_guilds=15,
-                            tier=str(getattr(config, "friends_parser_tier", "accessible") or "accessible"),
-                        )
+                        from client.api.raids import _GLOBAL_DISCOVERY_LOCK
+                        if not _GLOBAL_DISCOVERY_LOCK.locked():
+                            await self.raids_api.scan_active_guilds(
+                                social_api=self.social_api,
+                                db_engine=self.db_engine,
+                                account_id=self.account_id,
+                                max_guilds=15,
+                                tier=str(getattr(config, "friends_parser_tier", "accessible") or "accessible"),
+                            )
                     except Exception as ge:
                         logger.debug("Ошибка фонового скана бригад в FriendOutreachWorker: %s", ge)
 

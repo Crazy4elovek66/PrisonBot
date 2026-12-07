@@ -55,7 +55,7 @@ def _migrate_bot_configs(connection) -> None:
         ("kolsik_currency", "VARCHAR(20) DEFAULT 'paper' NOT NULL"),
         ("auto_boss_enabled", "BOOLEAN DEFAULT 0 NOT NULL"),
         ("auto_friend_outreach", "BOOLEAN DEFAULT 0 NOT NULL"),
-        ("friend_outreach_daily_limit", "INTEGER DEFAULT 50 NOT NULL"),
+        ("friend_outreach_daily_limit", "INTEGER DEFAULT 100 NOT NULL"),
         ("friend_outreach_min_damage", "BIGINT DEFAULT 0 NOT NULL"),
         ("friend_outreach_max_damage", "BIGINT DEFAULT 0 NOT NULL"),
         ("friend_outreach_only_active", "BOOLEAN DEFAULT 1 NOT NULL"),
@@ -117,10 +117,10 @@ def _migrate_bot_configs(connection) -> None:
             ddl_type = _sql_type(connection, col_type)
             connection.execute(text(f"ALTER TABLE bot_configs ADD COLUMN {col_name} {ddl_type};"))
 
-    # Миграция старого дефолтного лимита 25 -> 50 (если не настраивался пользователем вручную)
+    # Миграция старого дефолтного лимита 25 / 50 -> 100 (если не настраивался пользователем вручную)
     if "friend_outreach_daily_limit" in existing_cols:
         connection.execute(
-            text("UPDATE bot_configs SET friend_outreach_daily_limit = 50 WHERE friend_outreach_daily_limit = 25;")
+            text("UPDATE bot_configs SET friend_outreach_daily_limit = 100 WHERE friend_outreach_daily_limit IS NULL OR friend_outreach_daily_limit <= 0 OR friend_outreach_daily_limit IN (25, 50);")
         )
 
     # XOR-нормализация взаимоисключающих целей энергии при миграции

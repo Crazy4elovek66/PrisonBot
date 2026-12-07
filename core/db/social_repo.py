@@ -18,6 +18,7 @@ from core.models import (
     TrackedCandidate,
 )
 
+DAILY_OUTREACH_LIMIT = 100
 DEFAULT_OUTREACH_SOURCES = ["weekly_top", "achievements", "tg_raids", "brigades"]
 
 OUTREACH_SOURCE_LABELS = {
@@ -66,7 +67,7 @@ def normalize_outreach_criteria(raw: Any = None, cfg: Any = None) -> dict:
     """
     base = {
         "enabled": bool(getattr(cfg, "auto_friend_outreach", False)) if cfg is not None else False,
-        "daily_limit": int(getattr(cfg, "friend_outreach_daily_limit", 50) or 50) if cfg is not None else 50,
+        "daily_limit": int(getattr(cfg, "friend_outreach_daily_limit", DAILY_OUTREACH_LIMIT) or DAILY_OUTREACH_LIMIT) if cfg is not None else DAILY_OUTREACH_LIMIT,
         "min_damage": int(getattr(cfg, "friend_outreach_min_damage", 0) or 0) if cfg is not None else 0,
         "max_damage": int(getattr(cfg, "friend_outreach_max_damage", 0) or 0) if cfg is not None else 0,
         "min_authority": 0,
@@ -89,7 +90,7 @@ def normalize_outreach_criteria(raw: Any = None, cfg: Any = None) -> dict:
             base["enabled"] = bool(getattr(cfg, "auto_friend_outreach", False))
 
     base["enabled"] = bool(base["enabled"])
-    base["daily_limit"] = max(1, min(100, int(base["daily_limit"] or 50)))
+    base["daily_limit"] = max(1, min(DAILY_OUTREACH_LIMIT, int(base["daily_limit"] or DAILY_OUTREACH_LIMIT)))
     base["min_damage"] = max(0, int(base["min_damage"] or 0))
     base["max_damage"] = max(0, int(base["max_damage"] or 0))
     if base["max_damage"] > 0 and base["min_damage"] > base["max_damage"]:
@@ -134,7 +135,7 @@ async def count_outreach_sent_last_24h(
         res_hist = await session.execute(
             select(FriendOutreachHistory.target_id).where(
                 FriendOutreachHistory.account_id == account_id,
-                FriendOutreachHistory.status == "sent",
+                FriendOutreachHistory.status.in_(["sent", "accepted"]),
                 FriendOutreachHistory.sent_at >= cutoff_ts,
             )
         )
@@ -144,7 +145,7 @@ async def count_outreach_sent_last_24h(
         res_legacy = await session.execute(
             select(SentFriendRequest.target_user_id).where(
                 SentFriendRequest.account_id == account_id,
-                SentFriendRequest.status == "sent",
+                SentFriendRequest.status.in_(["sent", "accepted"]),
                 SentFriendRequest.created_at >= cutoff_dt,
             )
         )
@@ -417,6 +418,7 @@ async def get_friends_source_analytics(
         ).all()
 
     friend_avg_dmg: dict[int, int] = {}
+    friend_total_dmg: dict[int, int] = {}
     current_friend_ids: set[int] = set()
     for uid, tot_dmg, hits, is_cur in friend_rows:
         if uid is None:
@@ -426,6 +428,7 @@ async def get_friends_source_analytics(
             current_friend_ids.add(u)
         h_cnt = int(hits or 0)
         t_dmg = int(tot_dmg or 0)
+        friend_total_dmg[u] = t_dmg
         friend_avg_dmg[u] = round(t_dmg / h_cnt) if h_cnt > 0 else t_dmg
 
     status_rank = {"accepted": 4, "sent": 3, "already_pending": 2, "ignored": 1, "removed_friend": 1}
@@ -503,6 +506,59 @@ async def get_friends_source_analytics(
         })
 
     out_list.sort(key=lambda x: (x["conversionRate"], x["accepted"], x["sent"]), reverse=True)
+
+    # Агрегированная строка исходящих заявок из Новостей и рейдов
+    outreach_sent = 0
+    outreach_accepted = 0
+    outreach_ignored = 0
+    outreach_pending = 0
+    outreach_total_dmg = 0
+    outreach_active_hitters = 0
+    outreach_dmgs_for_avg = []
+    for uid, rec in dedup.items():
+        if rec["source"] == "manual":
+            continue
+        outreach_sent += 1
+        st = rec["status"]
+        if st == "accepted":
+            outreach_accepted += 1
+            t_d = int(friend_total_dmg.get(uid, 0))
+            if t_d > 0:
+                outreach_total_dmg += t_d
+                outreach_active_hitters += 1
+            if rec["damage"] > 0:
+                outreach_dmgs_for_avg.append(rec["damage"])
+        elif st in ("ignored", "removed_friend"):
+            outreach_ignored += 1
+        else:
+            outreach_pending += 1
+
+    outreach_accept_pct = round((outreach_accepted / outreach_sent) * 100.0, 1) if outreach_sent > 0 else 0.0
+    outreach_combat_pct = round((outreach_active_hitters / outreach_accepted) * 100.0, 1) if outreach_accepted > 0 else 0.0
+    outreach_avg_dmg = int(outreach_total_dmg / outreach_accepted) if outreach_accepted > 0 and outreach_total_dmg > 0 else (
+        int(sum(outreach_dmgs_for_avg) / len(outreach_dmgs_for_avg)) if outreach_dmgs_for_avg else 0
+    )
+    out_list.append({
+        "key": "outreach_news_raids",
+        "source": "outreach_news_raids",
+        "label": "Исходящие заявки (Новости и рейды)",
+        "source_label": "Исходящие заявки (Новости и рейды)",
+        "sent": outreach_sent,
+        "sent_count": outreach_sent,
+        "accepted": outreach_accepted,
+        "accepted_count": outreach_accepted,
+        "ignored": outreach_ignored,
+        "pending": outreach_pending,
+        "conversionRate": outreach_accept_pct,
+        "accept_conversion_pct": outreach_accept_pct,
+        "totalDamage": outreach_total_dmg,
+        "total_damage": outreach_total_dmg,
+        "avgDamage": outreach_avg_dmg,
+        "avg_damage": outreach_avg_dmg,
+        "activeFriends": outreach_active_hitters,
+        "active_friends": outreach_active_hitters,
+        "combat_conversion_pct": outreach_combat_pct,
+    })
 
     # Строка входящих заявок
     inc_received = len(inc_rows)

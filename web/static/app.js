@@ -4,7 +4,7 @@
  */
 
 const API_BASE = "/api/v1";
-const ASSET_VERSION = "20261207_02";
+const ASSET_VERSION = "20261207_03";
 
 function escapeHtml(str) {
   if (str === null || str === undefined) return "";

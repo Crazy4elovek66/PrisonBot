@@ -874,10 +874,11 @@ async def test_friends_stats_and_summary_auto_sync_from_api(social_setup):
 
         sum_res = await get_friends_summary(account_id=acc_id, force=True)
         assert sum_res["totalFriends"] == 2
-        assert len(sum_res["conversionBySource"]) == 2
+        assert len(sum_res["conversionBySource"]) >= 2
         sources_map = {r["source"]: r for r in sum_res["conversionBySource"]}
         assert "incoming" in sources_map
-        row = next(r for r in sum_res["conversionBySource"] if r["source"] != "incoming")
+        assert "outreach_news_raids" in sources_map
+        row = next(r for r in sum_res["conversionBySource"] if r["source"] not in ("incoming", "outreach_news_raids"))
         assert row["sent"] == 2
         assert row["accepted"] == 1
         assert row["conversionRate"] == 50.0
@@ -1216,5 +1217,98 @@ async def test_accept_friend_5000_target_limit_zero_action_log_errors_and_24h_ca
                 )
             ).scalars().all()
             assert errs == []
+    finally:
+        await dispose_test_pg_engine(engine)
+
+
+@pytest.mark.asyncio
+async def test_outreach_news_raids_reconcile_damage_isolation_and_frontend_render():
+    """
+    1) Аккаунт #1 отправил 4 исходящие заявки, 2 приняты (урон 150k + 50k = 200k) ->
+       sent_count=4, accepted_count=2, accept_conversion_pct=50.0, total_damage=200000.
+    2) Идемпотентность повторной сверки и строгая изоляция от аккаунта #3.
+    3) Проверка friends.js / raids.js / index.html на графу Исходящие заявки и лимит 100.
+    """
+    import time
+    from pathlib import Path
+    from core.database import get_friends_source_analytics, reconcile_friend_requests_with_friends
+    from core.models import Account, FriendOutreachHistory, FriendStats
+
+    engine = await create_test_pg_engine()
+    await init_db(engine)
+    try:
+        now_ts = time.time()
+        async with get_session(engine) as session:
+            session.add_all([
+                Account(id=1, phone="tg:1", nickname="A1", status="active", is_active=True),
+                Account(id=3, phone="tg:3", nickname="A3", status="active", is_active=True),
+            ])
+            await session.flush()
+            for uid in (4001, 4002, 4003, 4004):
+                session.add(
+                    FriendOutreachHistory(
+                        account_id=1,
+                        target_id=uid,
+                        nickname=f"T{uid}",
+                        source="weekly_top",
+                        status="sent",
+                        sent_at=now_ts - 120,
+                    )
+                )
+            session.add(
+                FriendOutreachHistory(
+                    account_id=3,
+                    target_id=5001,
+                    nickname="OtherAccTarget",
+                    source="brigades",
+                    status="sent",
+                    sent_at=now_ts - 120,
+                )
+            )
+            session.add_all([
+                FriendStats(account_id=1, user_id=4001, nickname="T4001", total_damage_to_my_bosses=150000, boss_hits_count=3, is_current_friend=True),
+                FriendStats(account_id=1, user_id=4002, nickname="T4002", total_damage_to_my_bosses=50000, boss_hits_count=1, is_current_friend=True),
+            ])
+            await session.commit()
+
+        r_rec1 = await reconcile_friend_requests_with_friends(
+            account_id=1,
+            friend_ids={4001, 4002},
+            damage_by_friend={4001: 150000, 4002: 50000},
+            engine=engine,
+        )
+        assert r_rec1["accepted"] == 2
+        r_rec2 = await reconcile_friend_requests_with_friends(
+            account_id=1,
+            friend_ids={4001, 4002},
+            damage_by_friend={4001: 150000, 4002: 50000},
+            engine=engine,
+        )
+        assert r_rec2["accepted"] == 0
+
+        analytics_1 = await get_friends_source_analytics(account_id=1, engine=engine)
+        by_src_1 = {r["source"]: r for r in analytics_1}
+        out_row_1 = by_src_1["outreach_news_raids"]
+        assert out_row_1["sent_count"] == 4
+        assert out_row_1["accepted_count"] == 2
+        assert out_row_1["accept_conversion_pct"] == 50.0
+        assert out_row_1["total_damage"] == 200000
+        assert out_row_1["active_friends"] == 2
+        assert out_row_1["combat_conversion_pct"] == 100.0
+
+        analytics_3 = await get_friends_source_analytics(account_id=3, engine=engine)
+        by_src_3 = {r["source"]: r for r in analytics_3}
+        assert by_src_3["outreach_news_raids"]["sent_count"] == 1
+        assert by_src_3["outreach_news_raids"]["accepted_count"] == 0
+        assert by_src_3["outreach_news_raids"]["total_damage"] == 0
+
+        root = Path(__file__).resolve().parent.parent
+        friends_js = (root / "web" / "static" / "js" / "friends.js").read_text(encoding="utf-8")
+        raids_js = (root / "web" / "static" / "js" / "raids.js").read_text(encoding="utf-8")
+        index_html = (root / "web" / "static" / "index.html").read_text(encoding="utf-8")
+        assert 'outreach_news_raids: "Исходящие заявки"' in friends_js
+        assert "Новости и рейды" in friends_js
+        assert "daily_limit: 100" in raids_js
+        assert 'id="outreach-daily-limit"' in index_html and 'value="100"' in index_html
     finally:
         await dispose_test_pg_engine(engine)

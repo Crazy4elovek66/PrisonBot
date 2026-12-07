@@ -210,7 +210,7 @@ class OutreachRateGuard:
             rem_sec = int(max(0, self._circuit_reset_at - time.time()))
             return False, 0, f"Предохранитель активен: {self._circuit_reason}. До сброса: {rem_sec} сек."
 
-        effective_limit = max(1, int(daily_limit or 50))
+        effective_limit = max(1, int(daily_limit or 100))
         sent = await self.get_daily_sent_count(account_id, db_engine)
         if sent >= effective_limit:
             return False, 0, f"Суточный лимит заявок исчерпан ({sent}/{effective_limit})"
@@ -278,7 +278,7 @@ class OutreachRateGuard:
     ) -> Dict[str, Any]:
         """Получение сводки статуса безопасности и лимитов."""
         circuit_open = self.is_circuit_open()
-        effective_limit = max(1, int(daily_limit or 50))
+        effective_limit = max(1, int(daily_limit or 100))
         sent = await self.get_daily_sent_count(account_id, db_engine)
         remaining = max(0, effective_limit - sent)
         _, g_cd = self.can_scan_guilds()

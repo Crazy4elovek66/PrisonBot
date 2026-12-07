@@ -412,7 +412,7 @@ async function loadOutreachConfig() {
       const badgeStatus = document.getElementById("badge-outreach-status");
 
       if (autoEn) autoEn.checked = Boolean(cfg.auto_friend_outreach);
-      if (limitIn) limitIn.value = cfg.friend_outreach_daily_limit || 50;
+      if (limitIn) limitIn.value = cfg.friend_outreach_daily_limit || 100;
       if (minDmgIn) minDmgIn.value = cfg.friend_outreach_min_damage || 0;
       if (maxDmgIn) maxDmgIn.value = cfg.friend_outreach_max_damage || 0;
       if (onlyActIn) onlyActIn.checked = cfg.friend_outreach_only_active !== undefined ? Boolean(cfg.friend_outreach_only_active) : true;
@@ -862,7 +862,7 @@ function normalizeOutreachSourceJs(raw) {
 let _outreachCriteriaExpanded = false;
 let savedCriteria = {
   enabled: false,
-  daily_limit: 50,
+  daily_limit: 100,
   min_damage: 0,
   max_damage: 0,
   min_authority: 0,
@@ -886,7 +886,7 @@ function _criteriaEqual(a, b) {
   const sa = [...(a.sources || [])].map(normalizeOutreachSourceJs).sort().join(",");
   const sb = [...(b.sources || [])].map(normalizeOutreachSourceJs).sort().join(",");
   return (
-    Number(a.daily_limit || 50) === Number(b.daily_limit || 50) &&
+    Number(a.daily_limit || 100) === Number(b.daily_limit || 100) &&
     Number(a.min_damage || 0) === Number(b.min_damage || 0) &&
     Number(a.max_damage || 0) === Number(b.max_damage || 0) &&
     Number(a.min_authority || 0) === Number(b.min_authority || 0) &&
@@ -1315,7 +1315,7 @@ function renderUnifiedRaidsPlayers(res) {
 function onDraftCriteriaChanged(opts = { fetchServer: true, debounce: false }) {
   draftCriteria = {
     ...draftCriteria,
-    daily_limit: Math.max(1, Math.min(100, parseInt(document.getElementById("outreach-daily-limit")?.value || "50", 10) || 50)),
+    daily_limit: Math.max(1, Math.min(100, parseInt(document.getElementById("outreach-daily-limit")?.value || "100", 10) || 100)),
     min_damage: Math.max(0, parseInt(document.getElementById("outreach-min-damage")?.value || "0", 10) || 0),
     max_damage: Math.max(0, parseInt(document.getElementById("outreach-max-damage")?.value || "0", 10) || 0),
     min_authority: Math.max(0, parseInt(document.getElementById("outreach-min-authority")?.value || "0", 10) || 0),

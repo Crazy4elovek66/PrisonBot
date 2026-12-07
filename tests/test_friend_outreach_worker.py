@@ -392,3 +392,72 @@ async def test_discovery_pass_global_lock_and_cooldown_skips_parallel_accounts(m
     assert r_cd["status"] == "skipped"
     assert r_cd["reason"] == "global_discovery_cooldown"
     raids_mod._GLOBAL_DISCOVERY_LAST_RUN_MONO = 0.0
+
+
+@pytest.mark.asyncio
+async def test_outreach_daily_limit_100_continues_past_50_and_not_blocked_by_discovery_lock():
+    """При sent_today == 50 рассылка продолжает отправку до 100 и не блокируется _GLOBAL_DISCOVERY_LOCK."""
+    import time
+    from unittest.mock import AsyncMock, MagicMock
+    from client.api.raids import _GLOBAL_DISCOVERY_LOCK
+    from core.models import Account, FriendOutreachHistory, TrackedCandidate
+    from workers.friend_outreach_worker import FriendOutreachWorker
+
+    engine = await create_test_pg_engine()
+    await init_db(engine)
+    try:
+        now_ts = time.time()
+        async with get_session(engine) as session:
+            session.add(Account(id=1, phone="tg:1", nickname="Hero", status="active", is_active=True))
+            await session.commit()
+
+        cfg = await get_or_create_config(1, engine)
+        assert int(cfg.friend_outreach_daily_limit) == 100
+        async with get_session(engine) as session:
+            db_cfg = await session.get(type(cfg), cfg.id)
+            db_cfg.auto_friend_outreach = True
+            db_cfg.outreach_criteria = {"enabled": True, "daily_limit": 100, "batch_size": 10, "delay_between_requests_sec": 1.0}
+            for i in range(50):
+                session.add(
+                    FriendOutreachHistory(
+                        account_id=1,
+                        target_id=10000 + i,
+                        nickname=f"Old{i}",
+                        source="weekly_top",
+                        status="sent",
+                        sent_at=now_ts - 60,
+                    )
+                )
+            for i in range(5):
+                session.add(
+                    TrackedCandidate(
+                        user_id=20000 + i,
+                        nickname=f"Fresh{i}",
+                        source="weekly_top",
+                        total_damage=50000,
+                        authority=10000,
+                    )
+                )
+            await session.commit()
+
+        sent_uids = []
+        mock_social = MagicMock()
+        mock_social.get_all_friend_ids = AsyncMock(return_value=set())
+
+        async def fake_send(uid: int):
+            sent_uids.append(uid)
+            return {"success": True}
+
+        mock_social.send_friend_request = AsyncMock(side_effect=fake_send)
+        worker = FriendOutreachWorker(account_id=1, social_api=mock_social, db_engine=engine, enable_jitter=False)
+        # Даже если _GLOBAL_DISCOVERY_LOCK удерживается другим аккаунтом, отправка заявок идет без задержки
+        async with _GLOBAL_DISCOVERY_LOCK:
+            res = await worker.run_cycle(manual=False)
+
+        assert res["status"] == "success"
+        assert res["daily_limit"] == 100
+        assert res["sent_count"] == 5
+        assert res["sent_24h"] == 55
+        assert len(sent_uids) == 5
+    finally:
+        await dispose_test_pg_engine(engine)
