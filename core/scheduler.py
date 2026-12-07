@@ -752,7 +752,7 @@ def register_global_maintenance_job(scheduler: AsyncIOScheduler, db_engine: Any)
 
 
 def register_pending_auth_cleanup_job(scheduler: AsyncIOScheduler, db_engine: Any) -> str:
-    """Регистрирует глобальную задачу очистки просроченных pending_auth слотов (раз в 10 минут)."""
+    """Регистрирует глобальную задачу очистки просроченных pending_auth слотов (раз в 15 минут)."""
     from core.db.accounts_repo import cleanup_stale_pending_auth_accounts
 
     job_id = "cleanup_stale_pending_auth_global"
@@ -766,7 +766,7 @@ def register_pending_auth_cleanup_job(scheduler: AsyncIOScheduler, db_engine: An
     scheduler.add_job(
         _cleanup_pending_auth_job,
         trigger="interval",
-        minutes=10,
+        minutes=15,
         id=job_id,
         name="Global Stale Pending-Auth Slot Cleanup",
         replace_existing=True,

@@ -129,19 +129,18 @@ async def test_phase3a_open_registration_slots_waitlist_and_priority_promotion(t
 
     await ensure_primary_admin_account(engine=engine)
 
-    # Игрок A -> слот 1
+    # Игрок A -> слот 1 (после активации занимает слот)
     res_a = await register_or_get_telegram_user(1001, username="player_a", nickname="Player A", engine=engine)
     assert res_a["created"] is True
     assert res_a["status"] == "pending_auth"
-    assert res_a["slots"]["active_user_slots"] == 1
-    assert res_a["slots"]["free_slots_left"] == 1
+    assert res_a["slots"]["active_user_slots"] == 0
+    await update_account_status(res_a["account_id"], "active", engine=engine)
 
-    # Игрок B -> последний слот 2
+    # Игрок B -> последний слот 2 (после активации занимает слот)
     res_b = await register_or_get_telegram_user(1002, username="player_b", nickname="Player B", engine=engine)
     assert res_b["created"] is True
     assert res_b["status"] == "pending_auth"
-    assert res_b["slots"]["active_user_slots"] == 2
-    assert res_b["slots"]["free_slots_left"] == 0
+    await update_account_status(res_b["account_id"], "active", engine=engine)
 
     # Игроки C и D -> лист ожидания (позиции 1 и 2)
     res_c = await register_or_get_telegram_user(1003, username="player_c", nickname="Player C", engine=engine)
@@ -333,6 +332,11 @@ async def test_phase3a_public_start_handler_and_admin_filter_preserved(tmp_path,
     assert "Общак Бот" in text1
     assert kb1 is not None
     assert kb1.inline_keyboard[0][0].text == "Открыть Общак"
+
+    # Активируем пользователя 3001, чтобы слот 1/1 стал занят
+    from core.db.accounts_repo import register_or_get_telegram_user
+    reg1 = await register_or_get_telegram_user(3001, engine=engine)
+    await update_account_status(reg1["account_id"], "active", engine=engine)
 
     # Сценарий 2: лист ожидания #1
     msg2 = SimpleNamespace(

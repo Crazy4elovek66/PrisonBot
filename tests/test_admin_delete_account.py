@@ -348,7 +348,7 @@ async def test_cleanup_stale_pending_auth_accounts_protections_ondemand_and_rere
             acc6_new.created_at = now_dt - timedelta(hours=2)
             await session.commit()
 
-        # Сейчас пользовательских слотов (role='user', status in active/pending_auth): #2, #3, #4, #5, #606 = 5 шт.
+        # Сейчас активных пользовательских слотов: #3 (pending_auth с SessionData) и #4 (active) = 2 шт.
         monkeypatch.setattr(settings, "PENDING_AUTH_SLOT_TTL_SECONDS", 3600)
         monkeypatch.setattr(settings, "ADMIN_TG_ID", 777)
         new_reg = await register_or_get_telegram_user(
@@ -356,11 +356,11 @@ async def test_cleanup_stale_pending_auth_accounts_protections_ondemand_and_rere
             username="fresh_user",
             nickname="FreshUser",
             engine=eng,
-            max_active_slots=5,
+            max_active_slots=2,
             registration_mode="open",
         )
         assert new_reg["created"] is True
-        assert new_reg["status"] == "pending_auth"
+        assert new_reg["status"] == "waitlisted"
         async with get_session(eng) as session:
             assert (await session.execute(select(Account).where(Account.owner_tg_id == 606))).scalar_one_or_none() is None
 
@@ -408,10 +408,76 @@ async def test_stale_pending_and_broken_active_without_session_cleanup_and_snaps
 
         removed = await cleanup_stale_pending_auth_accounts(engine=eng, ttl_seconds=3600, admin_tg_id=0)
         removed_ids = {r["id"] for r in removed}
-        assert removed_ids == {6, 7}
+        assert removed_ids == {6}
 
         stats_after = await get_account_classification_stats(engine=eng)
-        assert stats_after["registered_accounts"] == 1
+        assert stats_after["registered_accounts"] == 2
         assert stats_after["active_accounts"] == 1
+    finally:
+        await dispose_test_pg_engine(eng)
+
+
+@pytest.mark.asyncio
+async def test_pending_auth_1h_ttl_scheduler_15m_and_exact_slot_counts():
+    """
+    1) При 5 активных авторизованных и 2 pending_auth без сессии (<1ч) active_user_slots == 5 (без 6/10).
+    2) Через 1 час (>3600с) cleanup удаляет pending_auth без сессии, сохраняя 55-минутных, админа и active,
+       и уменьшает registered_accounts до 5, а при наличии очереди продвигает waitlisted.
+    3) Джоба SLOT_CLEANUP в APScheduler настроена на 15 минут (900с) и max_instances=1.
+    """
+    from datetime import datetime, timedelta
+    from apscheduler.schedulers.asyncio import AsyncIOScheduler
+    from core.db.accounts_repo import (
+        PENDING_AUTH_TTL_SECONDS,
+        cleanup_stale_pending_auth_accounts,
+        get_account_classification_stats,
+        get_slot_capacity_stats,
+    )
+    from core.models import Account, BotConfig, SessionData
+    from core.scheduler import register_pending_auth_cleanup_job
+
+    assert PENDING_AUTH_TTL_SECONDS == 3600
+    eng = await create_test_pg_engine()
+    await init_db(eng)
+    try:
+        now_dt = datetime.utcnow()
+        async with get_session(eng) as session:
+            # 5 активных авторизованных пользовательских аккаунтов (#2..#6) + админ (#1)
+            session.add(Account(id=1, phone="tg:1", owner_tg_id=1, role="superadmin", tier="admin", status="active", is_active=True, created_at=now_dt - timedelta(days=5)))
+            for idx in range(2, 7):
+                session.add(Account(id=idx, phone=f"tg:{idx}", owner_tg_id=1000 + idx, role="user", tier="free", status="active", is_active=True, created_at=now_dt - timedelta(days=2)))
+            # 2 pending_auth без сессии: #10 (55м - свежий) и #11 (61м - просрочен)
+            session.add(Account(id=10, phone="tg:10", owner_tg_id=1010, role="user", tier="free", status="pending_auth", is_active=True, created_at=now_dt - timedelta(minutes=55)))
+            session.add(Account(id=11, phone="tg:11", owner_tg_id=1011, role="user", tier="free", status="pending_auth", is_active=True, created_at=now_dt - timedelta(minutes=61)))
+            await session.flush()
+            for idx in range(1, 7):
+                session.add(SessionData(account_id=idx, access_token=f"tok_{idx}"))
+            for idx in (1, 2, 3, 4, 5, 6, 10, 11):
+                session.add(BotConfig(account_id=idx))
+            await session.commit()
+
+        slots_before = await get_slot_capacity_stats(engine=eng, max_active_slots=10)
+        assert slots_before["active_user_slots"] == 5
+        assert slots_before["free_slots_left"] == 5
+
+        removed1 = await cleanup_stale_pending_auth_accounts(engine=eng, ttl_seconds=3600, admin_tg_id=1, now=now_dt)
+        assert [r["id"] for r in removed1] == [11]
+
+        # Еще через 10 минут #10 становится 65м -> тоже удаляется, Рег (без #1) -> 5, всего с #1 -> 6
+        removed2 = await cleanup_stale_pending_auth_accounts(
+            engine=eng, ttl_seconds=3600, admin_tg_id=1, now=now_dt + timedelta(minutes=10)
+        )
+        assert [r["id"] for r in removed2] == [10]
+
+        cls_after = await get_account_classification_stats(engine=eng)
+        assert cls_after["registered_accounts"] == 6
+        assert cls_after["pending_auth_accounts"] == 0
+
+        sched = AsyncIOScheduler()
+        job_id = register_pending_auth_cleanup_job(sched, eng)
+        job = sched.get_job(job_id)
+        assert job is not None
+        assert job.max_instances == 1
+        assert int(job.trigger.interval.total_seconds()) == 900
     finally:
         await dispose_test_pg_engine(eng)

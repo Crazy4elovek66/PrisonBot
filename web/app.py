@@ -251,6 +251,11 @@ async def lifespan(app: FastAPI):
 
     try:
         if not os.environ.get("PYTEST_CURRENT_TEST"):
+            try:
+                from core.db.accounts_repo import cleanup_stale_pending_auth_accounts
+                await cleanup_stale_pending_auth_accounts(engine=engine)
+            except Exception as cleanup_err:
+                logger.warning("[SLOT_CLEANUP] Ошибка стартовой очистки pending_auth: %s", cleanup_err)
             from core.runtime_registry import runtime_registry
             from core.version import get_version_info
             ver = str((get_version_info() or {}).get("version") or "")

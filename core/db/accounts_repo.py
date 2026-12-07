@@ -22,7 +22,8 @@ TIER_PRIORITY_MAP: Dict[str, int] = {
     "admin": 1000,
 }
 
-ACTIVE_SLOT_STATUSES = ("active", "pending_auth")
+ACTIVE_SLOT_STATUSES = ("active",)
+PENDING_AUTH_TTL_SECONDS = 3600
 _registration_lock = asyncio.Lock()
 
 
@@ -160,19 +161,31 @@ async def _compute_slots_in_session(
         registration_mode if registration_mode is not None else getattr(settings, "REGISTRATION_MODE", "open") or "open"
     ).strip().lower()
 
-    res = await session.execute(select(Account.role, Account.status, Account.tier))
+    from core.models import SessionData
+
+    res = await session.execute(select(Account.id, Account.role, Account.status, Account.tier))
     rows = res.all()
+
+    sess_rows = (await session.execute(select(SessionData))).scalars().all()
+    valid_session_ids = {int(s.account_id) for s in sess_rows if has_valid_session(s)}
 
     active_user_slots = 0
     occupied_free_slots = 0
     occupied_paid_slots = 0
     waitlist_count = 0
-    total_registered_users = len(rows)
+    total_registered_users = 0
 
-    for role, status, tier in rows:
+    for acc_id, role, status, tier in rows:
+        if status == "deleted":
+            continue
+        total_registered_users += 1
         if status == "waitlisted":
             waitlist_count += 1
-        if role != "superadmin" and status in ACTIVE_SLOT_STATUSES:
+        occupies_slot = (
+            status == "active"
+            or (status == "pending_auth" and int(acc_id) in valid_session_ids)
+        )
+        if role != "superadmin" and occupies_slot:
             active_user_slots += 1
             if tier in ("paid", "vip"):
                 occupied_paid_slots += 1
@@ -669,7 +682,7 @@ async def _cleanup_stale_pending_auth_in_session(
     cand_rows = list(
         (
             await session.execute(
-                select(Account).where(Account.status.in_(["pending_auth", "active"])).order_by(Account.id.asc())
+                select(Account).where(Account.status == "pending_auth").order_by(Account.id.asc())
             )
         ).scalars().all()
     )
@@ -697,7 +710,11 @@ async def _cleanup_stale_pending_auth_in_session(
     removed: List[Dict[str, Any]] = []
     for acc in cand_rows:
         acc_id = int(acc.id)
-        if acc_id == 1 or str(getattr(acc, "role", "") or "").strip().lower() == "superadmin":
+        if (
+            acc_id == 1
+            or str(getattr(acc, "role", "") or "").strip().lower() == "superadmin"
+            or str(getattr(acc, "tier", "") or "").strip().lower() == "admin"
+        ):
             continue
         if admin_tg_id > 0 and acc.owner_tg_id is not None and int(acc.owner_tg_id) == int(admin_tg_id):
             continue
@@ -762,7 +779,7 @@ async def cleanup_stale_pending_auth_accounts(
     eff_ttl = (
         int(ttl_seconds)
         if ttl_seconds is not None
-        else int(getattr(settings, "PENDING_AUTH_SLOT_TTL_SECONDS", 3600) or 0)
+        else int(getattr(settings, "PENDING_AUTH_SLOT_TTL_SECONDS", PENDING_AUTH_TTL_SECONDS) or 0)
     )
     if eff_ttl <= 0:
         return []
@@ -791,6 +808,17 @@ async def cleanup_stale_pending_auth_accounts(
         )
         if removed:
             await session.commit()
+            promoted_count = 0
+            while True:
+                promoted = await promote_next_from_waitlist(engine=eng)
+                if promoted is None:
+                    break
+                promoted_count += 1
+            logger.info(
+                "[SLOT_CLEANUP] Cleanup finished: removed=%s promoted_from_waitlist=%s",
+                len(removed),
+                promoted_count,
+            )
     return removed
 
 
