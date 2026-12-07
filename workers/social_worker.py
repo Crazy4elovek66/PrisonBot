@@ -9,7 +9,7 @@ from sqlalchemy import select, or_, and_
 
 from core.config import settings
 from core.database import get_session, get_or_create_config, is_worker_active
-from core.server_health import server_health_monitor, GameMaintenanceError
+from core.server_health import server_health_monitor, GameMaintenanceError, log_upstream_exception
 from core.models import (
     ActionLog,
     SentFriendRequest,
@@ -605,7 +605,7 @@ class SocialWorker:
                     "remaining": len(remaining),
                 }
             except Exception as e:
-                logger.error("Ошибка получения заявок в друзья: %s", e)
+                log_upstream_exception(logger, "Ошибка получения заявок в друзья: %s", e)
                 return {"status": "error", "error": str(e), "accepted": len(accepted_ids), "declined": len(rejected_ids)}
 
     async def run_cycle(self) -> Dict[str, Any]:
@@ -819,7 +819,7 @@ class SocialWorker:
                 except Exception:
                     pass
             except Exception as se:
-                logger.error("Ошибка синхронизации FriendStats/Snapshots: %s", se)
+                log_upstream_exception(logger, "Ошибка синхронизации FriendStats/Snapshots: %s", se)
 
         # 2. Сбор входящих посылок / подарков (СТРОГО БЕЗ ОТПРАВКИ ПОДАРКОВ)
         if getattr(config, "auto_gifts", False):
@@ -850,7 +850,7 @@ class SocialWorker:
                         except Exception as ge:
                             logger.warning("Ошибка сбора подарка %s: %s", g_id, ge)
             except Exception as e:
-                logger.error("Ошибка получения входящих подарков: %s", e)
+                log_upstream_exception(logger, "Ошибка получения входящих подарков: %s", e)
                 results["errors"].append(f"gifts: {e}")
 
         # 3. Обработка входящих заявок в друзья
@@ -892,7 +892,7 @@ class SocialWorker:
                     except Exception as me:
                         logger.warning("Ошибка сбора награды месячных делюг: %s", me)
             except Exception as e:
-                logger.error("Ошибка проверки месячных делюг: %s", e)
+                log_upstream_exception(logger, "Ошибка проверки месячных делюг: %s", e)
                 results["errors"].append(f"monthly: {e}")
 
         # 5. Фоновый срез кандидатов и авто-набор друзей (auto_friend_outreach)

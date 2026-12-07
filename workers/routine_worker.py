@@ -7,7 +7,7 @@ from typing import Callable, Dict, Any, List, Optional
 import httpx
 from core.config import settings
 from core.database import get_session, get_or_create_config, is_worker_active, save_player_snapshot
-from core.server_health import server_health_monitor, GameMaintenanceError
+from core.server_health import server_health_monitor, GameMaintenanceError, log_upstream_exception
 from core.models import PlayerSnapshot, ActionLog
 from client.api.player import PlayerAPI
 from bot.notifier import TelegramNotifier
@@ -178,11 +178,11 @@ class RoutineWorker:
                 self._podogrev_sent_day_msk = msk_today
                 logger.info("Подогревы друзьям уже отправлены сегодня — кэшируем до 00:00 МСК.")
                 return {"success": True, "sent": 0, "skipped": True, "reason": "already_sent_today"}
-            logger.error(f"Ошибка при отправке подогревов друзьям: {err}")
+            log_upstream_exception(logger, "Ошибка при отправке подогревов друзьям: %s", err)
             await self._log_action("send_podogrev", "/api/podogrev/send", err.response.status_code, False, {"error": err_text})
             return {"success": False, "sent": 0, "error": str(err)}
         except Exception as e:
-            logger.error(f"Ошибка при отправке подогревов друзьям: {e}")
+            log_upstream_exception(logger, "Ошибка при отправке подогревов друзьям: %s", e)
             await self._log_action("send_podogrev", "/api/podogrev/send", 500, False, {"error": str(e)})
             return {"success": False, "sent": 0, "error": str(e)}
 
@@ -677,7 +677,7 @@ class RoutineWorker:
                 f"Авторитет: {player_data.get('authority')}, Энергия: {player_data.get('energy')}/{player_data.get('maxEnergy')}"
             )
         except Exception as e:
-            logger.error(f"Ошибка при синхронизации профиля: {e}")
+            log_upstream_exception(logger, "Ошибка при синхронизации профиля: %s", e)
             results["errors"].append(f"init_player: {str(e)}")
             await self._log_action("init_player", "/api/player/init", 500, False, {"error": str(e)})
             can_claim_paper = False
@@ -713,7 +713,7 @@ class RoutineWorker:
                     config=config,
                 )
             except Exception as e:
-                logger.error(f"Ошибка при сборе туалетной бумаги: {e}")
+                log_upstream_exception(logger, "Ошибка при сборе туалетной бумаги: %s", e)
                 results["errors"].append(f"claim_toilet_paper: {str(e)}")
                 await self._log_action("claim_toilet_paper", "/api/daily/toilet-paper", 500, False, {"error": str(e)})
 
@@ -808,7 +808,7 @@ class RoutineWorker:
                                 {"error": err_text},
                             )
             except Exception as e:
-                logger.error(f"Ошибка при проверке бизнесов: {e}")
+                log_upstream_exception(logger, "Ошибка при проверке бизнесов: %s", e)
                 results["errors"].append(f"get_businesses: {str(e)}")
                 await self._log_action("get_businesses", "/api/player/business/all", 500, False, {"error": str(e)})
 
@@ -822,7 +822,7 @@ class RoutineWorker:
                 await self._log_action("update_beard", "/api/beard/update", 200, True, beard_res)
                 logger.info(f"Борода обновлена: фаза {beard_res.get('beardPhase')}")
             except Exception as e:
-                logger.error(f"Ошибка при обновлении бороды: {e}")
+                log_upstream_exception(logger, "Ошибка при обновлении бороды: %s", e)
                 results["errors"].append(f"update_beard: {str(e)}")
                 await self._log_action("update_beard", "/api/beard/update", 500, False, {"error": str(e)})
 
@@ -883,7 +883,7 @@ class RoutineWorker:
                             config=config,
                         )
                 except Exception as e:
-                    logger.error(f"Ошибка при сборе подогревов: {e}")
+                    log_upstream_exception(logger, "Ошибка при сборе подогревов: %s", e)
                     results["errors"].append(f"collect_podogrev: {str(e)}")
                     await self._log_action("collect_podogrev", "/api/podogrev/collect/all", 500, False, {"error": str(e)})
 

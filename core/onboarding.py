@@ -624,8 +624,20 @@ class TelegramOnboardingManager:
                         break
                     try:
                         await flow.qr_login.recreate()
-                        flow.qr_url = flow.qr_login.url
-                        flow.qr_svg_data_uri = self.make_qr_svg_data_uri(flow.qr_login.url)
+                        new_url = await self._extract_qr_url(flow.qr_login)
+                        if new_url is None:
+                            res = await self._finalize_qr_flow(
+                                flow,
+                                db_engine=db_engine,
+                                lifecycle_manager=lifecycle_manager,
+                                webview_extractor=webview_extractor,
+                                http_client=http_client,
+                            )
+                            flow.result = res
+                            flow.state = "completed"
+                            return
+                        flow.qr_url = new_url
+                        flow.qr_svg_data_uri = self.make_qr_svg_data_uri(new_url)
                     except Exception as rec_exc:
                         logger.warning("Ошибка обновления QR-токена для аккаунта %s: %s", flow.account_id, rec_exc)
                         flow.error = "Не удалось обновить QR-код."
@@ -656,6 +668,33 @@ class TelegramOnboardingManager:
         except asyncio.CancelledError:
             return
 
+    @staticmethod
+    def _is_login_token_success(qr_login: Any) -> bool:
+        resp = getattr(qr_login, "_resp", None)
+        return resp is not None and type(resp).__name__ == "LoginTokenSuccess"
+
+    @staticmethod
+    async def _extract_qr_url(qr_login: Any) -> Optional[str]:
+        """Безопасно извлекает tg://login?... URL из qr_login, обрабатывая LoginTokenSuccess/LoginTokenMigrateTo."""
+        if TelegramOnboardingManager._is_login_token_success(qr_login):
+            return None
+        try:
+            url = qr_login.url
+            return str(url) if url else None
+        except AttributeError as exc:
+            if "logintokensuccess" in str(exc).lower():
+                return None
+            resp = getattr(qr_login, "_resp", None)
+            if resp is not None and type(resp).__name__ == "LoginTokenSuccess":
+                return None
+            if resp is not None and type(resp).__name__ == "LoginTokenMigrateTo" and hasattr(qr_login, "recreate"):
+                await qr_login.recreate()
+                if TelegramOnboardingManager._is_login_token_success(qr_login):
+                    return None
+                url = qr_login.url
+                return str(url) if url else None
+            raise
+
     async def start_qr_login(
         self,
         account_id: int,
@@ -679,9 +718,25 @@ class TelegramOnboardingManager:
             sess_path = str(self.get_session_path(acc_id))
             sess_name = self.session_name_for_account(acc_id)
             client = client_factory(sess_path) if client_factory else get_telegram_client(sess_path)
+            qr_login: Any = None
+            qr_url: Optional[str] = None
+            already_authorized = False
             try:
                 await client.connect()
-                qr_login = await client.qr_login()
+                is_auth_fn = getattr(client, "is_user_authorized", None)
+                if callable(is_auth_fn):
+                    try:
+                        auth_res = await is_auth_fn()
+                        if isinstance(auth_res, bool) and auth_res:
+                            already_authorized = True
+                    except Exception:
+                        pass
+
+                if not already_authorized:
+                    qr_login = await client.qr_login()
+                    qr_url = await self._extract_qr_url(qr_login)
+                    if qr_url is None:
+                        already_authorized = True
             except Exception as exc:
                 try:
                     await client.disconnect()
@@ -691,7 +746,40 @@ class TelegramOnboardingManager:
                 raise OnboardingError("Не удалось создать QR-код для входа.")
 
             flow_id = uuid.uuid4().hex
-            qr_svg = self.make_qr_svg_data_uri(qr_login.url)
+            if already_authorized:
+                flow = _TgOnboardingFlow(
+                    flow_id=flow_id,
+                    account_id=acc_id,
+                    mode="qr",
+                    state="finalizing",
+                    client=client,
+                    session_path=sess_path,
+                    session_name=sess_name,
+                    qr_login=qr_login,
+                )
+                res = await self._finalize_qr_flow(
+                    flow,
+                    db_engine=db_engine,
+                    lifecycle_manager=lifecycle_manager,
+                    webview_extractor=webview_extractor,
+                    http_client=http_client,
+                )
+                flow.result = res
+                flow.state = "completed"
+                self._flows[flow_id] = flow
+                self._account_flow[acc_id] = flow_id
+                return {
+                    "flow_id": flow_id,
+                    "state": "completed",
+                    "status": "authorized",
+                    "already_authorized": True,
+                    "qr_url": None,
+                    "qr_svg_data_uri": None,
+                    "expires_at": int(time.time() + self.FLOW_TTL_SEC),
+                    **res,
+                }
+
+            qr_svg = self.make_qr_svg_data_uri(qr_url)
             flow = _TgOnboardingFlow(
                 flow_id=flow_id,
                 account_id=acc_id,
@@ -701,7 +789,7 @@ class TelegramOnboardingManager:
                 session_path=sess_path,
                 session_name=sess_name,
                 qr_login=qr_login,
-                qr_url=qr_login.url,
+                qr_url=qr_url,
                 qr_svg_data_uri=qr_svg,
             )
             flow.bg_task = asyncio.create_task(

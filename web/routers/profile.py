@@ -17,6 +17,7 @@ from sqlalchemy import delete, func, select, update
 from client.api.raids import RaidsAPI
 from core.database import get_engine, get_or_create_config, get_session, save_player_snapshot
 from core.drop_parser import CURRENCY_LABELS, DropParser
+from core.server_health import is_client_closed_error, log_upstream_exception
 from core.models import (
     Account,
     ActionLog,
@@ -347,7 +348,9 @@ async def get_live_profile(account_id: int = 1, force: bool = Query(False)) -> D
                     status_code=429,
                     detail="Игровой сервер временно ограничил частоту запросов. Попробуйте через несколько секунд.",
                 )
-            logger.error("Error in live profile gather: %s", e)
+            log_upstream_exception(logger, "Error in live profile gather: %s", e)
+            if is_client_closed_error(e):
+                raise HTTPException(status_code=503, detail="Аккаунт перезапускается, повторите запрос.")
             raise HTTPException(status_code=502, detail=f"Failed to fetch player profile: {e}")
 
     currencies = player_data.get("currencies", {})
@@ -872,7 +875,9 @@ async def get_monthly_state(account_id: int = 1, force: bool = Query(False)) -> 
         hub.update_slice(account_id, "monthly", payload, source_tag=tag)
         return payload
     except Exception as e:
-        logger.error("Error fetching monthly state: %s", e)
+        log_upstream_exception(logger, "Error fetching monthly state: %s", e)
+        if is_client_closed_error(e):
+            raise HTTPException(status_code=503, detail="Аккаунт перезапускается, повторите запрос.")
         raise HTTPException(status_code=500, detail=str(e))
 
 
@@ -1020,7 +1025,9 @@ async def get_talents(account_id: int = 1) -> Dict[str, Any]:
             "raw": res,
         }
     except Exception as e:
-        logger.error("Error fetching talents: %s", e)
+        log_upstream_exception(logger, "Error fetching talents: %s", e)
+        if is_client_closed_error(e):
+            raise HTTPException(status_code=503, detail="Аккаунт перезапускается, повторите запрос.")
         raise HTTPException(status_code=500, detail=str(e))
 
 
@@ -1201,7 +1208,9 @@ async def get_collections(user_id: Optional[int] = Query(None), account_id: int 
             "raw": res,
         }
     except Exception as e:
-        logger.error("Error fetching collections: %s", e)
+        log_upstream_exception(logger, "Error fetching collections: %s", e)
+        if is_client_closed_error(e):
+            raise HTTPException(status_code=503, detail="Аккаунт перезапускается, повторите запрос.")
         raise HTTPException(status_code=500, detail=str(e))
 
 
@@ -1241,7 +1250,9 @@ async def action_claim_toilet_paper(account_id: int = 1) -> Dict[str, Any]:
             "toiletPaper": get_toilet_paper_reset_info(can_claim_after),
         }
     except Exception as e:
-        logger.error("Ошибка сбора туалетной бумаги: %s", e)
+        log_upstream_exception(logger, "Ошибка сбора туалетной бумаги: %s", e)
+        if is_client_closed_error(e):
+            raise HTTPException(status_code=503, detail="Аккаунт перезапускается, повторите запрос.")
         raise HTTPException(status_code=500, detail=str(e))
 
 
@@ -1255,7 +1266,9 @@ async def action_send_podogrev(account_id: int = 1) -> Dict[str, Any]:
         res = await player_api.send_all_podogrev()
         return {"success": True, "result": res}
     except Exception as e:
-        logger.error("Ошибка отправки подогревов: %s", e)
+        log_upstream_exception(logger, "Ошибка отправки подогревов: %s", e)
+        if is_client_closed_error(e):
+            raise HTTPException(status_code=503, detail="Аккаунт перезапускается, повторите запрос.")
         raise HTTPException(status_code=500, detail=str(e))
 
 
@@ -1433,7 +1446,9 @@ async def action_play_katala(account_id: int = 1) -> Dict[str, Any]:
         )
         return {"success": True, "result": res}
     except Exception as e:
-        logger.error("Ошибка игры у Каталы: %s", e)
+        log_upstream_exception(logger, "Ошибка игры у Каталы: %s", e)
+        if is_client_closed_error(e):
+            raise HTTPException(status_code=503, detail="Аккаунт перезапускается, повторите запрос.")
         raise HTTPException(status_code=500, detail=str(e))
 
 
@@ -1464,7 +1479,9 @@ async def action_claim_monthly(account_id: int = 1) -> Dict[str, Any]:
 
         return {"success": True, "claimableCount": len(claimable), "claimed": claimed}
     except Exception as e:
-        logger.error("Ошибка сбора месячных делюг: %s", e)
+        log_upstream_exception(logger, "Ошибка сбора месячных делюг: %s", e)
+        if is_client_closed_error(e):
+            raise HTTPException(status_code=503, detail="Аккаунт перезапускается, повторите запрос.")
         raise HTTPException(status_code=500, detail=str(e))
 
 
@@ -1609,7 +1626,9 @@ async def get_bauls(account_id: int = 1, force: bool = Query(False)) -> Dict[str
         hub.update_slice(account_id, "bauls", payload, source_tag=tag)
         return payload
     except Exception as e:
-        logger.error("Error fetching bauls: %s", e)
+        log_upstream_exception(logger, "Error fetching bauls: %s", e)
+        if is_client_closed_error(e):
+            raise HTTPException(status_code=503, detail="Аккаунт перезапускается, повторите запрос.")
         raise HTTPException(status_code=500, detail=str(e))
 
 

@@ -52,6 +52,8 @@ def classify_server_failure(
     """
     if isinstance(exc, asyncio.CancelledError):
         return False, False, ""
+    if exc is not None and is_client_closed_error(exc):
+        return False, False, ""
 
     if status_code is not None and status_code in _IGNORED_BUSINESS_CODES:
         return False, False, ""
@@ -121,6 +123,71 @@ def classify_server_failure(
             return True, False, f"Сетевой сбой ({type(exc).__name__})"
 
     return False, False, ""
+
+
+def is_client_closed_error(exc: Optional[BaseException]) -> bool:
+    """Возвращает True, если исключение вызвано штатным закрытием HTTP-клиента при остановке/перезапуске."""
+    if exc is None:
+        return False
+    if type(exc).__name__ == "GameClientClosedError":
+        return True
+    if isinstance(exc, RuntimeError) and "client has been closed" in str(exc).lower():
+        return True
+    return False
+
+
+def is_transient_upstream_error(exc: Optional[BaseException]) -> bool:
+    """
+    Возвращает True для транзиентных сбоев игрового сервера/сети (502/503/504, HTML Server Error,
+    таймауты, ConnectError, GameMaintenanceError), которые должны логироваться на уровне WARNING, а не ERROR.
+    """
+    if exc is None:
+        return False
+    if isinstance(exc, GameMaintenanceError):
+        return True
+    if isinstance(exc, httpx.HTTPStatusError) and exc.response is not None:
+        resp = exc.response
+        ctype = resp.headers.get("content-type") if hasattr(resp, "headers") else None
+        try:
+            body_snippet = (resp.text or "")[:300]
+        except Exception:
+            body_snippet = ""
+        is_outage, _, _ = classify_server_failure(
+            exc=exc,
+            status_code=resp.status_code,
+            content_type=ctype,
+            body_text=body_snippet,
+        )
+        if is_outage or resp.status_code >= 500:
+            return True
+    if isinstance(exc, (httpx.TimeoutException, httpx.TransportError, TimeoutError)):
+        return True
+    msg_low = str(exc).lower()
+    if any(
+        marker in msg_low
+        for marker in (
+            "502 bad gateway",
+            "503 service unavailable",
+            "504 gateway",
+            "server error",
+            "bad gateway",
+            "service unavailable",
+            "gateway timeout",
+            "gateway time-out",
+        )
+    ):
+        return True
+    return False
+
+
+def log_upstream_exception(log: logging.Logger, message: str, exc: BaseException, *args: Any) -> None:
+    """Логирует ошибку с понижением уровня: закрытие клиента -> debug, транзиентный 5xx/сеть -> warning, остальное -> error."""
+    if is_client_closed_error(exc):
+        log.debug(message, *args, exc)
+    elif is_transient_upstream_error(exc):
+        log.warning(message, *args, exc)
+    else:
+        log.error(message, *args, exc)
 
 
 def format_outage_duration(seconds: Optional[int]) -> str:

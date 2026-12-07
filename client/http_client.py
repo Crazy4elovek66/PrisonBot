@@ -12,6 +12,10 @@ from client.auth_provider import AuthProvider
 
 logger = logging.getLogger(__name__)
 
+
+class GameClientClosedError(RuntimeError):
+    """Исключение при обращении к HTTP-клиенту после его штатного закрытия."""
+
 _game_server_offset_sec: float = 0.0
 _has_game_server_clock: bool = False
 
@@ -135,6 +139,12 @@ class GameHttpClient:
             else None
         )
         self._inflight_gets: Dict[str, asyncio.Future] = {}
+        self._closed: bool = False
+        self._client_lock = asyncio.Lock()
+
+    @property
+    def is_closed(self) -> bool:
+        return self._closed
 
     def get_ping_stats(self) -> Dict[str, Any]:
         """Возвращает реальную статистику задержки до игрового сервера (EWMA + последний замер)."""
@@ -156,30 +166,35 @@ class GameHttpClient:
             self._ewma_ping_ms = self._ewma_ping_ms * 0.7 + val * 0.3
 
     async def _get_client(self) -> httpx.AsyncClient:
-        if self._client is None or self._client.is_closed:
-            use_http2 = importlib.util.find_spec("h2") is not None
-            kwargs: Dict[str, Any] = {
-                "base_url": self.base_url,
-                "http2": use_http2,
-                "headers": settings.default_headers,
-                "limits": httpx.Limits(
-                    max_keepalive_connections=10,
-                    max_connections=20,
-                    keepalive_expiry=60.0,
-                ),
-                "timeout": httpx.Timeout(10.0, connect=3.0),
-            }
-            if self.proxy_url:
-                kwargs["proxy"] = self.proxy_url
-            self._client = httpx.AsyncClient(**kwargs)
-        return self._client
+        async with self._client_lock:
+            if self._closed:
+                raise GameClientClosedError("HTTP-клиент аккаунта остановлен.")
+            if self._client is None or (self._client.is_closed and self._custom_client is None):
+                use_http2 = importlib.util.find_spec("h2") is not None
+                kwargs: Dict[str, Any] = {
+                    "base_url": self.base_url,
+                    "http2": use_http2,
+                    "headers": settings.default_headers,
+                    "limits": httpx.Limits(
+                        max_keepalive_connections=10,
+                        max_connections=20,
+                        keepalive_expiry=60.0,
+                    ),
+                    "timeout": httpx.Timeout(10.0, connect=3.0),
+                }
+                if self.proxy_url:
+                    kwargs["proxy"] = self.proxy_url
+                self._client = httpx.AsyncClient(**kwargs)
+            return self._client
 
     def __repr__(self) -> str:
         return f"GameHttpClient(base_url={self.base_url!r}, has_proxy={bool(self.proxy_url)})"
 
     async def aclose(self) -> None:
-        if self._client and not self._client.is_closed and self._client != self._custom_client:
-            await self._client.aclose()
+        self._closed = True
+        async with self._client_lock:
+            if self._client and not self._client.is_closed and self._client != self._custom_client:
+                await self._client.aclose()
 
     def _build_singleflight_key(
         self,
@@ -295,8 +310,12 @@ class GameHttpClient:
         attempt = 0
         backoff = 1.0
         protocol_retried = False
+        closed_retried = False
 
         while True:
+            if self._closed:
+                raise GameClientClosedError("HTTP-клиент аккаунта остановлен.")
+
             now_rl = time.time()
             if now_rl < self.rate_limit_until_ts and not bypass_maintenance_gate:
                 wait_rl = min(self.rate_limit_until_ts - now_rl, 10.0)
@@ -307,6 +326,7 @@ class GameHttpClient:
                 await self._rate_limiter.acquire()
 
             try:
+                client = await self._get_client()
                 attempt += 1
                 t0 = time.perf_counter()
                 async with self._sem:
@@ -326,6 +346,7 @@ class GameHttpClient:
                     logger.warning(f"Получен 401 Unauthorized для {url}. Принудительное обновление токена...")
                     new_token = await self.auth_provider.refresh_or_relogin(force=True)
                     req_headers["Authorization"] = f"Bearer {new_token}"
+                    client = await self._get_client()
                     # Повторяем запрос с новым токеном
                     t0_retry = time.perf_counter()
                     async with self._sem:
@@ -410,15 +431,41 @@ class GameHttpClient:
 
             except GameMaintenanceError:
                 raise
+            except GameClientClosedError:
+                raise
+            except RuntimeError as e:
+                if "client has been closed" not in str(e).lower():
+                    raise
+                if self._closed:
+                    raise GameClientClosedError("HTTP-клиент аккаунта остановлен.") from e
+                if not closed_retried and self._custom_client is None:
+                    closed_retried = True
+                    async with self._client_lock:
+                        if self._client is not None and self._client.is_closed:
+                            self._client = None
+                    client = await self._get_client()
+                    logger.debug(
+                        "Пересоздан закрытый HTTP-клиент для %s, безопасный ретрай",
+                        url,
+                    )
+                    attempt = max(0, attempt - 1)
+                    continue
+                raise GameClientClosedError("HTTP-клиент был закрыт во время выполнения запроса.") from e
             except httpx.TransportError as e:
                 if isinstance(e, (httpx.LocalProtocolError, httpx.RemoteProtocolError)) and not protocol_retried:
                     protocol_retried = True
-                    if self._custom_client is None and self._client is not None:
-                        try:
-                            await self._client.aclose()
-                        except Exception:
-                            pass
-                        self._client = None
+                    if self._closed:
+                        raise GameClientClosedError("HTTP-клиент аккаунта остановлен.") from e
+                    if self._custom_client is None:
+                        async with self._client_lock:
+                            if self._closed:
+                                raise GameClientClosedError("HTTP-клиент аккаунта остановлен.") from e
+                            if self._client is not None:
+                                try:
+                                    await self._client.aclose()
+                                except Exception:
+                                    pass
+                                self._client = None
                         client = await self._get_client()
                     logger.debug(
                         "Сброс HTTP-клиента после %s для %s, безопасный ретрай",
