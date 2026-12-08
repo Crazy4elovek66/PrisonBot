@@ -752,7 +752,7 @@ def register_global_maintenance_job(scheduler: AsyncIOScheduler, db_engine: Any)
 
 
 def register_pending_auth_cleanup_job(scheduler: AsyncIOScheduler, db_engine: Any) -> str:
-    """Регистрирует глобальную задачу очистки просроченных pending_auth слотов (раз в 15 минут)."""
+    """Регистрирует глобальную задачу очистки просроченных pending_auth слотов (раз в 10 минут)."""
     from core.db.accounts_repo import cleanup_stale_pending_auth_accounts
 
     job_id = "cleanup_stale_pending_auth_global"
@@ -761,12 +761,12 @@ def register_pending_auth_cleanup_job(scheduler: AsyncIOScheduler, db_engine: An
         try:
             await cleanup_stale_pending_auth_accounts(engine=db_engine)
         except Exception as exc:
-            logger.warning("[SLOT_CLEANUP] Ошибка фоновой очистки pending_auth слотов: %s", exc)
+            logger.exception("[SLOT_CLEANUP] Ошибка фоновой очистки pending_auth слотов: %s", exc)
 
     scheduler.add_job(
         _cleanup_pending_auth_job,
         trigger="interval",
-        minutes=15,
+        minutes=10,
         id=job_id,
         name="Global Stale Pending-Auth Slot Cleanup",
         replace_existing=True,

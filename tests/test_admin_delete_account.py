@@ -478,6 +478,6 @@ async def test_pending_auth_1h_ttl_scheduler_15m_and_exact_slot_counts():
         job = sched.get_job(job_id)
         assert job is not None
         assert job.max_instances == 1
-        assert int(job.trigger.interval.total_seconds()) == 900
+        assert int(job.trigger.interval.total_seconds()) == 600
     finally:
         await dispose_test_pg_engine(eng)

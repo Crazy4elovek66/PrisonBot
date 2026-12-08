@@ -278,16 +278,44 @@ class FartovyWorker:
                         continue
 
                     # 2. Фриспины «Колокол воли» или зеленые спички
-                    if st["free_spins_left"] > 0 or st["green_matches"] >= 1:
-                        is_free_spin = st["free_spins_left"] > 0
+                    spin_cost = max(1, int(st.get("spin_cost") or st.get("bet") or 1))
+                    allow_green = bool(getattr(config, "auto_fartovy_green_matches", True))
+                    can_free_spin = st["free_spins_left"] > 0
+                    can_green_spin = allow_green and st["green_matches"] >= spin_cost
+                    if can_free_spin or can_green_spin:
+                        is_free_spin = can_free_spin
                         try:
-                            spin_res = await self.fartovy_api.spin(bet=1, allow_paid=False)
+                            spin_res = await self.fartovy_api.spin(bet=spin_cost, allow_paid=False)
                         except httpx.HTTPStatusError as spin_err:
                             err_txt = str(getattr(spin_err.response, "text", "") or spin_err).lower()
                             if "open_all_bonus_boxes_first" in err_txt:
                                 bonus_sync_retries += 1
                                 if bonus_sync_retries <= 2:
                                     continue
+                                break
+                            if (
+                                spin_err.response is not None
+                                and spin_err.response.status_code == 400
+                                and any(
+                                    code in err_txt
+                                    for code in (
+                                        "not_enough_slots_grass",
+                                        "insufficient_slots_grass",
+                                        "not_enough_grass",
+                                        "not_enough_free_spins",
+                                    )
+                                )
+                            ):
+                                logger.debug(
+                                    "Фартовый: недостаточно ресурса для спина (%s), завершаем цикл.",
+                                    err_txt[:120],
+                                )
+                                if self.on_wakeup_schedule is not None and st.get("next_green_match_at"):
+                                    try:
+                                        wake_dt = datetime.fromisoformat(st["next_green_match_at"]) + timedelta(seconds=3)
+                                        self.on_wakeup_schedule("fartovy", wake_dt.astimezone(timezone.utc))
+                                    except Exception:
+                                        pass
                                 break
                             raise
                         if isinstance(spin_res, dict) and spin_res.get("skipped"):

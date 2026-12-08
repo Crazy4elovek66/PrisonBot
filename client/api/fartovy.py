@@ -80,6 +80,7 @@ def parse_fartovy_state(raw_payload: Any, now_utc: Optional[datetime] = None) ->
         "exp_in_level": int(st.get("expInLevel") or 0),
         "exp_to_next": int(st.get("expToNextLevel") or 0),
         "bet": int(st.get("bet") or 1),
+        "spin_cost": max(1, int(st.get("spinCost") or st.get("cost") or st.get("bet") or 1)),
         "green_matches": green,
         "max_green_matches": cap,
         "regen_interval_sec": FARTOVY_REGEN_INTERVAL_SEC,
@@ -187,7 +188,8 @@ class FartovyAPI:
         if not allow_paid:
             info = await self.get_state()
             parsed = parse_fartovy_state(info)
-            if parsed["green_matches"] < 1 and parsed["free_spins_left"] < 1:
+            spin_cost = max(1, int(parsed.get("spin_cost") or parsed.get("bet") or bet or 1))
+            if parsed["free_spins_left"] < 1 and parsed["green_matches"] < spin_cost:
                 return {"skipped": True, "reason": "no_green_matches"}
         resp = await self.http.post("/api/slots-game/spin", json={})
         resp.raise_for_status()

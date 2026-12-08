@@ -105,7 +105,7 @@ async def get_account_me(
 
     mgr = get_lifecycle_manager()
     is_running = bool(acc is not None and mgr is not None and acc.id in getattr(mgr, "_runtimes", {}))
-    slots = await get_slot_capacity_stats(engine=eng)
+    slots = await get_slot_capacity_stats(engine=eng, cleanup_stale=True)
     return {
         "ok": True,
         "registered": acc is not None,
@@ -138,7 +138,7 @@ async def post_account_register(
 
     if principal.actor_type == "admin_token" and principal.tg_id is None:
         acc = await ensure_primary_admin_account(engine=eng)
-        slots = await get_slot_capacity_stats(engine=eng)
+        slots = await get_slot_capacity_stats(engine=eng, cleanup_stale=True)
         return {
             "ok": True,
             "registered": True,

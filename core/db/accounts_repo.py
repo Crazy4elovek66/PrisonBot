@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime, timezone
 import logging
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from sqlalchemy import func, select, text
@@ -315,9 +316,18 @@ async def get_slot_capacity_stats(
     *,
     max_active_slots: Optional[int] = None,
     registration_mode: Optional[str] = None,
+    cleanup_stale: bool = False,
 ) -> Dict[str, Any]:
     eng = _resolve_engine(engine)
     async with get_session(eng) as session:
+        if cleanup_stale:
+            removed = await _cleanup_stale_pending_auth_in_session(
+                session,
+                ttl_seconds=int(getattr(settings, "PENDING_AUTH_SLOT_TTL_SECONDS", PENDING_AUTH_TTL_SECONDS) or 0),
+                admin_tg_id=int(getattr(settings, "ADMIN_TG_ID", 0) or 0),
+            )
+            if removed:
+                await session.commit()
         return await _compute_slots_in_session(
             session,
             max_active_slots=max_active_slots,
@@ -663,6 +673,51 @@ def _to_naive_utc(dt: Optional[datetime]) -> Optional[datetime]:
     return dt
 
 
+def _cleanup_account_local_artifacts(
+    acc_id: int,
+    *,
+    session_name: Optional[str] = None,
+    runtime_registry: Optional[Any] = None,
+    state_hub: Optional[Any] = None,
+) -> None:
+    """Удаляет осиротевшие локальные файлы Telethon-сессии и очищает состояние в памяти."""
+    if state_hub is not None and hasattr(state_hub, "invalidate_account"):
+        try:
+            state_hub.invalidate_account(acc_id)
+        except Exception:
+            pass
+
+    if runtime_registry is not None and hasattr(runtime_registry, "unregister"):
+        try:
+            runtime_registry.unregister(acc_id)
+        except Exception:
+            pass
+
+    try:
+        from core.db.engine import PROJECT_ROOT
+        candidates = [
+            PROJECT_ROOT / "storage" / "sessions" / f"acc_{acc_id}",
+            Path(f"storage/sessions/acc_{acc_id}"),
+        ]
+        if session_name and str(session_name).strip():
+            candidates.append(Path(str(session_name).strip()))
+        seen: set[str] = set()
+        for base in candidates:
+            for suffix in ("", ".session", ".session-journal", ".session-wal", ".session-shm"):
+                p = Path(f"{base}{suffix}") if suffix else base
+                p_str = str(p)
+                if p_str in seen:
+                    continue
+                seen.add(p_str)
+                if p.is_file():
+                    try:
+                        p.unlink()
+                    except Exception:
+                        pass
+    except Exception:
+        pass
+
+
 async def _cleanup_stale_pending_auth_in_session(
     session: AsyncSession,
     *,
@@ -718,13 +773,24 @@ async def _cleanup_stale_pending_auth_in_session(
             continue
         if admin_tg_id > 0 and acc.owner_tg_id is not None and int(acc.owner_tg_id) == int(admin_tg_id):
             continue
+        raw_game_uid = getattr(acc, "game_user_id", None)
+        if raw_game_uid is not None and str(raw_game_uid).strip() != "":
+            continue
         if has_valid_session(sess_by_acc.get(acc_id)):
             continue
         if runtime_registry is not None:
             try:
                 rt = runtime_registry.get(acc_id, fallback_default=False)
-                if rt is not None and bool(getattr(rt, "is_started", True)):
-                    continue
+                if rt is not None:
+                    is_actually_started = bool(
+                        getattr(rt, "is_started", False)
+                        or (
+                            getattr(rt, "auth_provider", None) is not None
+                            and getattr(rt, "routine_worker", None) is not None
+                        )
+                    )
+                    if is_actually_started:
+                        continue
             except Exception:
                 pass
 
@@ -739,12 +805,14 @@ async def _cleanup_stale_pending_auth_in_session(
 
         tg_id_val = acc.owner_tg_id
         uname_val = acc.owner_username
+        sess_name_val = getattr(acc, "session_name", None)
         await _delete_account_in_session(session, acc_id)
-        if eff_hub is not None and hasattr(eff_hub, "invalidate_account"):
-            try:
-                eff_hub.invalidate_account(acc_id)
-            except Exception:
-                pass
+        _cleanup_account_local_artifacts(
+            acc_id,
+            session_name=sess_name_val,
+            runtime_registry=runtime_registry,
+            state_hub=eff_hub,
+        )
         logger.info(
             "[SLOT_CLEANUP] Removed stale pending_auth account_id=%s tg_id=%s username=%s age_sec=%s",
             acc_id,
@@ -797,29 +865,33 @@ async def cleanup_stale_pending_auth_accounts(
             runtime_registry = None
 
     eng = _resolve_engine(engine)
-    async with get_session(eng) as session:
-        removed = await _cleanup_stale_pending_auth_in_session(
-            session,
-            ttl_seconds=eff_ttl,
-            admin_tg_id=eff_admin_tg_id,
-            runtime_registry=runtime_registry,
-            state_hub=state_hub,
-            now=now,
-        )
-        if removed:
-            await session.commit()
-            promoted_count = 0
-            while True:
-                promoted = await promote_next_from_waitlist(engine=eng)
-                if promoted is None:
-                    break
-                promoted_count += 1
-            logger.info(
-                "[SLOT_CLEANUP] Cleanup finished: removed=%s promoted_from_waitlist=%s",
-                len(removed),
-                promoted_count,
+    try:
+        async with get_session(eng) as session:
+            removed = await _cleanup_stale_pending_auth_in_session(
+                session,
+                ttl_seconds=eff_ttl,
+                admin_tg_id=eff_admin_tg_id,
+                runtime_registry=runtime_registry,
+                state_hub=state_hub,
+                now=now,
             )
-    return removed
+            if removed:
+                await session.commit()
+                promoted_count = 0
+                while True:
+                    promoted = await promote_next_from_waitlist(engine=eng)
+                    if promoted is None:
+                        break
+                    promoted_count += 1
+                logger.info(
+                    "[SLOT_CLEANUP] Cleanup finished: removed=%s promoted_from_waitlist=%s",
+                    len(removed),
+                    promoted_count,
+                )
+        return removed
+    except Exception as exc:
+        logger.exception("[SLOT_CLEANUP] Критическая ошибка автоочистки pending_auth: %s", exc)
+        raise
 
 
 async def delete_account_completely(
