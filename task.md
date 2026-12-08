@@ -1,152 +1,107 @@
-# ТЕХНИЧЕСКОЕ ЗАДАНИЕ: ИСПРАВЛЕНИЕ `FartovyWorker` (`not_enough_slots_grass`) И НАДЕЖНАЯ АВТООЧИСТКА ЗАВИСШИХ `pending_auth` АККАУНТОВ
+# ТЕХНИЧЕСКОЕ ЗАДАНИЕ: ГЛУБОКИЙ READ-ONLY АУДИТ ПРОИЗВОДИТЕЛЬНОСТИ СИСТЕМЫ (ФРОНТЕНД, БЭКЕНД, БД, СЕТЬ И VPS)
 
-Ты выступаешь в роли Senior Principal Backend инженера (Python 3.10/3.11 / FastAPI / APScheduler / SQLAlchemy 2.0 / PostgreSQL 18 / Pytest).
+Ты выступаешь в роли Senior Principal Full-Stack & Performance инженера (Python 3.10/3.11 / FastAPI / PostgreSQL 18 / Vanilla JS / CSS / Nginx / Linux).
 
-**Контекст текущего состояния (`ObwakBot`, `v3.21.1`, `623 passed`):**
-- На боевом VPS (`ssh vps`) в диагностическом слепке зафиксированы две проблемы:
-  1. **Холостые `HTTP 400` в `FartovyWorker`:** каждые 4 минуты воркер запрашивает `GET /api/slots-game/info` (`200 OK`), но затем отправляет `POST /api/slots-game/spin` и получает `400 Bad Request`:
-     ```text
-     [WARNING] client.http_client: API 400 на /api/slots-game/spin: {"success":false,"error":"not_enough_slots_grass"}
-     [WARNING] workers.fartovy_worker: FartovyWorker error: Client error '400 Bad Request' for url '[https://oldprison-prod.luckygem.online/api/slots-game/spin](https://oldprison-prod.luckygem.online/api/slots-game/spin)'
-     ```
-     Воркер некорректно оценивает доступность бесплатного спина или остаток ресурса (`slots_grass` / спичек) из ответа `/api/slots-game/info` перед запуском спина, а также не обрабатывает `not_enough_slots_grass` как штатное завершение цикла.
-  2. **Зависшие аккаунты `pending_auth` не удаляются уже несколько дней и забивают слоты (`10 / 10`):**
-     В базе висят 3 неавторизованных аккаунта (`#17 Alex "Чиж"`, `#19 Руслан`, `#20 Максим` со статусом `pending_auth`, `Game User ID = -`, `Авторизация = NO`), несмотря на ранее добавленную логику хранения 1 час с последующим удалением.
-     **Типовые причины, которые нужно проверить в первую очередь (в коде и read-only на VPS через `ssh vps`):**
-     - ошибка внешнего ключа (`ForeignKeyViolation`) при `DELETE` в PostgreSQL 18 (после переезда с SQLite PostgreSQL строго проверяет FK дочерних таблиц, и если исключение перехватывается или нет каскадного удаления дочерних записей - удаление тихо откатывается);
-     - фоновая задача автоочистки не зарегистрирована в глобальном планировщике на старте процесса или привязана к per-account планировщику (который для `pending_auth` не запускается);
-     - условие выборки сравнивает `updated_at` вместо `created_at` (и фоновые проверки/запросы сбрасывают таймер) либо есть несоответствие таймзон (UTC vs MSK / naive vs aware) или несовпадение статуса/флагов в SQL-запросе;
-     - проверка лимита слотов при регистрации не запускает предварительную очистку просроченных `pending_auth`.
+**Контекст текущего состояния (`ObwakBot`, `v3.21.2`, 8 активных аккаунтов, 170 фоновых задач):**
+- После оптимизации памяти VPS (удаление `crayfish_omni_hub` и лимит `600M` для `autoclip_service`) ресурсы сервера в норме (RAM `61.5%`, Swap `6%`, LA `0.2-0.33`).
+- При этом субъективно ощущается замедление работы интерфейса (подтормаживание фронтенда, отзывчивости кликов или подгрузки данных).
+- Необходимо провести **глубокий комплексный аудит** в строго **READ-ONLY** режиме, чтобы точно отделить сетевые задержки от реальных узких мест на фронтенде, бэкенде, в PostgreSQL 18 и в воркерах (включая `BossWorker`).
+- По результатам этого аудита будет сформировано следующее ТЗ на оптимизацию `BossWorker` и устранение всех выявленных проблем.
 
-**Жесткие ограничения и правила безопасности:**
-- **Строгая защита активных пользователей:** автоочистка `pending_auth` НИ ПРИ КАКИХ УСЛОВИЯХ не должна удалять авторизованные или активные аккаунты (`status != 'pending_auth'`, либо аккаунты с валидным `game_user_id` / активной игровой сессией).
-- **На VPS через `ssh vps` допустимы ТОЛЬКО read-only команды диагностики** (чтение `created_at`/`updated_at`/`status` для `#17`, `#19`, `#20` и проверка логов `journalctl` по очистке) - вручную удалять записи из боевой БД или править файлы на VPS ЗАПРЕЩЕНО; просроченные записи должны удалиться штатно самой исправленной логикой после деплоя.
-- **Фронтенд без необходимости не трогать:** если все правки на бэкенде, клиентские файлы и `ASSET_VERSION` / `sw.js` не изменять. Файл `version.json` НЕ менять!
-- **НЕ выполнять** `git commit`, `git push` и ручной деплой на VPS.
-- В `RELEASE_NOTES.md` и рекомендованном сообщении коммита использовать строго нейтральные пользовательские формулировки (`<!-- bump: patch -->`) без упоминания воркеров, PostgreSQL, FK, APScheduler, API-эндпоинтов и внутренней архитектуры (`test_release_notes_neutral_and_admin_zero_emoji`).
-- Во всех файлах, комментариях, тестах и `RELEASE_NOTES.md` использовать обычный дефис `-` вместо длинного тире.
+**Жесткие ограничения:**
+- **СТРОГО READ-ONLY:** не изменять ни один файл в репозитории, не трогать `version.json`, `RELEASE_NOTES.md`, не вносить правки на VPS и не перезапускать сервисы.
+- Все команды на VPS (`ssh vps`) должны быть исключительно диагностическими (чтение метрик, логов, замеров `curl`, `EXPLAIN` / `pg_stat_*`).
+- В отчете не выводить токены, пароли и секреты из `.env` или БД.
+- Использовать обычный дефис `-` вместо длинного тире.
 
 ---
 
 ## 1. ЦЕЛЬ И БИЗНЕС-ТРЕБОВАНИЯ
 
-### 1.1. Диагностика первопричины зависания `pending_auth` (код + read-only проверка VPS)
-1. Найти в репозитории всю текущую реализацию очистки `pending_auth` (модели, сервисы онбординга, планировщик, роутеры регистрации/слотов).
-2. Выполнить read-only запрос на VPS (`ssh vps`) для аккаунтов `#17`, `#19`, `#20` (вывести только безопасные метаданные: `id`, `status`, `game_user_id`, `created_at`, `updated_at`, без токенов/секретов) и проверить логи `journalctl -u prisonbot.service` на предмет ошибок очистки или отсутствия запусков задачи очистки.
-3. В итоговом отчете явно зафиксировать **точную причину**, почему аккаунты `#17`, `#19`, `#20` не удалялись.
+### 1.1. Аудит фронтенда (поиск причин подтормаживания UI)
+1. Провести ревизию клиентского кода (`web/static/app.js`, `web/static/js/*.js`, `web/static/styles.css`, `web/static/theme_winter.css`, `web/static/js/seasonal_effects.js`):
+   - **Сезонные эффекты (`seasonal_effects.js` / `theme_winter.css`):** проверить, как реализован падающий снег и зимняя тема (Canvas `requestAnimationFrame` 60 FPS, CSS-анимации, количество частиц, `backdrop-filter: blur`, тяжелые `box-shadow`), и оценить их влияние на CPU/GPU браузера (особенно на мобильных и при открытом окне).
+   - **Частота перерисовок DOM и SSE (`live_sse.js`, `app.js`):** проверить, не перестраивается ли весь DOM вкладок целиком (`innerHTML = ...`) на каждый SSE-тик или каждые 1-5 секунд без проверки реального изменения данных (diff).
+   - **Таймеры и утечки (`setInterval` / `setTimeout` / `requestAnimationFrame`):** найти все активные интервалы и анимационные циклы (таймеры отката, Примерочная `fitting_room.js`, пинг-поллинг, автообновление админки) - проверить, останавливаются ли они при переключении вкладок или сворачивании окна (`document.hidden`).
+   - **Сетевые запросы с фронта:** проверить, нет ли дублирующихся запросов при открытии/переключении вкладок, тяжелых ответов JSON (> 200-500 КБ) или отсутствия сжатия `gzip` / кэширования статики и ассетов в Nginx.
 
-### 1.2. Надежная и детерминированная автоочистка `pending_auth`
-1. **Единый сервис очистки** (например, `purge_expired_pending_auth_accounts(ttl_minutes=60)`):
-   - Отбирает строго те аккаунты, которые одновременно удовлетворяют условиям:
-     - `status == 'pending_auth'` (или эквивалентный статус незавершенной авторизации);
-     - отсутствует авторизованная игровая сессия (`game_user_id IS NULL` или пустой, нет валидной активной игровой авторизации);
-     - возраст записи по `created_at` (в едином UTC-стандарте, без риска сброса через `updated_at`) превышает настроенный TTL (по умолчанию `60` минут / `1` час).
-   - **Безопасное каскадное удаление в PostgreSQL 18:**
-     - перед удалением строки из `accounts` гарантированно удаляет (или корректно обнуляет, если нужно для аудита) все связанные записи во всех дочерних таблицах, ссылающихся на `accounts.id`, в рамках одной транзакции, чтобы гарантированно исключить `ForeignKeyViolation`;
-     - удаляет с диска осиротевшие временные файлы Telethon-сессии (если создавались для этого `account_id`) и освобождает состояние в `TelegramOnboardingManager` / `AccountLifecycleManager`.
-   - Логирует каждое удаление на уровне `INFO` (ID, возраст, причина), а при любой неожиданной ошибке логирует полный стек на уровне `ERROR` (без тихого проглатывания).
-2. **Три точки запуска автоочистки (чтобы зависания стали невозможны):**
-   - **При старте приложения (`startup`)** - сразу подчищает просроченные `pending_auth` при перезапуске/деплое (это автоматически уберет `#17`, `#19`, `#20` после выката).
-   - **Периодическая задача в глобальном `APScheduler`** - запускается каждые `5-10` минут независимо от того, сколько активных аккаунтов запущено.
-   - **On-demand перед проверкой лимита слотов** - при попытке нового пользователя занять слот или при подсчете свободных слотов сначала выполняется очистка просроченных `pending_auth`, чтобы «мертвые» незавершенные регистрации никогда не блокировали живых пользователей.
+### 1.2. Аудит бэкенда, Event Loop и воркеров
+1. Проверить время отклика и нагрузку на `event loop` FastAPI (`web/app.py`, `web/routers/*.py`, `core/state_hub.py`, `core/scheduler.py`):
+   - Найти потенциальные синхронные блокирующие операции внутри `async def` (синхронное чтение/запись диска, тяжелый `json.loads`/`json.dumps`, синхронные вызовы `psutil`/подпроцессов, долгие удержания `asyncio.Lock`).
+   - Измерить реальное время ответа ключевых эндпоинтов локально на VPS (`http://127.0.0.1:8085/...`) и снаружи через Nginx (`https://zvezdoed.space/prison/...`): статика (`app.js`, `styles.css`), `/api/v1/ping`, `/api/v1/live/profile`, `/api/v1/live/boss`, `/api/v1/live/prisons`, `/api/v1/notifications`.
+2. **Аудит частоты запросов к игровому серверу и `BossWorker` (`workers/boss_worker.py`, `core/scheduler.py`):**
+   - Подсчитать по реальным логам VPS (`journalctl -u prisonbot.service`) фактическое количество исходящих HTTP-запросов в минуту к `oldprison-prod.luckygem.online` в разбивке по эндпоинтам (`/api/boss/bootstrap`, `/api/boss/list`, `/api/friendship/requests`, `/api/player/me`, `/api/interaction/perform` и др.).
+   - Зафиксировать точную картину по `BossWorker`: сколько холостых запросов в минуту/час тратится на аккаунты с уже выбитым дневным лимитом боссов или без ключей, и где безопасно ввести кэширование/увеличенный интервал.
 
-### 1.3. Исправление `FartovyWorker` (`not_enough_slots_grass`)
-1. Провести аудит `workers/fartovy_worker.py` и контракта ответа `GET /api/slots-game/info` (и сопутствующих методов `client/http_client.py` / тестов `FartovyWorker`).
-2. Исправить предварительную проверку перед отправкой `POST /api/slots-game/spin`:
-   - четко различать доступный бесплатный спин и платный спин за зеленые/красные спички (`slots_grass` / требуемая цена спина из `/api/slots-game/info`);
-   - не отправлять запрос `POST /api/slots-game/spin`, если бесплатный спин недоступен, а остаток ресурса меньше стоимости спина (или трата этого ресурса отключена настройками пользователя).
-3. Добавить штатную обработку ответа `HTTP 400` с кодом `not_enough_slots_grass` (и аналогичных кодов нехватки ресурса):
-   - не эскалировать в `WARNING` / `ERROR` и не дергать `GameGuard` как сбой игры;
-   - корректно прерывать цикл спинов в текущем тике с `INFO`/`DEBUG`-сообщением о нехватке ресурса.
+### 1.3. Аудит PostgreSQL 18 и VPS
+1. Проверить состояние `PostgreSQL 18` на VPS (read-only):
+   - Количество активных и `idle` подключений (`pg_stat_activity`), размеры топ-10 самых тяжелых таблиц и индексов (`pg_total_relation_size`).
+   - Наличие `dead tuples` / раздувания таблиц (`pg_stat_user_tables`) и медленных запросов / последовательных сканирований (`seq_scan` vs `idx_scan`).
+2. Проверить сетевые и системные метрики VPS:
+   - RTT от VPS до `oldprison-prod.luckygem.online` (средний и p95 пинг).
+   - Наличие `502`/`504`/таймаутов или медленных ответов (`upstream_response_time`) в логах Nginx.
+   - Нагрузку на CPU/диск (`iostat` / `vmstat` / `ps`) во время работы 8 активных аккаунтов.
 
 ---
 
 ## 2. КОНФИГУРАЦИЯ
 
-### Проверяемые и изменяемые файлы
-- `workers/fartovy_worker.py` (и при необходимости `client/http_client.py`) - проверка баланса/спичек и штатная обработка `not_enough_slots_grass`.
-- Модуль управления аккаунтами и онбордингом (`core/onboarding.py`, `core/lifecycle_manager.py`, `core/db/models.py`, `core/scheduler.py`, `main.py`, `web/routers/accounts.py` / `web/routers/admin.py` - по результатам аудита) - надежная автоочистка `pending_auth` с каскадным удалением в PostgreSQL 18, запуском на старте, в глобальном планировщике и перед проверкой лимита слотов.
-- `tests/` - регрессионные тесты на оба исправления (включая реальную проверку удаления в PostgreSQL 18 с заполненными дочерними таблицами).
-- `RELEASE_NOTES.md` - нейтральная пользовательская заметка (`<!-- bump: patch -->`).
-- `version.json` и `web/static/*` (если JS не меняется) - НЕ изменять.
+### Проверяемые области (строго read-only)
+- Фронтенд: `web/static/app.js`, `web/static/js/*.js` (`seasonal_effects.js`, `live_sse.js`, `bosses_prisons.js`, `fitting_room.js`, `profile_routine.js`), `web/static/styles.css`, `web/static/theme_winter.css`, `web/static/admin/admin.js`.
+- Бэкенд и воркеры: `web/routers/*.py`, `core/state_hub.py`, `core/scheduler.py`, `workers/boss_worker.py`, `workers/social_worker.py`, `workers/routine_worker.py`, `client/http_client.py`.
+- Продакшен VPS (`ssh vps`): `nginx` конфиг `/etc/nginx/sites-available/zvezdoed.space` и `/etc/nginx/conf.d/gzip.conf`, логи `journalctl -u prisonbot.service`, статистика `PostgreSQL 18` (`prisonbot`).
 
 ---
 
 ## 3. ЛОГИКА / АРХИТЕКТУРА
 
-### 3.1. Жизненный цикл и автоочистка `pending_auth`
-```text
-Точки триггера purge_expired_pending_auth_accounts(ttl=60 мин):
-  ├── 1. Startup приложения (сразу чистит накопившиеся просроченные слоты после деплоя)
-  ├── 2. Глобальный APScheduler (каждые 5-10 мин)
-  └── 3. On-demand при проверке свободных слотов (web/routers/accounts.py)
-
-Алгоритм удаления одного просроченного аккаунта (в транзакции PostgreSQL 18):
-  ├── Фильтр: status == 'pending_auth' AND game_user_id IS NULL AND created_at < now_utc - ttl
-  ├── Очистка активного onboarding-состояния и временных файлов сессии на диске
-  ├── Безопасная очистка всех дочерних таблиц с FK на accounts.id
-  ├── DELETE FROM accounts WHERE id = :id
-  └── INFO-лог с ID и возрастом удаленного аккаунта (без проглатывания исключений)
-```
-
-### 3.2. Защита от холостых спинов в `FartovyWorker`
-```text
-FartovyWorker.run():
-  ├── GET /api/slots-game/info
-  ├── Проверка: есть бесплатный спин ИЛИ (разрешена трата спичек AND баланс >= цена спина)?
-  │     └── Нет -> штатный выход без POST /api/slots-game/spin (0 ошибок 400)
-  └── POST /api/slots-game/spin
-        └── Если 400 + not_enough_slots_grass -> мягкий break цикла (DEBUG/INFO, без WARNING и GameGuard)
-```
-
-### 3.3. Обновление `RELEASE_NOTES.md`
-```markdown
-<!-- bump: patch -->
-Улучшена работа автоматического освобождения незавершенных подключений и исправлена проверка доступных ресурсов в мини-игре Фартовый.
-```
+### Структура итогового отчета аудита
+По результатам проверки сформировать структурированный отчет с конкретными цифрами (без общих предположений):
+1. **Диагноз по фронтенду:** что именно грузит браузер (анимации/снег, перерисовки DOM, таймеры, размер ответов, кэш Nginx) - с указанием конкретных файлов и строк.
+2. **Диагноз по сети и времени ответа API:** таблица замеров `TTFB` и `Total time` (локально `127.0.0.1:8085` vs `https://zvezdoed.space/prison/` vs RTT до игры).
+3. **Диагноз по бэкенду, воркерам и `BossWorker`:** топ эндпоинтов по количеству запросов в минуту, доля холостых циклов `BossWorker`, наличие блокировок `event loop`.
+4. **Диагноз по PostgreSQL 18:** топ таблиц по размеру, состояние индексов, `seq_scan` и пула соединений.
+5. **Приоритизированный план исправлений (`P0` / `P1` / `P2`):** готовый список задач для следующего ТЗ (включая оптимизацию `BossWorker`).
 
 ---
 
 ## 4. ТЕСТИРОВАНИЕ
 
-1. **Новые регрессионные тесты для `pending_auth` (на реальном PostgreSQL 18.7):**
-   - Просроченный `pending_auth` аккаунт (`created_at` старше 60 мин, `game_user_id=None`) **с заполненными связанными записями в дочерних таблицах** (настройки, логи, уведомления и др.) успешно удаляется функцией очистки без `ForeignKeyViolation`, а слот освобождается.
-   - Свежий `pending_auth` аккаунт (`created_at` моложе 60 мин) НЕ удаляется.
-   - Активный/авторизованный аккаунт (`status='active'` или с `game_user_id`) старше 60 мин НЕ удаляется ни при каких условиях.
-   - При достижении лимита слотов (например, `10/10`, где есть просроченный `pending_auth`) попытка подключения нового пользователя сначала очищает просроченный слот и позволяет зарегистрироваться.
-   - Проверить регистрацию периодической задачи очистки в глобальном планировщике при инициализации приложения.
-2. **Новые регрессионные тесты для `FartovyWorker`:**
-   - При ответе `/api/slots-game/info` без бесплатного спина и с недостаточным количеством ресурса (`slots_grass` / спичек) `POST /api/slots-game/spin` НЕ вызывается.
-   - Если сервер все же вернул `HTTP 400` с `{"success":false,"error":"not_enough_slots_grass"}`, воркер корректно завершает цикл без записей уровня `WARNING`/`ERROR` и без срабатывания `GameGuard`.
-3. **Полный прогон на PostgreSQL 18.7:**
-   - `test_release_notes_neutral_and_admin_zero_emoji` -> `passed`.
-   - `python -m pytest -q tests/` -> `0 failed`, `0 errors`, без висячих схем `t_*`.
+Изменения в код не вносятся, поэтому `pytest` запускать не требуется. Вместо этого верифицировать каждую гипотезу реальными замерами (`curl -w`, подсчет строк в `journalctl`, SQL-запросы `pg_stat_*`, инспекция кода).
 
 ---
 
 ## 5. ПОРЯДОК РЕАЛИЗАЦИИ ДЛЯ АГЕНТА
 
-- [ ] **Шаг 1. Read-only диагностика причины на VPS и в коде**:
-  - Проверить в коде текущую логику удаления `pending_auth` и работу `workers/fartovy_worker.py`.
-  - Выполнить read-only проверку через `ssh vps` (метаданные аккаунтов `#17`, `#19`, `#20` в PostgreSQL и записи `journalctl` об очистке), чтобы точно установить причину сбоя.
-- [ ] **Шаг 2. Реализация исправлений**:
-  - Наладить надежный модуль автоочистки `pending_auth` (каскадное удаление в PostgreSQL 18 + очистка файлов сессии + запуск на `startup`, в глобальном планировщике и on-demand при проверке лимита слотов).
-  - Исправить проверку баланса/бесплатного спина и обработку `not_enough_slots_grass` в `workers/fartovy_worker.py`.
-  - Обновить `RELEASE_NOTES.md` (`<!-- bump: patch -->`), не трогая `version.json`.
-- [ ] **Шаг 3. Тестирование и отчет**:
-  - Добавить регрессионные тесты по разделу `4`, прогнать целевые тесты и полный `python -m pytest -q tests/` на PostgreSQL 18.7.
-  - Очистить `__pycache__` и `.pytest_cache`, проверить `git status --short` (`git commit` и `git push` НЕ делать!).
-  - В итоговом отчете обязательно указать: 1) **точную причину**, почему `#17`, `#19`, `#20` не удалялись раньше, 2) как починили автоочистку `pending_auth`, 3) как исправили `FartovyWorker`, 4) результаты тестов и рекомендованное **нейтральное русскоязычное commit-сообщение**.
+- [ ] **Шаг 1. Статический аудит фронтенда**:
+  - Проверить `web/static/js/seasonal_effects.js`, `web/static/theme_winter.css`, `web/static/styles.css` (снег, `backdrop-filter`, анимации).
+  - Проверить `web/static/js/live_sse.js`, `web/static/app.js`, `web/static/js/bosses_prisons.js`, `web/static/js/fitting_room.js` на лишние перерисовки DOM, частые интервалы и утечки `requestAnimationFrame`.
+- [ ] **Шаг 2. Аудит сети, Nginx и времени ответа на VPS (`ssh vps`, read-only)**:
+  - Замерить время ответа статики и API локально (`127.0.0.1:8085`) и через Nginx (`zvezdoed.space`), проверить `gzip.conf` и кэширование.
+  - Замерить RTT от VPS до `https://oldprison-prod.luckygem.online/`.
+- [ ] **Шаг 3. Аудит воркеров, `BossWorker` и Event Loop**:
+  - Подсчитать по `journalctl -u prisonbot.service` за последние 10 минут распределение исходящих запросов к игре по URL и долю холостых циклов `BossWorker`.
+  - Проверить `web/routers/*.py` и `workers/boss_worker.py` на синхронные блокировки и лишние запросы.
+- [ ] **Шаг 4. Аудит PostgreSQL 18 (read-only)**:
+  - Снять размеры таблиц, `n_dead_tup`, `seq_scan` / `idx_scan` и статистику подключений `pg_stat_activity`.
+- [ ] **Шаг 5. Итоговый отчет**:
+  - Представить четкий, сжатый отчет по разделам с реальными цифрами и готовым списком приоритетных оптимизаций (`P0`/`P1`/`P2`) для следующего ТЗ.
 
-### Справочные команды диагностики и верификации
+### Справочные команды read-only диагностики
 
 ```bash
-# Read-only проверка зависших pending_auth и логов очистки на VPS (без секретов)
-ssh vps 'sudo -u postgres psql -d prisonbot -c "SELECT id, status, game_user_id, created_at, updated_at FROM accounts WHERE status = \x27pending_auth\x27 ORDER BY id;"'
-ssh vps 'journalctl -u prisonbot.service --since "72 hours ago" --no-pager | grep -iE "pending_auth|cleanup|purge|foreign|integrity" | tail -n 50'
+# 1. Замер скорости отдачи статики и пинга через Nginx и локально
+ssh vps 'curl -s -o /dev/null -w "local_root: ttfb=%{time_starttransfer}s total=%{time_total}s size=%{size_download}\n" [http://127.0.0.1:8085/](http://127.0.0.1:8085/)'
+ssh vps 'curl -s -o /dev/null -w "nginx_root: ttfb=%{time_starttransfer}s total=%{time_total}s size=%{size_download}\n" [https://zvezdoed.space/prison/](https://zvezdoed.space/prison/)'
+ssh vps 'curl -s -o /dev/null -w "game_rtt: connect=%{time_connect}s tls=%{time_appconnect}s ttfb=%{time_starttransfer}s\n" [https://oldprison-prod.luckygem.online/](https://oldprison-prod.luckygem.online/)'
 
-# Верификация тестов локально
-python -m pytest -v tests/test_fartovy*.py tests/test_phase3d_onboarding_and_admin_accounts.py tests/test_versioning.py
-python -m pytest -q tests/
-git status --short
+# 2. Топ исходящих запросов к игре за последние 10 минут
+ssh vps 'journalctl -u prisonbot.service --since "10 minutes ago" --no-pager | grep "HTTP Request:" | sed -E "s|.*HTTP Request: ([A-Z]+ https://[^? ]+).*|\1|" | sort | uniq -c | sort -rn | head -n 20'
+
+# 3. Топ таблиц PostgreSQL по размеру и dead tuples
+ssh vps 'sudo -u postgres psql -d prisonbot -c "SELECT relname, pg_size_pretty(pg_total_relation_size(relid)) AS total_size, n_live_tup, n_dead_tup, seq_scan, idx_scan FROM pg_stat_user_tables ORDER BY pg_total_relation_size(relid) DESC LIMIT 12;"'
+
+# 4. Проверка подключений PostgreSQL и gzip-конфига Nginx
+ssh vps 'sudo -u postgres psql -d prisonbot -c "SELECT state, count(*) FROM pg_stat_activity WHERE datname = \x27prisonbot\x27 GROUP BY state;"'
+ssh vps 'cat /etc/nginx/conf.d/gzip.conf'
 ```
