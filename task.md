@@ -1,139 +1,152 @@
-# ТЕХНИЧЕСКОЕ ЗАДАНИЕ: ИСПРАВЛЕНИЕ HTTP 500 ПРИ QR-АВТОРИЗАЦИИ TELEGRAM (`LoginTokenSuccess`), ГОНКИ ЗАКРЫТИЯ HTTP-КЛИЕНТА И ШУМА ПО ВРЕМЕННЫМ `HTTP 502`
+# ТЕХНИЧЕСКОЕ ЗАДАНИЕ: ИСПРАВЛЕНИЕ `FartovyWorker` (`not_enough_slots_grass`) И НАДЕЖНАЯ АВТООЧИСТКА ЗАВИСШИХ `pending_auth` АККАУНТОВ
 
-Ты выступаешь в роли Senior Principal Backend инженера (Python 3.10/3.11 / FastAPI / Telethon / httpx / SQLAlchemy 2.0 / PostgreSQL 18 / Pytest).
+Ты выступаешь в роли Senior Principal Backend инженера (Python 3.10/3.11 / FastAPI / APScheduler / SQLAlchemy 2.0 / PostgreSQL 18 / Pytest).
 
-**Контекст текущего состояния (`ObwakBot`, `v3.21.0`, `620 passed`):**
-- В Telegram-мониторинге продакшена зафиксированы три проблемы:
-  1. **Критический баг (`HTTP 500` на `POST /api/v1/account/connect/tg/qr/start`):**
+**Контекст текущего состояния (`ObwakBot`, `v3.21.1`, `623 passed`):**
+- На боевом VPS (`ssh vps`) в диагностическом слепке зафиксированы две проблемы:
+  1. **Холостые `HTTP 400` в `FartovyWorker`:** каждые 4 минуты воркер запрашивает `GET /api/slots-game/info` (`200 OK`), но затем отправляет `POST /api/slots-game/spin` и получает `400 Bad Request`:
      ```text
-     File "/opt/prisonbot/web/routers/accounts.py", line 346, in post_account_connect_tg_qr_start
-       res = await telegram_onboarding_manager.start_qr_login(...)
-     File "/opt/prisonbot/core/onboarding.py", line 694, in start_qr_login
-       qr_svg = self.make_qr_svg_data_uri(qr_login.url)
-     File ".../telethon/tl/custom/qrlogin.py", line 57, in url
-       return 'tg://login?token=...'
-     AttributeError: 'LoginTokenSuccess' object has no attribute 'token'
+     [WARNING] client.http_client: API 400 на /api/slots-game/spin: {"success":false,"error":"not_enough_slots_grass"}
+     [WARNING] workers.fartovy_worker: FartovyWorker error: Client error '400 Bad Request' for url '[https://oldprison-prod.luckygem.online/api/slots-game/spin](https://oldprison-prod.luckygem.online/api/slots-game/spin)'
      ```
-     Если Telethon-сессия аккаунта уже авторизована или Telegram мгновенно вернул `LoginTokenSuccess` вместо `LoginToken`, обращение к `qr_login.url` роняет эндпоинт с `AttributeError` и `HTTP 500`, блокируя пользователю завершение подключения.
-  2. **Гонка закрытия `httpx.AsyncClient` (`Cannot send a request, as the client has been closed.`):**
-     В один момент времени (`00:09:44-45 МСК`) сразу пять запросов (`workers.routine_worker`, `workers.social_worker` и `web.routers.profile` для коллекций, талантов и месячных делюг) упали с `RuntimeError: Cannot send a request, as the client has been closed.` - типичная гонка при рестарте/переподключении аккаунта или закрытии старого `httpx.AsyncClient`, когда активные воркеры и веб-роутер еще держат ссылку на закрытый клиент.
-  3. **Ложные `ERROR`-алерты при кратковременных `HTTP 502` от игрового сервера:**
-     В `workers.social_worker` при получении разового `HTTP 502 / Server Error (HTML)` от сервера игры при запросе заявок в друзья логируется `ERROR`, что вызывает ложный алерт в Telegram-мониторинг, хотя это временный сбой на стороне игры.
+     Воркер некорректно оценивает доступность бесплатного спина или остаток ресурса (`slots_grass` / спичек) из ответа `/api/slots-game/info` перед запуском спина, а также не обрабатывает `not_enough_slots_grass` как штатное завершение цикла.
+  2. **Зависшие аккаунты `pending_auth` не удаляются уже несколько дней и забивают слоты (`10 / 10`):**
+     В базе висят 3 неавторизованных аккаунта (`#17 Alex "Чиж"`, `#19 Руслан`, `#20 Максим` со статусом `pending_auth`, `Game User ID = -`, `Авторизация = NO`), несмотря на ранее добавленную логику хранения 1 час с последующим удалением.
+     **Типовые причины, которые нужно проверить в первую очередь (в коде и read-only на VPS через `ssh vps`):**
+     - ошибка внешнего ключа (`ForeignKeyViolation`) при `DELETE` в PostgreSQL 18 (после переезда с SQLite PostgreSQL строго проверяет FK дочерних таблиц, и если исключение перехватывается или нет каскадного удаления дочерних записей - удаление тихо откатывается);
+     - фоновая задача автоочистки не зарегистрирована в глобальном планировщике на старте процесса или привязана к per-account планировщику (который для `pending_auth` не запускается);
+     - условие выборки сравнивает `updated_at` вместо `created_at` (и фоновые проверки/запросы сбрасывают таймер) либо есть несоответствие таймзон (UTC vs MSK / naive vs aware) или несовпадение статуса/флагов в SQL-запросе;
+     - проверка лимита слотов при регистрации не запускает предварительную очистку просроченных `pending_auth`.
 
 **Жесткие ограничения и правила безопасности:**
-- **Никаких поломок авторизации и многопользовательской изоляции:** исправления в `core/onboarding.py`, `client/http_client.py` и воркерах должны строго соблюдать изоляцию по `account_id` и не затрагивать сессии других пользователей.
-- **Фронтенд без необходимости не трогать:** если все три проблемы полностью закрываются на бэкенде и текущий фронтенд корректно обрабатывает ответ `already_authorized` / `authorized` от `POST /api/v1/account/connect/tg/qr/start`, клиентские файлы не изменять и `ASSET_VERSION` / `ASSET_CACHE_NAME` не бампать. Если же потребуется правка JS, выполнить синхронный бамп версий ассетов и `sw.js`. Файл `version.json` НЕ менять!
-- **НЕ выполнять** `git commit`, `git push` и ручной SSH/SFTP-деплой на VPS.
-- В `RELEASE_NOTES.md` и рекомендованном сообщении коммита использовать строго нейтральные пользовательские формулировки (`<!-- bump: patch -->`) без упоминания Telethon, httpx, БД, кэша, воркеров, роутеров и внутренней архитектуры (`test_release_notes_neutral_and_admin_zero_emoji`).
+- **Строгая защита активных пользователей:** автоочистка `pending_auth` НИ ПРИ КАКИХ УСЛОВИЯХ не должна удалять авторизованные или активные аккаунты (`status != 'pending_auth'`, либо аккаунты с валидным `game_user_id` / активной игровой сессией).
+- **На VPS через `ssh vps` допустимы ТОЛЬКО read-only команды диагностики** (чтение `created_at`/`updated_at`/`status` для `#17`, `#19`, `#20` и проверка логов `journalctl` по очистке) - вручную удалять записи из боевой БД или править файлы на VPS ЗАПРЕЩЕНО; просроченные записи должны удалиться штатно самой исправленной логикой после деплоя.
+- **Фронтенд без необходимости не трогать:** если все правки на бэкенде, клиентские файлы и `ASSET_VERSION` / `sw.js` не изменять. Файл `version.json` НЕ менять!
+- **НЕ выполнять** `git commit`, `git push` и ручной деплой на VPS.
+- В `RELEASE_NOTES.md` и рекомендованном сообщении коммита использовать строго нейтральные пользовательские формулировки (`<!-- bump: patch -->`) без упоминания воркеров, PostgreSQL, FK, APScheduler, API-эндпоинтов и внутренней архитектуры (`test_release_notes_neutral_and_admin_zero_emoji`).
 - Во всех файлах, комментариях, тестах и `RELEASE_NOTES.md` использовать обычный дефис `-` вместо длинного тире.
 
 ---
 
 ## 1. ЦЕЛЬ И БИЗНЕС-ТРЕБОВАНИЯ
 
-### 1.1. Безопасная обработка `LoginTokenSuccess` и уже авторизованной сессии в `start_qr_login`
-1. Провести аудит `core/onboarding.py` (`TelegramOnboardingManager.start_qr_login` и сопутствующих методов) и `web/routers/accounts.py` (`post_account_connect_tg_qr_start`), а также проверить, как фронтенд обрабатывает ответ этого эндпоинта.
-2. В `start_qr_login`:
-   - До вызова `client.qr_login()` проверять `await client.is_user_authorized()`.
-   - После вызова `qr_login = await client.qr_login()` безопасно проверять тип ответа (`isinstance(getattr(qr_login, "_resp", None), LoginTokenSuccess)` или `hasattr(getattr(qr_login, "_resp", None), "token")`), не допуская необработанного `AttributeError` при обращении к `qr_login.url`.
-   - Если сессия уже авторизована или Telegram сразу вернул `LoginTokenSuccess`:
-     - корректно завершить Telegram-часть онбординга (сохранить строку/файл сессии, обновить статус подключения в БД, при необходимости перевести аккаунт в готовое состояние по штатному пути завершения QR-логина);
-     - вернуть валидный `200 OK` JSON-ответ с понятным статусом (например, `status: "authorized"` / `already_authorized: True`, `qr_svg: None`, в полном соответствии с контрактом `web/routers/accounts.py` и фронтенда), без `HTTP 500` и без `AttributeError`.
-   - Если `qr_login.url` все же недоступен по иной причине (например, `LoginTokenMigrateTo` или сетевой сбой) - обработать миграцию DC / вернуть корректную контролируемую ошибку `4xx`/`503` с понятным сообщением пользователю, без сырого `AttributeError`.
+### 1.1. Диагностика первопричины зависания `pending_auth` (код + read-only проверка VPS)
+1. Найти в репозитории всю текущую реализацию очистки `pending_auth` (модели, сервисы онбординга, планировщик, роутеры регистрации/слотов).
+2. Выполнить read-only запрос на VPS (`ssh vps`) для аккаунтов `#17`, `#19`, `#20` (вывести только безопасные метаданные: `id`, `status`, `game_user_id`, `created_at`, `updated_at`, без токенов/секретов) и проверить логи `journalctl -u prisonbot.service` на предмет ошибок очистки или отсутствия запусков задачи очистки.
+3. В итоговом отчете явно зафиксировать **точную причину**, почему аккаунты `#17`, `#19`, `#20` не удалялись.
 
-### 1.2. Устранение гонки `Cannot send a request, as the client has been closed.`
-1. Провести аудит `client/http_client.py` и мест жизненного цикла аккаунтов (`core/account_manager.py` / `core/runtime.py` / `web/routers/profile.py` / `workers/routine_worker.py` / `workers/social_worker.py`), где создается, используется и закрывается `httpx.AsyncClient`.
-2. Реализовать надежную защиту от обращений к закрытому `httpx.AsyncClient`:
-   - Ввести явный флаг состояния остановки/закрытия клиента (например, `_closing` / `_closed_intentionally`).
-   - Если `httpx.AsyncClient` оказался закрыт (`self._client is None or self._client.is_closed`), а клиент НЕ находится в состоянии преднамеренного shutdown (например, рантайм активен, но клиент был сброшен при реконнекте/обновлении сессии) - безопасно (под `asyncio.Lock`) пересоздать `httpx.AsyncClient` перед отправкой запроса и повторить попытку.
-   - Если клиент находится в процессе преднамеренного закрытия/рестарта аккаунта - не слать `ERROR`-алерты в Telegram-мониторинг: бросать контролируемое исключение остановки (или возвращать `None`/кэш), которое в `web/routers/profile.py`, `workers/routine_worker.py` и `workers/social_worker.py` обрабатывается тихо (`logger.info` / `logger.warning`, без `logger.error`).
-   - При перезапуске аккаунта (`restart_account`) корректно останавливать/дожидаться завершения активных задач или атомарно подменять клиент, чтобы фоновые воркеры и веб-запросы не бились в закрытый сокет.
+### 1.2. Надежная и детерминированная автоочистка `pending_auth`
+1. **Единый сервис очистки** (например, `purge_expired_pending_auth_accounts(ttl_minutes=60)`):
+   - Отбирает строго те аккаунты, которые одновременно удовлетворяют условиям:
+     - `status == 'pending_auth'` (или эквивалентный статус незавершенной авторизации);
+     - отсутствует авторизованная игровая сессия (`game_user_id IS NULL` или пустой, нет валидной активной игровой авторизации);
+     - возраст записи по `created_at` (в едином UTC-стандарте, без риска сброса через `updated_at`) превышает настроенный TTL (по умолчанию `60` минут / `1` час).
+   - **Безопасное каскадное удаление в PostgreSQL 18:**
+     - перед удалением строки из `accounts` гарантированно удаляет (или корректно обнуляет, если нужно для аудита) все связанные записи во всех дочерних таблицах, ссылающихся на `accounts.id`, в рамках одной транзакции, чтобы гарантированно исключить `ForeignKeyViolation`;
+     - удаляет с диска осиротевшие временные файлы Telethon-сессии (если создавались для этого `account_id`) и освобождает состояние в `TelegramOnboardingManager` / `AccountLifecycleManager`.
+   - Логирует каждое удаление на уровне `INFO` (ID, возраст, причина), а при любой неожиданной ошибке логирует полный стек на уровне `ERROR` (без тихого проглатывания).
+2. **Три точки запуска автоочистки (чтобы зависания стали невозможны):**
+   - **При старте приложения (`startup`)** - сразу подчищает просроченные `pending_auth` при перезапуске/деплое (это автоматически уберет `#17`, `#19`, `#20` после выката).
+   - **Периодическая задача в глобальном `APScheduler`** - запускается каждые `5-10` минут независимо от того, сколько активных аккаунтов запущено.
+   - **On-demand перед проверкой лимита слотов** - при попытке нового пользователя занять слот или при подсчете свободных слотов сначала выполняется очистка просроченных `pending_auth`, чтобы «мертвые» незавершенные регистрации никогда не блокировали живых пользователей.
 
-### 1.3. Понижение уровня лога для временных `HTTP 502 / 503 / 504` от игрового сервера
-1. Проверить обработку ошибок игрового сервера в `workers/social_worker.py` (получение заявок в друзья, проверка месячных делюг и др.) и в `client/http_client.py` / `workers/routine_worker.py`.
-2. Для временных сбоев upstream-сервера игры (`HTTP 502`, `503`, `504`, ответы вида `Server Error (HTML)` / `Bad Gateway` / `Service Unavailable`, сетевые `httpx.TimeoutException` / `ConnectError`):
-   - логировать такие разовые сбои на уровне `WARNING` (а не `ERROR`), чтобы не создавать ложный шум в Telegram-алертах;
-   - сохранить обновление `ServerHealth` / предохранителей (если используется) и оставить уровень `ERROR` для настоящих программных ошибок и неожиданных исключений.
+### 1.3. Исправление `FartovyWorker` (`not_enough_slots_grass`)
+1. Провести аудит `workers/fartovy_worker.py` и контракта ответа `GET /api/slots-game/info` (и сопутствующих методов `client/http_client.py` / тестов `FartovyWorker`).
+2. Исправить предварительную проверку перед отправкой `POST /api/slots-game/spin`:
+   - четко различать доступный бесплатный спин и платный спин за зеленые/красные спички (`slots_grass` / требуемая цена спина из `/api/slots-game/info`);
+   - не отправлять запрос `POST /api/slots-game/spin`, если бесплатный спин недоступен, а остаток ресурса меньше стоимости спина (или трата этого ресурса отключена настройками пользователя).
+3. Добавить штатную обработку ответа `HTTP 400` с кодом `not_enough_slots_grass` (и аналогичных кодов нехватки ресурса):
+   - не эскалировать в `WARNING` / `ERROR` и не дергать `GameGuard` как сбой игры;
+   - корректно прерывать цикл спинов в текущем тике с `INFO`/`DEBUG`-сообщением о нехватке ресурса.
 
 ---
 
 ## 2. КОНФИГУРАЦИЯ
 
 ### Проверяемые и изменяемые файлы
-- `core/onboarding.py`, `web/routers/accounts.py` - фикс `LoginTokenSuccess` / уже авторизованной сессии в `start_qr_login`.
-- `client/http_client.py` (и при необходимости менеджер рантайма аккаунтов) - защита от `Cannot send a request, as the client has been closed.`, безопасное пересоздание активного клиента и тихая обработка при штатной остановке/рестарте.
-- `web/routers/profile.py`, `workers/routine_worker.py`, `workers/social_worker.py` - тихая обработка закрытия клиента при рестарте и понижение уровня лога до `WARNING` для временных `HTTP 502/503/504` от сервера игры.
-- `tests/` - регрессионные тесты по всем трем сценариям.
+- `workers/fartovy_worker.py` (и при необходимости `client/http_client.py`) - проверка баланса/спичек и штатная обработка `not_enough_slots_grass`.
+- Модуль управления аккаунтами и онбордингом (`core/onboarding.py`, `core/lifecycle_manager.py`, `core/db/models.py`, `core/scheduler.py`, `main.py`, `web/routers/accounts.py` / `web/routers/admin.py` - по результатам аудита) - надежная автоочистка `pending_auth` с каскадным удалением в PostgreSQL 18, запуском на старте, в глобальном планировщике и перед проверкой лимита слотов.
+- `tests/` - регрессионные тесты на оба исправления (включая реальную проверку удаления в PostgreSQL 18 с заполненными дочерними таблицами).
 - `RELEASE_NOTES.md` - нейтральная пользовательская заметка (`<!-- bump: patch -->`).
-- Фронтенд-файлы и `ASSET_VERSION` / `sw.js` - только если при аудите выяснится необходимость правки JS; если бэкенд-only - не трогать. `version.json` НЕ изменять.
+- `version.json` и `web/static/*` (если JS не меняется) - НЕ изменять.
 
 ---
 
 ## 3. ЛОГИКА / АРХИТЕКТУРА
 
-### 3.1. Защищенный поток `start_qr_login`
+### 3.1. Жизненный цикл и автоочистка `pending_auth`
 ```text
-POST /api/v1/account/connect/tg/qr/start
-  ├── Проверка: await client.is_user_authorized()?
-  │     └── Да -> сразу завершить TG-авторизацию (сохранить сессию, обновить БД) -> 200 OK (status="authorized")
-  ├── Вызов: qr_login = await client.qr_login()
-  ├── Проверка: isinstance(qr_login._resp, LoginTokenSuccess) или нет .token?
-  │     └── LoginTokenSuccess -> завершить TG-авторизацию -> 200 OK (status="authorized")
-  └── Обычный LoginToken -> сгенерировать SVG по qr_login.url -> 200 OK (qr_svg=...)
+Точки триггера purge_expired_pending_auth_accounts(ttl=60 мин):
+  ├── 1. Startup приложения (сразу чистит накопившиеся просроченные слоты после деплоя)
+  ├── 2. Глобальный APScheduler (каждые 5-10 мин)
+  └── 3. On-demand при проверке свободных слотов (web/routers/accounts.py)
+
+Алгоритм удаления одного просроченного аккаунта (в транзакции PostgreSQL 18):
+  ├── Фильтр: status == 'pending_auth' AND game_user_id IS NULL AND created_at < now_utc - ttl
+  ├── Очистка активного onboarding-состояния и временных файлов сессии на диске
+  ├── Безопасная очистка всех дочерних таблиц с FK на accounts.id
+  ├── DELETE FROM accounts WHERE id = :id
+  └── INFO-лог с ID и возрастом удаленного аккаунта (без проглатывания исключений)
 ```
 
-### 3.2. Жизненный цикл `httpx.AsyncClient` и классификация ошибок upstream
+### 3.2. Защита от холостых спинов в `FartovyWorker`
 ```text
-HTTP-запрос в игру (HttpClient):
-  ├── Если client.is_closed и НЕ shutdown -> пересоздать AsyncClient под Lock -> выполнить запрос
-  ├── Если client.is_closed и идет shutdown/restart -> тихий выход (WARNING/INFO, кэш в profile.py, 0 ERROR-алертов)
-  └── Если игра вернула HTTP 502 / 503 / 504 / HTML Server Error -> WARNING в social_worker/routine_worker (0 ERROR-алертов)
+FartovyWorker.run():
+  ├── GET /api/slots-game/info
+  ├── Проверка: есть бесплатный спин ИЛИ (разрешена трата спичек AND баланс >= цена спина)?
+  │     └── Нет -> штатный выход без POST /api/slots-game/spin (0 ошибок 400)
+  └── POST /api/slots-game/spin
+        └── Если 400 + not_enough_slots_grass -> мягкий break цикла (DEBUG/INFO, без WARNING и GameGuard)
 ```
 
 ### 3.3. Обновление `RELEASE_NOTES.md`
 ```markdown
 <!-- bump: patch -->
-Повышена стабильность подключения аккаунтов по QR-коду и устойчивость работы бота при перезапуске сессий и кратковременных сбоях игрового сервера.
+Улучшена работа автоматического освобождения незавершенных подключений и исправлена проверка доступных ресурсов в мини-игре Фартовый.
 ```
 
 ---
 
 ## 4. ТЕСТИРОВАНИЕ
 
-1. **Новые регрессионные тесты (бэкенд):**
-   - **QR-логин при уже авторизованной сессии:** `client.is_user_authorized()` возвращает `True` -> `start_qr_login` НЕ падает с `AttributeError`, завершает авторизацию и возвращает корректный успешный ответ (`200 OK`).
-   - **QR-логин при мгновенном `LoginTokenSuccess`:** `client.qr_login()` возвращает объект, у которого `_resp` является `LoginTokenSuccess` (и обращение к `.url` бросает `AttributeError: 'LoginTokenSuccess' object has no attribute 'token'`) -> `start_qr_login` корректно обрабатывает `LoginTokenSuccess`, завершает авторизацию и возвращает `200 OK` без `HTTP 500`.
-   - **Защита от закрытого `httpx.AsyncClient`:**
-     - при закрытом внутреннем `AsyncClient` и активном клиенте запрос автоматически пересоздает `AsyncClient` и выполняется успешно;
-     - при штатном закрытии/остановке клиента вызовы из `routine_worker`, `social_worker` и `web/routers/profile` не логируют `ERROR` (проверить через `caplog` отсутствие записей уровня `ERROR`).
-   - **Временный `HTTP 502` в `social_worker`:** при ответе игры `HTTP 502 / Server Error (HTML)` на запросе заявок в друзья `social_worker` не падает и логирует событие на уровне `WARNING`, а не `ERROR` (проверить через `caplog`).
-2. **Полный прогон и проверки целостности на PostgreSQL 18.7:**
+1. **Новые регрессионные тесты для `pending_auth` (на реальном PostgreSQL 18.7):**
+   - Просроченный `pending_auth` аккаунт (`created_at` старше 60 мин, `game_user_id=None`) **с заполненными связанными записями в дочерних таблицах** (настройки, логи, уведомления и др.) успешно удаляется функцией очистки без `ForeignKeyViolation`, а слот освобождается.
+   - Свежий `pending_auth` аккаунт (`created_at` моложе 60 мин) НЕ удаляется.
+   - Активный/авторизованный аккаунт (`status='active'` или с `game_user_id`) старше 60 мин НЕ удаляется ни при каких условиях.
+   - При достижении лимита слотов (например, `10/10`, где есть просроченный `pending_auth`) попытка подключения нового пользователя сначала очищает просроченный слот и позволяет зарегистрироваться.
+   - Проверить регистрацию периодической задачи очистки в глобальном планировщике при инициализации приложения.
+2. **Новые регрессионные тесты для `FartovyWorker`:**
+   - При ответе `/api/slots-game/info` без бесплатного спина и с недостаточным количеством ресурса (`slots_grass` / спичек) `POST /api/slots-game/spin` НЕ вызывается.
+   - Если сервер все же вернул `HTTP 400` с `{"success":false,"error":"not_enough_slots_grass"}`, воркер корректно завершает цикл без записей уровня `WARNING`/`ERROR` и без срабатывания `GameGuard`.
+3. **Полный прогон на PostgreSQL 18.7:**
    - `test_release_notes_neutral_and_admin_zero_emoji` -> `passed`.
-   - `python -m pytest -q tests/` -> `0 failed`, `0 errors`, без висячих схем `t_*` и таблиц в `public`.
-   - Если JS-файлы менялись - дополнительно `node --check` для всех JS и проверка синхронности версий ассетов.
+   - `python -m pytest -q tests/` -> `0 failed`, `0 errors`, без висячих схем `t_*`.
 
 ---
 
 ## 5. ПОРЯДОК РЕАЛИЗАЦИИ ДЛЯ АГЕНТА
 
-- [ ] **Шаг 1. Аудит трех проблем в кодовой базе**:
-  - Изучить `core/onboarding.py` (район строки 694), `web/routers/accounts.py` (район строки 346) и фронтенд-обработчик QR-старта.
-  - Изучить `client/http_client.py`, жизненный цикл закрытия/рестарта аккаунта, `web/routers/profile.py`, `workers/routine_worker.py` и `workers/social_worker.py`.
+- [ ] **Шаг 1. Read-only диагностика причины на VPS и в коде**:
+  - Проверить в коде текущую логику удаления `pending_auth` и работу `workers/fartovy_worker.py`.
+  - Выполнить read-only проверку через `ssh vps` (метаданные аккаунтов `#17`, `#19`, `#20` в PostgreSQL и записи `journalctl` об очистке), чтобы точно установить причину сбоя.
 - [ ] **Шаг 2. Реализация исправлений**:
-  - Починить обработку уже авторизованной сессии и `LoginTokenSuccess` в `start_qr_login` (и при необходимости в `web/routers/accounts.py`).
-  - Реализовать безопасную защиту от `Cannot send a request, as the client has been closed.` в `client/http_client.py` и корректную тихую обработку при остановке/рестарте в `profile.py`, `routine_worker.py`, `social_worker.py`.
-  - Понизить уровень лога временных `HTTP 502/503/504` от игрового сервера в `workers/social_worker.py` (и смежных местах при необходимости) до `WARNING`.
+  - Наладить надежный модуль автоочистки `pending_auth` (каскадное удаление в PostgreSQL 18 + очистка файлов сессии + запуск на `startup`, в глобальном планировщике и on-demand при проверке лимита слотов).
+  - Исправить проверку баланса/бесплатного спина и обработку `not_enough_slots_grass` в `workers/fartovy_worker.py`.
   - Обновить `RELEASE_NOTES.md` (`<!-- bump: patch -->`), не трогая `version.json`.
-- [ ] **Шаг 3. Регрессионные тесты и финальная верификация**:
-  - Добавить тесты по всем сценариям из раздела `4`.
-  - Прогнать целевые тесты и полный `python -m pytest -q tests/` на PostgreSQL 18.7 (`0 failed`, `0 errors`).
+- [ ] **Шаг 3. Тестирование и отчет**:
+  - Добавить регрессионные тесты по разделу `4`, прогнать целевые тесты и полный `python -m pytest -q tests/` на PostgreSQL 18.7.
   - Очистить `__pycache__` и `.pytest_cache`, проверить `git status --short` (`git commit` и `git push` НЕ делать!).
-  - В итоговом отчете кратко описать: 1) как починили `LoginTokenSuccess` в QR-авторизации, 2) как устранили гонку закрытия `httpx.AsyncClient`, 3) как приглушили ложные `ERROR` по `HTTP 502`, 4) результаты тестов и рекомендованное **нейтральное русскоязычное commit-сообщение**.
+  - В итоговом отчете обязательно указать: 1) **точную причину**, почему `#17`, `#19`, `#20` не удалялись раньше, 2) как починили автоочистку `pending_auth`, 3) как исправили `FartovyWorker`, 4) результаты тестов и рекомендованное **нейтральное русскоязычное commit-сообщение**.
 
-### Команды верификации
+### Справочные команды диагностики и верификации
 
 ```bash
-python -m pytest -v tests/test_onboarding*.py tests/test_social_worker.py tests/test_routine_worker.py tests/test_web_endpoints.py tests/test_versioning.py
+# Read-only проверка зависших pending_auth и логов очистки на VPS (без секретов)
+ssh vps 'sudo -u postgres psql -d prisonbot -c "SELECT id, status, game_user_id, created_at, updated_at FROM accounts WHERE status = \x27pending_auth\x27 ORDER BY id;"'
+ssh vps 'journalctl -u prisonbot.service --since "72 hours ago" --no-pager | grep -iE "pending_auth|cleanup|purge|foreign|integrity" | tail -n 50'
+
+# Верификация тестов локально
+python -m pytest -v tests/test_fartovy*.py tests/test_phase3d_onboarding_and_admin_accounts.py tests/test_versioning.py
 python -m pytest -q tests/
 git status --short
 ```
