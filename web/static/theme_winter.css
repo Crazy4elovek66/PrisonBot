@@ -60,9 +60,7 @@ html[data-season="winter"] .drawer-panel {
 
 /* Верхний HUD: холодный графит с инеем и тонкой морозно-медной кромкой */
 html[data-season="winter"] .hud-header {
-  background: linear-gradient(180deg, rgba(13, 16, 20, 0.96) 0%, rgba(19, 24, 32, 0.92) 100%);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
+  background: linear-gradient(180deg, rgba(13, 16, 20, 0.98) 0%, rgba(19, 24, 32, 0.97) 100%);
   border-bottom: 1px solid rgba(168, 206, 236, 0.18);
   box-shadow: 0 2px 14px rgba(0, 0, 0, 0.55), inset 0 -1px 0 rgba(217, 119, 54, 0.18);
 }
@@ -90,9 +88,17 @@ html[data-season="winter"] .drawer-panel {
    ========================================================================== */
 html[data-theme="concrete-copper"][data-season="winter"] .drawer-overlay.open,
 html[data-season="winter"] .drawer-overlay.open {
-  background: rgba(6, 10, 15, 0.72);
+  background: rgba(6, 10, 15, 0.78);
   backdrop-filter: blur(4px);
   -webkit-backdrop-filter: blur(4px);
+}
+
+@media (max-width: 768px) {
+  html[data-theme="concrete-copper"][data-season="winter"] .drawer-overlay.open,
+  html[data-season="winter"] .drawer-overlay.open {
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
 }
 
 html[data-theme="concrete-copper"][data-season="winter"] .drawer,

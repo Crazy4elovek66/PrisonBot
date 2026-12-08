@@ -89,6 +89,10 @@ class BossWorker(BossWatcherMixin, BossMeleeMixin, BossRewardsMixin, BossSummonM
         self._last_bootstrap_mono: float = 0.0
         self._last_friend_dmg_sess_id: Optional[str] = None
         self._last_friend_dmg_mono: float = 0.0
+        self._daily_limit_cache: Optional[tuple[str, str]] = None
+
+    def invalidate_daily_limit_cache(self) -> None:
+        self._daily_limit_cache = None
 
     async def _jitter(self) -> None:
         if self.enable_jitter:
@@ -137,6 +141,9 @@ class BossWorker(BossWatcherMixin, BossMeleeMixin, BossRewardsMixin, BossSummonM
                 if server_health_monitor.should_log_worker_skip():
                     logger.debug("Игровые сервера на техработах - BossWorker поставлен на паузу.")
                 return {"status": "skipped", "reason": "maintenance"}
+
+            if force_manual:
+                self.invalidate_daily_limit_cache()
 
             logger.info(f"=== [Аккаунт {self.account_id}] Запуск цикла проверки боссов (force_manual={force_manual}) ===")
 
@@ -287,8 +294,6 @@ class BossWorker(BossWatcherMixin, BossMeleeMixin, BossRewardsMixin, BossSummonM
                         results["night_mode_paused"] = True
                         boss_active = False
                         break
-                    if prisons_data is None:
-                        prisons_data = await self._fetch_prisons_safe()
                     summoned, bootstrap, active_preset = await self._try_summon_next_boss(
                         bootstrap=bootstrap,
                         config=config,
@@ -297,6 +302,7 @@ class BossWorker(BossWatcherMixin, BossMeleeMixin, BossRewardsMixin, BossSummonM
                         preset_steps=preset_steps,
                         results=results,
                         is_conveyor_transition=(chain_idx > 0 or claimed_now > 0),
+                        force_manual=force_manual,
                     )
                     if not summoned:
                         if self._active_melee_session_key is not None:

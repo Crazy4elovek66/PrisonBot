@@ -158,7 +158,7 @@ def is_transient_upstream_error(exc: Optional[BaseException]) -> bool:
             content_type=ctype,
             body_text=body_snippet,
         )
-        if is_outage or resp.status_code >= 500:
+        if is_outage or resp.status_code >= 500 or resp.status_code == 429:
             return True
     if isinstance(exc, (httpx.TimeoutException, httpx.TransportError, TimeoutError)):
         return True
@@ -174,6 +174,8 @@ def is_transient_upstream_error(exc: Optional[BaseException]) -> bool:
             "service unavailable",
             "gateway timeout",
             "gateway time-out",
+            "429 too many requests",
+            "too many requests",
         )
     ):
         return True

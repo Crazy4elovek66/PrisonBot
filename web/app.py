@@ -694,13 +694,14 @@ def create_app() -> FastAPI:
         _index_html_cache["content"] = content
         return HTMLResponse(content=content, headers={"Cache-Control": "no-cache, must-revalidate"})
 
+    _admin_html_cache: Dict[str, Any] = {"mtime": None, "content": None}
+
     @app.get("/admin", response_class=HTMLResponse)
     @app.get("/admin/", response_class=HTMLResponse)
     async def serve_admin_index(request: Request):
         admin_index = static_dir / "admin" / "index.html"
         if not admin_index.exists():
             return HTMLResponse("Admin panel not found", status_code=404)
-        content = admin_index.read_text(encoding="utf-8")
         admin_css = static_dir / "admin" / "admin.css"
         admin_js = static_dir / "admin" / "admin.js"
         mtimes = [admin_index.stat().st_mtime]
@@ -708,16 +709,24 @@ def create_app() -> FastAPI:
             mtimes.append(admin_css.stat().st_mtime)
         if admin_js.exists():
             mtimes.append(admin_js.stat().st_mtime)
-        v_tag = str(int(max(mtimes)))
+        max_mtime = max(mtimes)
+        v_tag = str(int(max_mtime))
+        if _admin_html_cache.get("mtime") == max_mtime and _admin_html_cache.get("content"):
+            base_content = _admin_html_cache["content"]
+        else:
+            raw_content = admin_index.read_text(encoding="utf-8")
+            raw_content = re.sub(r'admin\.css(?:\?v=[^"\'\s>]+)?', f'admin.css?v={v_tag}', raw_content)
+            raw_content = re.sub(r'admin\.js(?:\?v=[^"\'\s>]+)?', f'admin.js?v={v_tag}', raw_content)
+            _admin_html_cache["mtime"] = max_mtime
+            _admin_html_cache["content"] = raw_content
+            base_content = raw_content
         fwd_prefix = str(request.headers.get("x-forwarded-prefix", "") or "").rstrip("/")
         if not fwd_prefix:
             raw_path = str(request.url.path or "")
             idx = raw_path.find("/admin")
             if idx > 0:
                 fwd_prefix = raw_path[:idx].rstrip("/")
-        content = content.replace("__ADMIN_PREFIX__", fwd_prefix)
-        content = re.sub(r'admin\.css(?:\?v=[^"\'\s>]+)?', f'admin.css?v={v_tag}', content)
-        content = re.sub(r'admin\.js(?:\?v=[^"\'\s>]+)?', f'admin.js?v={v_tag}', content)
+        content = base_content.replace("__ADMIN_PREFIX__", fwd_prefix)
         return HTMLResponse(content=content, headers={"Cache-Control": "no-store"})
 
     app.mount("/static", StaticFiles(directory=str(static_dir)), name="static_assets")

@@ -879,14 +879,17 @@ async def update_config(payload: Dict[str, Any] = Body(...), account_id: int = 1
             or updates.get("auto_throw_yeast")
         )
         if should_wake_boss:
-            if updates.get("boss_auto_melee") and get_runtime(account_id).boss_worker is not None:
-                asyncio.create_task(get_runtime(account_id).boss_worker.execute_ready_melee_hits(config=cfg))
+            bw = getattr(get_runtime(account_id), "boss_worker", None)
+            if bw is not None and hasattr(bw, "invalidate_daily_limit_cache"):
+                bw.invalidate_daily_limit_cache()
+            if updates.get("boss_auto_melee") and bw is not None:
+                asyncio.create_task(bw.execute_ready_melee_hits(config=cfg))
                 if updates.get("auto_boss_enabled") and ctrl is not None:
                     ctrl.trigger_boss_now(force_manual=False)
             elif ctrl is not None:
                 ctrl.trigger_boss_now(force_manual=False)
-            elif get_runtime(account_id).boss_worker is not None:
-                asyncio.create_task(get_runtime(account_id).boss_worker.run_cycle())
+            elif bw is not None:
+                asyncio.create_task(bw.run_cycle())
         if should_wake_prison:
             if ctrl is not None:
                 ctrl.trigger_prison_now()

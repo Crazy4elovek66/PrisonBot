@@ -734,7 +734,7 @@ function startFittingRoomLoop() {
     }
 
     if (document.hidden) {
-      fittingRoomAnimFrameId = requestAnimationFrame(renderFrame);
+      fittingRoomAnimFrameId = null;
       return;
     }
 
@@ -814,6 +814,18 @@ function startFittingRoomLoop() {
     } else {
       fittingRoomAnimFrameId = null;
     }
+  }
+
+  if (!window.__fittingRoomVisBound && typeof document !== "undefined") {
+    window.__fittingRoomVisBound = true;
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden && !fittingRoomAnimFrameId) {
+        const modal = document.getElementById("modal-fitting-room");
+        if (modal && modal.style.display !== "none") {
+          startFittingRoomLoop();
+        }
+      }
+    });
   }
 
   renderFrame(performance.now());

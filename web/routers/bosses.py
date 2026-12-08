@@ -637,11 +637,14 @@ async def run_boss_preset(preset_id: int, account_id: int = 1) -> Dict[str, Any]
         await session.commit()
         await session.refresh(preset)
 
+    bw = getattr(get_runtime(account_id), "boss_worker", None)
+    if bw is not None and hasattr(bw, "invalidate_daily_limit_cache"):
+        bw.invalidate_daily_limit_cache()
     ctrl = getattr(get_runtime(account_id), "scheduler_controller", None)
     if ctrl is not None:
         ctrl.trigger_boss_now(force_manual=True)
-    elif get_runtime(account_id).boss_worker:
-        asyncio.create_task(get_runtime(account_id).boss_worker.run_cycle(force_manual=True))
+    elif bw:
+        asyncio.create_task(bw.run_cycle(force_manual=True))
 
     _flight_cache.invalidate(f"boss:{account_id}")
     total_steps = sum(max(1, int(it.get("count") or 1)) for it in (preset.items or []) if isinstance(it, dict))

@@ -338,7 +338,8 @@ function renderPrisonsGrid(prisons) {
       if (isUnlocked && (p.day_full_energy > 0 || p.night_full_energy > 0)) {
         const dTxt = p.day_full_energy > 0 ? `День: ${formatNum(p.day_full_energy)}` : "День: -";
         const nTxt = p.night_full_energy > 0 ? `Ночь: ${formatNum(p.night_full_energy)}` : "Ночь: -";
-        energyEl.innerHTML = `${gameIcon("energy", "${typeof renderUiIcon === 'function' ? renderUiIcon('zap', 14) : ''}", "game-icon-sm")} <span>${dTxt} / ${nTxt}</span>`;
+        const energyHtml = `${gameIcon("energy", "${typeof renderUiIcon === 'function' ? renderUiIcon('zap', 14) : ''}", "game-icon-sm")} <span>${dTxt} / ${nTxt}</span>`;
+        if (energyEl.innerHTML !== energyHtml) energyEl.innerHTML = energyHtml;
         energyEl.title = `Полный круг: День ${p.day_full_energy || 0} (осталось ${p.day_remaining_energy || 0}), Ночь ${p.night_full_energy || 0} (осталось ${p.night_remaining_energy || 0})`;
         energyEl.style.display = "flex";
       } else {
@@ -580,12 +581,15 @@ async function loadBossBuffs() {
       chip.textContent = `Активно: ${activeCount} | Доступно: ${totalCount}`;
     }
 
-    // Render Ordinary Buffs
-    if (ordinary.length === 0) {
-      ordContainer.innerHTML = '<div style="color: var(--muted-foreground); font-size: 11px;">Нет доступных баффов</div>';
-    } else {
-      ordContainer.innerHTML = "";
-      ordinary.forEach(b => {
+    // Render Ordinary Buffs (с DOM-diff по сигнатуре)
+    const ordSig = JSON.stringify(ordinary.map(b => [b.id, Boolean(b.isActive), b.priceTp, b.title || b.titleRu || b.name]));
+    if (ordContainer.dataset.renderSig !== ordSig) {
+      ordContainer.dataset.renderSig = ordSig;
+      if (ordinary.length === 0) {
+        ordContainer.innerHTML = '<div style="color: var(--muted-foreground); font-size: 11px;">Нет доступных баффов</div>';
+      } else {
+        ordContainer.innerHTML = "";
+        ordinary.forEach(b => {
         const card = document.createElement("div");
         card.className = `boss-buff-card ${b.isActive ? 'active' : ''}`;
         const isPermanent = b.category === "permanent";
@@ -634,16 +638,20 @@ async function loadBossBuffs() {
         });
 
         ordContainer.appendChild(card);
-      });
+        });
+      }
     }
 
-    // Render Brigade Buffs
+    // Render Brigade Buffs (с DOM-diff по сигнатуре)
     if (brigContainer) {
-      if (brigade.length === 0) {
-        brigContainer.innerHTML = '<div style="color: var(--muted-foreground); font-size: 11px;">Нет данных о бригадных усилениях</div>';
-      } else {
-        brigContainer.innerHTML = "";
-        brigade.forEach(group => {
+      const brigSig = JSON.stringify(brigade.map(g => [g.id || g.title, (g.items || []).map(it => [it.id, Boolean(it.isActive), it.level, it.price])]));
+      if (brigContainer.dataset.renderSig !== brigSig) {
+        brigContainer.dataset.renderSig = brigSig;
+        if (brigade.length === 0) {
+          brigContainer.innerHTML = '<div style="color: var(--muted-foreground); font-size: 11px;">Нет данных о бригадных усилениях</div>';
+        } else {
+          brigContainer.innerHTML = "";
+          brigade.forEach(group => {
           const groupCard = document.createElement("div");
           groupCard.className = "brigade-group-card";
 
@@ -720,6 +728,7 @@ async function loadBossBuffs() {
 
           brigContainer.appendChild(groupCard);
         });
+        }
       }
     }
 

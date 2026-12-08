@@ -791,6 +791,31 @@ class BossSummonMixin:
         return bought == missing_keys
 
 
+    @staticmethod
+    def _build_boss_summon_signature(
+        config: Any,
+        active_preset: Optional[BossPreset],
+        preset_steps: List[Dict[str, Any]],
+        bootstrap: Optional[Dict[str, Any]] = None,
+    ) -> str:
+        is_summon = bool(getattr(config, "auto_boss_enabled", False) or getattr(config, "auto_boss_summon", False))
+        auto_buy = bool(getattr(config, "boss_auto_buy_keys", False))
+        raw_targets = getattr(config, "boss_targets", None) or []
+        p_stats = (bootstrap.get("playerStats") or {}) if isinstance(bootstrap, dict) else {}
+        dw_map = p_stats.get("dailyWins") if isinstance(p_stats.get("dailyWins"), dict) else {}
+        norm = []
+        for item in raw_targets:
+            t = BossSummonMixin._normalize_boss_target(item)
+            if t:
+                dw = int(dw_map.get(str(t["bossId"])) or dw_map.get(t["bossId"]) or 0)
+                norm.append((t["bossId"], t["mode"], int(t.get("limit") or 7), dw))
+        preset_key = (
+            f"{active_preset.id}:{active_preset.current_step_index}:{len(preset_steps)}"
+            if active_preset is not None
+            else "none"
+        )
+        return f"{int(is_summon)}:{int(auto_buy)}:{preset_key}:{norm}"
+
     async def _try_summon_next_boss(
         self,
         bootstrap: Dict[str, Any],
@@ -800,11 +825,21 @@ class BossSummonMixin:
         preset_steps: List[Dict[str, Any]],
         results: Dict[str, Any],
         is_conveyor_transition: bool = False,
+        force_manual: bool = False,
     ) -> Tuple[bool, Dict[str, Any], Optional[BossPreset]]:
         """
         Пытается призвать следующего босса (сначала из active_preset, затем из config.boss_targets).
         Возвращает (summoned_ok, refreshed_bootstrap, updated_active_preset).
         """
+        today_msk = datetime.now(MSK_TZ).strftime("%Y-%m-%d")
+        cfg_sig = self._build_boss_summon_signature(config, active_preset, preset_steps, bootstrap=bootstrap)
+        if not force_manual and getattr(self, "_daily_limit_cache", None) == (today_msk, cfg_sig):
+            logger.debug(
+                "BossWorker: все боссы очереди достигли суточного лимита (%s), пропуск get_boss_list.",
+                today_msk,
+            )
+            return False, bootstrap, active_preset
+
         if prisons_data is None:
             prisons_data = await self._fetch_prisons_safe()
         eval_by_id = await self._fetch_evaluated_bosses(bootstrap, prisons_data)
@@ -916,6 +951,7 @@ class BossSummonMixin:
                                     db_sess.add(p_obj)
                                     await db_sess.commit()
                         await self._publish_presets_slice()
+                        self._daily_limit_cache = None
                         refreshed = await self._fetch_bootstrap_ready()
                         return True, refreshed, active_preset
                     await self._record_daily_buy_block(
@@ -981,6 +1017,7 @@ class BossSummonMixin:
             ordered_indices = [(start_idx + off) % len(normalized_targets) for off in range(len(normalized_targets))]
 
             restart_selection = False
+            skip_reasons: List[str] = []
             for q_idx in ordered_indices:
                 target = normalized_targets[q_idx]
                 b_id_int = target["bossId"]
@@ -1053,6 +1090,7 @@ class BossSummonMixin:
                         f"Пропуск босса #{q_idx + 1} ID={b_id_int} ({b_name}, режим={b_mode}, "
                         f"побед={daily_wins}/{b_limit}, ключи={owned_keys_cur}/{req_keys_cnt}): {elig_reason}."
                     )
+                    skip_reasons.append(str(elig_reason or "ineligible"))
                     continue
 
                 # Контрольная сверка перед покупкой ключей и отправкой запроса старта боя
@@ -1093,6 +1131,7 @@ class BossSummonMixin:
                             f"побед={daily_wins}/{b_limit}, не хватает ключей={b_meta.get('missingKeysCount')}): "
                             f"{skip_detail}."
                         )
+                        skip_reasons.append(str(skip_detail))
                         continue
                     bought_in_step = True
 
@@ -1103,6 +1142,7 @@ class BossSummonMixin:
                         f"Пропуск босса #{q_idx + 1} ID={b_id_int} ({b_name}, режим={b_mode}, "
                         f"побед={daily_wins}/{b_limit}): {reason}."
                     )
+                    skip_reasons.append(str(reason))
                     continue
 
                 if is_conveyor_transition:
@@ -1190,6 +1230,7 @@ class BossSummonMixin:
                                     await db_sess.commit()
                             except Exception as cur_err:
                                 logger.debug("Не удалось сохранить boss_queue_cursor: %s", cur_err)
+                        self._daily_limit_cache = None
                         refreshed = await self._fetch_bootstrap_ready()
                         return True, refreshed, active_preset
                     err_msg_s = str((summon_res or {}).get("message") or (summon_res or {}).get("error") or "start_battle_rejected")
@@ -1226,6 +1267,20 @@ class BossSummonMixin:
                     continue
 
             if not restart_selection:
+                if (
+                    len(skip_reasons) == len(normalized_targets)
+                    and len(skip_reasons) > 0
+                    and all(r == "daily_limit_reached" for r in skip_reasons)
+                ):
+                    final_sig = self._build_boss_summon_signature(config, active_preset, preset_steps, bootstrap=bootstrap)
+                    self._daily_limit_cache = (today_msk, final_sig)
+                    logger.info(
+                        "BossWorker: все боссы очереди (%s шт.) достигли суточного лимита (%s) - пропуск get_boss_list до 00:00 МСК.",
+                        len(normalized_targets),
+                        today_msk,
+                    )
+                else:
+                    self._daily_limit_cache = None
                 break
 
         return False, bootstrap, active_preset

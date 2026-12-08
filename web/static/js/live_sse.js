@@ -40,14 +40,16 @@ const liveSyncClient = (() => {
     else if (slice === "monthly") renderMonthlyStateData(data);
     else if (slice === "outreach" && typeof applyOutreachStatusData === "function") {
       applyOutreachStatusData(data);
-      if (typeof loadUnifiedRaidsPlayers === "function" && document.getElementById("unified-raids-players-list")) {
+      const secRaids = document.getElementById("sec-raids");
+      if (secRaids && secRaids.classList.contains("active") && typeof loadUnifiedRaidsPlayers === "function" && document.getElementById("unified-raids-players-list")) {
         loadUnifiedRaidsPlayers();
       }
     } else if (slice === "active_players") {
       if (data && data.obshak_coverage && typeof updateObshakCoverageUI === "function") {
         updateObshakCoverageUI(data.obshak_coverage);
       }
-      if (typeof loadUnifiedRaidsPlayers === "function" && document.getElementById("unified-raids-players-list")) {
+      const secRaids = document.getElementById("sec-raids");
+      if (secRaids && secRaids.classList.contains("active") && typeof loadUnifiedRaidsPlayers === "function" && document.getElementById("unified-raids-players-list")) {
         loadUnifiedRaidsPlayers();
       }
     }

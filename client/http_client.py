@@ -376,12 +376,12 @@ class GameHttpClient:
                         except ValueError:
                             wait_429 = 0.0
                     if wait_429 <= 0.0:
-                        wait_429 = min(30.0, 3.0 * (2 ** min(self._consecutive_429 - 1, 3)))
+                        wait_429 = min(3.0, 1.0 * (2 ** min(self._consecutive_429 - 1, 2)))
                     wait_429 = max(1.0, min(wait_429, 30.0))
                     self.rate_limit_until_ts = max(self.rate_limit_until_ts, time.time() + wait_429)
                     logger.warning(f"API 429 на {url} (пауза {wait_429:.1f}с): {response.text}")
-                    if method.upper() == "GET" and attempt <= min(max_retries, 2):
-                        await asyncio.sleep(min(wait_429, 10.0))
+                    if attempt <= min(max_retries, 2) and "/api/boss/buy-keys" not in str(url):
+                        await asyncio.sleep(min(wait_429, 3.0))
                         continue
                     return response
 
