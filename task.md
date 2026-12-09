@@ -1,167 +1,102 @@
-# ТЕХНИЧЕСКОЕ ЗАДАНИЕ: ОПТИМИЗАЦИЯ `BossWorker` (ТОЛЬКО `daily_limit_reached`), ОБРАБОТКА `HTTP 429` И УСКОРЕНИЕ ФРОНТЕНДА
+# ТЕХНИЧЕСКОЕ ЗАДАНИЕ: ГЛУБОКИЙ READ-ONLY АУДИТ БАЗЫ ДАННЫХ POSTGRESQL 18 И SQL-ЗАПРОСОВ
 
-Ты выступаешь в роли Senior Principal Full-Stack инженера (Python 3.10/3.11 / FastAPI / APScheduler / SQLAlchemy 2.0 / PostgreSQL 18 / Vanilla JS / CSS / Pytest).
+Ты выступаешь в роли Senior Principal Database & Backend Performance инженера (PostgreSQL 18 / SQLAlchemy 2.0 Async / asyncpg / Python 3.11 / FastAPI).
 
-**Контекст текущего состояния (`ObwakBot`, `v3.21.2`, 8 активных аккаунтов, `626 passed`):**
-- По результатам глубокого аудита выявлены три точечных узких места:
-  1. **Холостые запросы `BossWorker` при исчерпанном дневном лимите (`daily_limit_reached`):** аккаунты, у которых все выбранные боссы уже выбили дневной лимит (`7/7`, `3/3`, `2/2`), продолжают каждую минуту отправлять 4 запроса `GET /api/boss/list?categoryId=1..4` (за 10 минут на 8 аккаунтах уходит `~65 req/min` только на `bootstrap` + `boss/list`).
-  2. **Ошибка `HTTP 429 Too Many Requests` в `RoutineWorker`:**
-     ```text
-     [НОВАЯ ОШИБКА] workers.routine_worker
-     Ошибка при сборе подогревов: Client error '429 Too Many Requests' for url '[https://oldprison-prod.luckygem.online/api/podogrev/collect/all](https://oldprison-prod.luckygem.online/api/podogrev/collect/all)'
-     ```
-     Кратковременный `429` от игрового сервера пробивается в `ERROR`-алерт Telegram вместо мягкого backoff-ретрая и логирования на уровне `WARNING`.
-  3. **Просадка FPS и лишняя нагрузка на фронтенде:** тяжелые `backdrop-filter: blur(8-10px)` на постоянно видимой шапке и карточках в мобильном WebView, лишние перезаписи `innerHTML` в `bosses_prisons.js`, фоновый `requestAnimationFrame` в `fitting_room.js` при скрытой вкладке, лишний вызов `loadUnifiedRaidsPlayers()` при неактивной вкладке рейдов и синхронное чтение `index.html` с диска на каждый запрос в `web/app.py`.
+**Контекст текущего состояния (`ObwakBot`, PostgreSQL 18, 8 активных аккаунтов, 170 фоновых задач):**
+- Общий аудит ранее показал стабильную работу БД (`~80 МБ`, `1 active / 10 idle` соединений), но выявил аномально высокое число полных сканирований (`seq_scan`) на таблицах `tracked_candidates` (`~99k`), `incoming_friend_requests` (`~31k`) и `notifications` (`~12k`).
+- Перед внесением каких-либо индексов или правок в запросы необходимо провести **отдельный глубокий READ-ONLY аудит БД и слоя доступа к данным**, чтобы получить точные доказательства (реальные планы выполнения `EXPLAIN`, статистику индексов, частоту обращений из воркеров и роутеров, настройки пула соединений и параметры PostgreSQL) и на их основе составить точечное ТЗ на оптимизацию.
 
-**Жесткие ограничения и принцип неприкосновенности логики:**
-- **НЕЛЬЗЯ замедлять систему искусственно:** запрещено смещать или растягивать рабочие интервалы воркеров (`BOSS_IDLE_INTERVAL_SEC`, `BOSS_FAST_INTERVAL_SEC`, `ROUTINE_INTERVAL`, и т.д.) ради снижения нагрузки за счет уменьшения активности бота. Все модули должны работать так же оперативно и точно, как раньше.
-- **СТРОГОЕ правило для `BossWorker`:** оптимизация пропуска `GET /api/boss/list` применяется **ИСКЛЮЧИТЕЛЬНО** к боссам/очередям, у которых подтвержден **`daily_limit_reached`** на текущие сутки МСК. **КАТЕГОРИЧЕСКИ ЗАПРЕЩЕНО** кэшировать или пропускать проверку боссов, у которых не хватает ключей (`auto_buy_disabled` / `missing_keys`): ключ может появиться в любой момент (игрок открыл баул, получил награду, купил ключ вручную), и бот обязан увидеть его и призвать босса без задержки.
-- При изменении JS/CSS в `web/static/` проверить и при необходимости синхронизировать версию кэша статики (`ASSET_VERSION` / `sw.js`) согласно существующим тестам фронтенда. Файл `version.json` НЕ изменять!
-- **НЕ выполнять** `git commit`, `git push` и правки на VPS.
-- В `RELEASE_NOTES.md` и рекомендованном commit-сообщении использовать строго нейтральные пользовательские формулировки (`<!-- bump: patch -->`) без технических терминов (`test_release_notes_neutral_and_admin_zero_emoji`).
-- Во всех файлах, комментариях и текстах использовать обычный дефис `-` вместо длинного тире.
+**Жесткие ограничения:**
+- **СТРОГО READ-ONLY:** не изменять ни один файл в репозитории, не трогать `version.json`, `RELEASE_NOTES.md`, не выполнять `CREATE INDEX` / `ALTER TABLE` / `VACUUM` / `UPDATE` / `DELETE` на VPS и не перезапускать сервисы.
+- Все SQL-запросы на VPS (`ssh vps`) должны быть строго читающими (`SELECT`, `EXPLAIN (ANALYZE, BUFFERS) SELECT ...` - никогда не запускать `EXPLAIN ANALYZE` на мутирующих запросах!).
+- Не выводить в отчет токены, пароли, строки подключения и персональные секреты.
+- Во всем отчете использовать обычный дефис `-` вместо длинного тире.
 
 ---
 
 ## 1. ЦЕЛЬ И БИЗНЕС-ТРЕБОВАНИЯ
 
-### 1.1. Точечная оптимизация `BossWorker` (только `daily_limit_reached`)
-1. В `workers/boss_worker.py` (и при необходимости `workers/boss/summon.py`) вести легковесный in-memory кэш исчерпания дневного лимита для каждого аккаунта:
-   - Фиксировать факт, что **все** включенные/доступные боссы в текущей конфигурации/очереди аккаунта (с учетом активного пресета) уперлись строго в **`daily_limit_reached`** в текущие сутки МСК (`today_msk = YYYY-MM-DD`).
-   - Если хотя бы один босс в очереди пропущен по **любой другой причине** (не хватает ключей / `auto_buy_disabled`, временный кулдаун, ошибка и т.д.) - кэш `all_daily_limits_reached` **НЕ выставляется**, и `BossWorker` продолжает штатно проверять `get_boss_list` на каждом цикле, чтобы мгновенно подхватить появившийся ключ.
-   - Когда `all_daily_limits_reached == True` для текущего `today_msk` и текущей сигнатуры конфига/пресета:
-     - `BossWorker` **все равно** выполняет штатную проверку активного боя (`bootstrap`), чтобы не пропустить бой, запущенный игроком вручную в игре (и штатно отрабатывать рукопашку/добивание/сбор награды);
-     - но если активного боя и незабранной награды нет - **пропускает 4 запроса `GET /api/boss/list?categoryId=1..4`** до сброса кэша.
-   - **Обязательные триггеры мгновенного сброса кэша:**
-     - наступление новых суток по МСК (`00:00 MSK`, смена `today_msk`);
-     - изменение настроек боссов (`PATCH /api/v1/config`) или переключение/активация пресета боссов;
-     - ручной запуск проверки (`force_manual=True`) или ручной призыв/сбор награды босса.
-2. Интервалы планировщика `APScheduler` для `BossWorker` не растягивать и не ломать.
+### 1.1. Инвентаризация схемы, индексов и статистики PostgreSQL 18 на VPS
+1. Снять полную картину по всем пользовательским таблицам `prisonbot` в PostgreSQL 18:
+   - размеры таблиц и индексов (`pg_table_size`, `pg_indexes_size`, `pg_total_relation_size`);
+   - соотношение `seq_scan` / `seq_tup_read` vs `idx_scan` / `idx_tup_fetch`;
+   - статистика записей (`n_tup_ins`, `n_tup_upd`, `n_tup_del`, `n_tup_hot_upd`), `n_live_tup`, `n_dead_tup` и последние даты `last_autovacuum` / `last_autoanalyze`.
+2. Снять полный список существующих индексов (`pg_indexes` + `pg_stat_user_indexes`):
+   - выявить **неиспользуемые** (`idx_scan = 0`) или **дублирующие** (перекрывающиеся по префиксу колонок) индексы;
+   - проверить cache hit ratio (`pg_stat_database` и `pg_statio_user_tables`) - насколько эффективно данные и индексы сидят в `shared_buffers`.
+3. Проверить наличие расширения `pg_stat_statements` и ключевые параметры конфигурации PostgreSQL (`shared_buffers`, `work_mem`, `effective_cache_size`, `max_connections`, `random_page_cost`, `autovacuum_*`).
 
-### 1.2. Штатная обработка `HTTP 429 Too Many Requests`
-1. Проверить обработку `HTTP 429` в `client/http_client.py`, `core/server_health.py` и `workers/routine_worker.py`:
-   - В `client/http_client.py`: при получении `HTTP 429` от игрового сервера выполнять аккуратный однократный (или до 2 попыток) асинхронный retry с паузой (учитывать заголовок `Retry-After`, ограниченный безопасным потолком `1.0-3.0` сек, либо короткий backoff `1.0-2.0` сек + jitter) без блокировки `event loop`.
-   - В `core/server_health.py`: включить `HTTP 429` в `is_transient_upstream_error` (не ломая существующую логику `ServerHealthMonitor` и `RateLimit`/circuit breaker там, где `429` обрабатывается отдельно, например в `FriendOutreachWorker`), чтобы разовые `429` через `log_upstream_exception` логировались на уровне `WARNING`, а не `ERROR`.
-   - В `workers/routine_worker.py`: перевести обработчик ошибок сбора подогревов (`/api/podogrev/collect/all`) и соседних сетевых вызовов на `log_upstream_exception`, чтобы кратковременный `429` не слал ложные `ERROR`-алерты в Telegram.
+### 1.2. Статический аудит SQL-запросов и ORM-паттернов в коде
+1. Проверить все места обращений к БД в `core/models.py`, `core/db/*.py`, `core/drops/storage.py`, `core/daily_stats.py`, `core/admin_snapshot.py`, `web/routers/*.py`, `web/admin_routes.py`, `workers/*.py`:
+   - Найти **точные запросы**, генерирующие массовые `seq_scan` на `tracked_candidates`, `incoming_friend_requests`, `notifications` и других таблицах с высоким `seq_tup_read`.
+   - Проверить наличие **N+1 запросов** (запросы к БД внутри циклов `for` по списку кандидатов, друзей, аккаунтов или уведомлений).
+   - Проверить избыточные `COUNT(*)` / `SELECT *` без `WHERE`/`LIMIT` (например, периодический поллинг админки, `StateHub`, `SocialWorker`, `FriendOutreachWorker`, `RoutineWorker`).
+   - Проверить загрузку тяжелых колонок (`raw_payload`, `meta_json`, JSON/TEXT поля) там, где нужны только отдельные поля или счетчики.
+2. Проверить настройки SQLAlchemy Engine и пула соединений в `core/db/engine.py` (`pool_size`, `max_overflow`, `pool_pre_ping`, `pool_recycle`, время жизни сессий, нет ли удержания открытой транзакции БД во время внешних HTTP-запросов к игровому серверу!).
 
-### 1.3. Ускорение фронтенда и кэширование HTML
-1. **Снижение GPU-нагрузки (`web/static/styles.css`, `web/static/theme_winter.css`):**
-   - Облегчить или убрать `backdrop-filter: blur(...)` на постоянно видимом `.hud-header` и на мобильных экранах (`@media (max-width: 768px)`), заменив его на плотный полупрозрачный фон с сохранением полной визуальной целостности зимней и базовой тем.
-2. **Точечный DOM-diff и защита от лишних запросов (`web/static/js/bosses_prisons.js`, `web/static/js/live_sse.js`):**
-   - В `bosses_prisons.js` (`renderPrisonsData`, `renderBuffs` и аналогичных списках карточек) перед перезаписью `el.innerHTML = html` сравнивать с предыдущим рендером (например, через `el.dataset.renderSig` или `if (el.innerHTML !== html)`), чтобы не перестраивать DOM впустую на каждом SSE-событии.
-   - В `live_sse.js`: вызывать `loadUnifiedRaidsPlayers()` при событиях `outreach` / `active_players` только если секция рейдов реально активна (например, `#sec-raids` имеет класс `.active`), а не просто существует в DOM.
-3. **Остановка холостого `requestAnimationFrame` (`web/static/js/fitting_room.js`):**
-   - При `document.hidden === true` полностью останавливать планирование `requestAnimationFrame(renderFrame)` (не вызывать `requestAnimationFrame` внутри `if (document.hidden)`), а при возврате на вкладку (`visibilitychange`, когда `!document.hidden` и модалка Примерочной открыта) штатно возобновлять рендер.
-4. **Кэширование `index.html` в памяти (`web/app.py`):**
-   - В `web/app.py` кэшировать прочитанный `index.html` (и `admin/index.html`, если тоже читается с диска) в памяти по `(path, mtime)` вместо синхронного `read_text()` на каждый HTTP-запрос.
+### 1.3. Верификация реальных планов выполнения (`EXPLAIN`)
+1. Для топ-5..8 самых частых и потенциально тяжелых `SELECT`-запросов (особенно по `tracked_candidates`, `incoming_friend_requests`, `notifications`, `player_snapshots`, `daily_interaction_targets`, `boss_friend_damage_logs`) выполнить на VPS `EXPLAIN (ANALYZE, BUFFERS) SELECT ...` и зафиксировать:
+   - фактический план (`Seq Scan` vs `Index Scan` vs `Bitmap Heap Scan`, `Sort`, `Filter`);
+   - `Execution Time`, `Planning Time`, количество прочитанных буферов (`shared hit` / `read`) и отброшенных фильтром строк (`Rows Removed by Filter`).
 
 ---
 
 ## 2. КОНФИГУРАЦИЯ
 
-### Изменяемые файлы
-- `workers/boss_worker.py` (и при необходимости `workers/boss/summon.py`, роутеры конфигурации/боссов для сброса кэша при изменении настроек) - кэширование `all_daily_limits_reached` строго по `daily_limit_reached` на текущие сутки МСК.
-- `client/http_client.py` - мягкий короткий backoff-ретрай при `HTTP 429`.
-- `core/server_health.py` и `workers/routine_worker.py` - классификация транзиентного `HTTP 429` и логирование через `log_upstream_exception` (`WARNING` вместо `ERROR`).
-- `web/app.py` - in-memory кэш `index.html` / `admin/index.html` с проверкой `mtime`.
-- `web/static/styles.css`, `web/static/theme_winter.css` - оптимизация `backdrop-filter` на `.hud-header` и мобильных экранах.
-- `web/static/js/bosses_prisons.js`, `web/static/js/live_sse.js`, `web/static/js/fitting_room.js` - DOM-diff, проверка активной вкладки для рейдов, честная пауза `rAF` при `document.hidden`.
-- `web/static/sw.js` / `ASSET_VERSION` (если требуется тестами при изменении статики).
-- `tests/` - регрессионные тесты на все пункты.
-- `RELEASE_NOTES.md` - нейтральная заметка (`<!-- bump: patch -->`).
-- `version.json` - НЕ изменять.
+### Проверяемые области (строго read-only)
+- Схема и миграции: `core/models.py`, `core/db/migrations.py`, `core/db/engine.py`.
+- Репозитории и сервисы БД: `core/db/accounts_repo.py`, `core/db/config_repo.py`, `core/db/games_repo.py`, `core/db/maintenance.py`, `core/db/snapshots_repo.py`, `core/db/social_repo.py`, `core/drops/storage.py`, `core/daily_stats.py`, `core/admin_snapshot.py`.
+- Потребители БД: `web/routers/*.py`, `web/admin_routes.py`, `workers/*.py`.
+- Продакшен PostgreSQL 18 на VPS (`ssh vps`, база `prisonbot`).
 
 ---
 
 ## 3. ЛОГИКА / АРХИТЕКТУРА
 
-### 3.1. Кэш `daily_limit_reached` в `BossWorker`
-```text
-BossWorker.run(force_manual=False):
-  ├── 1. GET /api/boss/bootstrap (всегда: ловит ручные бои, добивание, сбор наград)
-  ├── 2. Если есть активный бой или незабранная награда -> штатная обработка боя/награды
-  └── 3. Перед авто-призывом:
-        ├── Вычисляем (today_msk, config_signature)
-        ├── Если НЕ force_manual AND кэш[account_id] == (today_msk, config_signature, all_daily_limit=True):
-        │     └── Пропускаем 4x GET /api/boss/list (лог DEBUG), выходим из цикла
-        └── Иначе:
-              ├── Выполняем штатный GET /api/boss/list и оценку очереди боссов
-              ├── Если очередь непустая И КАЖДЫЙ кандидат пропущен строго с reason == "daily_limit_reached":
-              │     └── Сохраняем кэш (today_msk, config_signature, all_daily_limit=True)
-              └── Если есть хотя бы 1 пропуск по ключам (auto_buy_disabled / missing_keys) или иной причине:
-                    └── Кэш НЕ сохраняем (удаляем старый), чтобы мгновенно подхватить новые ключи
-```
-
-### 3.2. Обработка `HTTP 429`
-```text
-GameHttpClient._execute_request():
-  └── При status_code == 429:
-        ├── Если attempt < max_429_retries (1-2):
-        │     └── await asyncio.sleep(min(retry_after_or_backoff, 3.0)) -> повтор запроса
-        └── Если 429 сохраняется -> пробрасываем HTTPStatusError
-              └── core/server_health.is_transient_upstream_error(exc) == True
-                    └── workers/routine_worker.py -> log_upstream_exception -> WARNING (без ERROR-алерта)
-```
-
-### 3.3. Обновление `RELEASE_NOTES.md`
-```markdown
-<!-- bump: patch -->
-Ускорена работа интерфейса на мобильных устройствах, снижена лишняя нагрузка при достижении суточных лимитов боссов и улучшена устойчивость к временным ограничениям сервера игры.
-```
+### Структура итогового отчета аудита БД
+Сформировать четкий, структурированный отчет строго с фактами и цифрами:
+1. **Здоровье PostgreSQL 18 и конфиг:** `shared_buffers`, `work_mem`, `effective_cache_size`, cache hit ratio, состояние `autovacuum` и `dead_tuples`, наличие `pg_stat_statements`.
+2. **Топ таблиц по нагрузке и `seq_scan`:** таблица с `total_size`, `n_live_tup`, `seq_scan`, `seq_tup_read`, `idx_scan`, `n_tup_upd/del`.
+3. **Ревизия текущих индексов:** список всех индексов по проблемным таблицам + список неиспользуемых (`idx_scan = 0`) или дублирующихся индексов.
+4. **Источники лишней нагрузки в коде (файлы и строки):**
+   - какие именно функции/воркеры бьют по `tracked_candidates`, `incoming_friend_requests`, `notifications` и др.;
+   - найденные N+1, лишние `COUNT(*)`, чтение тяжелых полей, удержание открытых сессий БД во время сетевых запросов (если есть).
+5. **Результаты `EXPLAIN (ANALYZE, BUFFERS)`:** реальные цифры времени и буферов для ключевых запросов.
+6. **Точечный план оптимизации (`P0` / `P1` / `P2`):**
+   - какие именно составные индексы нужно добавить (с точными колонками и порядком колонок под `WHERE` + `ORDER BY`);
+   - какие индексы можно безопасно удалить (если есть дубли);
+   - какие запросы в Python/SQLAlchemy стоит переписать (батч вместо N+1, проекция колонок, кэширование счетчиков) без изменения логики и активности бота;
+   - стоит ли тюнить параметры PostgreSQL 18 на 2 ГБ VPS.
 
 ---
 
 ## 4. ТЕСТИРОВАНИЕ
 
-1. **Новые регрессионные тесты (например, `tests/test_perf_and_boss_daily_cache.py`):**
-   - **`BossWorker` (`daily_limit_reached`):**
-     - Если все настроенные боссы в очереди уперлись в `daily_limit_reached`, первый цикл запрашивает `get_boss_list`, а второй цикл в те же сутки МСК пропускает `get_boss_list` (но по-прежнему вызывает `bootstrap`).
-     - Если хотя бы один босс пропущен из-за нехватки ключей (`auto_buy_disabled`), `get_boss_list` **НЕ кэшируется** и вызывается повторно на следующем цикле.
-     - При смене суток МСК, изменении конфига/пресета или `force_manual=True` кэш сбрасывается и `get_boss_list` вызывается снова.
-   - **`HTTP 429` в `http_client` и `RoutineWorker`:**
-     - При первом ответе `429` и втором `200` `GameHttpClient` успешно завершает запрос после короткой паузы.
-     - При устойчивом `429` на `/api/podogrev/collect/all` `RoutineWorker` логирует `WARNING` (0 записей `ERROR`) и не падает.
-   - **Кэш HTML в `web/app.py`:**
-     - Повторный запрос к `/` отдает HTML из памяти без повторного чтения файла, а при изменении `mtime` обновляет кэш.
-2. **Проверка синтаксиса JS:**
-   - `node --check web/static/app.js`
-   - `node --check web/static/js/bosses_prisons.js`
-   - `node --check web/static/js/live_sse.js`
-   - `node --check web/static/js/fitting_room.js`
-   - `node --check web/static/sw.js`
-3. **Полный прогон на PostgreSQL 18.7:**
-   - `test_release_notes_neutral_and_admin_zero_emoji` -> `passed`.
-   - `python -m pytest -q tests/` -> `0 failed`, `0 errors`.
+Изменения в код и БД не вносятся, поэтому `pytest` запускать не требуется. Каждая рекомендация в итоговом отчете должна опираться на реальный вывод `pg_stat_*`, `EXPLAIN (ANALYZE, BUFFERS)` и ссылки на конкретные файлы и строки кода.
 
 ---
 
 ## 5. ПОРЯДОК РЕАЛИЗАЦИИ ДЛЯ АГЕНТА
 
-- [ ] **Шаг 1. Оптимизация `BossWorker`**:
-  - Реализовать кэш `all_daily_limits_reached` строго для `daily_limit_reached` (с проверкой `today_msk` + `config_signature` и запретом кэширования при нехватке ключей / `auto_buy_disabled`).
-  - Добавить инвалидацию кэша при `force_manual=True`, ручном призыве и изменении конфига/пресета.
-- [ ] **Шаг 2. Обработка `HTTP 429`**:
-  - Добавить аккуратный backoff-ретрай на `429` в `client/http_client.py`.
-  - Добавить `429` в `is_transient_upstream_error` (`core/server_health.py`) и перевести обработку ошибок подогревов и сетевых вызовов в `workers/routine_worker.py` на `log_upstream_exception`.
-- [ ] **Шаг 3. Ускорение фронтенда и `web/app.py`**:
-  - Облегчить `backdrop-filter` на `.hud-header` и мобильных экранах в `web/static/styles.css` и `web/static/theme_winter.css`.
-  - Добавить DOM-diff в `web/static/js/bosses_prisons.js`, проверку активности `#sec-raids` в `web/static/js/live_sse.js` и честную остановку `rAF` при `document.hidden` в `web/static/js/fitting_room.js`.
-  - Добавить mtime-кэширование `index.html` (и `admin/index.html`) в `web/app.py`.
-  - Проверить актуальность `ASSET_VERSION` / `sw.js`, обновить `RELEASE_NOTES.md` (`<!-- bump: patch -->`), не трогая `version.json`.
-- [ ] **Шаг 4. Тесты и отчет**:
-  - Написать и прогнать новые тесты, проверить JS через `node --check` и выполнить полный `python -m pytest -q tests/` на PostgreSQL 18.7.
-  - Очистить `__pycache__` и `.pytest_cache`, проверить `git status --short` (`git commit` и `git push` НЕ делать!).
-  - В отчете указать список изменений, результаты тестов и рекомендованное **нейтральное русскоязычное commit-сообщение**.
+- [ ] **Шаг 1. Сбор метрик PostgreSQL 18 на VPS (`ssh vps`, read-only)**:
+  - Снять статистику таблиц (`pg_stat_user_tables` + размеры), индексов (`pg_stat_user_indexes` + `pg_indexes`), cache hit ratio и параметры конфигурации PostgreSQL.
+- [ ] **Шаг 2. Статический аудит кода БД и пула соединений**:
+  - Проверить `core/models.py`, `core/db/engine.py`, `core/db/*.py`, `core/drops/storage.py`, `workers/*.py`, `web/routers/*.py` на причины `seq_scan`, N+1, тяжелые выборки и удержание сессий во время HTTP-вызовов.
+- [ ] **Шаг 3. Замер планов `EXPLAIN (ANALYZE, BUFFERS)`**:
+  - Выполнить безопасные `EXPLAIN (ANALYZE, BUFFERS) SELECT ...` на VPS для выявленных горячих запросов.
+- [ ] **Шаг 4. Итоговый отчет и план точечной оптимизации**:
+  - Представить сводный отчет с таблицами, конкретными ссылками на код и приоритизированным списком изменений для следующего ТЗ.
 
-### Команды верификации
+### Справочные команды read-only диагностики PostgreSQL 18
 
 ```bash
-node --check web/static/app.js
-node --check web/static/js/bosses_prisons.js
-node --check web/static/js/live_sse.js
-node --check web/static/js/fitting_room.js
-node --check web/static/sw.js
-python -m pytest -v tests/test_perf_and_boss_daily_cache.py tests/test_boss_worker.py tests/test_routine_worker.py tests/test_versioning.py
-python -m pytest -q tests/
-git status --short
+# 1. Полная статистика таблиц (размеры, seq_scan, seq_tup_read, idx_scan, dead_tup, autovacuum)
+ssh vps 'sudo -u postgres psql -d prisonbot -c "SELECT relname, pg_size_pretty(pg_total_relation_size(relid)) AS total, pg_size_pretty(pg_indexes_size(relid)) AS idx_sz, n_live_tup AS live, n_dead_tup AS dead, seq_scan, seq_tup_read, idx_scan, idx_tup_fetch, last_autovacuum::date AS vac FROM pg_stat_user_tables ORDER BY seq_tup_read DESC LIMIT 15;"'
+
+# 2. Все индексы и статистика их использования (поиск неиспользуемых и дублей)
+ssh vps 'sudo -u postgres psql -d prisonbot -c "SELECT s.relname AS tbl, s.indexrelname AS idx, pg_size_pretty(pg_relation_size(s.indexrelid)) AS sz, s.idx_scan, s.idx_tup_read, i.indexdef FROM pg_stat_user_indexes s JOIN pg_indexes i ON i.schemaname = s.schemaname AND i.tablename = s.relname AND i.indexname = s.indexrelname ORDER BY s.relname, s.idx_scan ASC;"'
+
+# 3. Cache hit ratio и ключевые настройки PostgreSQL 18
+ssh vps 'sudo -u postgres psql -d prisonbot -c "SELECT datname, round(100.0 * blks_hit / NULLIF(blks_hit + blks_read, 0), 2) AS hit_ratio_pct, tup_returned, tup_fetched, tup_inserted, tup_updated, tup_deleted, deadlocks FROM pg_stat_database WHERE datname = '\''prisonbot'\'';"'
+ssh vps 'sudo -u postgres psql -d prisonbot -c "SELECT name, setting, unit FROM pg_settings WHERE name IN ('\''shared_buffers'\'','\''work_mem'\'','\''effective_cache_size'\'','\''maintenance_work_mem'\'','\''max_connections'\'','\''random_page_cost'\'','\''shared_preload_libraries'\'');"'
 ```
