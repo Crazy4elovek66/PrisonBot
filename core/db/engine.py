@@ -24,6 +24,7 @@ from core.db.migrations import (
     _migrate_boss_presets,
     _migrate_cleanup_obsolete_boss_targets,
     _migrate_cleanup_garbage_status_texts,
+    _migrate_performance_indexes,
 )
 
 logger = logging.getLogger(__name__)
@@ -86,8 +87,8 @@ def get_engine(
         if should_null:
             kwargs["poolclass"] = NullPool
         else:
-            kwargs["pool_size"] = int(getattr(settings, "DB_POOL_SIZE", 10))
-            kwargs["max_overflow"] = int(getattr(settings, "DB_MAX_OVERFLOW", 20))
+            kwargs["pool_size"] = int(getattr(settings, "DB_POOL_SIZE", 6))
+            kwargs["max_overflow"] = int(getattr(settings, "DB_MAX_OVERFLOW", 10))
             kwargs["pool_pre_ping"] = True
             kwargs["pool_recycle"] = int(getattr(settings, "DB_POOL_RECYCLE_SEC", 1800))
 
@@ -173,6 +174,7 @@ async def init_db(engine: Optional[AsyncEngine] = None) -> None:
         await conn.execute(text("CREATE INDEX IF NOT EXISTS idx_player_snapshots_acc_created ON player_snapshots (account_id, created_at);"))
         await conn.execute(text("CREATE INDEX IF NOT EXISTS idx_action_logs_acc_created ON action_logs (account_id, created_at);"))
         await conn.execute(text("CREATE INDEX IF NOT EXISTS idx_tracked_candidates_obshak_seen ON tracked_candidates (obshak_type, last_seen_at);"))
+        await conn.run_sync(_migrate_performance_indexes)
         await conn.execute(
             text(
                 """

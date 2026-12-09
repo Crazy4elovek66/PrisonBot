@@ -437,10 +437,10 @@ async def collect_system_telemetry(
             ):
                 res = await session.execute(select(func.count()).select_from(model))
                 table_counts[key] = int(res.scalar() or 0)
-            accounts_total = int((await session.scalar(select(func.count(Account.id)))) or 0)
-            accounts_active = int(
-                (await session.scalar(select(func.count(Account.id)).where(Account.is_active.is_(True)))) or 0
-            )
+            from core.db.accounts_repo import get_account_classification_stats
+            cls_stats = await get_account_classification_stats(engine=engine)
+            accounts_total = int(cls_stats.get("registered_accounts") or 0)
+            accounts_active = int(cls_stats.get("active_accounts") or 0)
     except Exception:
         pass
 

@@ -25,12 +25,13 @@ ROOT = Path(__file__).resolve().parent.parent
 
 
 def _sample_live_state(breath: int = 141, breath_at: int = 1796413459, race: dict | None = None) -> dict:
+    now_epoch = int(datetime.now(timezone.utc).timestamp())
     return {
         "runId": 24,
         "phase": "active",
-        "startsAt": 1796288758,
-        "activeUntil": 1796806800,
-        "claimUntil": 1796893200,
+        "startsAt": min(1796288758, now_epoch - 3600),
+        "activeUntil": max(1796806800, now_epoch + 86400 * 7),
+        "claimUntil": max(1796893200, now_epoch + 86400 * 8),
         "day": 2,
         "points": 6650,
         "level": 10,

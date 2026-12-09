@@ -380,3 +380,20 @@ def _migrate_cleanup_garbage_status_texts(connection) -> None:
     connection.execute(
         text("CREATE INDEX IF NOT EXISTS ix_accounts_status_priority ON accounts (status, priority_score, waitlist_joined_at);")
     )
+
+
+def _migrate_performance_indexes(connection) -> None:
+    """Создает составные/частичные индексы производительности и удаляет дубликаты в PostgreSQL 18."""
+    stmts = (
+        "CREATE INDEX IF NOT EXISTS idx_notifications_acc_read_created ON notifications (account_id, is_read, created_at DESC);",
+        "CREATE INDEX IF NOT EXISTS idx_notifications_acc_created ON notifications (account_id, created_at DESC);",
+        "CREATE INDEX IF NOT EXISTS idx_boss_friend_damage_acc_updated ON boss_friend_damage_logs (account_id, updated_at DESC);",
+        "CREATE INDEX IF NOT EXISTS idx_player_snapshots_acc_id_raw_notnull ON player_snapshots (account_id, id) WHERE raw_payload IS NOT NULL;",
+        "CREATE INDEX IF NOT EXISTS idx_incoming_friend_req_acc_status_id ON incoming_friend_requests (account_id, status, id DESC);",
+        "CREATE INDEX IF NOT EXISTS idx_tracked_candidates_obshak_pending ON tracked_candidates (authority DESC, last_seen_at DESC, user_id) WHERE obshak_checked_at IS NULL OR obshak_type IS NULL OR obshak_type IN ('', 'unknown');",
+        "DROP INDEX IF EXISTS ix_player_snapshots_account_created;",
+        "DROP INDEX IF EXISTS ix_action_logs_account_created;",
+        "DROP INDEX IF EXISTS ix_tracked_candidates_user_id;",
+    )
+    for sql in stmts:
+        connection.execute(text(sql))

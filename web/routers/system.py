@@ -254,7 +254,9 @@ async def get_state(
     katala_guard = await get_katala_guard_state(account_id=account_id, engine=engine)
     katala_guard["today_msk"] = today_msk
     katala_guard["played_today_msk"] = bool(katala_guard.get("last_free_day_msk") == today_msk)
-    scheduler_status = "paused" if get_runtime(account_id).is_paused() else "active"
+    rt_cur = get_runtime(account_id)
+    eff_is_paused = bool(getattr(cfg, "is_paused", False) or rt_cur.is_paused())
+    scheduler_status = "paused" if eff_is_paused else "active"
 
     parcels_entry = hub.get_slice(account_id, "parcels_progress", max_age_seconds=90.0, source_tag=tag)
     parcels_progress = parcels_entry.data if parcels_entry else None
@@ -374,7 +376,7 @@ async def get_state(
         "katala_guard": katala_guard,
         "maintenance": server_health_monitor.to_dict(),
         "scheduler": {
-            "is_paused": get_runtime(account_id).is_paused(),
+            "is_paused": eff_is_paused,
             "status": scheduler_status,
             "night_mode_active": night_active,
         },
@@ -846,8 +848,34 @@ async def update_config(payload: Dict[str, Any] = Body(...), account_id: int = 1
         hub.notify_mutation(account_id, "boss_config_updated", extra_domains=["boss"])
     boss_dom_rev = hub.get_domain_state(account_id, "boss").revision
     cfg_dict["boss_config_version"] = boss_dom_rev
+
+    # Синхронизируем состояние паузы в рантайме, планировщике и StateHub при изменении is_paused
+    rt_obj = get_runtime(account_id)
+    ctrl_obj = getattr(rt_obj, "scheduler_controller", None)
+    want_paused = bool(getattr(cfg, "is_paused", False))
+    if "is_paused" in updates:
+        if want_paused:
+            if hasattr(rt_obj, "pause"):
+                rt_obj.pause()
+            else:
+                rt_obj._is_paused = True
+            if ctrl_obj is not None and hasattr(ctrl_obj, "pause"):
+                ctrl_obj.pause()
+        else:
+            if hasattr(rt_obj, "resume"):
+                rt_obj.resume()
+            else:
+                rt_obj._is_paused = False
+            if ctrl_obj is not None and hasattr(ctrl_obj, "resume"):
+                ctrl_obj.resume()
+        hub.invalidate_slice(account_id, "state")
+
     hub.update_slice(account_id, "config", cfg_dict, source_tag=_hub_source_tag(account_id))
-    hub.emit_change(account_id, ["config"], patch={"config": cfg_dict}, reason="config_update")
+    emit_domains = ["config", "state"] if "is_paused" in updates else ["config"]
+    emit_patch: Dict[str, Any] = {"config": cfg_dict}
+    if "is_paused" in updates:
+        emit_patch["scheduler"] = {"is_paused": want_paused, "status": "paused" if want_paused else "active"}
+    hub.emit_change(account_id, emit_domains, patch=emit_patch, reason="config_update")
 
     # Мгновенное пробуждение воркеров при активации авто-боссов, авто-рукопашной, тюрем или фильтров друзей
     if not getattr(cfg, "is_paused", False):

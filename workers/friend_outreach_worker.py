@@ -440,7 +440,13 @@ class FriendOutreachWorker:
         except Exception as e:
             logger.debug("Ошибка публикации outreach в StateHub: %s", e)
 
-    async def _load_candidates_and_friends(self) -> Tuple[List[TrackedCandidate], Set[int], Optional[int]]:
+    async def _load_candidates_and_friends(
+        self,
+        *,
+        criteria: Optional[Dict[str, Any]] = None,
+        excluded_ids: Optional[Set[int]] = None,
+        limit: int = 1000,
+    ) -> Tuple[List[TrackedCandidate], Set[int], Optional[int]]:
         candidates: List[TrackedCandidate] = []
         friend_ids: Set[int] = set()
         self_id: Optional[int] = None
@@ -471,12 +477,31 @@ class FriendOutreachWorker:
                     ).scalar_one_or_none()
                     if db_self_uid is not None:
                         self_id = int(db_self_uid)
+                stmt = select(TrackedCandidate)
+                if self_id is not None:
+                    stmt = stmt.where(TrackedCandidate.user_id != int(self_id))
+                if excluded_ids and len(excluded_ids) <= 5000:
+                    stmt = stmt.where(TrackedCandidate.user_id.notin_(list(excluded_ids)))
+                if isinstance(criteria, dict):
+                    from sqlalchemy import and_, or_
+                    min_auth = int(criteria.get("min_authority") or 0)
+                    max_auth = int(criteria.get("max_authority") or 0)
+                    min_dmg = int(criteria.get("min_damage") or 0)
+                    max_dmg = int(criteria.get("max_damage") or 0)
+                    if min_auth > 0:
+                        stmt = stmt.where(TrackedCandidate.authority >= min_auth)
+                    if max_auth > 0:
+                        stmt = stmt.where(TrackedCandidate.authority <= max_auth)
+                    if min_dmg > 0:
+                        stmt = stmt.where(or_(TrackedCandidate.total_damage >= min_dmg, TrackedCandidate.poison_damage >= min_dmg))
+                    if max_dmg > 0:
+                        stmt = stmt.where(and_(TrackedCandidate.total_damage <= max_dmg, TrackedCandidate.poison_damage <= max_dmg))
                 rows = (
                     await session.execute(
-                        select(TrackedCandidate).order_by(
+                        stmt.order_by(
                             TrackedCandidate.score.desc(),
                             TrackedCandidate.last_seen_at.desc(),
-                        )
+                        ).limit(max(1, int(limit or 1000)))
                     )
                 ).scalars().all()
                 candidates = list(rows)
@@ -563,8 +588,12 @@ class FriendOutreachWorker:
                 except Exception as ee:
                     logger.debug("Ошибка авто-допроверки общака в run_cycle: %s", ee)
 
-            candidates, friend_ids, self_id = await self._load_candidates_and_friends()
             excluded_ids = await get_outreach_excluded_ids(self.account_id, engine=self.db_engine)
+            candidates, friend_ids, self_id = await self._load_candidates_and_friends(
+                criteria=criteria,
+                excluded_ids=excluded_ids,
+                limit=1000,
+            )
             matched, skip_stats = filter_outreach_candidates(
                 candidates,
                 criteria=criteria,

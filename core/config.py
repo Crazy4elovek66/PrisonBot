@@ -46,8 +46,8 @@ class Settings(BaseSettings):
 
     # Database Configuration
     DB_URL: str = "postgresql+asyncpg://postgres:postgres@127.0.0.1:5432/prisonbot"
-    DB_POOL_SIZE: int = 10
-    DB_MAX_OVERFLOW: int = 20
+    DB_POOL_SIZE: int = 6
+    DB_MAX_OVERFLOW: int = 10
     DB_POOL_RECYCLE_SEC: int = 1800
 
     # Client Emulation Settings

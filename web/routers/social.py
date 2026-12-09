@@ -11,7 +11,8 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, status
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import String, and_, cast, delete, func, or_, select, update
+from sqlalchemy.orm import load_only
 
 from client.api.raids import RaidsAPI
 from core.database import get_engine, get_or_create_config, get_session, save_player_snapshot
@@ -327,6 +328,24 @@ async def get_official_news_media(media_id: str, request: Request):
     return FileResponse(file_path, media_type=ctype or "application/octet-stream", headers=base_headers)
 
 
+async def _get_candidate_source_counts(session, normalize_fn) -> tuple[Dict[str, int], int]:
+    """Агрегирует количество кандидатов по источникам одним SQL GROUP BY без выгрузки ORM-строк."""
+    from core.database import DEFAULT_OUTREACH_SOURCES
+    src_rows = (
+        await session.execute(
+            select(TrackedCandidate.source, func.count(TrackedCandidate.id)).group_by(TrackedCandidate.source)
+        )
+    ).all()
+    source_counts: Dict[str, int] = {k: 0 for k in DEFAULT_OUTREACH_SOURCES}
+    total_candidates = 0
+    for raw_src, cnt in src_rows:
+        n = int(cnt or 0)
+        total_candidates += n
+        cs = normalize_fn(raw_src)
+        source_counts[cs] = source_counts.get(cs, 0) + n
+    return source_counts, total_candidates
+
+
 @router.get("/raids/players")
 async def get_unified_raids_players(
     sort: str = Query("fresh"),
@@ -410,8 +429,69 @@ async def get_unified_raids_players(
     eff_criteria["sort_by"] = eff_sort if eff_sort in ("fresh", "damage", "authority", "source") else "fresh"
 
     async with get_session(engine) as session:
+        source_counts, _ = await _get_candidate_source_counts(session, normalize_outreach_source)
+
+        cand_stmt = select(TrackedCandidate).options(
+            load_only(
+                TrackedCandidate.user_id,
+                TrackedCandidate.nickname,
+                TrackedCandidate.authority,
+                TrackedCandidate.poison_damage,
+                TrackedCandidate.total_damage,
+                TrackedCandidate.source,
+                TrackedCandidate.brigade_name,
+                TrackedCandidate.has_obshak,
+                TrackedCandidate.obshak_type,
+                TrackedCandidate.obshak_checked_at,
+                TrackedCandidate.last_seen_at,
+            )
+        )
+        search_q_sql = str(search or "").strip()
+        if search_q_sql:
+            like_pat = f"%{search_q_sql}%"
+            cand_stmt = cand_stmt.where(
+                or_(
+                    TrackedCandidate.nickname.ilike(like_pat),
+                    cast(TrackedCandidate.user_id, String).ilike(like_pat),
+                )
+            )
+        eff_obshak_sql = str(eff_criteria.get("obshak_filter") or "any").lower()
+        if obshak_filter is not None or apply_criteria:
+            if eff_obshak_sql == "has_obshak":
+                cand_stmt = cand_stmt.where(
+                    or_(
+                        TrackedCandidate.has_obshak == True,
+                        TrackedCandidate.obshak_type.in_(["pacan", "blat", "avtoritet", "vor"]),
+                    )
+                )
+            elif eff_obshak_sql == "no_obshak":
+                cand_stmt = cand_stmt.where(TrackedCandidate.obshak_type == "none")
+            elif eff_obshak_sql in ("pacan", "blat", "avtoritet", "vor"):
+                cand_stmt = cand_stmt.where(TrackedCandidate.obshak_type == eff_obshak_sql)
+        if apply_criteria:
+            if int(eff_criteria.get("min_damage") or 0) > 0:
+                md = int(eff_criteria["min_damage"])
+                cand_stmt = cand_stmt.where(or_(TrackedCandidate.total_damage >= md, TrackedCandidate.poison_damage >= md))
+            if int(eff_criteria.get("max_damage") or 0) > 0:
+                mxd = int(eff_criteria["max_damage"])
+                cand_stmt = cand_stmt.where(and_(TrackedCandidate.total_damage <= mxd, TrackedCandidate.poison_damage <= mxd))
+            if int(eff_criteria.get("min_authority") or 0) > 0:
+                cand_stmt = cand_stmt.where(TrackedCandidate.authority >= int(eff_criteria["min_authority"]))
+            if int(eff_criteria.get("max_authority") or 0) > 0:
+                cand_stmt = cand_stmt.where(TrackedCandidate.authority <= int(eff_criteria["max_authority"]))
+
+        if eff_sort == "damage":
+            cand_stmt = cand_stmt.order_by(TrackedCandidate.total_damage.desc(), TrackedCandidate.authority.desc())
+        elif eff_sort == "authority":
+            cand_stmt = cand_stmt.order_by(TrackedCandidate.authority.desc(), TrackedCandidate.total_damage.desc())
+        elif eff_sort == "source":
+            cand_stmt = cand_stmt.order_by(TrackedCandidate.source.asc(), TrackedCandidate.total_damage.desc())
+        else:
+            cand_stmt = cand_stmt.order_by(TrackedCandidate.last_seen_at.desc(), TrackedCandidate.total_damage.desc())
+
+        sql_fetch_limit = max(int(limit or 200) + 200, 500)
         all_rows = (
-            await session.execute(select(TrackedCandidate))
+            await session.execute(cand_stmt.limit(sql_fetch_limit))
         ).scalars().all()
 
         sent_rows = (
@@ -444,9 +524,8 @@ async def get_unified_raids_players(
         ).scalars().all()
         friend_ids = {int(uid) for uid in friend_rows if uid is not None}
 
-    # Дедупликация всех кандидатов и точный подсчет source_counts по всей БД
+    # Дедупликация отобранных кандидатов (source_counts уже агрегирован в SQL по всей БД)
     dedup: Dict[int, Dict[str, Any]] = {}
-    source_counts: Dict[str, int] = {k: 0 for k in DEFAULT_OUTREACH_SOURCES}
     for c in all_rows:
         uid = int(c.user_id)
         dmg = max(int(c.poison_damage or 0), int(c.total_damage or 0))
@@ -457,7 +536,6 @@ async def get_unified_raids_players(
             existing = dedup[uid]
             if canon_src not in existing["sources"]:
                 existing["sources"].append(canon_src)
-                source_counts[canon_src] = source_counts.get(canon_src, 0) + 1
             if dmg > existing["damage"]:
                 existing["damage"] = dmg
             if auth > existing["authority"]:
@@ -476,7 +554,6 @@ async def get_unified_raids_players(
                 o_chk = getattr(c, "obshak_checked_at", None)
                 existing["obshak_checked_at"] = o_chk.isoformat() + "Z" if hasattr(o_chk, "isoformat") else o_chk
         else:
-            source_counts[canon_src] = source_counts.get(canon_src, 0) + 1
             o_type = str(getattr(c, "obshak_type", None) or "unknown")
             o_meta = _OBSHAK_TIERS.get(o_type)
             dedup[uid] = {
@@ -685,8 +762,23 @@ async def _build_outreach_status_payload(account_id: int = 1) -> Dict[str, Any]:
     excluded_ids = await get_outreach_excluded_ids(account_id, engine=engine)
 
     async with get_session(engine) as session:
+        source_counts, _ = await _get_candidate_source_counts(session, normalize_outreach_source)
         all_rows = (
-            await session.execute(select(TrackedCandidate))
+            await session.execute(
+                select(TrackedCandidate).options(
+                    load_only(
+                        TrackedCandidate.user_id,
+                        TrackedCandidate.nickname,
+                        TrackedCandidate.authority,
+                        TrackedCandidate.poison_damage,
+                        TrackedCandidate.total_damage,
+                        TrackedCandidate.source,
+                        TrackedCandidate.has_obshak,
+                        TrackedCandidate.obshak_type,
+                        TrackedCandidate.last_seen_at,
+                    )
+                )
+            )
         ).scalars().all()
         f_rows = (
             await session.execute(
@@ -697,11 +789,6 @@ async def _build_outreach_status_payload(account_id: int = 1) -> Dict[str, Any]:
             )
         ).scalars().all()
         friend_ids = {int(uid) for uid in f_rows if uid is not None}
-
-    source_counts = {k: 0 for k in DEFAULT_OUTREACH_SOURCES}
-    for r in all_rows:
-        cs = normalize_outreach_source(r.source)
-        source_counts[cs] = source_counts.get(cs, 0) + 1
 
     matched, skip_stats = filter_outreach_candidates(
         all_rows, criteria=criteria, excluded_ids=excluded_ids, friend_ids=friend_ids

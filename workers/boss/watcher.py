@@ -90,6 +90,14 @@ class BossWatcherMixin:
         async with self._cycle_lock:
             if resolve_boss_worker_attr("server_health_monitor", server_health_monitor).is_maintenance:
                 return {"active": True, "needs_action": False, "skipped": "maintenance"}
+            if self.db_engine is not None or hasattr(self, "_load_fresh_boss_config"):
+                try:
+                    pre_cfg = await self._load_fresh_boss_config()
+                    if pre_cfg is not None and not is_worker_active(pre_cfg):
+                        logger.debug("BattleWatcher: планировщик на паузе/в режиме сна - пропуск bootstrap.")
+                        return {"active": False, "needs_action": False, "skipped": "paused"}
+                except Exception:
+                    pass
             try:
                 bootstrap = await self._fetch_bootstrap_ready()
             except GameMaintenanceError:

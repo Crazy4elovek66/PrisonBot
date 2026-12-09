@@ -1253,7 +1253,7 @@ async function loadAdminAccounts() {
           acc.has_proxy ? "Proxy" : null,
         ].filter(Boolean).join(" + ") || "Нет";
         const termsLabel = acc.terms_accepted_at ? `Оферта: ${acc.terms_version || "v1"}` : "Оферта: Нет";
-        const rtLabel = acc.is_running ? (acc.is_paused ? "Пауза" : `Работает (${acc.jobs_count || 0})`) : "Остановлен";
+        const rtLabel = acc.is_paused ? "На паузе" : (acc.is_running ? `Работает (${acc.jobs_count || 0})` : "Остановлен");
         return `
           <tr>
             <td>#${acc.id}</td>

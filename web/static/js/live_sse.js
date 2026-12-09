@@ -130,6 +130,18 @@ const liveSyncClient = (() => {
       botConfig = { ...(botConfig || {}), ...patch.config };
       updateConfigUI(botConfig);
     }
+    if (patch.scheduler && typeof patch.scheduler === "object") {
+      const stSlice = liveSlices.data.state || {};
+      stSlice.scheduler = { ...(stSlice.scheduler || {}), ...patch.scheduler };
+      liveSlices.data.state = stSlice;
+      if (typeof _syncHudStatusBadge === "function") {
+        _syncHudStatusBadge(
+          Boolean(stSlice.scheduler.is_paused),
+          Boolean(stSlice.scheduler.night_mode_active),
+          Boolean(stSlice.maintenance?.is_maintenance)
+        );
+      }
+    }
     if (patch.social) {
       applySocialUpdatedEvent({ ...patch.social, revision: revs.social });
     }

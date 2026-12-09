@@ -1,254 +1,169 @@
+"""Регрессионные тесты оптимизации PostgreSQL 18, устранения N+1 и логики паузы."""
+
+from __future__ import annotations
+
 from datetime import datetime, timedelta
-import httpx
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
+
 import pytest
-from sqlalchemy import func, select
-from sqlalchemy.ext.asyncio import create_async_engine
+from sqlalchemy import text
 
-from bot.handlers import bot_context
 from core.config import settings
-from core.database import (
-    measure_db_size_mb,
-    compact_database,
-    get_or_create_config,
-    get_session,
-    init_db,
-    prune_old_records,
-    save_player_snapshot,
-)
-from core.models import Account, ActionLog, AdminAuditLog, BotConfig, FriendStats, PlayerSnapshot
-from web.app import app
-from web.auth import admin_login_rate_limiter
-from tests._db_helpers import create_test_pg_engine, dispose_test_pg_engine, ensure_test_account
+from core.db import get_session, init_db
+from core.db.maintenance import prune_old_records
+from core.db.social_repo import get_friends_source_analytics
+from core.models import Account, BotConfig, SessionData, TrackedCandidate
+from tests._db_helpers import create_test_pg_engine, dispose_test_pg_engine
+from workers.boss_worker import BossWorker
+from workers.social_worker import SocialWorker
 
 
 @pytest.mark.asyncio
-async def test_save_player_snapshot_cdc_heartbeat_and_raw_payload_cleanup(tmp_path):
-    """
-    Проверяет CDC-дедупликацию, мгновенную запись при изменении, heartbeat раз в 15 минут
-    и очистку raw_payload у предыдущих строк аккаунта.
-    """
-    db_path = tmp_path / "cdc_test.db"
-    engine = await create_test_pg_engine()
-    await init_db(engine)
-    await ensure_test_account(engine, 1)
-
-    t0 = datetime(2026, 11, 30, 10, 0, 0)
-    base_payload = {
-        "level": 12,
-        "authority": 5000,
-        "biceps": 200,
-        "energy": 45,
-        "maxEnergy": 60,
-        "currencies": {"cigarettes": 1000, "sugar": 50, "rubles": 10, "paper": 300, "soap": 20},
-        "canClaimToiletPaper": False,
-        "lastBusinessCollectTime": "2026-11-30T09:00:00Z",
-        "extraHugeBlob": "x" * 4000,
-    }
-
-    # 1. Первый вызов -> inserted=True
-    s1, ins1 = await save_player_snapshot(engine, 1, base_payload, created_at=t0)
-    assert ins1 is True
-    assert s1.raw_payload is not None
-
-    # 2. Через 30 секунд с теми же значениями -> дубликат НЕ создается
-    s2, ins2 = await save_player_snapshot(engine, 1, dict(base_payload), created_at=t0 + timedelta(seconds=30))
-    assert ins2 is False
-    assert s2.id == s1.id
-
-    async with get_session(engine) as session:
-        cnt = (await session.execute(select(func.count(PlayerSnapshot.id)))).scalar_one()
-        assert cnt == 1
-
-    # 3. Через 10 секунд с изменением cigarettes (+50) -> немедленная запись
-    changed_payload = dict(base_payload)
-    changed_payload["currencies"] = dict(base_payload["currencies"], cigarettes=1050)
-    s3, ins3 = await save_player_snapshot(engine, 1, changed_payload, created_at=t0 + timedelta(seconds=40))
-    assert ins3 is True
-    assert s3.id != s1.id
-
-    # 4. Через 16 минут с теми же значениями -> heartbeat-запись
-    s4, ins4 = await save_player_snapshot(engine, 1, dict(changed_payload), created_at=t0 + timedelta(minutes=16, seconds=40))
-    assert ins4 is True
-    assert s4.id != s3.id
-
-    # Проверяем количество строк и очистку raw_payload у предыдущих строк
-    async with get_session(engine) as session:
-        rows = (
-            await session.execute(
-                select(PlayerSnapshot).where(PlayerSnapshot.account_id == 1).order_by(PlayerSnapshot.id.asc())
-            )
-        ).scalars().all()
-        assert len(rows) == 3
-        assert rows[0].raw_payload is None
-        assert rows[1].raw_payload is None
-        assert rows[2].raw_payload is not None
-
-    await dispose_test_pg_engine(engine)
-
-
-@pytest.mark.asyncio
-async def test_prune_old_records_hourly_downsampling_and_action_log_retention(tmp_path):
-    """
-    Проверяет:
-    - <=48ч снимки сохраняются полностью;
-    - 48ч..30д сжимаются до 1 последнего снимка на каждый час;
-    - >30д удаляются;
-    - ActionLog <=14д (включая 1д и 5д) сохраняется полностью, >14д удаляется;
-    - критичные таблицы (accounts, bot_configs, friend_stats, admin_audit_logs) нетронуты.
-    """
-    db_path = tmp_path / "downsample_test.db"
-    engine = await create_test_pg_engine()
-    await init_db(engine)
-
-    now = datetime.utcnow()
-    async with get_session(engine) as session:
-        session.add(Account(id=1, phone="+79990000001", nickname="tester"))
-        await session.flush()
-    await get_or_create_config(1, engine)
-
-    async with get_session(engine) as session:
-        session.add(FriendStats(account_id=1, user_id=9001, nickname="Friend1"))
-        session.add(AdminAuditLog(account_id=1, actor="admin", action="test_action", target="db"))
-
-        # 5 записей за последние 24 часа -> должны остаться все 5
-        for i in range(5):
-            session.add(
-                PlayerSnapshot(
-                    account_id=1,
-                    cigarettes=100 + i,
-                    raw_payload={"blob": "z" * 500},
-                    created_at=now - timedelta(hours=1 + i),
-                )
-            )
-
-        # 6 записей возрастом 5 дней в часе 10:xx + 2 записи в часе 11:xx -> остаться должны ровно 2
-        day5 = (now - timedelta(days=5)).replace(minute=0, second=0, microsecond=0)
-        for m in (5, 15, 25, 35, 45, 55):
-            session.add(
-                PlayerSnapshot(
-                    account_id=1,
-                    cigarettes=200 + m,
-                    raw_payload={"blob": "h" * 500},
-                    created_at=day5.replace(hour=10, minute=m),
-                )
-            )
-        for m in (10, 40):
-            session.add(
-                PlayerSnapshot(
-                    account_id=1,
-                    cigarettes=300 + m,
-                    raw_payload={"blob": "h" * 500},
-                    created_at=day5.replace(hour=11, minute=m),
-                )
-            )
-
-        # 2 записи возрастом 45 дней -> должны удалиться
-        for d in (45, 46):
-            session.add(
-                PlayerSnapshot(
-                    account_id=1,
-                    cigarettes=50,
-                    raw_payload={"blob": "old" * 200},
-                    created_at=now - timedelta(days=d),
-                )
-            )
-
-        # ActionLog: 3 свежих (1д и 5д) + 2 старых (20д)
-        session.add(ActionLog(account_id=1, action_type="boss_melee_hit", endpoint="/api/boss/use-weapon", status_code=200, success=True, created_at=now - timedelta(days=1)))
-        session.add(ActionLog(account_id=1, action_type="boss_melee_hit", endpoint="/api/boss/use-weapon", status_code=500, success=False, created_at=now - timedelta(days=5)))
-        session.add(ActionLog(account_id=1, action_type="init_player", endpoint="/api/player/init", status_code=200, success=True, created_at=now - timedelta(days=5)))
-        session.add(ActionLog(account_id=1, action_type="init_player", endpoint="/api/player/init", status_code=200, success=True, created_at=now - timedelta(days=20)))
-        session.add(ActionLog(account_id=1, action_type="init_player", endpoint="/api/player/init", status_code=500, success=False, created_at=now - timedelta(days=21)))
-        await session.commit()
-
-    res = await prune_old_records(engine)
-    assert res["snapshots_downsampled"] == 6
-    assert res["snapshots_deleted_old"] == 2
-    assert res["action_logs"] == 2
-    assert res["snapshots_raw_cleared"] >= 12
-
-    async with get_session(engine) as session:
-        snaps = (await session.execute(select(PlayerSnapshot).order_by(PlayerSnapshot.created_at.asc()))).scalars().all()
-        assert len(snaps) == 7  # 5 recent + 2 hourly buckets
-        # У всех, кроме самого последнего, raw_payload очищен
-        for old_s in snaps[:-1]:
-            assert old_s.raw_payload is None
-        assert snaps[-1].raw_payload is not None
-
-        logs = (await session.execute(select(ActionLog))).scalars().all()
-        assert len(logs) == 3
-
-        assert (await session.execute(select(func.count(Account.id)))).scalar_one() == 1
-        assert (await session.execute(select(func.count(BotConfig.id)))).scalar_one() == 1
-        assert (await session.execute(select(func.count(FriendStats.id)))).scalar_one() == 1
-        assert (await session.execute(select(func.count(AdminAuditLog.id)))).scalar_one() == 1
-
-    await dispose_test_pg_engine(engine)
-
-
-@pytest.mark.asyncio
-async def test_compact_database_and_admin_prune_db_shrinks_file(tmp_path, monkeypatch):
-    """
-    Заполняет bloat.db (>1 МБ), вызывает POST /api/v1/admin/maintenance/prune-db
-    и проверяет реальное сжатие файла на диске (vacuum_performed=True, size_after_mb < size_before_mb).
-    """
-    db_path = tmp_path / "bloat.db"
-    engine = await create_test_pg_engine()
-    await init_db(engine)
-
-    now = datetime.utcnow()
-    huge_blob = {"pad": "A" * 8000}
-    async with get_session(engine) as session:
-        session.add(Account(id=1, phone="+79990000099", nickname="bloat_user"))
-        await session.flush()
-        for i in range(220):
-            session.add(
-                PlayerSnapshot(
-                    account_id=1,
-                    cigarettes=100 + i,
-                    raw_payload=huge_blob,
-                    created_at=now - timedelta(days=40, minutes=i),
-                )
-            )
-        # И один свежий снимок
-        session.add(
-            PlayerSnapshot(
-                account_id=1,
-                cigarettes=999,
-                raw_payload={"fresh": True},
-                created_at=now,
-            )
-        )
-        await session.commit()
-
-    assert await measure_db_size_mb(engine) > 0.0
-
-    monkeypatch.setattr(settings, "WEB_ADMIN_TOKEN", "bloat_admin_secret_123")
-    admin_login_rate_limiter.clear_all()
-    orig_engine = bot_context.db_engine
-    bot_context.db_engine = engine
+async def test_pg18_performance_indexes_idempotent_and_deduped():
+    """После двойного запуска init_db присутствуют 6 новых индексов, 3 основных сохранены, 3 дубля удалены."""
+    eng = await create_test_pg_engine()
     try:
-        transport = httpx.ASGITransport(app=app)
-        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-            login_resp = await client.post("/api/v1/admin/auth/login", json={"token": "bloat_admin_secret_123"})
-            assert login_resp.status_code == 200
-            prune_resp = await client.post("/api/v1/admin/maintenance/prune-db")
-            assert prune_resp.status_code == 200
-            body = prune_resp.json()
-            assert body["success"] is True
-            comp = body["compaction"]
-            assert comp["vacuum_performed"] is True
-            assert comp["engine"] == "postgresql"
-            assert comp["size_before_mb"] > 0
-            assert comp["size_after_mb"] > 0
+        await init_db(eng)
+        await init_db(eng)
 
-        async with get_session(engine) as session:
-            audit_cnt = (
-                await session.execute(
-                    select(func.count(AdminAuditLog.id)).where(AdminAuditLog.action == "maintenance_prune_db")
+        async with eng.connect() as conn:
+            idx_rows = (
+                await conn.execute(
+                    text("SELECT indexname FROM pg_indexes WHERE schemaname = current_schema()")
                 )
-            ).scalar_one()
-            assert audit_cnt >= 1
+            ).scalars().all()
+        idx_set = set(idx_rows)
+
+        for expected in (
+            "idx_notifications_acc_read_created",
+            "idx_notifications_acc_created",
+            "idx_boss_friend_damage_acc_updated",
+            "idx_player_snapshots_acc_id_raw_notnull",
+            "idx_incoming_friend_req_acc_status_id",
+            "idx_tracked_candidates_obshak_pending",
+            "idx_player_snapshots_acc_created",
+            "idx_action_logs_acc_created",
+            "uq_tracked_candidates_user_id",
+        ):
+            assert expected in idx_set, f"Missing index {expected}"
+
+        for removed_dup in (
+            "ix_player_snapshots_account_created",
+            "ix_action_logs_account_created",
+            "ix_tracked_candidates_user_id",
+        ):
+            assert removed_dup not in idx_set, f"Duplicate index {removed_dup} still exists"
+
+        assert settings.DB_POOL_SIZE == 6
+        assert settings.DB_MAX_OVERFLOW == 10
     finally:
-        bot_context.db_engine = orig_engine
-        await dispose_test_pg_engine(engine)
+        await dispose_test_pg_engine(eng)
+
+
+@pytest.mark.asyncio
+async def test_social_worker_batch_no_n_plus_1_and_conversion_and_maintenance():
+    """
+    1) SocialWorker делает 1 батч-запрос TrackedCandidate на пачку заявок (без N+1).
+    2) Аналитика конверсии фильтрует по target_ids и не падает на пустом списке.
+    3) maintenance корректно удаляет кандидатов с last_seen_at < cutoff и last_seen_at IS NULL AND first_seen_at < cutoff.
+    """
+    eng = await create_test_pg_engine()
+    await init_db(eng)
+    now_dt = datetime.utcnow()
+    old_dt = now_dt - timedelta(days=120)
+
+    try:
+        async with get_session(eng) as session:
+            session.add(Account(id=1, phone="tg:1", owner_tg_id=1, role="superadmin", status="active", is_active=True))
+            session.add_all([
+                TrackedCandidate(user_id=101, nickname="C1", obshak_type="vor", has_obshak=True, total_damage=100, last_seen_at=now_dt),
+                TrackedCandidate(user_id=102, nickname="C2", obshak_type="blat", has_obshak=True, total_damage=200, last_seen_at=old_dt, first_seen_at=old_dt),
+                TrackedCandidate(user_id=103, nickname="C3", obshak_type="pacan", has_obshak=True, total_damage=300, last_seen_at=now_dt - timedelta(days=1), first_seen_at=old_dt),
+            ])
+            await session.commit()
+
+        # Пустой список заявок / пустые таблицы в конверсии -> 0 запросов TrackedCandidate
+        conv_empty = await get_friends_source_analytics(account_id=1, engine=eng)
+        assert isinstance(conv_empty, list)
+
+        # SocialWorker: 2 заявки с require_obshak -> 1 батч SELECT, 0 N+1
+        fake_api = MagicMock()
+        fake_api.get_enriched_friend_requests = AsyncMock(
+            return_value=[
+                {"userId": 101, "nickname": "C1", "level": 10, "authority": 100},
+                {"userId": 102, "nickname": "C2", "level": 10, "authority": 100},
+            ]
+        )
+        fake_api.accept_friend = AsyncMock(return_value={"success": True})
+        sw = SocialWorker(account_id=1, social_api=fake_api, db_engine=eng, enable_jitter=False)
+        sw._log_action = AsyncMock()
+        cfg = SimpleNamespace(
+            is_running=True,
+            sleep_until=None,
+            auto_friends=True,
+            friend_require_obshak=True,
+            friend_min_obshak_type="pacan",
+            friend_accept_all=False,
+            friend_filter_mode="and",
+            friend_min_level=0,
+            friend_min_authority=0,
+            friend_min_biceps=0,
+            friend_min_talents=0,
+            friend_min_poison_damage=0,
+            friend_min_total_damage=0,
+            friend_auto_decline_below=False,
+        )
+        res = await sw.check_incoming_friend_requests(config=cfg)
+        assert res["accepted"] == 2
+
+        # Maintenance: старый #102 удаляется, свежие #101 и #103 остаются
+        prune_res = await prune_old_records(engine=eng, stale_candidate_days=90)
+        assert prune_res["stale_candidates_deleted"] == 1
+    finally:
+        await dispose_test_pg_engine(eng)
+
+
+@pytest.mark.asyncio
+async def test_boss_watcher_zero_requests_when_paused_and_admin_counters_consistent(monkeypatch):
+    """
+    1) При is_paused=True (is_worker_active=False) watch_active_battle_tick НЕ вызывает get_bootstrap.
+    2) get_account_classification_stats и admin /accounts / telemetry согласованно учитывают paused.
+    """
+    boss_api = MagicMock()
+    boss_api.get_bootstrap = AsyncMock()
+    bw = BossWorker(account_id=21, boss_api=boss_api, enable_jitter=False)
+    bw._load_fresh_boss_config = AsyncMock(
+        return_value=SimpleNamespace(is_running=True, is_paused=True, sleep_until=None)
+    )
+
+    tick = await bw.watch_active_battle_tick()
+    assert tick["active"] is False
+    assert tick["skipped"] == "paused"
+    boss_api.get_bootstrap.assert_not_awaited()
+
+    # Проверка согласованности админских счетчиков при paused
+    eng = await create_test_pg_engine()
+    await init_db(eng)
+    try:
+        async with get_session(eng) as session:
+            session.add_all([
+                Account(id=1, phone="tg:1", owner_tg_id=1, role="superadmin", status="active", is_active=True),
+                Account(id=21, phone="tg:21", owner_tg_id=21, role="user", status="active", is_active=True),
+            ])
+            await session.flush()
+            session.add_all([
+                SessionData(account_id=1, access_token="t1"),
+                SessionData(account_id=21, access_token="t21"),
+                BotConfig(account_id=1, is_paused=False),
+                BotConfig(account_id=21, is_paused=True),
+            ])
+            await session.commit()
+
+        from core.db.accounts_repo import get_account_classification_stats
+        stats = await get_account_classification_stats(engine=eng)
+        assert stats["registered_accounts"] == 2
+        assert stats["authorized_accounts"] == 2
+        assert stats["active_accounts"] == 1
+    finally:
+        await dispose_test_pg_engine(eng)

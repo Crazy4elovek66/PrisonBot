@@ -1856,6 +1856,7 @@ async def get_admin_accounts() -> Dict[str, Any]:
     from core.db.accounts_repo import get_account_classification_stats
 
     session_acc_ids: set[int] = set()
+    cfg_paused_map: Dict[int, bool] = {}
     async with get_session(engine) as session:
         s_res = await session.execute(
             select(SessionData.account_id, SessionData.access_token, SessionData.refresh_token, SessionData.init_data)
@@ -1863,12 +1864,22 @@ async def get_admin_accounts() -> Dict[str, Any]:
         for aid, atok, rtok, idata in s_res.all():
             if str(atok or "").strip() or str(rtok or "").strip() or str(idata or "").strip():
                 session_acc_ids.add(int(aid))
+        c_res = await session.execute(select(BotConfig.account_id, BotConfig.is_paused))
+        for aid, c_paused in c_res.all():
+            if aid is not None:
+                cfg_paused_map[int(aid)] = bool(c_paused)
 
     acc_summary = await get_account_classification_stats(engine=engine)
     rt_accounts = lifecycle_snapshot.get("accounts") or {}
     items: List[Dict[str, Any]] = []
     for acc in accounts:
         rt_info = rt_accounts.get(acc.id, {})
+        eff_paused = bool(
+            rt_info.get("is_paused", False)
+            or cfg_paused_map.get(int(acc.id), False)
+            or acc.status == "paused"
+        )
+        eff_status = "paused" if (eff_paused and acc.status == "active") else acc.status
         items.append({
             "id": acc.id,
             "owner_tg_id": acc.owner_tg_id,
@@ -1876,7 +1887,8 @@ async def get_admin_accounts() -> Dict[str, Any]:
             "nickname": acc.nickname,
             "game_user_id": acc.game_user_id,
             "role": acc.role,
-            "status": acc.status,
+            "status": eff_status,
+            "db_status": acc.status,
             "tier": acc.tier,
             "priority_score": int(acc.priority_score or 0),
             "has_proxy": bool(acc.proxy_url),
@@ -1885,7 +1897,7 @@ async def get_admin_accounts() -> Dict[str, Any]:
             "terms_accepted_at": acc.terms_accepted_at.isoformat() if getattr(acc, "terms_accepted_at", None) else None,
             "terms_version": getattr(acc, "terms_version", None),
             "is_running": acc.id in rt_accounts,
-            "is_paused": bool(rt_info.get("is_paused", acc.status == "paused")),
+            "is_paused": eff_paused,
             "jobs_count": int(rt_info.get("jobs_count", 0)),
             "expires_at": acc.expires_at.isoformat() if acc.expires_at else None,
             "created_at": acc.created_at.isoformat() if acc.created_at else None,

@@ -1,6 +1,6 @@
 from datetime import datetime, timedelta
 from typing import Any, Dict, Optional
-from sqlalchemy import delete, func, select, text, update
+from sqlalchemy import and_, delete, func, or_, select, text, update
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from core.db.engine import get_engine, get_session
@@ -188,7 +188,13 @@ async def prune_old_records(
                 await session.execute(
                     select(TrackedCandidate.id)
                     .where(
-                        func.coalesce(TrackedCandidate.last_seen_at, TrackedCandidate.first_seen_at) < candidate_cutoff
+                        or_(
+                            TrackedCandidate.last_seen_at < candidate_cutoff,
+                            and_(
+                                TrackedCandidate.last_seen_at.is_(None),
+                                TrackedCandidate.first_seen_at < candidate_cutoff,
+                            ),
+                        )
                     )
                     .limit(batch_size)
                 )

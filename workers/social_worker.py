@@ -362,6 +362,34 @@ class SocialWorker:
                 auto_decline = getattr(config, "friend_auto_decline_below", False)
 
                 stale_removed_ids: List[int] = []
+                cand_obshak_map: Dict[int, str] = {}
+                if require_obshak and self.db_engine is not None and req_list:
+                    req_uids = [
+                        int(r.get("userId") or r.get("fromUserId"))
+                        for r in req_list
+                        if isinstance(r, dict) and (r.get("userId") or r.get("fromUserId"))
+                    ]
+                    if req_uids:
+                        try:
+                            from sqlalchemy import select as sa_select
+                            from core.database import get_session
+                            from core.models import TrackedCandidate
+                            async with get_session(self.db_engine) as session:
+                                tc_rows = (
+                                    await session.execute(
+                                        sa_select(TrackedCandidate.user_id, TrackedCandidate.obshak_type).where(
+                                            TrackedCandidate.user_id.in_(req_uids)
+                                        )
+                                    )
+                                ).all()
+                                cand_obshak_map = {
+                                    int(uid): str(otype)
+                                    for uid, otype in tc_rows
+                                    if uid is not None and otype not in (None, "", "unknown")
+                                }
+                        except Exception:
+                            cand_obshak_map = {}
+
                 for r in req_list:
                     if not isinstance(r, dict):
                         continue
@@ -418,21 +446,11 @@ class SocialWorker:
                         app_rank = int(ob_info.get("obshak_rank") or r.get("obshak_rank") or 0)
                         app_tier = str(ob_info.get("obshak_tier") or r.get("obshak_tier") or "none").lower()
                         if app_rank == 0 and app_tier in ("none", "unknown", "") and not r.get("_obshak_checked"):
-                            # Fallback 1: глобальный TrackedCandidate кэш
-                            if self.db_engine is not None:
-                                try:
-                                    from sqlalchemy import select as sa_select
-                                    from core.database import get_session
-                                    from core.models import TrackedCandidate
-                                    async with get_session(self.db_engine) as session:
-                                        tc = await session.scalar(
-                                            sa_select(TrackedCandidate).where(TrackedCandidate.user_id == f_uid)
-                                        )
-                                        if tc is not None and getattr(tc, "obshak_type", None) not in (None, "", "unknown"):
-                                            app_tier = str(tc.obshak_type).lower()
-                                            app_rank = obshak_rank_map.get(app_tier, 0)
-                                except Exception:
-                                    pass
+                            # Fallback 1: батч-кэш TrackedCandidate (0 N+1 запросов)
+                            cached_tier = cand_obshak_map.get(f_uid)
+                            if cached_tier:
+                                app_tier = cached_tier.lower()
+                                app_rank = obshak_rank_map.get(app_tier, 0)
                             # Fallback 2: GET /api/player/view/{userId}
                             if app_rank == 0 and hasattr(self.api, "get_player_view"):
                                 try:

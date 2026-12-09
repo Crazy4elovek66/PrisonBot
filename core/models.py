@@ -13,6 +13,8 @@ from sqlalchemy import (
     Text,
     JSON,
     UniqueConstraint,
+    desc,
+    text,
 )
 from sqlalchemy.orm import declarative_base, relationship
 
@@ -97,7 +99,13 @@ class PlayerSnapshot(Base):
     account = relationship("Account", back_populates="snapshots")
 
     __table_args__ = (
-        Index("ix_player_snapshots_account_created", "account_id", "created_at"),
+        Index("idx_player_snapshots_acc_created", "account_id", "created_at"),
+        Index(
+            "idx_player_snapshots_acc_id_raw_notnull",
+            "account_id",
+            "id",
+            postgresql_where=text("raw_payload IS NOT NULL"),
+        ),
     )
 
 
@@ -117,7 +125,7 @@ class ActionLog(Base):
 
     __table_args__ = (
         Index("ix_action_logs_created_at", "created_at"),
-        Index("ix_action_logs_account_created", "account_id", "created_at"),
+        Index("idx_action_logs_acc_created", "account_id", "created_at"),
     )
 
 
@@ -262,6 +270,11 @@ class Notification(Base):
     event_key = Column(String(128), nullable=True, index=True)
     created_at = Column(DateTime, default=datetime.utcnow, index=True, nullable=False)
 
+    __table_args__ = (
+        Index("idx_notifications_acc_read_created", "account_id", "is_read", desc("created_at")),
+        Index("idx_notifications_acc_created", "account_id", desc("created_at")),
+    )
+
     account = relationship("Account", back_populates="notifications")
 
 
@@ -284,7 +297,7 @@ class TrackedCandidate(Base):
     __tablename__ = "tracked_candidates"
 
     id = Column(Integer, primary_key=True, autoincrement=True)
-    user_id = Column(BigInteger, nullable=False, unique=True, index=True)
+    user_id = Column(BigInteger, nullable=False, unique=True)
     nickname = Column(String(100), nullable=True)
     photo_url = Column(Text, nullable=True)
 
@@ -322,6 +335,15 @@ class TrackedCandidate(Base):
         Index("idx_tracked_candidates_obshak_seen", "obshak_type", "last_seen_at"),
         Index("ix_tracked_candidates_enriched_at", "enriched_at"),
         Index("ix_tracked_candidates_last_seen_at", "last_seen_at"),
+        Index(
+            "idx_tracked_candidates_obshak_pending",
+            desc("authority"),
+            desc("last_seen_at"),
+            "user_id",
+            postgresql_where=text(
+                "obshak_checked_at IS NULL OR obshak_type IS NULL OR obshak_type IN ('', 'unknown')"
+            ),
+        ),
     )
 
 
@@ -399,6 +421,7 @@ class BossFriendDamageLog(Base):
 
     __table_args__ = (
         UniqueConstraint("account_id", "boss_session_id", "user_id", name="uq_boss_friend_dmg_session_user"),
+        Index("idx_boss_friend_damage_acc_updated", "account_id", desc("updated_at")),
     )
 
 
@@ -546,6 +569,7 @@ class IncomingFriendRequest(Base):
 
     __table_args__ = (
         UniqueConstraint("account_id", "user_id", name="uq_incoming_friend_account_user"),
+        Index("idx_incoming_friend_req_acc_status_id", "account_id", "status", desc("id")),
     )
 
 

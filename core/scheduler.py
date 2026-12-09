@@ -90,6 +90,7 @@ class SchedulerController:
 
     def pause(self) -> int:
         self._is_paused = True
+        self.set_boss_fast_mode(False)
         if self.scheduler is None:
             return 0
         return pause_account_jobs(self.scheduler, self.account_id)
@@ -203,7 +204,7 @@ class SchedulerController:
 
         last_logged_interval: Optional[float] = None
         try:
-            while self._boss_fast_mode and self.boss_worker:
+            while self._boss_fast_mode and not self._is_paused and self.boss_worker:
                 cur_hp = None
                 max_hp = None
                 boss_entry = self.state_hub.get_slice(self.account_id, "boss")
@@ -229,7 +230,7 @@ class SchedulerController:
                     last_logged_interval = interval
 
                 await asyncio.sleep(interval)
-                if not self._boss_fast_mode or not self.boss_worker:
+                if self._is_paused or not self._boss_fast_mode or not self.boss_worker:
                     break
 
                 tick = await self.boss_worker.watch_active_battle_tick()

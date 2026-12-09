@@ -18,6 +18,8 @@ from core.models import (
     TrackedCandidate,
 )
 
+logger = logging.getLogger(__name__)
+
 DAILY_OUTREACH_LIMIT = 100
 DEFAULT_OUTREACH_SOURCES = ["weekly_top", "achievements", "tg_raids", "brigades"]
 
@@ -400,15 +402,25 @@ async def get_friends_source_analytics(
             await session.execute(select(IncomingFriendRequest).where(IncomingFriendRequest.account_id == account_id))
         ).scalars().all()
 
-        cand_dmg_map = {
-            int(uid): int(dmg or 0)
-            for uid, dmg in (
-                await session.execute(
-                    select(TrackedCandidate.user_id, TrackedCandidate.total_damage)
-                )
-            ).all()
-            if uid is not None
-        }
+        target_ids = (
+            {int(h.target_id) for h in hist_rows if h.target_id is not None}
+            | {int(s.target_user_id) for s in sent_rows if s.target_user_id is not None}
+            | {int(inc.user_id) for inc in inc_rows if inc.user_id is not None}
+        )
+        if target_ids:
+            cand_dmg_map = {
+                int(uid): int(dmg or 0)
+                for uid, dmg in (
+                    await session.execute(
+                        select(TrackedCandidate.user_id, TrackedCandidate.total_damage).where(
+                            TrackedCandidate.user_id.in_(list(target_ids))
+                        )
+                    )
+                ).all()
+                if uid is not None
+            }
+        else:
+            cand_dmg_map = {}
         friend_rows = (
             await session.execute(
                 select(FriendStats.user_id, FriendStats.total_damage_to_my_bosses, FriendStats.boss_hits_count, FriendStats.is_current_friend).where(

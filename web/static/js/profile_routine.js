@@ -229,6 +229,42 @@ function syncThoughtsCard(thoughts) {
   updateThoughtsPreviewAndCounter(inputEl.value);
 }
 
+function _syncHudStatusBadge(isPaused, isSleeping, isError) {
+  const badge = document.getElementById("hud-status-badge");
+  const drawerState = document.getElementById("drawer-scheduler-state");
+  if (badge) {
+    const beacon = badge.querySelector?.(".status-beacon");
+    const label = badge.querySelector?.(".status-beacon-label");
+    let stateClass = "is-active";
+    let labelText = "Активен";
+    if (isError) {
+      stateClass = "is-error";
+      labelText = "Техработы";
+    } else if (isPaused) {
+      stateClass = "is-paused";
+      labelText = "Пауза";
+    } else if (isSleeping) {
+      stateClass = "is-sleeping";
+      labelText = "Сон";
+    }
+    badge.classList?.toggle("paused", isPaused && !isError);
+    badge.classList?.toggle("sleeping", isSleeping && !isPaused && !isError);
+    badge.classList?.toggle("error", isError);
+    if (beacon) {
+      beacon.classList?.remove("is-active", "is-paused", "is-sleeping", "is-error");
+      beacon.classList?.add(stateClass);
+    }
+    if (label) {
+      setTextIfChanged(label, labelText);
+    } else {
+      setTextIfChanged(badge, labelText);
+    }
+  }
+  if (drawerState) {
+    setTextIfChanged(drawerState, isPaused ? "Планировщик: На паузе" : "Планировщик: Активен");
+  }
+}
+
 function applyStateData(data) {
   if (!data || !data.success) return;
   liveSlices.data.state = data;
@@ -277,39 +313,7 @@ function applyStateData(data) {
   const isPaused = Boolean(data.scheduler?.is_paused);
   const isSleeping = Boolean(data.scheduler?.night_mode_active);
   const isError = Boolean(data.maintenance?.is_maintenance);
-  const badge = document.getElementById("hud-status-badge");
-  const drawerState = document.getElementById("drawer-scheduler-state");
-  if (badge) {
-    const beacon = badge.querySelector?.(".status-beacon");
-    const label = badge.querySelector?.(".status-beacon-label");
-    let stateClass = "is-active";
-    let labelText = "Активен";
-    if (isError) {
-      stateClass = "is-error";
-      labelText = "Техработы";
-    } else if (isPaused) {
-      stateClass = "is-paused";
-      labelText = "Пауза";
-    } else if (isSleeping) {
-      stateClass = "is-sleeping";
-      labelText = "Сон";
-    }
-    badge.classList?.toggle("paused", isPaused && !isError);
-    badge.classList?.toggle("sleeping", isSleeping && !isPaused && !isError);
-    badge.classList?.toggle("error", isError);
-    if (beacon) {
-      beacon.classList?.remove("is-active", "is-paused", "is-sleeping", "is-error");
-      beacon.classList?.add(stateClass);
-    }
-    if (label) {
-      setTextIfChanged(label, labelText);
-    } else {
-      setTextIfChanged(badge, labelText);
-    }
-  }
-  if (drawerState) {
-    setTextIfChanged(drawerState, isPaused ? "Планировщик: На паузе" : "Планировщик: Активен");
-  }
+  _syncHudStatusBadge(isPaused, isSleeping, isError);
 
   const notifRev = data && data.domain_revisions ? data.domain_revisions.notifications : undefined;
   updateNotificationCounts(data.counts || {}, { revision: notifRev });
@@ -747,6 +751,16 @@ function updateConfigUI(cfg) {
   const masterText = document.getElementById("hud-master-text");
   if (masterSwitch) masterSwitch.checked = !isPaused;
   if (masterText) masterText.textContent = isPaused ? "БОТ: ВЫКЛ" : "БОТ: ВКЛ";
+  const stSlice = typeof liveSlices !== "undefined" && liveSlices.data ? liveSlices.data.state : null;
+  if (stSlice && stSlice.scheduler) {
+    stSlice.scheduler.is_paused = isPaused;
+    stSlice.scheduler.status = isPaused ? "paused" : "active";
+  }
+  _syncHudStatusBadge(
+    isPaused,
+    Boolean(stSlice?.scheduler?.night_mode_active),
+    Boolean(stSlice?.maintenance?.is_maintenance)
+  );
 
   // Sync checkboxes
   const checkboxKeys = [

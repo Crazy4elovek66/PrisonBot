@@ -95,23 +95,35 @@ async def get_account_classification_stats(
         )
         authorized_ids = {int(aid) for aid in (await session.execute(auth_stmt)).scalars().all() if aid is not None}
 
+        paused_cfg_ids = {
+            int(aid)
+            for aid in (
+                await session.execute(select(BotConfig.account_id).where(BotConfig.is_paused.is_(True)))
+            ).scalars().all()
+            if aid is not None
+        }
+        active_db_ids = {
+            int(aid)
+            for aid in (
+                await session.execute(
+                    select(Account.id).where(
+                        Account.is_active.is_(True),
+                        Account.status != "deleted",
+                        or_(Account.status.in_(ACTIVE_SLOT_STATUSES), Account.role == "superadmin"),
+                    )
+                )
+            ).scalars().all()
+            if aid is not None
+        }
+
         if runtimes:
-            active_rt_ids = [aid for aid in active_rt_ids if aid in authorized_ids]
+            active_rt_ids = [
+                aid for aid in active_rt_ids
+                if aid in authorized_ids and aid in active_db_ids and aid not in paused_cfg_ids
+            ]
             active_accounts = len(active_rt_ids)
         else:
-            active_stmt = (
-                select(Account.id)
-                .outerjoin(BotConfig, BotConfig.account_id == Account.id)
-                .where(
-                    Account.is_active.is_(True),
-                    Account.status != "deleted",
-                    Account.id.in_(authorized_ids) if authorized_ids else Account.id == -1,
-                    or_(Account.status.in_(ACTIVE_SLOT_STATUSES), Account.role == "superadmin"),
-                    or_(BotConfig.id.is_(None), BotConfig.is_paused.is_(False)),
-                )
-            )
-            active_ids = {int(aid) for aid in (await session.execute(active_stmt)).scalars().all() if aid is not None}
-            active_accounts = len(active_ids)
+            active_accounts = len(authorized_ids & active_db_ids - paused_cfg_ids)
 
     authorized_accounts = len(authorized_ids)
     pending_auth_accounts = max(0, registered_accounts - authorized_accounts)
