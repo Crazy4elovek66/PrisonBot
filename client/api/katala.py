@@ -33,17 +33,44 @@ COMBO_SCORES = {
 
 def _parse_iso_utc_safe(raw: Any) -> Optional[datetime]:
     """
-    Безопасный парсинг ISO-8601 даты (в т.ч. .NET ticks с 7 цифрами дробных секунд на Python 3.10).
+    Безопасный парсинг ISO-8601 даты, Unix timestamp (сек/мс) и .NET ticks (1-9 цифр дробных секунд).
     """
-    if not raw or not isinstance(raw, str):
+    if raw is None or isinstance(raw, bool):
+        return None
+    if isinstance(raw, (int, float)):
+        if raw <= 0:
+            return None
+        ts = float(raw)
+        if ts > 10_000_000_000:
+            ts /= 1000.0
+        try:
+            return datetime.fromtimestamp(ts, tz=timezone.utc)
+        except Exception:
+            return None
+
+    if not isinstance(raw, str):
         return None
     s = raw.strip()
-    if not s:
+    if not s or s.lower() in ("null", "none", "0"):
         return None
+
+    if re.fullmatch(r"\d+(?:\.\d+)?", s):
+        try:
+            ts = float(s)
+            if ts <= 0:
+                return None
+            if ts > 10_000_000_000:
+                ts /= 1000.0
+            return datetime.fromtimestamp(ts, tz=timezone.utc)
+        except Exception:
+            return None
+
     if s.endswith("Z"):
         s = s[:-1] + "+00:00"
-    # Нормализуем дробную часть секунд до 6 цифр для совместимости с Python <= 3.10
-    s = re.sub(r"(\.\d{6})\d+", r"\1", s)
+    elif re.search(r"[+-]\d{4}$", s):
+        s = s[:-2] + ":" + s[-2:]
+    # Нормализуем дробную часть секунд (1-9 цифр -> ровно 6 цифр)
+    s = re.sub(r"\.(\d+)", lambda m: "." + (m.group(1) + "000000")[:6], s)
     try:
         dt = datetime.fromisoformat(s)
         if dt.tzinfo is None:
@@ -114,24 +141,37 @@ def is_free_game_available(
 
     for ts_key in ("nextFreeGameAt", "nextFreeAt", "nextGameAt", "availableAt"):
         raw_ts = status_payload.get(ts_key)
-        if raw_ts:
-            dt = _parse_iso_utc_safe(str(raw_ts))
+        if raw_ts not in (None, "", 0, "0", "null", "None"):
+            dt = _parse_iso_utc_safe(raw_ts)
             if dt is None:
+                logger.warning("Катала: не удалось разобрать %s: raw=%r", ts_key, str(raw_ts)[:64])
                 return False, f"unparseable_{ts_key}"
-            rem = (dt - ref_now).total_seconds()
-            if rem > 0:
-                return False, f"next_free_in_future_{int(rem)}s"
+            if dt.year > 1970:
+                rem = (dt - ref_now).total_seconds()
+                if rem > 0:
+                    return False, f"next_free_in_future_{int(rem)}s"
 
-    last_game_str = (
+    last_game_raw = (
         status_payload.get("lastFreePlayTime")
-        or status_payload.get("lastGameTime")
-        or status_payload.get("lastFreeGameAt")
-        or status_payload.get("lastPlayTime")
+        if status_payload.get("lastFreePlayTime") not in (None, "", 0, "0", "null", "None")
+        else (
+            status_payload.get("lastGameTime")
+            or status_payload.get("lastFreeGameAt")
+            or status_payload.get("lastPlayTime")
+        )
     )
-    if last_game_str:
-        last_dt = _parse_iso_utc_safe(str(last_game_str))
+    if last_game_raw not in (None, "", 0, "0", "null", "None"):
+        last_dt = _parse_iso_utc_safe(last_game_raw)
         if last_dt is None:
+            logger.warning(
+                "Катала: не удалось разобрать дату последней игры: raw_last_free_play_time=%r",
+                str(last_game_raw)[:64],
+            )
             return False, "unparseable_last_free_play_time"
+        if last_dt.year <= 1970:
+            if paid_cost > 0:
+                return False, f"non_zero_cost_{paid_cost}"
+            return True, "ok_never_played_min_date"
         diff = (ref_now - last_dt).total_seconds()
         if diff < 86400:
             rem = max(1, int(86400.0 - diff))

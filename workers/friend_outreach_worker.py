@@ -104,6 +104,10 @@ def evaluate_outreach_candidate(
             outreach_status = "privacy_blocked"
             filter_reason = "Закрыты заявки в друзья"
             skip_reason_key = "already_sent"
+        elif raw_st == "skipped_max_friends":
+            outreach_status = "skipped_max_friends"
+            filter_reason = "У игрока лимит 5000 друзей"
+            skip_reason_key = "already_sent"
         elif raw_st == "ignored":
             outreach_status = "ignored"
             filter_reason = "Заявка проигнорирована (ранее отправлялась)"
@@ -662,13 +666,19 @@ class FriendOutreachWorker:
                             status="privacy_blocked", error_message=msg, sent_at=get_game_now_ts(), engine=self.db_engine,
                         )
                         continue
-                    if err_code in ("friends_limit_reached", "target_friends_limit_reached") or "лимит" in low_msg or "limit" in low_msg:
-                        if err_code == "target_friends_limit_reached":
-                            await record_outreach_history(
-                                self.account_id, uid, nick, cand["source"], cand["damage"], cand["authority"],
-                                status="privacy_blocked", error_message=msg, sent_at=get_game_now_ts(), engine=self.db_engine,
-                            )
-                            continue
+                    if (
+                        err_code == "target_friends_limit_reached"
+                        or "5000" in low_msg
+                        or "максимальное количество друзей" in low_msg
+                        or "maximum number of friends" in low_msg
+                        or "max friends" in low_msg
+                    ):
+                        await record_outreach_history(
+                            self.account_id, uid, nick, cand["source"], cand["damage"], cand["authority"],
+                            status="skipped_max_friends", error_message=msg[:250], sent_at=get_game_now_ts(), engine=self.db_engine,
+                        )
+                        continue
+                    if err_code == "friends_limit_reached" or "лимит" in low_msg or "limit" in low_msg:
                         self.last_error = msg or "Достигнут лимит друзей/заявок на сервере"
                         self.cooldown_until_ts = get_game_now_ts() + 1800.0
                         self.worker_status = f"Пауза ({self.last_error})"
@@ -696,6 +706,17 @@ class FriendOutreachWorker:
                         self.cooldown_until_ts = get_game_now_ts() + 300.0
                         self.worker_status = f"Пауза ({self.last_error})"
                         break
+                    if (
+                        "5000" in low_err
+                        or "максимальное количество друзей" in low_err
+                        or "maximum number of friends" in low_err
+                        or "target_friends_limit_reached" in low_err
+                    ):
+                        await record_outreach_history(
+                            self.account_id, uid, nick, cand["source"], cand["damage"], cand["authority"],
+                            status="skipped_max_friends", error_message=err_str[:250], sent_at=get_game_now_ts(), engine=self.db_engine,
+                        )
+                        continue
                     if "лимит" in low_err or "limit" in low_err:
                         self.last_error = err_str[:160]
                         self.cooldown_until_ts = get_game_now_ts() + 1800.0

@@ -142,6 +142,7 @@ def redact_snapshot_secrets(text: str) -> str:
     s = _KV_SECRET_RE.sub(r"\1<REDACTED>", s)
     s = _DSN_PASS_RE.sub(r"\1<REDACTED>\2", s)
     s = _JWT_RE.sub("<REDACTED>", s)
+    s = re.sub(r"(\bbot)\d+:[A-Za-z0-9_-]{20,}", r"\1<REDACTED_TG_TOKEN>", s, flags=re.IGNORECASE)
     return s
 
 
@@ -200,6 +201,7 @@ def _normalize_http_endpoint(raw_url: str) -> str:
         path = parsed.path or raw_url
     except Exception:
         path = raw_url.split("?")[0]
+    path = sanitize_log_message(path)
     path = _NUM_SEG_RE.sub("/{id}", path)
     return path[:120]
 
@@ -223,9 +225,26 @@ def _is_routine_noise(logger_name: str, level: str, msg: str) -> bool:
         return True
     if "apscheduler.executors" in low_logger and ("Running job" in msg or "executed successfully" in msg):
         return True
+    if "apscheduler.scheduler" in low_logger and ("Adding job tentatively" in msg or "Added job " in msg):
+        return True
+    if "workers.boss_worker" in low_logger:
+        if (
+            "Активен бой с боссом! Оставшееся HP:" in msg
+            or "Цикл проверки боссов завершен" in msg
+            or "Запуск цикла проверки боссов" in msg
+            or "Пропуск босса #" in msg
+            or "Планировщик на паузе. Пропуск боссов." in msg
+            or ("Авто-рукопашка: удар" in msg and "на КД" in msg)
+        ):
+            return True
+    if "core.scheduler" in low_logger and "Следующий цикл PrisonWorker назначен через" in msg:
+        return True
     if "Запуск цикла" in msg or "Завершение цикла" in msg or ("=== [Аккаунт" in msg and "Запуск цикла" in msg):
         return True
     return False
+
+
+_CLIENT_HTTP_PATH_RE = re.compile(r"API\s+\d{3}\s+на\s+([^\s:]+)", re.IGNORECASE)
 
 
 def analyze_24h_logs_streaming(
@@ -246,6 +265,7 @@ def analyze_24h_logs_streaming(
     open_after_captures: List[Dict[str, Any]] = []
     significant_events: List[str] = []
     total_lines_scanned = 0
+    last_httpx_err: Optional[Dict[str, Any]] = None
 
     for entry in iter_sanitized_logs_since(since_utc, log_path=log_path):
         total_lines_scanned += 1
@@ -264,6 +284,7 @@ def analyze_24h_logs_streaming(
         tail_lines.append(sanitize_log_message(str(entry.get("raw") or raw_fmt)))
 
         m_http = _HTTPX_REQ_RE.search(msg)
+        http_err_path: Optional[str] = None
         if m_http:
             method = m_http.group(1).upper()
             norm_path = _normalize_http_endpoint(m_http.group(2))
@@ -277,15 +298,38 @@ def analyze_24h_logs_streaming(
                 bucket["c2xx"] += 1
             elif 400 <= code < 500:
                 bucket["c4xx"] += 1
+                http_err_path = norm_path
                 if code == 429:
                     bucket["c429"] += 1
             elif 500 <= code < 600:
                 bucket["c5xx"] += 1
+                http_err_path = norm_path
 
         is_http_err = bool(_HTTP_ERR_STATUS_RE.search(msg))
         has_tb = "Traceback (most recent call last)" in msg
         if lvl in ("WARNING", "ERROR", "CRITICAL") or is_http_err or has_tb:
             eff_lvl = lvl if lvl in ("WARNING", "ERROR", "CRITICAL") else "ERROR"
+            merged_before: Optional[List[str]] = None
+
+            if "client.http_client" in lgr.lower() and last_httpx_err is not None:
+                m_cli = _CLIENT_HTTP_PATH_RE.search(msg)
+                cli_path = _normalize_http_endpoint(m_cli.group(1)) if m_cli else ""
+                delta_s = (ts_dt - last_httpx_err["ts_dt"]).total_seconds()
+                if 0 <= delta_s <= 2.0 and (not cli_path or cli_path == last_httpx_err["path"]):
+                    prev_sig = last_httpx_err["sig"]
+                    prev_grp = sig_groups.get(prev_sig)
+                    if prev_grp is not None:
+                        if prev_grp["count"] <= 1:
+                            sig_groups.pop(prev_sig, None)
+                        else:
+                            prev_grp["count"] -= 1
+                    prev_inc = incidents_by_sig.pop(prev_sig, None)
+                    if prev_inc is not None:
+                        merged_before = list(prev_inc.get("before_lines") or [])
+                        if prev_inc in open_after_captures:
+                            open_after_captures.remove(prev_inc)
+                    last_httpx_err = None
+
             sig = _normalize_error_signature(lgr, msg)
             grp = sig_groups.get(sig)
             if grp is None:
@@ -311,12 +355,17 @@ def analyze_24h_logs_streaming(
                 "time_msk": ts_msk_str,
                 "level": eff_lvl,
                 "signature": sig,
-                "before_lines": list(prev_window),
+                "before_lines": merged_before if merged_before is not None else list(prev_window),
                 "error_line": err_body,
                 "after_lines": [],
             }
             incidents_by_sig[sig] = inc_obj
             open_after_captures.append(inc_obj)
+
+            if "httpx" in lgr.lower() and (http_err_path or is_http_err):
+                last_httpx_err = {"ts_dt": ts_dt, "path": http_err_path or "", "sig": sig}
+            elif "client.http_client" not in lgr.lower():
+                last_httpx_err = None
 
         if not _is_routine_noise(lgr, lvl, msg):
             significant_events.append(raw_fmt)

@@ -15,6 +15,7 @@ DEFAULT_RUNTIME_LOG_PATH = _PROJECT_ROOT / "storage" / "logs" / "runtime.log"
 
 _BEARER_RE = re.compile(r"(Bearer\s+)[A-Za-z0-9._~+/=-]+", re.IGNORECASE)
 _JWT_RE = re.compile(r"eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+")
+_TG_BOT_TOKEN_RE = re.compile(r"(\bbot)\d+:[A-Za-z0-9_-]{20,}", re.IGNORECASE)
 _KV_QUERY_RE = re.compile(
     r"((?:hash|signature|tgWebAppData|initData|prisonbot_admin_session|token)\s*=\s*)[^&\s;\"']+",
     re.IGNORECASE,
@@ -43,6 +44,7 @@ def sanitize_log_message(text: Any) -> str:
 
     s = _BEARER_RE.sub(r"\1<REDACTED>", s)
     s = _JWT_RE.sub("<REDACTED_JWT>", s)
+    s = _TG_BOT_TOKEN_RE.sub(r"\1<REDACTED_TG_TOKEN>", s)
     s = _KV_QUERY_RE.sub(r"\1<REDACTED>", s)
     s = _JSON_TOKEN_RE.sub(r"\1<REDACTED>\2", s)
     return s[:2000]

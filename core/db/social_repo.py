@@ -163,14 +163,24 @@ async def get_outreach_excluded_ids(
     excluded: set[int] = set()
     async with get_session(engine) as session:
         res_h = await session.execute(
-            select(FriendOutreachHistory.target_id).where(
+            select(FriendOutreachHistory.target_id, FriendOutreachHistory.status, FriendOutreachHistory.sent_at).where(
                 FriendOutreachHistory.account_id == account_id,
-                FriendOutreachHistory.status.in_(["sent", "already_friend", "already_pending", "privacy_blocked", "accepted", "removed_friend"]),
+                FriendOutreachHistory.status.in_([
+                    "sent", "already_friend", "already_pending",
+                    "privacy_blocked", "accepted", "removed_friend",
+                    "skipped_max_friends",
+                ]),
             )
         )
-        for uid in res_h.scalars().all():
-            if uid is not None:
-                excluded.add(int(uid))
+        now_ts = time.time()
+        max_friends_cooldown_sec = 14 * 86400.0
+        for uid, st, s_at in res_h.all():
+            if uid is None:
+                continue
+            if str(st or "") == "skipped_max_friends" and s_at is not None:
+                if (now_ts - float(s_at)) > max_friends_cooldown_sec:
+                    continue
+            excluded.add(int(uid))
 
         res_l = await session.execute(
             select(SentFriendRequest.target_user_id).where(
