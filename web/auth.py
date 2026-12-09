@@ -239,6 +239,15 @@ def consume_live_ticket(ticket: Optional[str]) -> bool:
     return consume_live_ticket_info(ticket) is not None
 
 
+def revoke_live_tickets_for_account(account_id: int) -> int:
+    """Удаляет все неиспользованные SSE-тикеты указанного аккаунта (например при его удалении)."""
+    target_id = int(account_id)
+    to_del = [k for k, v in _LIVE_TICKETS.items() if _unpack_live_ticket(v)[1] == target_id]
+    for k in to_del:
+        _LIVE_TICKETS.pop(k, None)
+    return len(to_del)
+
+
 def _verify_init_data_hmac_and_date(
     init_data: str,
     bot_token: str,
@@ -375,6 +384,25 @@ async def _lookup_account_by_tg_id_safe(tg_id: int):
         return None
 
 
+async def _is_multiuser_mode_active() -> bool:
+    """Возвращает True, если задан ADMIN_TG_ID или у Account #1 привязан owner_tg_id."""
+    if int(getattr(settings, "ADMIN_TG_ID", 0) or 0) > 0:
+        return True
+    try:
+        from sqlalchemy import select
+        from bot.handlers import bot_context
+        from core.database import get_engine, get_session
+        from core.models import Account
+
+        eng = getattr(bot_context, "db_engine", None) or get_engine()
+        async with get_session(eng) as session:
+            res = await session.execute(select(Account.owner_tg_id).where(Account.id == 1))
+            owner = res.scalar_one_or_none()
+            return owner is not None
+    except Exception:
+        return False
+
+
 async def resolve_auth_principal(
     request: Request = None,
     x_telegram_init_data: Optional[str] = None,
@@ -502,13 +530,18 @@ async def verify_admin(
                 req_obj.state.principal = principal
             return True
         if principal.account_id is None:
-            if int(getattr(settings, "ADMIN_TG_ID", 0) or 0) <= 0:
+            if not await _is_multiuser_mode_active():
                 if req_obj is not None:
                     req_obj.state.principal = principal
                 return True
+            if int(getattr(settings, "ADMIN_TG_ID", 0) or 0) > 0:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Forbidden: Invalid Telegram WebApp signature or unauthorized user",
+                )
             raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Forbidden: Invalid Telegram WebApp signature or unauthorized user",
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Unauthorized: account_deleted_or_unregistered",
             )
         if principal.account_status == "waitlisted":
             raise HTTPException(

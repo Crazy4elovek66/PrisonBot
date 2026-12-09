@@ -481,3 +481,100 @@ async def test_pending_auth_1h_ttl_scheduler_15m_and_exact_slot_counts():
         assert int(job.trigger.interval.total_seconds()) == 600
     finally:
         await dispose_test_pg_engine(eng)
+
+
+@pytest.mark.asyncio
+async def test_deleted_user_cannot_fallback_to_admin_and_must_re_onboard(monkeypatch):
+    """
+    Полный цикл delete -> re-open WebApp -> forced onboarding:
+    1) Удаление #2 очищает StateHub, SSE-подписку, live-тикеты и онбординг, не затрагивая #1/#3/TrackedCandidate.
+    2) Старый/повторный X-Telegram-Init-Data удаленного пользователя #2 на /api/v1/state возвращает 401 (без фоллбэка на #1!).
+    3) /api/v1/account/me возвращает registered=False, requires_onboarding=True.
+    4) Повторная регистрация создает чистый pending_auth без сессий.
+    """
+    import asyncio
+    from types import SimpleNamespace
+    from core.models import TrackedCandidate
+    from core.onboarding import telegram_onboarding_manager
+    from core.state_hub import state_hub
+    from web.auth import consume_live_ticket_info, issue_live_ticket
+
+    eng = await create_test_pg_engine()
+    await init_db(eng)
+
+    monkeypatch.setattr(settings, "WEB_ADMIN_TOKEN", "strong_admin_token_xyz")
+    monkeypatch.setattr(settings, "TG_BOT_TOKEN", "123456:TEST_BOT_TOKEN_XYZ")
+    monkeypatch.setattr(settings, "ADMIN_TG_ID", 0)
+    monkeypatch.setattr(bot_context, "db_engine", eng)
+    set_lifecycle_manager(None)
+
+    try:
+        async with get_session(eng) as session:
+            session.add(Account(id=1, phone="tg:1", owner_tg_id=1001, nickname="Admin", role="superadmin", tier="admin", status="active", is_active=True))
+            session.add(Account(id=2, phone="tg:2202", owner_tg_id=2202, nickname="UserTwo", game_user_id=9002, role="user", tier="free", status="active", is_active=True, session_name="storage/sessions/acc_2"))
+            session.add(Account(id=3, phone="tg:3303", owner_tg_id=3303, nickname="UserThree", game_user_id=9003, role="user", tier="free", status="active", is_active=True))
+            session.add(TrackedCandidate(user_id=888001, nickname="GlobalCand", source="weekly_top"))
+            await session.flush()
+            session.add(SessionData(account_id=1, access_token="tok_admin"))
+            session.add(SessionData(account_id=2, access_token="tok_u2", refresh_token="ref_u2"))
+            session.add(SessionData(account_id=3, access_token="tok_u3"))
+            await session.execute(text("SELECT setval(pg_get_serial_sequence('accounts', 'id'), COALESCE((SELECT MAX(id) FROM accounts), 1))"))
+            await session.commit()
+
+        state_hub.update_slice(2, "profile", {"nickname": "UserTwo"})
+        sse_q: asyncio.Queue = asyncio.Queue()
+        state_hub._subscribers.setdefault(2, set()).add(sse_q)
+        ticket_u2 = issue_live_ticket(60.0, account_id=2, is_superadmin=False)
+        telegram_onboarding_manager.store_received_contact(2202, "+79991112233")
+
+        app = create_app()
+        transport = httpx.ASGITransport(app=app)
+        admin_hdr = {"X-Admin-Token": "strong_admin_token_xyz"}
+        u2_init = _make_tg_init_data(2202, settings.TG_BOT_TOKEN, "user2")
+        u2_hdr = {"X-Telegram-Init-Data": u2_init}
+
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            r_del = await client.delete("/api/v1/admin/accounts/2", headers=admin_hdr)
+            assert r_del.status_code == 200
+            assert r_del.json()["success"] is True
+
+            # SSE-подписка получила account_deleted + None и тикет отозван
+            assert state_hub.get_slice(2, "profile") is None
+            ev1 = sse_q.get_nowait()
+            ev2 = sse_q.get_nowait()
+            assert ev1["event"] == "account_deleted"
+            assert ev2 is None
+            assert consume_live_ticket_info(ticket_u2) is None
+            assert telegram_onboarding_manager.get_received_contact(2202) is None
+
+            # Рабочий эндпоинт /api/v1/state НЕ откатывается на #1, возвращает 401
+            r_state = await client.get("/api/v1/state", headers=u2_hdr)
+            assert r_state.status_code == 401
+
+            # /api/v1/account/me требует повторного онбординга
+            r_me = await client.get("/api/v1/account/me", headers=u2_hdr)
+            assert r_me.status_code == 200
+            me_data = r_me.json()
+            assert me_data["registered"] is False
+            assert me_data["requires_onboarding"] is True
+
+            # Повторная регистрация создает чистый pending_auth без сессий
+            r_reg = await client.post("/api/v1/account/register", headers=u2_hdr)
+            assert r_reg.status_code == 200
+            assert r_reg.json()["status"] == "pending_auth"
+
+            r_me2 = await client.get("/api/v1/account/me", headers=u2_hdr)
+            assert r_me2.status_code == 200
+            me2 = r_me2.json()
+            assert me2["status"] == "pending_auth"
+            assert me2["has_game_session"] is False
+            assert me2["has_tg_session"] is False
+            assert me2["requires_onboarding"] is True
+
+        # Изоляция: #1, #3 и TrackedCandidate не затронуты
+        async with get_session(eng) as session:
+            assert (await session.execute(select(Account).where(Account.id == 1))).scalar_one_or_none() is not None
+            assert (await session.execute(select(Account).where(Account.id == 3))).scalar_one_or_none() is not None
+            assert (await session.execute(select(TrackedCandidate).where(TrackedCandidate.user_id == 888001))).scalar_one_or_none() is not None
+    finally:
+        await dispose_test_pg_engine(eng)

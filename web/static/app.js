@@ -495,7 +495,14 @@ async function apiFetch(endpoint, options = {}) {
     const res = await fetch(`${API_BASE}${endpoint}`, { ...options, headers });
 
     if (res.status === 401 || res.status === 403) {
-      document.getElementById("auth-modal").style.display = "flex";
+      const hasTgInit = Boolean(window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.initData);
+      if (hasTgInit) {
+        if (typeof _obClearLocalAccountCaches === "function") _obClearLocalAccountCaches();
+        if (typeof checkOnboardingGate === "function") checkOnboardingGate();
+      } else {
+        const modal = document.getElementById("auth-modal");
+        if (modal) modal.style.display = "flex";
+      }
       throw new Error("Unauthorized");
     }
 

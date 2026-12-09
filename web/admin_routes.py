@@ -2231,7 +2231,10 @@ async def delete_admin_account(account_id: int, request: Request) -> Dict[str, A
     if acc_id == 1 or str(acc.role or "").strip().lower() == "superadmin":
         raise HTTPException(status_code=400, detail="Нельзя удалить аккаунт суперадмина")
 
-    await telegram_onboarding_manager.cancel_flow(acc_id)
+    await telegram_onboarding_manager.clear_account_onboarding(
+        acc_id,
+        tg_user_id=getattr(acc, "owner_tg_id", None),
+    )
     mgr = get_lifecycle_manager()
     if mgr is not None and acc_id in getattr(mgr, "_runtimes", {}):
         await mgr.stop_account(acc_id)
@@ -2246,7 +2249,17 @@ async def delete_admin_account(account_id: int, request: Request) -> Dict[str, A
 
     clear_last_known_resources(acc_id)
     try:
-        state_hub.clear(acc_id)
+        from web.auth import revoke_live_tickets_for_account
+        revoke_live_tickets_for_account(acc_id)
+    except Exception:
+        pass
+    try:
+        from web.deps import invalidate_subcaches
+        invalidate_subcaches(acc_id)
+    except Exception:
+        pass
+    try:
+        state_hub.clear_account(acc_id)
     except Exception:
         pass
 

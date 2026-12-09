@@ -611,6 +611,12 @@ class TelegramOnboardingManager:
                 if self._flows[target_id].account_id == int(account_id):
                     await self._close_flow(target_id)
 
+    async def clear_account_onboarding(self, account_id: int, tg_user_id: Optional[int] = None) -> None:
+        """Полностью закрывает активные потоки онбординга и очищает буфер контакта при удалении аккаунта."""
+        await self.cancel_flow(int(account_id))
+        if tg_user_id is not None:
+            self._received_contacts.pop(int(tg_user_id), None)
+
     async def _extract_init_data_from_client(self, client: Any) -> str:
         result = await client(
             functions.messages.RequestWebViewRequest(

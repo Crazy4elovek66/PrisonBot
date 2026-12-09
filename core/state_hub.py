@@ -200,6 +200,24 @@ class LiveStateHub:
             self._domains.pop(account_id, None)
             self._state_revision.pop(account_id, None)
 
+    def clear_account(self, account_id: int) -> None:
+        """Полностью удаляет кэш аккаунта и закрывает его активные SSE-подписки."""
+        acc_id = int(account_id)
+        self.clear(acc_id)
+        subs = self._subscribers.pop(acc_id, None) or set()
+        for q in list(subs):
+            for item in ({"event": "account_deleted", "data": {"account_id": acc_id}}, None):
+                try:
+                    q.put_nowait(item)
+                except asyncio.QueueFull:
+                    try:
+                        q.get_nowait()
+                        q.put_nowait(item)
+                    except Exception:
+                        pass
+                except Exception:
+                    pass
+
     def register_invalidation_callback(
         self,
         cb: Callable[[int, List[str], Optional[Dict[str, Any]], str], Any],

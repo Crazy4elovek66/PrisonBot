@@ -304,6 +304,16 @@ const liveSyncClient = (() => {
         method: "POST",
         headers: getAuthHeaders(),
       });
+      if (resp.status === 401 || resp.status === 403) {
+        const hasTgInit = Boolean(window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.initData);
+        if (hasTgInit) {
+          started = false;
+          stopDeltaFallback();
+          if (typeof _obClearLocalAccountCaches === "function") _obClearLocalAccountCaches();
+          if (typeof checkOnboardingGate === "function") checkOnboardingGate();
+          return "__ABORT_SSE__";
+        }
+      }
       if (resp.ok) {
         const data = await resp.json();
         if (data && data.ticket) {
@@ -328,6 +338,9 @@ const liveSyncClient = (() => {
 
     try {
       const streamUrl = await buildStreamUrl();
+      if (streamUrl === "__ABORT_SSE__") {
+        return;
+      }
       if (!streamUrl) {
         startDeltaFallback();
         return;
@@ -378,6 +391,14 @@ const liveSyncClient = (() => {
         }
       });
 
+      evtSource.addEventListener("account_deleted", () => {
+        if (typeof liveSyncClient !== "undefined" && typeof liveSyncClient.stop === "function") {
+          liveSyncClient.stop();
+        }
+        if (typeof _obClearLocalAccountCaches === "function") _obClearLocalAccountCaches();
+        if (typeof checkOnboardingGate === "function") checkOnboardingGate();
+      });
+
       evtSource.onerror = () => {
         try { evtSource.close(); } catch (e) { }
         evtSource = null;
@@ -401,6 +422,18 @@ const liveSyncClient = (() => {
       if (started) return;
       started = true;
       connect();
+    },
+    stop() {
+      started = false;
+      stopDeltaFallback();
+      if (reconnectTimer) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+      if (evtSource) {
+        try { evtSource.close(); } catch (e) { }
+        evtSource = null;
+      }
     },
     handleRealtimeEvent,
     onVisibilityChange() {

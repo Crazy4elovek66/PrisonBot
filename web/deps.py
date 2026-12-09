@@ -259,6 +259,25 @@ class TenantScopedAPIRoute(APIRoute):
                 principal = await resolve_auth_principal(request=request, x_telegram_init_data=init_hdr)
                 if principal is not None:
                     request.state.principal = principal
+                    if not principal.is_superadmin and principal.account_id is None:
+                        req_path = request.url.path or ""
+                        is_onboarding_route = (
+                            "/account/" in req_path
+                            or req_path.endswith("/account")
+                            or "/onboarding/" in req_path
+                            or req_path.endswith("/onboarding")
+                        )
+                        if not is_onboarding_route:
+                            from web.auth import _is_multiuser_mode_active
+                            if await _is_multiuser_mode_active():
+                                st_code = 403 if int(getattr(settings, "ADMIN_TG_ID", 0) or 0) > 0 else 401
+                                return JSONResponse(
+                                    status_code=st_code,
+                                    content={
+                                        "detail": "Unauthorized: account_deleted_or_unregistered",
+                                        "requires_onboarding": True,
+                                    },
+                                )
                     if not principal.is_superadmin and principal.account_id is not None:
                         raw_acc_id = request.query_params.get("account_id")
                         if raw_acc_id is not None and str(raw_acc_id).strip() != "":

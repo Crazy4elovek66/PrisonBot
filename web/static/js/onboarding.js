@@ -85,6 +85,38 @@ function _obHideGate() {
   }
 }
 
+function _obClearLocalAccountCaches() {
+  try {
+    if (typeof liveSyncClient !== "undefined" && typeof liveSyncClient.stop === "function") {
+      liveSyncClient.stop();
+    }
+    const toRemove = [];
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const k = localStorage.key(i);
+      if (k && (k.startsWith("obwak_state_cache_acc_") || k === "obwak_last_account_id" || k === "prisonbot_audit_sort" || k === "prison_active_section")) {
+        toRemove.push(k);
+      }
+    }
+    toRemove.forEach((k) => localStorage.removeItem(k));
+    if (typeof sessionStorage !== "undefined") {
+      sessionStorage.clear();
+    }
+    if (typeof window !== "undefined") {
+      window.playerProfile = null;
+      window._obCurrentAccountId = null;
+      if (window.liveSlices && window.liveSlices.data) {
+        window.liveSlices.data = {};
+      }
+      if (typeof document !== "undefined") {
+        document.querySelectorAll(".resource-delta").forEach((el) => {
+          el.textContent = "";
+          el.className = "resource-delta is-empty";
+        });
+      }
+    }
+  } catch (e) {}
+}
+
 function _obSyncAccountCache(accountId) {
   if (accountId == null) return;
   try {
@@ -875,13 +907,16 @@ async function checkOnboardingGate(options) {
     if (me && me.account_id != null) {
       _obSyncAccountCache(me.account_id);
     }
-    if (me.is_superadmin === true || me.status === "active") {
+    if (me && me.registered && (me.is_superadmin === true || me.status === "active") && !me.requires_onboarding) {
       _obHideGate();
       return { allowed: true, me };
     }
-    renderOnboardingGate(me, false);
+    _obClearLocalAccountCaches();
+    renderOnboardingGate(me || { registered: false, status: "pending_auth", slots: {} }, false);
     return { allowed: false, me };
   } catch (e) {
-    return { allowed: true };
+    _obClearLocalAccountCaches();
+    renderOnboardingGate({ registered: false, status: "pending_auth", slots: {} }, false);
+    return { allowed: false };
   }
 }

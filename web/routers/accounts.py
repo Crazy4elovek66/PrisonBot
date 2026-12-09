@@ -121,6 +121,7 @@ async def get_account_me(
         "nickname": acc.nickname if acc is not None else None,
         "has_game_session": has_game_session,
         "has_tg_session": has_tg_session,
+        "requires_onboarding": bool(not (acc is not None and (acc.status == "active" or principal.is_superadmin))),
         "is_running": is_running,
         "telethon_available": TelegramOnboardingManager.is_telethon_available(),
         "slots": slots,
