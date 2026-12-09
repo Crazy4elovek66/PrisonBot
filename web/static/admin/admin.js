@@ -1253,7 +1253,10 @@ async function loadAdminAccounts() {
           acc.has_proxy ? "Proxy" : null,
         ].filter(Boolean).join(" + ") || "Нет";
         const termsLabel = acc.terms_accepted_at ? `Оферта: ${acc.terms_version || "v1"}` : "Оферта: Нет";
-        const rtLabel = acc.is_paused ? "На паузе" : (acc.is_running ? `Работает (${acc.jobs_count || 0})` : "Остановлен");
+        let rtLabel = acc.is_paused ? "На паузе" : (acc.is_running ? `Работает (${acc.jobs_count || 0})` : "Остановлен");
+        if (!acc.is_paused && !acc.is_running && acc.status === "pending_auth" && acc.onboarding_step_label) {
+          rtLabel = `Остановлен - ${acc.onboarding_step_label}`;
+        }
         const firstLoginLabel = acc.first_login_msk || (acc.first_login_at || acc.created_at ? String(acc.first_login_at || acc.created_at).slice(0, 16).replace("T", " ") : "Нет данных");
         return `
           <tr>

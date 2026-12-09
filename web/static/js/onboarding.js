@@ -3,8 +3,11 @@
    ============================================================================ */
 
 let _obQrPollTimer = null;
+let _obResendTimer = null;
+let _obFloodTimer = null;
 let _obActiveFlowId = null;
 let _obOnConnectedCb = null;
+let _obVisibilityBound = false;
 
 function _obEscapeHtml(str) {
   return String(str == null ? "" : str)
@@ -40,9 +43,23 @@ async function _obRequest(path, options) {
   } catch (e) {}
   if (!resp.ok) {
     const msg = (data && (data.detail || data.message || data.error)) || `Ошибка сервера (${resp.status})`;
-    throw new Error(msg);
+    const err = new Error(msg);
+    if (data && data.flood_wait_sec != null) err.floodWaitSec = Number(data.flood_wait_sec);
+    if (data && data.code) err.code = data.code;
+    throw err;
   }
   return data;
+}
+
+function _obStopCountdowns() {
+  if (_obResendTimer) {
+    clearInterval(_obResendTimer);
+    _obResendTimer = null;
+  }
+  if (_obFloodTimer) {
+    clearInterval(_obFloodTimer);
+    _obFloodTimer = null;
+  }
 }
 
 function _obNotify(msg, type) {
@@ -60,6 +77,7 @@ function _obStopQrPolling() {
 
 function _obHideGate() {
   _obStopQrPolling();
+  _obStopCountdowns();
   const gate = document.getElementById("onboarding-gate");
   if (gate) {
     gate.style.display = "none";
@@ -204,69 +222,222 @@ function _obRenderConnectScreen(me, isReconnect) {
       </div>
 
       <div id="ob-error-box" class="ob-error" style="display:none;"></div>
+      <div id="ob-flood-banner" class="ob-warn" style="display:none;"></div>
 
-      <div class="ob-method-grid">
-        <div class="ob-card">
-          <div class="ob-card-head">
-            <span class="ob-card-title">Через ссылку из игры (initData)</span>
-            <span class="ob-badge">Без входа в Telegram</span>
+      <div id="ob-progress-steps" class="ob-progress-steps" style="display:none;">
+        <span class="ob-step-pill" data-step="1">1. Вход в Telegram</span>
+        <span class="ob-step-arrow">-&gt;</span>
+        <span class="ob-step-pill" data-step="2">2. Подключение к Тюряге</span>
+        <span class="ob-step-arrow">-&gt;</span>
+        <span class="ob-step-pill" data-step="3">3. Готово!</span>
+      </div>
+
+      <div class="ob-card ob-card-primary">
+        <div class="ob-card-head">
+          <span class="ob-card-title">Вход по номеру телефона</span>
+          <span class="ob-badge ob-badge-accent">Рекомендуется для телефона</span>
+        </div>
+        <p class="ob-card-desc">Бот автоматически подключит игровой профиль и продлит доступ при сбросе сессии. Личные чаты не читаются.</p>
+
+        ${telethonOk ? `
+        <div class="ob-tg-tabs">
+          <button type="button" class="ob-tg-tab active" data-tg-mode="phone">По номеру телефона</button>
+          <button type="button" class="ob-tg-tab" data-tg-mode="qr">По QR-коду (ПК)</button>
+        </div>
+
+        <div id="ob-tg-phone-pane" class="ob-tg-pane">
+          <div id="ob-tg-phone-start-step" class="ob-tg-step-box">
+            <button type="button" id="ob-btn-request-contact" class="btn btn-primary ob-btn-full ob-btn-lg">Поделиться номером (1 тап)</button>
+            <div class="ob-divider"><span>или введите номер вручную</span></div>
+            <input type="tel" id="ob-tg-phone" class="ob-input" inputmode="tel" autocomplete="tel" placeholder="+7 999 123-45-67">
+            <button type="button" id="ob-btn-tg-send-code" class="btn btn-secondary ob-btn-full">Получить код</button>
           </div>
-          <p class="ob-card-desc">Автопродление работает само; обновить ссылку нужно только при редком сбросе сессии игрой.</p>
+
+          <div id="ob-tg-code-step" class="ob-tg-step-box" style="display:none;">
+            <div id="ob-tg-masked-phone-lbl" class="ob-hint-pill"></div>
+            <div class="ob-qr-hint">Код придет в чат от Telegram. Введите 5 цифр сюда, не пересылая сообщение.</div>
+            <input type="text" id="ob-tg-code" class="ob-input ob-input-code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="12345">
+            <button type="button" id="ob-btn-tg-verify-code" class="btn btn-primary ob-btn-full">Подтвердить</button>
+            <div class="ob-inline-actions">
+              <button type="button" id="ob-btn-tg-resend" class="btn btn-secondary btn-sm">Отправить код повторно</button>
+              <button type="button" id="ob-btn-tg-change-phone" class="btn btn-secondary btn-sm">Изменить номер</button>
+            </div>
+          </div>
+
+          <div id="ob-tg-2fa-wrap" class="ob-tg-step-box" style="display:none;">
+            <div id="ob-tg-2fa-masked-lbl" class="ob-hint-pill"></div>
+            <div class="ob-qr-hint">На аккаунте включен облачный пароль (2FA). Введите его для завершения входа.</div>
+            <div id="ob-tg-2fa-hint" class="ob-hint-pill" style="display:none;"></div>
+            <div class="ob-pwd-row">
+              <input type="password" id="ob-tg-2fa" class="ob-input" autocomplete="current-password" placeholder="Облачный пароль (2FA)">
+              <button type="button" id="ob-btn-toggle-2fa" class="btn btn-secondary btn-sm">Показать</button>
+            </div>
+            <button type="button" id="ob-btn-tg-verify-2fa" class="btn btn-primary ob-btn-full">Подтвердить 2FA</button>
+            <button type="button" id="ob-btn-tg-2fa-cancel" class="btn btn-secondary btn-sm ob-btn-full">Изменить номер</button>
+          </div>
+
+          <div id="ob-tg-retry-game-wrap" class="ob-tg-step-box" style="display:none;">
+            <div class="ob-qr-hint">Вход в Telegram выполнен, но игровой сервер временно не ответил. Нажмите кнопку ниже, чтобы завершить подключение без повторного ввода кода.</div>
+            <button type="button" id="ob-btn-retry-game" class="btn btn-primary ob-btn-full">Повторить подключение к игре</button>
+          </div>
+        </div>
+
+        <div id="ob-tg-qr-pane" class="ob-tg-pane" style="display:none;">
+          <button type="button" id="ob-btn-tg-qr-start" class="btn btn-primary ob-btn-full">Показать QR-код</button>
+          <div id="ob-tg-qr-box" class="ob-qr-box" style="display:none;">
+            <img id="ob-tg-qr-img" alt="QR для входа в Telegram" class="ob-qr-img">
+            <div class="ob-qr-hint">Отсканируйте QR-код на другом устройстве: Telegram -&gt; Настройки -&gt; Устройства -&gt; Подключить устройство. Код обновляется автоматически.</div>
+            <button type="button" id="ob-btn-qr-copy" class="btn btn-secondary btn-sm">Скопировать ссылку</button>
+            <div id="ob-tg-qr-2fa-wrap" style="display:none; width:100%;">
+              <input type="password" id="ob-tg-qr-2fa" class="ob-input" placeholder="Облачный пароль (2FA)">
+              <button type="button" id="ob-btn-tg-qr-2fa" class="btn btn-primary ob-btn-full">Подтвердить 2FA</button>
+            </div>
+          </div>
+        </div>
+        ` : `<div class="ob-warn">Вход через Telegram на сервере отключен - используйте способ ниже.</div>`}
+      </div>
+
+      <details class="ob-guide ob-advanced-spoiler">
+        <summary>Для продвинутых (ручной ввод initData)</summary>
+        <div class="ob-advanced-body">
+          <p class="ob-card-desc">Подходит для ПК/WebView без входа в Telegram. Автопродление работает само при наличии refreshToken.</p>
           <textarea id="ob-initdata-input" class="ob-textarea" rows="3" placeholder="Вставьте полную ссылку с tgWebAppData=... или строку initData"></textarea>
-          <details class="ob-guide">
-            <summary>Как получить ссылку за 10 секунд (3 шага)</summary>
-            <ol>
-              <li>Откройте игру в Telegram (Desktop или Web).</li>
-              <li>Нажмите правой кнопкой / в меню WebView выберите «Копировать ссылку» или скопируйте URL с tgWebAppData.</li>
-              <li>Вставьте ссылку в поле выше и нажмите «Подключить игру».</li>
-            </ol>
-          </details>
           <button type="button" id="ob-btn-connect-initdata" class="btn btn-primary ob-btn-full">Подключить игру</button>
         </div>
-
-        <div class="ob-card">
-          <div class="ob-card-head">
-            <span class="ob-card-title">Через Telegram (код или QR)</span>
-            <span class="ob-badge ob-badge-accent">Полный автопилот</span>
-          </div>
-          <p class="ob-card-desc">Не нужно искать ссылку вручную, бот сам восстановит доступ даже после сброса сессии игрой. Личные чаты не читаются, сессию можно отключить в настройках Telegram.</p>
-
-          ${telethonOk ? `
-          <div class="ob-tg-tabs">
-            <button type="button" class="ob-tg-tab active" data-tg-mode="phone">По номеру и коду</button>
-            <button type="button" class="ob-tg-tab" data-tg-mode="qr">По QR-коду</button>
-          </div>
-
-          <div id="ob-tg-phone-pane" class="ob-tg-pane">
-            <input type="tel" id="ob-tg-phone" class="ob-input" placeholder="+7 999 123-45-67 или 9991234567">
-            <button type="button" id="ob-btn-tg-send-code" class="btn btn-primary ob-btn-full">Отправить код</button>
-
-            <div id="ob-tg-code-step" style="display:none;">
-              <input type="text" id="ob-tg-code" class="ob-input" placeholder="Код из Telegram">
-              <div id="ob-tg-2fa-wrap" style="display:none;">
-                <input type="password" id="ob-tg-2fa" class="ob-input" placeholder="Облачный пароль (2FA)">
-              </div>
-              <button type="button" id="ob-btn-tg-verify-code" class="btn btn-primary ob-btn-full">Подтвердить вход</button>
-            </div>
-          </div>
-
-          <div id="ob-tg-qr-pane" class="ob-tg-pane" style="display:none;">
-            <button type="button" id="ob-btn-tg-qr-start" class="btn btn-primary ob-btn-full">Показать QR-код</button>
-            <div id="ob-tg-qr-box" class="ob-qr-box" style="display:none;">
-              <img id="ob-tg-qr-img" alt="QR для входа в Telegram" class="ob-qr-img">
-              <div class="ob-qr-hint">Отсканируйте QR-код на другом устройстве: Telegram -> Настройки -> Устройства -> Подключить устройство. Код обновляется автоматически.</div>
-              <button type="button" id="ob-btn-qr-copy" class="btn btn-secondary btn-sm">Скопировать ссылку</button>
-              <div id="ob-tg-qr-2fa-wrap" style="display:none; width:100%;">
-                <input type="password" id="ob-tg-qr-2fa" class="ob-input" placeholder="Облачный пароль (2FA)">
-                <button type="button" id="ob-btn-tg-qr-2fa" class="btn btn-primary ob-btn-full">Подтвердить 2FA</button>
-              </div>
-            </div>
-          </div>
-          ` : `<div class="ob-warn">Вход через Telegram на сервере отключен - используйте способ через ссылку из игры.</div>`}
-        </div>
-      </div>
+      </details>
     </div>
   `;
+}
+
+function _obSetProgressStep(stepNum) {
+  const wrap = document.getElementById("ob-progress-steps");
+  if (!wrap) return;
+  if (!stepNum) {
+    wrap.style.display = "none";
+    return;
+  }
+  wrap.style.display = "flex";
+  wrap.querySelectorAll(".ob-step-pill").forEach((el) => {
+    const n = Number(el.getAttribute("data-step") || 0);
+    el.classList.toggle("active", n === stepNum);
+    el.classList.toggle("done", n < stepNum);
+  });
+}
+
+function _obStartResendCountdown(seconds) {
+  if (_obResendTimer) clearInterval(_obResendTimer);
+  const btn = document.getElementById("ob-btn-tg-resend");
+  if (!btn) return;
+  let rem = Math.max(0, Number(seconds || 0));
+  const update = () => {
+    if (rem <= 0) {
+      clearInterval(_obResendTimer);
+      _obResendTimer = null;
+      btn.disabled = false;
+      btn.textContent = "Отправить код повторно";
+      return;
+    }
+    btn.disabled = true;
+    btn.textContent = `Повторно через ${rem}с`;
+    rem -= 1;
+  };
+  update();
+  if (rem > 0) _obResendTimer = setInterval(update, 1000);
+}
+
+function _obStartFloodCountdown(seconds) {
+  if (_obFloodTimer) clearInterval(_obFloodTimer);
+  const banner = document.getElementById("ob-flood-banner");
+  if (!banner) return;
+  let rem = Math.max(0, Number(seconds || 0));
+  const buttons = [
+    document.getElementById("ob-btn-request-contact"),
+    document.getElementById("ob-btn-tg-send-code"),
+    document.getElementById("ob-btn-tg-verify-code"),
+    document.getElementById("ob-btn-tg-verify-2fa"),
+  ].filter(Boolean);
+
+  const update = () => {
+    if (rem <= 0) {
+      clearInterval(_obFloodTimer);
+      _obFloodTimer = null;
+      banner.style.display = "none";
+      buttons.forEach((b) => { b.disabled = false; });
+      return;
+    }
+    banner.style.display = "block";
+    banner.textContent = `Ограничение Telegram: повторите через ${rem} сек.`;
+    buttons.forEach((b) => { b.disabled = true; });
+    rem -= 1;
+  };
+  update();
+  if (rem > 0) _obFloodTimer = setInterval(update, 1000);
+}
+
+function _obApplyPhoneStepUI(step, info) {
+  const startStep = document.getElementById("ob-tg-phone-start-step");
+  const codeStep = document.getElementById("ob-tg-code-step");
+  const twoFaStep = document.getElementById("ob-tg-2fa-wrap");
+  const retryGameStep = document.getElementById("ob-tg-retry-game-wrap");
+  if (!startStep || !codeStep || !twoFaStep) return;
+
+  const data = info || {};
+  const masked = data.masked_phone || "";
+  startStep.style.display = step === "choose_method" || step === "start" ? "flex" : "none";
+  codeStep.style.display = step === "waiting_code" ? "flex" : "none";
+  twoFaStep.style.display = step === "waiting_2fa" ? "flex" : "none";
+  if (retryGameStep) retryGameStep.style.display = step === "game_connect_error" ? "flex" : "none";
+
+  if (step === "waiting_code") {
+    const lbl = document.getElementById("ob-tg-masked-phone-lbl");
+    if (lbl) lbl.textContent = masked ? `Номер: ${masked}` : "Ожидание 5-значного кода";
+    if (data.resend_after_sec != null) _obStartResendCountdown(data.resend_after_sec);
+    _obSetProgressStep(1);
+  } else if (step === "waiting_2fa") {
+    const lbl2 = document.getElementById("ob-tg-2fa-masked-lbl");
+    if (lbl2) lbl2.textContent = masked ? `Номер: ${masked}` : "Подтверждение облачного пароля";
+    const hintEl = document.getElementById("ob-tg-2fa-hint");
+    if (hintEl) {
+      if (data.password_hint) {
+        hintEl.textContent = `Подсказка Telegram: ${data.password_hint}`;
+        hintEl.style.display = "block";
+      } else {
+        hintEl.style.display = "none";
+      }
+    }
+    _obSetProgressStep(1);
+  } else if (step === "connecting_game" || step === "game_connect_error") {
+    _obSetProgressStep(2);
+  } else {
+    _obSetProgressStep(0);
+  }
+  if (data.flood_wait_sec > 0) {
+    _obStartFloodCountdown(data.flood_wait_sec);
+  }
+}
+
+async function _obSyncServerOnboardingStatus() {
+  const gate = document.getElementById("onboarding-gate");
+  if (!gate || gate.style.display === "none") return;
+  try {
+    const st = await _obRequest("/onboarding/status");
+    if (!st) return;
+    if (st.onboarding_step === "completed" || st.status === "active") {
+      await _obHandleSuccess(st);
+      return;
+    }
+    if (st.flow_id) _obActiveFlowId = st.flow_id;
+    if (st.onboarding_step === "waiting_code" || st.onboarding_step === "waiting_2fa" || st.onboarding_step === "game_connect_error") {
+      const phonePane = document.getElementById("ob-tg-phone-pane");
+      const qrPane = document.getElementById("ob-tg-qr-pane");
+      if (phonePane) phonePane.style.display = "flex";
+      if (qrPane) qrPane.style.display = "none";
+      document.querySelectorAll(".ob-tg-tab").forEach((t) => {
+        t.classList.toggle("active", t.getAttribute("data-tg-mode") === "phone");
+      });
+      _obApplyPhoneStepUI(st.onboarding_step, st);
+    }
+  } catch (e) {}
 }
 
 function _obBindHandlers(me, isReconnect) {
@@ -334,23 +505,77 @@ function _obBindHandlers(me, isReconnect) {
     };
   });
 
+  async function _startPhoneWithNumber(phoneVal) {
+    _obSetError("");
+    try {
+      const res = await _obRequest("/onboarding/phone/start", {
+        method: "POST",
+        body: { phone: phoneVal },
+      });
+      _obActiveFlowId = res.flow_id;
+      _obApplyPhoneStepUI("waiting_code", res);
+      _obNotify("Код отправлен в Telegram", "success");
+    } catch (e) {
+      _obSetError(e.message);
+      if (e.floodWaitSec > 0) _obStartFloodCountdown(e.floodWaitSec);
+    }
+  }
+
+  const btnRequestContact = document.getElementById("ob-btn-request-contact");
+  if (btnRequestContact) {
+    btnRequestContact.onclick = async () => {
+      _obSetError("");
+      const tgApp = window.Telegram && window.Telegram.WebApp;
+      if (!tgApp || typeof tgApp.requestContact !== "function") {
+        _obSetError("Ваш клиент не поддерживает быструю отправку контакта. Введите номер вручную ниже.");
+        return;
+      }
+      btnRequestContact.disabled = true;
+      try {
+        tgApp.requestContact(async (ok, response) => {
+          if (!ok) {
+            btnRequestContact.disabled = false;
+            return;
+          }
+          const directPhone = response && response.responseUnsafe && response.responseUnsafe.contact && response.responseUnsafe.contact.phone_number;
+          if (directPhone) {
+            await _startPhoneWithNumber(directPhone);
+            btnRequestContact.disabled = false;
+            return;
+          }
+          // Поллинг GET /onboarding/status (до 5 сек) для подхвата контакта из bot/handlers.py
+          let foundPhone = null;
+          for (let i = 0; i < 10; i += 1) {
+            await new Promise((r) => setTimeout(r, 500));
+            try {
+              const st = await _obRequest("/onboarding/status");
+              if (st && st.received_contact_phone) {
+                foundPhone = st.received_contact_phone;
+                break;
+              }
+            } catch (err) {}
+          }
+          if (foundPhone) {
+            await _startPhoneWithNumber(foundPhone);
+          } else {
+            _obSetError("Не удалось получить номер автоматически. Введите номер вручную ниже.");
+          }
+          btnRequestContact.disabled = false;
+        });
+      } catch (e) {
+        btnRequestContact.disabled = false;
+        _obSetError("Введите номер вручную ниже.");
+      }
+    };
+  }
+
   const btnSendCode = document.getElementById("ob-btn-tg-send-code");
   if (btnSendCode) {
     btnSendCode.onclick = async () => {
-      _obSetError("");
       const phone = (document.getElementById("ob-tg-phone")?.value || "").trim();
       btnSendCode.disabled = true;
       try {
-        const res = await _obRequest("/account/connect/tg/phone/start", {
-          method: "POST",
-          body: { phone },
-        });
-        _obActiveFlowId = res.flow_id;
-        const step = document.getElementById("ob-tg-code-step");
-        if (step) step.style.display = "flex";
-        _obNotify("Код отправлен в Telegram", "success");
-      } catch (e) {
-        _obSetError(e.message);
+        await _startPhoneWithNumber(phone);
       } finally {
         btnSendCode.disabled = false;
       }
@@ -362,24 +587,124 @@ function _obBindHandlers(me, isReconnect) {
     btnVerifyCode.onclick = async () => {
       _obSetError("");
       const code = (document.getElementById("ob-tg-code")?.value || "").trim();
-      const password = document.getElementById("ob-tg-2fa")?.value || "";
       btnVerifyCode.disabled = true;
+      _obSetProgressStep(1);
       try {
-        const res = await _obRequest("/account/connect/tg/phone/verify", {
+        const res = await _obRequest("/onboarding/phone/verify", {
           method: "POST",
-          body: { flow_id: _obActiveFlowId, code, password: password || undefined },
+          body: { flow_id: _obActiveFlowId, code },
         });
-        if (res.state === "awaiting_2fa") {
-          const wrap = document.getElementById("ob-tg-2fa-wrap");
-          if (wrap) wrap.style.display = "block";
+        if (res.state === "awaiting_2fa" || res.status === "waiting_2fa") {
+          _obApplyPhoneStepUI("waiting_2fa", res);
           _obNotify("Введите облачный пароль (2FA)", "info");
-        } else if (res.status === "active") {
+        } else if (res.status === "active" || res.onboarding_step === "completed") {
+          _obSetProgressStep(3);
+          await _obHandleSuccess(res);
+        }
+      } catch (e) {
+        _obSetError(e.message);
+        if (e.floodWaitSec > 0) _obStartFloodCountdown(e.floodWaitSec);
+        if (e.code === "game_connect_retryable") {
+          _obApplyPhoneStepUI("game_connect_error", {});
+        }
+      } finally {
+        btnVerifyCode.disabled = false;
+      }
+    };
+  }
+
+  const btnVerify2fa = document.getElementById("ob-btn-tg-verify-2fa");
+  if (btnVerify2fa) {
+    btnVerify2fa.onclick = async () => {
+      _obSetError("");
+      const password = document.getElementById("ob-tg-2fa")?.value || "";
+      btnVerify2fa.disabled = true;
+      _obSetProgressStep(2);
+      try {
+        const res = await _obRequest("/onboarding/phone/2fa", {
+          method: "POST",
+          body: { flow_id: _obActiveFlowId, password },
+        });
+        if (res.status === "active" || res.onboarding_step === "completed") {
+          _obSetProgressStep(3);
+          await _obHandleSuccess(res);
+        }
+      } catch (e) {
+        _obSetError(e.message);
+        if (e.floodWaitSec > 0) _obStartFloodCountdown(e.floodWaitSec);
+        if (e.code === "game_connect_retryable") {
+          _obApplyPhoneStepUI("game_connect_error", {});
+        }
+      } finally {
+        btnVerify2fa.disabled = false;
+      }
+    };
+  }
+
+  const btnToggle2fa = document.getElementById("ob-btn-toggle-2fa");
+  if (btnToggle2fa) {
+    btnToggle2fa.onclick = () => {
+      const inp = document.getElementById("ob-tg-2fa");
+      if (!inp) return;
+      const isPwd = inp.type === "password";
+      inp.type = isPwd ? "text" : "password";
+      btnToggle2fa.textContent = isPwd ? "Скрыть" : "Показать";
+    };
+  }
+
+  const btnResend = document.getElementById("ob-btn-tg-resend");
+  if (btnResend) {
+    btnResend.onclick = async () => {
+      _obSetError("");
+      btnResend.disabled = true;
+      try {
+        const res = await _obRequest("/onboarding/phone/resend", {
+          method: "POST",
+          body: { flow_id: _obActiveFlowId },
+        });
+        _obStartResendCountdown(res.resend_after_sec || 60);
+        _obNotify("Код отправлен повторно", "success");
+      } catch (e) {
+        _obSetError(e.message);
+        if (e.floodWaitSec > 0) _obStartResendCountdown(e.floodWaitSec);
+      }
+    };
+  }
+
+  async function _cancelPhoneFlow() {
+    _obSetError("");
+    _obStopCountdowns();
+    try {
+      await _obRequest("/onboarding/phone/cancel", {
+        method: "POST",
+        body: { flow_id: _obActiveFlowId },
+      });
+    } catch (e) {}
+    _obActiveFlowId = null;
+    _obApplyPhoneStepUI("choose_method", {});
+  }
+
+  const btnChangePhone = document.getElementById("ob-btn-tg-change-phone");
+  if (btnChangePhone) btnChangePhone.onclick = _cancelPhoneFlow;
+  const btnCancel2fa = document.getElementById("ob-btn-tg-2fa-cancel");
+  if (btnCancel2fa) btnCancel2fa.onclick = _cancelPhoneFlow;
+
+  const btnRetryGame = document.getElementById("ob-btn-retry-game");
+  if (btnRetryGame) {
+    btnRetryGame.onclick = async () => {
+      _obSetError("");
+      btnRetryGame.disabled = true;
+      _obSetProgressStep(2);
+      try {
+        const res = await _obRequest("/onboarding/game/retry", { method: "POST" });
+        if (res.status === "active" || res.onboarding_step === "completed") {
+          _obSetProgressStep(3);
           await _obHandleSuccess(res);
         }
       } catch (e) {
         _obSetError(e.message);
       } finally {
-        btnVerifyCode.disabled = false;
+        btnRetryGame.disabled = false;
       }
     };
   }
@@ -496,6 +821,17 @@ function renderOnboardingGate(me, isReconnect) {
   gate.innerHTML = html;
   gate.style.display = "flex";
   _obBindHandlers(me, Boolean(isReconnect));
+  if (me && me.registered && me.status !== "waitlisted" && me.status !== "suspended") {
+    _obSyncServerOnboardingStatus();
+  }
+  if (!_obVisibilityBound && typeof document !== "undefined") {
+    _obVisibilityBound = true;
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible") {
+        _obSyncServerOnboardingStatus();
+      }
+    });
+  }
 }
 
 async function openReconnectModal() {

@@ -2,7 +2,7 @@ import html
 import logging
 from typing import Any, Optional
 
-from aiogram import Router
+from aiogram import F, Router
 from aiogram.filters import Command
 from aiogram.types import (
     BotCommand,
@@ -162,6 +162,40 @@ async def cmd_start(message: Message) -> None:
 
 
 cmd_public_start = cmd_start
+
+
+@public_bot_router.message(F.contact)
+async def handle_onboarding_contact(message: Message) -> None:
+    """Безопасно принимает контакт из Telegram.WebApp.requestContact() для проходящих онбординг."""
+    user = getattr(message, "from_user", None)
+    contact = getattr(message, "contact", None)
+    if user is None or contact is None or not getattr(user, "id", None):
+        return
+
+    from_uid = int(user.id)
+    contact_uid = getattr(contact, "user_id", None)
+    if contact_uid is None or int(contact_uid) != from_uid:
+        await message.answer("Можно использовать только собственный контакт Telegram.")
+        return
+
+    phone_raw = getattr(contact, "phone_number", None)
+    if not phone_raw:
+        return
+
+    eng = getattr(bot_context, "db_engine", None)
+    if eng is not None:
+        from core.database import get_account_by_tg_id
+        acc = await get_account_by_tg_id(from_uid, engine=eng)
+        if acc is None or acc.status in ("waitlisted", "suspended"):
+            return
+
+    from core.onboarding import OnboardingError, mask_phone_number, telegram_onboarding_manager
+    try:
+        clean_phone = telegram_onboarding_manager.store_received_contact(from_uid, str(phone_raw))
+        logger.info("Получен контакт для онбординга tg_id=%s (%s)", from_uid, mask_phone_number(clean_phone))
+        await message.answer("Номер получен, вернитесь в окно подключения для ввода кода.")
+    except OnboardingError:
+        await message.answer("Не удалось распознать номер телефона. Введите его вручную в окне подключения.")
 
 
 async def setup_bot_ui(bot: Any, webapp_url: Optional[str] = None) -> None:

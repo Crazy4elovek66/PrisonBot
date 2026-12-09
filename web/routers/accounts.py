@@ -6,6 +6,7 @@ import hmac
 from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, Body, Header, HTTPException, Request, status
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from sqlalchemy import select
 
@@ -224,6 +225,17 @@ class TgCancelPayload(BaseModel):
     flow_id: Optional[str] = None
 
 
+class OnboardingPhoneVerifyPayload(BaseModel):
+    flow_id: Optional[str] = None
+    code: Optional[str] = None
+    password: Optional[str] = None
+
+
+class OnboardingPhone2faPayload(BaseModel):
+    password: str
+    flow_id: Optional[str] = None
+
+
 async def _resolve_connectable_account(principal: AuthPrincipal, eng: Any) -> Account:
     acc = None
     if principal.tg_id is not None:
@@ -439,3 +451,193 @@ async def post_account_disconnect(
         "account_id": acc.id,
         "status": "active" if acc.role == "superadmin" else "pending_auth",
     }
+
+
+def _onboarding_error_response(exc: OnboardingError) -> JSONResponse:
+    payload: Dict[str, Any] = {
+        "success": False,
+        "detail": exc.message,
+        "code": exc.code,
+    }
+    if exc.flood_wait_sec is not None:
+        payload["flood_wait_sec"] = int(exc.flood_wait_sec)
+    return JSONResponse(status_code=exc.status_code, content=payload)
+
+
+@public_subrouter.get("/onboarding/status")
+async def get_onboarding_status_route(
+    request: Request,
+    x_telegram_init_data: Optional[str] = Header(None, alias="X-Telegram-Init-Data"),
+    x_admin_token: Optional[str] = Header(None, alias="X-Admin-Token"),
+) -> Dict[str, Any]:
+    """Возвращает текущий шаг онбординга, состояние phone/2FA/QR потока и принятый контакт."""
+    principal = await _require_account_caller(request, x_telegram_init_data, x_admin_token)
+    eng = _resolve_db_engine()
+    acc = None
+    if principal.tg_id is not None:
+        acc = await get_account_by_tg_id(principal.tg_id, engine=eng)
+    if acc is None and principal.account_id is not None:
+        acc = await get_account_by_id(principal.account_id, engine=eng)
+
+    has_game_session = False
+    if acc is not None:
+        async with get_session(eng) as session:
+            s_res = await session.execute(select(SessionData).where(SessionData.account_id == acc.id))
+            sess = s_res.scalar_one_or_none()
+            has_game_session = bool(sess and (sess.access_token or sess.refresh_token))
+
+    st = telegram_onboarding_manager.get_onboarding_status(
+        acc,
+        has_game_session=has_game_session,
+        tg_user_id=principal.tg_id,
+    )
+    return {
+        "success": True,
+        "registered": acc is not None,
+        "account_id": acc.id if acc is not None else principal.account_id,
+        "status": acc.status if acc is not None else principal.account_status,
+        "telethon_available": TelegramOnboardingManager.is_telethon_available(),
+        **st,
+    }
+
+
+@public_subrouter.post("/onboarding/phone/start")
+async def post_onboarding_phone_start(
+    payload: TgPhoneStartPayload,
+    request: Request,
+    x_telegram_init_data: Optional[str] = Header(None, alias="X-Telegram-Init-Data"),
+    x_admin_token: Optional[str] = Header(None, alias="X-Admin-Token"),
+):
+    principal = await _require_account_caller(request, x_telegram_init_data, x_admin_token)
+    eng = _resolve_db_engine()
+    acc = await _resolve_connectable_account(principal, eng)
+    try:
+        res = await telegram_onboarding_manager.start_phone_login(acc.id, payload.phone)
+        return {"success": True, **res}
+    except OnboardingError as exc:
+        return _onboarding_error_response(exc)
+
+
+@public_subrouter.post("/onboarding/phone/verify")
+async def post_onboarding_phone_verify(
+    payload: OnboardingPhoneVerifyPayload,
+    request: Request,
+    x_telegram_init_data: Optional[str] = Header(None, alias="X-Telegram-Init-Data"),
+    x_admin_token: Optional[str] = Header(None, alias="X-Admin-Token"),
+):
+    principal = await _require_account_caller(request, x_telegram_init_data, x_admin_token)
+    eng = _resolve_db_engine()
+    acc = await _resolve_connectable_account(principal, eng)
+    try:
+        res = await telegram_onboarding_manager.verify_phone_code(
+            acc.id,
+            flow_id=payload.flow_id,
+            code=payload.code,
+            password=payload.password,
+            db_engine=eng,
+            lifecycle_manager=get_lifecycle_manager(),
+        )
+        if isinstance(res, dict) and res.get("game_user_id"):
+            from core.admin_observer import notify_user_authorized
+            notify_user_authorized(
+                account_id=int(acc.id),
+                tg_id=getattr(acc, "owner_tg_id", None),
+                username=getattr(acc, "owner_username", None),
+                full_name=getattr(acc, "nickname", None),
+                game_user_id=res.get("game_user_id"),
+                nickname=res.get("nickname"),
+                method="tg_phone",
+                is_new=bool(getattr(acc, "game_user_id", None) is None),
+            )
+        return {"success": True, **res}
+    except OnboardingError as exc:
+        return _onboarding_error_response(exc)
+
+
+@public_subrouter.post("/onboarding/phone/2fa")
+async def post_onboarding_phone_2fa(
+    payload: OnboardingPhone2faPayload,
+    request: Request,
+    x_telegram_init_data: Optional[str] = Header(None, alias="X-Telegram-Init-Data"),
+    x_admin_token: Optional[str] = Header(None, alias="X-Admin-Token"),
+):
+    principal = await _require_account_caller(request, x_telegram_init_data, x_admin_token)
+    eng = _resolve_db_engine()
+    acc = await _resolve_connectable_account(principal, eng)
+    try:
+        res = await telegram_onboarding_manager.verify_phone_2fa(
+            acc.id,
+            payload.password,
+            flow_id=payload.flow_id,
+            db_engine=eng,
+            lifecycle_manager=get_lifecycle_manager(),
+        )
+        if isinstance(res, dict) and res.get("game_user_id"):
+            from core.admin_observer import notify_user_authorized
+            notify_user_authorized(
+                account_id=int(acc.id),
+                tg_id=getattr(acc, "owner_tg_id", None),
+                username=getattr(acc, "owner_username", None),
+                full_name=getattr(acc, "nickname", None),
+                game_user_id=res.get("game_user_id"),
+                nickname=res.get("nickname"),
+                method="tg_phone",
+                is_new=bool(getattr(acc, "game_user_id", None) is None),
+            )
+        return {"success": True, **res}
+    except OnboardingError as exc:
+        return _onboarding_error_response(exc)
+
+
+@public_subrouter.post("/onboarding/phone/resend")
+async def post_onboarding_phone_resend(
+    request: Request,
+    payload: Optional[TgCancelPayload] = Body(None),
+    x_telegram_init_data: Optional[str] = Header(None, alias="X-Telegram-Init-Data"),
+    x_admin_token: Optional[str] = Header(None, alias="X-Admin-Token"),
+):
+    principal = await _require_account_caller(request, x_telegram_init_data, x_admin_token)
+    eng = _resolve_db_engine()
+    acc = await _resolve_connectable_account(principal, eng)
+    try:
+        res = await telegram_onboarding_manager.resend_phone_code(
+            acc.id,
+            flow_id=payload.flow_id if payload else None,
+        )
+        return {"success": True, **res}
+    except OnboardingError as exc:
+        return _onboarding_error_response(exc)
+
+
+@public_subrouter.post("/onboarding/phone/cancel")
+async def post_onboarding_phone_cancel(
+    request: Request,
+    payload: Optional[TgCancelPayload] = Body(None),
+    x_telegram_init_data: Optional[str] = Header(None, alias="X-Telegram-Init-Data"),
+    x_admin_token: Optional[str] = Header(None, alias="X-Admin-Token"),
+) -> Dict[str, Any]:
+    principal = await _require_account_caller(request, x_telegram_init_data, x_admin_token)
+    eng = _resolve_db_engine()
+    acc = await _resolve_connectable_account(principal, eng)
+    await telegram_onboarding_manager.cancel_flow(acc.id, flow_id=payload.flow_id if payload else None)
+    return {"success": True, "onboarding_step": "choose_method"}
+
+
+@public_subrouter.post("/onboarding/game/retry")
+async def post_onboarding_game_retry(
+    request: Request,
+    x_telegram_init_data: Optional[str] = Header(None, alias="X-Telegram-Init-Data"),
+    x_admin_token: Optional[str] = Header(None, alias="X-Admin-Token"),
+):
+    principal = await _require_account_caller(request, x_telegram_init_data, x_admin_token)
+    eng = _resolve_db_engine()
+    acc = await _resolve_connectable_account(principal, eng)
+    try:
+        res = await telegram_onboarding_manager.retry_game_connection(
+            acc.id,
+            db_engine=eng,
+            lifecycle_manager=get_lifecycle_manager(),
+        )
+        return {"success": True, **res}
+    except OnboardingError as exc:
+        return _onboarding_error_response(exc)

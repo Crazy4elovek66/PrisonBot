@@ -6739,3 +6739,81 @@ svg.ui-svg-icon {
     -webkit-backdrop-filter: none !important;
   }
 }
+
+/* Mobile Phone Onboarding Helpers */
+.ob-tg-step-box {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.ob-btn-lg {
+  min-height: 44px;
+  font-size: 15px;
+  font-weight: 700;
+}
+.ob-divider {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  opacity: 0.72;
+  margin: 2px 0;
+}
+.ob-input-code {
+  text-align: center;
+  font-size: 20px;
+  letter-spacing: 6px;
+  font-weight: 700;
+}
+.ob-inline-actions {
+  display: flex;
+  gap: 8px;
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+.ob-pwd-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.ob-pwd-row .ob-input {
+  flex: 1;
+}
+.ob-hint-pill {
+  font-size: 12px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.06);
+}
+.ob-progress-steps {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin: 8px 0 12px;
+  font-size: 12px;
+}
+.ob-step-pill {
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.06);
+  opacity: 0.65;
+}
+.ob-step-pill.active {
+  opacity: 1;
+  font-weight: 700;
+  border: 1px solid rgba(255, 196, 107, 0.6);
+}
+.ob-step-pill.done {
+  opacity: 0.9;
+  border: 1px solid rgba(82, 196, 26, 0.5);
+}
+.ob-advanced-spoiler {
+  margin-top: 12px;
+}
+.ob-advanced-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+}

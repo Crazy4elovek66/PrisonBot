@@ -1854,6 +1854,7 @@ async def get_admin_accounts() -> Dict[str, Any]:
     }
 
     from core.db.accounts_repo import get_account_classification_stats
+    from core.onboarding import telegram_onboarding_manager
 
     session_acc_ids: set[int] = set()
     cfg_paused_map: Dict[int, bool] = {}
@@ -1886,6 +1887,11 @@ async def get_admin_accounts() -> Dict[str, Any]:
             dt_utc = created_dt.replace(tzinfo=timezone.utc) if created_dt.tzinfo is None else created_dt.astimezone(timezone.utc)
             dt_msk = dt_utc.astimezone(timezone(timedelta(hours=3)))
             first_login_msk = dt_msk.strftime("%d.%m.%Y %H:%M МСК")
+        ob_st = telegram_onboarding_manager.get_onboarding_status(
+            acc,
+            has_game_session=(acc.id in session_acc_ids),
+            tg_user_id=getattr(acc, "owner_tg_id", None),
+        )
         items.append({
             "id": acc.id,
             "owner_tg_id": acc.owner_tg_id,
@@ -1909,6 +1915,8 @@ async def get_admin_accounts() -> Dict[str, Any]:
             "created_at": created_dt.isoformat() if created_dt else None,
             "first_login_at": created_dt.isoformat() if created_dt else None,
             "first_login_msk": first_login_msk,
+            "onboarding_step": ob_st.get("onboarding_step"),
+            "onboarding_step_label": ob_st.get("onboarding_step_label"),
         })
 
     return {

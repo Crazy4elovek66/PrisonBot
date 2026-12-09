@@ -21,7 +21,16 @@ import httpx
 import segno
 from sqlalchemy import select
 from telethon import functions
-from telethon.errors import SessionPasswordNeededError
+from telethon.errors import (
+    AuthRestartError,
+    FloodWaitError,
+    PasswordHashInvalidError,
+    PhoneCodeExpiredError,
+    PhoneCodeInvalidError,
+    PhoneNumberBannedError,
+    PhoneNumberInvalidError,
+    SessionPasswordNeededError,
+)
 
 from core.config import settings
 from core.crypto import decrypt_secret, encrypt_secret
@@ -37,11 +46,88 @@ logger = logging.getLogger(__name__)
 class OnboardingError(Exception):
     """Понятная ошибка онбординга для отображения пользователю."""
 
-    def __init__(self, message: str, *, status_code: int = 400, code: str = "onboarding_error") -> None:
+    def __init__(
+        self,
+        message: str,
+        *,
+        status_code: int = 400,
+        code: str = "onboarding_error",
+        flood_wait_sec: Optional[int] = None,
+    ) -> None:
         super().__init__(message)
         self.message = message
         self.status_code = status_code
         self.code = code
+        self.flood_wait_sec = flood_wait_sec
+
+
+def mask_phone_number(raw: Optional[str]) -> Optional[str]:
+    """Маскирует номер телефона для логов и UI (+7999***4567)."""
+    if not raw:
+        return None
+    digits = re.sub(r"\D+", "", str(raw))
+    if not digits:
+        return None
+    if len(digits) <= 6:
+        return "***"
+    return f"+{digits[:4]}***{digits[-4:]}"
+
+
+def _map_telethon_error(exc: BaseException, *, default_msg: str) -> OnboardingError:
+    """Преобразует исключения Telethon MTProto в понятные русскоязычные ошибки."""
+    if isinstance(exc, OnboardingError):
+        return exc
+    if isinstance(exc, PhoneNumberInvalidError):
+        return OnboardingError(
+            "Неверный формат номера. Укажите номер с кодом страны, например +79991234567.",
+            status_code=400,
+            code="phone_number_invalid",
+        )
+    if isinstance(exc, PhoneCodeInvalidError):
+        return OnboardingError(
+            "Неверный код. Проверьте 5 цифр из сообщения от Telegram и попробуйте снова.",
+            status_code=400,
+            code="phone_code_invalid",
+        )
+    if isinstance(exc, PhoneCodeExpiredError):
+        return OnboardingError(
+            'Код устарел. Нажмите "Отправить код повторно".',
+            status_code=400,
+            code="phone_code_expired",
+        )
+    if isinstance(exc, PasswordHashInvalidError):
+        return OnboardingError(
+            "Неверный облачный пароль (2FA). Проверьте раскладку и попробуйте снова.",
+            status_code=400,
+            code="password_invalid",
+        )
+    if isinstance(exc, FloodWaitError):
+        secs = max(1, int(getattr(exc, "seconds", 60) or 60))
+        return OnboardingError(
+            f"Слишком много попыток. Повторите через {secs} сек.",
+            status_code=429,
+            code="flood_wait",
+            flood_wait_sec=secs,
+        )
+    if isinstance(exc, PhoneNumberBannedError):
+        return OnboardingError(
+            "Этот номер телефона заблокирован в Telegram.",
+            status_code=403,
+            code="phone_banned",
+        )
+    if isinstance(exc, AuthRestartError):
+        return OnboardingError(
+            "Telegram перезапустил процесс входа. Запросите код заново.",
+            status_code=400,
+            code="auth_restart",
+        )
+    if isinstance(exc, (TimeoutError, asyncio.TimeoutError, OSError, ConnectionError)):
+        return OnboardingError(
+            "Временная ошибка соединения с Telegram. Попробуйте еще раз.",
+            status_code=503,
+            code="tg_network_error",
+        )
+    return OnboardingError(default_msg, status_code=400, code="tg_auth_error")
 
 
 def normalize_phone_number(raw: str) -> str:
@@ -339,13 +425,17 @@ class _TgOnboardingFlow:
     flow_id: str
     account_id: int
     mode: str  # "phone" | "qr"
-    state: str  # "awaiting_code" | "awaiting_qr" | "awaiting_2fa" | "completed" | "error"
+    state: str  # "awaiting_code" | "awaiting_qr" | "awaiting_2fa" | "connecting_game" | "completed" | "error"
     client: Any
     session_path: str
     session_name: str
     created_at: float = field(default_factory=time.monotonic)
     phone: Optional[str] = None
     phone_code_hash: Optional[str] = None
+    resend_available_at: float = 0.0
+    flood_wait_until: float = 0.0
+    password_hint: Optional[str] = None
+    tg_session_saved: bool = False
     qr_login: Optional[Any] = None
     qr_url: Optional[str] = None
     qr_svg_data_uri: Optional[str] = None
@@ -355,15 +445,119 @@ class _TgOnboardingFlow:
     cancelled: bool = False
 
 
-class TelegramOnboardingManager:
-    """Менеджер временных Telethon-сессий онбординга (номер+код+2FA и QR) с TTL 300с."""
+_STEP_LABELS_RU: Dict[str, str] = {
+    "offer": "Оферта",
+    "choose_method": "Выбор способа",
+    "waiting_code": "Ждет код",
+    "waiting_2fa": "Ждет 2FA",
+    "waiting_qr": "Сканирует QR",
+    "connecting_game": "Подключение к игре",
+    "game_connect_error": "Ошибка входа в игру",
+    "error": "Ошибка входа",
+    "completed": "Подключен",
+}
 
-    FLOW_TTL_SEC = 300.0
+
+class TelegramOnboardingManager:
+    """Менеджер временных Telethon-сессий онбординга (номер+код+2FA и QR) с TTL 600с."""
+
+    FLOW_TTL_SEC = 600.0
+    CONTACT_TTL_SEC = 300.0
+    RESEND_COOLDOWN_SEC = 60.0
+    GAME_CONNECT_RETRIES = 2
+    GAME_CONNECT_RETRY_DELAY_SEC = 2.0
 
     def __init__(self) -> None:
         self._flows: Dict[str, _TgOnboardingFlow] = {}
         self._account_flow: Dict[int, str] = {}
+        self._account_locks: Dict[int, asyncio.Lock] = {}
+        self._received_contacts: Dict[int, tuple] = {}
         self._lock = asyncio.Lock()
+
+    def _get_account_lock(self, account_id: int) -> asyncio.Lock:
+        acc_id = int(account_id)
+        lock = self._account_locks.get(acc_id)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._account_locks[acc_id] = lock
+        return lock
+
+    def store_received_contact(self, tg_user_id: int, phone: str) -> str:
+        """Сохраняет номер из Telegram requestContact во временный буфер (TTL 5 мин)."""
+        clean = normalize_phone_number(phone)
+        self._received_contacts[int(tg_user_id)] = (clean, time.time() + self.CONTACT_TTL_SEC)
+        return clean
+
+    def get_received_contact(self, tg_user_id: int, *, consume: bool = False) -> Optional[str]:
+        entry = self._received_contacts.get(int(tg_user_id))
+        if not entry:
+            return None
+        phone, exp_ts = entry
+        if time.time() > exp_ts:
+            self._received_contacts.pop(int(tg_user_id), None)
+            return None
+        if consume:
+            self._received_contacts.pop(int(tg_user_id), None)
+        return phone
+
+    def get_onboarding_status(
+        self,
+        acc: Optional[Account],
+        *,
+        has_game_session: bool = False,
+        tg_user_id: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """Возвращает детальный этап онбординга и состояние активного потока (для UI и админки)."""
+        now = time.time()
+        acc_id = int(acc.id) if acc is not None else None
+        flow: Optional[_TgOnboardingFlow] = None
+        if acc_id is not None:
+            fid = self._account_flow.get(acc_id)
+            if fid:
+                cand = self._flows.get(fid)
+                if cand is not None and (time.monotonic() - cand.created_at) <= self.FLOW_TTL_SEC:
+                    flow = cand
+
+        step = "choose_method"
+        if acc is not None:
+            if acc.status == "active" and has_game_session:
+                step = "completed"
+            elif flow is not None:
+                st_map = {
+                    "awaiting_code": "waiting_code",
+                    "awaiting_2fa": "waiting_2fa",
+                    "awaiting_qr": "waiting_qr",
+                    "connecting_game": "connecting_game",
+                    "completed": "completed",
+                    "error": "game_connect_error" if flow.tg_session_saved else "error",
+                }
+                step = st_map.get(flow.state, "choose_method")
+            elif not getattr(acc, "terms_accepted_at", None):
+                step = "offer"
+            elif getattr(acc, "session_name", None) and not has_game_session:
+                step = "game_connect_error"
+
+        resend_after = max(0, int(round(flow.resend_available_at - now))) if flow and flow.resend_available_at > now else 0
+        flood_wait = max(0, int(round(flow.flood_wait_until - now))) if flow and flow.flood_wait_until > now else 0
+        rec_phone = self.get_received_contact(int(tg_user_id)) if tg_user_id is not None else None
+
+        return {
+            "onboarding_step": step,
+            "onboarding_step_label": _STEP_LABELS_RU.get(step, step),
+            "flow_id": flow.flow_id if flow is not None else None,
+            "mode": flow.mode if flow is not None else None,
+            "masked_phone": mask_phone_number(flow.phone) if flow is not None else None,
+            "resend_after_sec": resend_after,
+            "flood_wait_sec": flood_wait,
+            "password_hint": flow.password_hint if flow is not None else None,
+            "received_contact_phone": rec_phone,
+            "received_contact_masked": mask_phone_number(rec_phone),
+            "can_retry_game": bool(
+                (flow is not None and flow.tg_session_saved)
+                or (acc is not None and getattr(acc, "session_name", None) and not has_game_session)
+            ),
+            "error": flow.error if flow is not None else None,
+        }
 
     @staticmethod
     def is_telethon_available() -> bool:
@@ -431,6 +625,101 @@ class TelegramOnboardingManager:
             raise OnboardingError("Telegram не вернул ссылку игры при входе.")
         return WebViewExtractor.parse_tg_web_app_data_from_url(result.url)
 
+    async def _save_tg_session_record(
+        self,
+        account_id: int,
+        session_name: str,
+        *,
+        db_engine: Optional[Any] = None,
+    ) -> None:
+        eng = db_engine or get_engine()
+        try:
+            async with get_session(eng) as session:
+                res = await session.execute(select(Account).where(Account.id == int(account_id)))
+                acc = res.scalar_one_or_none()
+                if acc is not None and session_name:
+                    acc.session_name = session_name
+                    await session.flush()
+        except Exception as exc:
+            logger.debug("Не удалось предсохранить session_name для аккаунта %s: %s", account_id, exc)
+
+    async def _finalize_tg_and_connect_game(
+        self,
+        flow: _TgOnboardingFlow,
+        *,
+        db_engine: Optional[Any] = None,
+        lifecycle_manager: Optional[Any] = None,
+        webview_extractor: Optional[Any] = None,
+        http_client: Optional[httpx.AsyncClient] = None,
+        retry_delay_sec: Optional[float] = None,
+    ) -> Dict[str, Any]:
+        """Единый сквозной авто-дожим TG -> Game (для Phone и QR) с сохранением TG-сессии и ретраями."""
+        flow.state = "connecting_game"
+        flow.tg_session_saved = True
+        flow.error = None
+        await self._save_tg_session_record(flow.account_id, flow.session_name, db_engine=db_engine)
+
+        delay = self.GAME_CONNECT_RETRY_DELAY_SEC if retry_delay_sec is None else max(0.0, float(retry_delay_sec))
+        last_exc: Optional[Exception] = None
+        attempts = max(1, int(self.GAME_CONNECT_RETRIES) + 1)
+
+        try:
+            for attempt in range(attempts):
+                try:
+                    if webview_extractor is not None:
+                        init_data = await webview_extractor.fetch_fresh_init_data(session_path=flow.session_path)
+                    else:
+                        init_data = await self._extract_init_data_from_client(flow.client)
+
+                    res = await connect_account_via_game_input(
+                        flow.account_id,
+                        init_data,
+                        db_engine=db_engine,
+                        lifecycle_manager=lifecycle_manager,
+                        http_client=http_client,
+                        session_name=flow.session_name,
+                    )
+                    flow.state = "completed"
+                    flow.result = res
+                    await self._close_flow(flow.flow_id)
+                    return res
+                except OnboardingError as exc:
+                    if exc.status_code in (403, 404, 409):
+                        flow.state = "error"
+                        flow.error = exc.message
+                        await self._close_flow(flow.flow_id)
+                        raise
+                    last_exc = exc
+                except Exception as exc:
+                    last_exc = exc
+
+                if attempt + 1 < attempts and delay > 0:
+                    await asyncio.sleep(delay)
+
+            # Все попытки подключения к игре исчерпаны: TG-сессия сохранена, клиент закрываем
+            flow.state = "error"
+            msg = (
+                last_exc.message
+                if isinstance(last_exc, OnboardingError)
+                else "Telegram подключен, но игра временно недоступна. Нажмите «Повторить подключение к игре»."
+            )
+            flow.error = msg
+            try:
+                await flow.client.disconnect()
+            except Exception:
+                pass
+            raise OnboardingError(msg, status_code=502, code="game_connect_retryable")
+        except OnboardingError:
+            raise
+        except Exception as exc:
+            flow.state = "error"
+            flow.error = "Не удалось завершить подключение к игре."
+            try:
+                await flow.client.disconnect()
+            except Exception:
+                pass
+            raise OnboardingError(flow.error, status_code=502, code="game_connect_retryable") from exc
+
     async def _complete_tg_flow(
         self,
         flow: _TgOnboardingFlow,
@@ -439,23 +728,60 @@ class TelegramOnboardingManager:
         lifecycle_manager: Optional[Any] = None,
         webview_extractor: Optional[Any] = None,
         http_client: Optional[httpx.AsyncClient] = None,
+        retry_delay_sec: Optional[float] = None,
     ) -> Dict[str, Any]:
-        try:
-            if webview_extractor is not None:
-                init_data = await webview_extractor.fetch_fresh_init_data(session_path=flow.session_path)
-            else:
-                init_data = await self._extract_init_data_from_client(flow.client)
-        finally:
-            await self._close_flow(flow.flow_id)
-
-        return await connect_account_via_game_input(
-            flow.account_id,
-            init_data,
+        return await self._finalize_tg_and_connect_game(
+            flow,
             db_engine=db_engine,
             lifecycle_manager=lifecycle_manager,
+            webview_extractor=webview_extractor,
             http_client=http_client,
-            session_name=flow.session_name,
+            retry_delay_sec=retry_delay_sec,
         )
+
+    async def retry_game_connection(
+        self,
+        account_id: int,
+        *,
+        client_factory: Optional[Callable[[str], Any]] = None,
+        db_engine: Optional[Any] = None,
+        lifecycle_manager: Optional[Any] = None,
+        webview_extractor: Optional[Any] = None,
+        http_client: Optional[httpx.AsyncClient] = None,
+        retry_delay_sec: Optional[float] = None,
+    ) -> Dict[str, Any]:
+        """Повторная попытка подключения игры по уже сохраненной Telegram-сессии без повторного ввода кода."""
+        acc_id = int(account_id)
+        async with self._get_account_lock(acc_id):
+            sess_path = str(self.get_session_path(acc_id))
+            sess_name = self.session_name_for_account(acc_id)
+            client = client_factory(sess_path) if client_factory else get_telegram_client(sess_path)
+            try:
+                if webview_extractor is None:
+                    await client.connect()
+                flow = _TgOnboardingFlow(
+                    flow_id=uuid.uuid4().hex,
+                    account_id=acc_id,
+                    mode="phone",
+                    state="connecting_game",
+                    client=client,
+                    session_path=sess_path,
+                    session_name=sess_name,
+                    tg_session_saved=True,
+                )
+                return await self._finalize_tg_and_connect_game(
+                    flow,
+                    db_engine=db_engine,
+                    lifecycle_manager=lifecycle_manager,
+                    webview_extractor=webview_extractor,
+                    http_client=http_client,
+                    retry_delay_sec=retry_delay_sec,
+                )
+            finally:
+                try:
+                    await client.disconnect()
+                except Exception:
+                    pass
 
     async def start_phone_login(
         self,
@@ -468,9 +794,10 @@ class TelegramOnboardingManager:
             raise OnboardingError("Вход через Telegram временно недоступен.", status_code=503, code="telethon_unavailable")
 
         clean_phone = normalize_phone_number(phone)
+        masked = mask_phone_number(clean_phone)
 
         acc_id = int(account_id)
-        async with self._lock:
+        async with self._get_account_lock(acc_id):
             await self._cleanup_expired()
             prev_fid = self._account_flow.get(acc_id)
             if prev_fid:
@@ -487,10 +814,12 @@ class TelegramOnboardingManager:
                     await client.disconnect()
                 except Exception:
                     pass
-                logger.warning("Ошибка отправки кода Telegram для аккаунта %s: %s", acc_id, exc)
-                raise OnboardingError("Не удалось отправить код в Telegram. Проверьте номер телефона.")
+                mapped = _map_telethon_error(exc, default_msg="Не удалось отправить код в Telegram. Проверьте номер телефона.")
+                logger.warning("Ошибка отправки кода Telegram для аккаунта %s (%s): %s", acc_id, masked, mapped.code)
+                raise mapped
 
             flow_id = uuid.uuid4().hex
+            now_ts = time.time()
             flow = _TgOnboardingFlow(
                 flow_id=flow_id,
                 account_id=acc_id,
@@ -501,19 +830,63 @@ class TelegramOnboardingManager:
                 session_name=sess_name,
                 phone=clean_phone,
                 phone_code_hash=getattr(sent, "phone_code_hash", None),
+                resend_available_at=now_ts + self.RESEND_COOLDOWN_SEC,
             )
             self._flows[flow_id] = flow
             self._account_flow[acc_id] = flow_id
             return {
                 "flow_id": flow_id,
                 "state": "awaiting_code",
-                "expires_at": int(time.time() + self.FLOW_TTL_SEC),
+                "onboarding_step": "waiting_code",
+                "masked_phone": masked,
+                "resend_after_sec": int(self.RESEND_COOLDOWN_SEC),
+                "expires_at": int(now_ts + self.FLOW_TTL_SEC),
+            }
+
+    async def resend_phone_code(self, account_id: int, flow_id: Optional[str] = None) -> Dict[str, Any]:
+        acc_id = int(account_id)
+        async with self._get_account_lock(acc_id):
+            await self._cleanup_expired()
+            fid = flow_id or self._account_flow.get(acc_id)
+            flow = self._flows.get(fid) if fid else None
+            if flow is None or flow.account_id != acc_id or flow.mode != "phone" or not flow.phone:
+                raise OnboardingError("Сессия входа истекла. Укажите номер телефона заново.", status_code=400, code="flow_expired")
+
+            now_ts = time.time()
+            if flow.resend_available_at > now_ts:
+                rem = max(1, int(round(flow.resend_available_at - now_ts)))
+                raise OnboardingError(
+                    f"Повторная отправка кода будет доступна через {rem} сек.",
+                    status_code=429,
+                    code="resend_cooldown",
+                    flood_wait_sec=rem,
+                )
+
+            try:
+                sent = await flow.client.send_code_request(flow.phone)
+            except Exception as exc:
+                mapped = _map_telethon_error(exc, default_msg="Не удалось повторно отправить код в Telegram.")
+                if mapped.flood_wait_sec:
+                    flow.flood_wait_until = time.time() + mapped.flood_wait_sec
+                logger.warning("Ошибка повторной отправки кода Telegram для аккаунта %s (%s): %s", acc_id, mask_phone_number(flow.phone), mapped.code)
+                raise mapped
+
+            flow.phone_code_hash = getattr(sent, "phone_code_hash", None)
+            flow.resend_available_at = time.time() + self.RESEND_COOLDOWN_SEC
+            flow.state = "awaiting_code"
+            flow.error = None
+            return {
+                "flow_id": flow.flow_id,
+                "state": "awaiting_code",
+                "onboarding_step": "waiting_code",
+                "masked_phone": mask_phone_number(flow.phone),
+                "resend_after_sec": int(self.RESEND_COOLDOWN_SEC),
             }
 
     async def verify_phone_code(
         self,
         account_id: int,
-        flow_id: str,
+        flow_id: Optional[str] = None,
         code: Optional[str] = None,
         password: Optional[str] = None,
         *,
@@ -521,11 +894,13 @@ class TelegramOnboardingManager:
         lifecycle_manager: Optional[Any] = None,
         webview_extractor: Optional[Any] = None,
         http_client: Optional[httpx.AsyncClient] = None,
+        retry_delay_sec: Optional[float] = None,
     ) -> Dict[str, Any]:
         acc_id = int(account_id)
-        async with self._lock:
+        async with self._get_account_lock(acc_id):
             await self._cleanup_expired()
-            flow = self._flows.get(flow_id)
+            fid = flow_id or self._account_flow.get(acc_id)
+            flow = self._flows.get(fid) if fid else None
             if flow is None or flow.account_id != acc_id or flow.mode != "phone":
                 raise OnboardingError("Сессия входа истекла. Запросите код заново.", status_code=400, code="flow_expired")
 
@@ -535,7 +910,7 @@ class TelegramOnboardingManager:
                         raise OnboardingError("Введите облачный пароль (2FA).")
                     await flow.client.sign_in(password=str(password))
                 else:
-                    clean_code = re.sub(r"\s+", "", str(code or "").strip())
+                    clean_code = re.sub(r"[\s\-]+", "", str(code or "").strip())
                     if not clean_code:
                         raise OnboardingError("Введите код подтверждения из Telegram.")
                     try:
@@ -549,20 +924,62 @@ class TelegramOnboardingManager:
                             await flow.client.sign_in(password=str(password))
                         else:
                             flow.state = "awaiting_2fa"
-                            return {"flow_id": flow_id, "state": "awaiting_2fa"}
+                            hint = None
+                            try:
+                                pwd_info = await flow.client(functions.account.GetPasswordRequest())
+                                hint = getattr(pwd_info, "hint", None) or None
+                            except Exception:
+                                pass
+                            flow.password_hint = hint
+                            return {
+                                "flow_id": flow.flow_id,
+                                "state": "awaiting_2fa",
+                                "status": "waiting_2fa",
+                                "onboarding_step": "waiting_2fa",
+                                "password_hint": hint,
+                                "masked_phone": mask_phone_number(flow.phone),
+                            }
             except OnboardingError:
                 raise
             except Exception as exc:
-                logger.warning("Ошибка подтверждения входа Telegram для аккаунта %s: %s", acc_id, exc)
-                raise OnboardingError("Неверный код или пароль 2FA. Проверьте данные и попробуйте снова.")
+                mapped = _map_telethon_error(exc, default_msg="Неверный код или пароль 2FA. Проверьте данные и попробуйте снова.")
+                if mapped.flood_wait_sec:
+                    flow.flood_wait_until = time.time() + mapped.flood_wait_sec
+                flow.error = mapped.message
+                logger.warning("Ошибка подтверждения входа Telegram для аккаунта %s: %s", acc_id, mapped.code)
+                raise mapped
 
-            return await self._complete_tg_flow(
+            return await self._finalize_tg_and_connect_game(
                 flow,
                 db_engine=db_engine,
                 lifecycle_manager=lifecycle_manager,
                 webview_extractor=webview_extractor,
                 http_client=http_client,
+                retry_delay_sec=retry_delay_sec,
             )
+
+    async def verify_phone_2fa(
+        self,
+        account_id: int,
+        password: str,
+        *,
+        flow_id: Optional[str] = None,
+        db_engine: Optional[Any] = None,
+        lifecycle_manager: Optional[Any] = None,
+        webview_extractor: Optional[Any] = None,
+        http_client: Optional[httpx.AsyncClient] = None,
+        retry_delay_sec: Optional[float] = None,
+    ) -> Dict[str, Any]:
+        return await self.verify_phone_code(
+            account_id,
+            flow_id=flow_id,
+            password=password,
+            db_engine=db_engine,
+            lifecycle_manager=lifecycle_manager,
+            webview_extractor=webview_extractor,
+            http_client=http_client,
+            retry_delay_sec=retry_delay_sec,
+        )
 
     async def _finalize_qr_flow(
         self,
