@@ -1,150 +1,194 @@
-# ТЕХНИЧЕСКОЕ ЗАДАНИЕ: ЗАКРЫТИЕ УТЕЧКИ TG-ТОКЕНА В ЛОГАХ, ОЧИСТКА ШУМА В СЛЕПКЕ 24Ч, ФИКС ДАТЫ КАТАЛЫ И ИСКЛЮЧЕНИЕ ИГРОКОВ С ЛИМИТОМ 5000 ДРУЗЕЙ
+# ТЕХНИЧЕСКОЕ ЗАДАНИЕ: МОБИЛЬНАЯ АВТОРИЗАЦИЯ ПО НОМЕРУ ТЕЛЕФОНА (REQUESTCONTACT + КОД + 2FA), СОХРАНЕНИЕ ШАГА И СКВОЗНОЙ АВТО-ДОЖИМ TG -> ИГРА
 
-Ты выступаешь в роли Senior Principal Backend & Security инженера (Python 3.11 / FastAPI / SQLAlchemy 2.0 Async / PostgreSQL 18 / APScheduler / Pytest).
+Ты выступаешь в роли Senior Principal Full-Stack & Security инженера (Python 3.11 / FastAPI / Telethon MTProto / Aiogram / SQLAlchemy 2.0 Async / PostgreSQL 18 / Vanilla JS / Telegram Mini Apps SDK / Pytest).
 
-**Контекст текущего состояния (`ObwakBot`, `v3.23.0`, PostgreSQL 18.7, `642 passed`):**
-- Первый боевой «Умный слепок 24ч» на проде (`obwakbot-snapshot-2026-12-09_20-15.md`) подтвердил корректную работу `PSS` RAM (`postgresql@18-main.service` = `174.45 МБ`, Swap упал до `358 МБ`) и отсутствие спама на паузе, но сразу вскрыл 4 конкретные проблемы, которые нужно оперативно закрыть:
-  1. **Критично (Безопасность):** в логах `httpx` и в слепке `.md` просочился незамаскированный Telegram Bot Token внутри URL `https://api.telegram.org/bot<id>:<token>/sendMessage`.
-  2. **Шум в разделе 13 и дубли в разделе 12 слепка 24ч:** за 12 минут аптайма раздел 13 набрал 996 из 1500 строк за счет ~350 стартовых строк `apscheduler.scheduler: Adding job tentatively / Added job` и повторяющихся каждые 8-30 секунд строк `Активен бой с боссом! Оставшееся HP` / `Цикл проверки боссов завершен` / `Пропуск босса #...`. В «Черном ящике» каждая 400/403/404 ошибка дублируется двумя инцидентами подряд (`httpx` + `client.http_client`).
-  3. **Пропуск бесплатной Каталы (`unparseable_last_free_play_time`):** в `20:04:20` зафиксировано `client.api.katala: Катала пропущена (fail-closed): reason=unparseable_last_free_play_time, seconds_left=None`, из-за чего на части аккаунтов Катала блокируется как `paid_blocked`.
-  4. **Зацикливание `FriendOutreachWorker` на игроках с лимитом 5000 друзей:** аккаунт `#13` каждые 5 минут повторно отправляет заявки тем же 5 игрокам (`6088314486`, `680079395`, `6983575621`, `192335795`, `548916711`) и получает `HTTP 400: У этого игрока уже максимальное количество друзей (5000).` (15 холостых отказов за 12 минут).
+**Контекст текущего состояния (`ObwakBot`, PostgreSQL 18.7, 2 ГБ VPS, `646 passed`):**
+- Сейчас привязка нового пользователя поддерживает 2 способа: вход по **QR-коду** и ручной ввод **`initData`**.
+- На телефоне (основная аудитория) пользователь не может отсканировать QR-код с экрана собственного телефона, а ручной поиск и вставка `initData` сложны и приводят к отвалам пользователей в статусе `pending_auth`.
+- Требуется реализовать **надежный, бесшовный мобильный вход по номеру телефона** (через встроенный `Telegram.WebApp.requestContact()` в один тап + ручной ввод номера как запасной вариант), с вводом 5-значного кода, поддержкой 2FA, сохранением текущего шага при сворачивании Mini App, автоматическим сквозным подключением игровой сессии (`TG -> Тюряга`) и отображением этапа `pending_auth` в админ-панели.
 
-**Жесткие ограничения:**
-- **Fail-Closed для Каталы сохраняется:** исправление парсинга даты ни в коем случае не должно разрешать платные игры за рубли.
-- **Многопользовательская изоляция:** история/исключения в `FriendOutreachWorker` и работа Каталы должны корректно учитывать `account_id` (при этом лимит 5000 друзей у целевого игрока - глобальное свойство цели, либо корректно фиксируется в истории аутрича без бесконечных повторов).
+**Жесткие ограничения и принцип нулевых регрессий:**
+- **Полная сохранность существующих методов:** текущие потоки авторизации по **QR-коду** и ручному **`initData`** должны продолжать работать без малейших поломок (все существующие тесты онбординга, слотов и изоляции должны проходить без ослабления проверок).
+- **Чистота ресурсов VPS (2 ГБ RAM):** любой незавершенный Telethon-клиент (при вводе номера/кода/2FA или отмене) обязан гарантированно закрываться (`disconnect()`) при отмене, переключении способа входа, ошибке или по TTL (10 минут), чтобы не оставлять висячих соединений и утечек FD/RAM.
+- **Строгая приватность и безопасность (Zero Secret Leaks):**
+  - **НИКОГДА** не логировать в открытом виде 5-значный код входа, облачный пароль 2FA, `phone_code_hash`, строки сессий и полные номера телефонов (в логах допустим только маскированный номер вида `+7999***4567`).
+  - В обработчике контакта бота (`F.contact`) строго проверять `message.contact.user_id == message.from_user.id`, чтобы нельзя было подсунуть чужой контакт.
+- **Проверка статики:** при изменении JS/CSS проверить актуальность `ASSET_VERSION` / `sw.js` и синтаксис через `node --check`.
 - Файл `version.json` **НЕ изменять**.
 - **НЕ выполнять** `git commit`, `git push` и правки на VPS.
-- В `RELEASE_NOTES.md` (`<!-- bump: patch -->`) и рекомендованном commit-сообщении использовать строго нейтральные пользовательские формулировки без технических терминов (`test_release_notes_neutral_and_admin_zero_emoji`).
+- В `RELEASE_NOTES.md` (`<!-- bump: minor -->`) и рекомендованном commit-сообщении использовать строго нейтральные пользовательские формулировки без технических терминов; в админке не использовать эмодзи (`test_release_notes_neutral_and_admin_zero_emoji`).
 - Во всех файлах, комментариях и текстах использовать обычный дефис `-` вместо длинного тире.
 
 ---
 
 ## 1. ЦЕЛЬ И БИЗНЕС-ТРЕБОВАНИЯ
 
-### 1.1. Безусловная маскировка Telegram Bot Token в логах и слепках (`core/admin_logs.py`)
-1. В `sanitize_log_message(...)` добавить регулярное выражение для маскировки любых Telegram Bot API токенов в URL и тексте:
-   - Паттерн вида `bot\d+:[A-Za-z0-9_-]{20,}` (включая `https://api.telegram.org/bot123456789:AA.../sendMessage`) обязан заменяться на `bot<REDACTED_TG_TOKEN>`.
-   - Дополнительно проверить, что маскировка `settings.TG_BOT_TOKEN` работает независимо от регистра/пробелов и применяется до записи в `AdminLogBufferHandler`, `SanitizedRotatingFileHandler` (`storage/logs/runtime.log`) и при генерации слепка `core/admin_snapshot.py`.
-2. Убедиться, что при выгрузке слепка `.md` в нем ни в одном разделе (включая разделы 9, 12, 13) не может оказаться токен вида `bot\d+:[A-Za-z0-9_-]+`.
+### 1.1. Бэкенд мобильного входа по номеру телефона (`core/onboarding.py`, `web/routers/accounts.py`, `bot/handlers.py`)
+1. **Единый state-machine сессии входа по номеру (per `account_id` / `tg_user_id`):**
+   - Поддерживаемые состояния: `idle`, `waiting_code`, `waiting_2fa`, `connecting_game`, `completed`, `error`.
+   - Защита `asyncio.Lock` на аккаунт от двойных кликов и гонок.
+   - Автоматическая очистка протухших незавершенных Telethon-клиентов старше `10 минут` (и мгновенный `disconnect()` при отмене, смене номера или переключении на QR).
+2. **Эндпоинты API (под авторизацией пользователя WebApp):**
+   - `POST /api/v1/onboarding/phone/start` (`{ "phone": "+7..." }`):
+     - Нормализует и валидирует номер (`+` и 10-15 цифр).
+     - Если для аккаунта уже был открыт незавершенный клиент (QR или старый номер) - корректно закрывает его.
+     - Создает временный Telethon-клиент (`StringSession`), вызывает `send_code_request(phone)`, сохраняет `phone_code_hash`, время истечения (`expires_at`), таймер повторной отправки (`resend_available_at`, например 60 сек) и переводит шаг в `waiting_code`.
+   - `POST /api/v1/onboarding/phone/verify` (`{ "code": "12345" }`):
+     - Очищает код от пробелов/дефисов, вызывает `client.sign_in(phone=..., code=..., phone_code_hash=...)`.
+     - Если Telegram требует облачный пароль (`SessionPasswordNeededError`) - переводит состояние в `waiting_2fa` и возвращает `{"status": "waiting_2fa", "password_hint": ...}` (без закрытия клиента!).
+     - Если вход успешен - немедленно запускает **сквозной авто-дожим `TG -> Game`** (п. 1.2).
+   - `POST /api/v1/onboarding/phone/2fa` (`{ "password": "..." }`):
+     - Вызывает `client.sign_in(password=...)`.
+     - При успехе немедленно запускает **сквозной авто-дожим `TG -> Game`** (п. 1.2).
+   - `POST /api/v1/onboarding/phone/resend`:
+     - Проверяет кулдаун `resend_available_at`, запрашивает повторную отправку кода, обновляет `phone_code_hash`.
+   - `POST /api/v1/onboarding/phone/cancel`:
+     - Корректно закрывает временный Telethon-клиент и сбрасывает состояние в `idle`.
+   - `GET /api/v1/onboarding/status` (расширение существующего статуса онбординга):
+     - Возвращает актуальный шаг (`onboarding_step`: `offer` / `choose_method` / `waiting_code` / `waiting_2fa` / `waiting_qr` / `connecting_game` / `completed` / `error`), маскированный номер (`+7999***4567`), `resend_after_sec`, `flood_wait_sec`, `password_hint`, `received_contact_phone` (если номер пришел через `bot/handlers.py`), а также понятное сообщение об ошибке, если шаг завершился сбоем.
+3. **Надежная доставка контакта через `Telegram.WebApp.requestContact()` (`bot/handlers.py`):**
+   - Добавить обработчик `F.contact` в `bot/handlers.py` (доступный для пользователей, проходящих онбординг, не ограниченный `AdminOnlyFilter`, но строго проверяющий, что `message.contact.user_id == message.from_user.id` и что у `from_user.id` есть аккаунт в статусе онбординга).
+   - Сохранять полученный нормализованный номер во временный буфер онбординга по `tg_user_id` (с TTL 5 минут), чтобы WebApp мог подхватить его даже на тех клиентах Telegram, где JS-коллбэк `requestContact` не возвращает `responseUnsafe.contact.phone_number`.
+   - После получения контакта отвечать пользователю коротким нейтральным сообщением или удалять лишний шум, чтобы не мешать вводу кода.
+4. **Человекочитаемая обработка всех ошибок Telegram MTProto:**
+   - `PhoneNumberInvalidError` -> «Неверный формат номера. Укажите номер с кодом страны, например +79991234567.»
+   - `PhoneCodeInvalidError` -> «Неверный код. Проверьте 5 цифр из сообщения от Telegram и попробуйте снова.»
+   - `PhoneCodeExpiredError` -> «Код устарел. Нажмите "Отправить код повторно".»
+   - `PasswordHashInvalidError` -> «Неверный облачный пароль (2FA). Проверьте раскладку и попробуйте снова.»
+   - `FloodWaitError` -> вернуть `flood_wait_sec = e.seconds` и текст «Слишком много попыток. Повторите через X сек.».
+   - `PhoneNumberBannedError` / `AuthRestartError` / сетевые ошибки -> понятные русскоязычные тексты без сырых стектрейсов.
 
-### 1.2. Очистка шума в разделе 13 и дедупликация инцидентов в разделе 12 (`core/admin_snapshot.py`)
-1. **Раздел 13 («Хронология значимых событий за 24ч»):**
-   - Отфильтровать оставшийся многострочный фоновый шум, чтобы в лимит `1500` строк свободно помещались реальные полные сутки:
-     - стартовый спам APScheduler: `apscheduler.scheduler: Adding job tentatively` и `apscheduler.scheduler: Added job "..." to job store`;
-     - повторяющиеся рутинные тики `workers.boss_worker`:
-       - `Активен бой с боссом! Оставшееся HP:`
-       - `=== [Аккаунт ...] Цикл проверки боссов завершен ===`
-       - `=== [Аккаунт ...] Запуск цикла проверки боссов`
-       - `Пропуск босса #...`
-       - `Планировщик на паузе. Пропуск боссов.` (оставить только при смене состояния или в счетчиках, не спамить каждую минуту)
-       - `Авто-рукопашка: удар ... на КД`
-     - `core.scheduler: Следующий цикл PrisonWorker назначен через` (если это пустой интервал ожидания).
-   - **Обязательно сохранять** в хронологии все по-настоящему важные события: старт/рестарт сервиса, `WARNING`/`ERROR`/`CRITICAL`, `4xx`/`5xx`/`429`, авто-призыв/победу/поражение/сбор наград боссов, удары по боссу, ходки и сбор чекпоинтов, сбор туалетной бумаги, Каталу/Покер/Фартовый/Зарубы/Санки, синхронизацию каталога, обновления токенов, срабатывания гвардов и действия админа.
-2. **Раздел 12 («Черный ящик ошибок и предупреждений за 24ч»):**
-   - Убрать дублирование одного и того же HTTP-сбоя на два инцидента подряд (`httpx: HTTP Request: ... "HTTP/2 400 Bad Request"` + следующая через 0-2 сек строка `client.http_client: API 400 на ...: {...}`).
-   - В таблице уникальных сбоев и в списке контекстных вырезок объединять пару `httpx` + `client.http_client` по тому же пути эндпоинта (в окне 2 секунд) в **один** инцидент, оставляя более информативную запись `client.http_client` (с телом ответа JSON) как основную.
+### 1.2. Сквозной авто-дожим `TG -> Тюряга` без ручного ввода `game_id` (`core/onboarding.py`)
+1. Выделить/переиспользовать единую каноническую функцию завершения TG-авторизации (общую для **Phone** и **QR**):
+   - Сохраняет зашифрованную `StringSession` в БД.
+   - Переводит этап в `connecting_game`.
+   - Автоматически открывает WebView «Тюряги» через `telegram/webview.py`, получает `initData`, обменивает на игровые токены, запрашивает `/api/player/me` и `/api/player/init`, автоматически извлекает и сохраняет `game_user_id` и никнейм игрока.
+   - При разовом сетевом сбое или таймауте WebView/игрового сервера выполняет до **2 автоматических повторов** (с паузой 2 сек), не сбрасывая уже полученную Telegram-сессию!
+   - Если игра все же временно недоступна - сохраняет TG-сессию и дает пользователю кнопку «Повторить подключение к игре» (без повторного ввода номера/кода).
+   - При успехе активирует слот, запускает воркеры аккаунта через `LifecycleManager` и переводит статус в `active` (`completed`).
 
-### 1.3. Исправление парсинга даты Каталы (`client/api/katala.py`)
-1. Проверить `_parse_iso_utc_safe` и `is_free_game_available` в `client/api/katala.py`:
-   - Найти все форматы, которые может отдавать игровой сервер в `lastFreePlayTime` / `lastGameTime` / `nextFreeGameAt` (например: Unix timestamp в секундах или миллисекундах `int`/`float`/числовая строка, дата без `T` с пробелом `"2026-12-09 12:00:00"`, произвольная точность дробных секунд `.1`..`.9`, `0001-01-01T00:00:00Z` / `.NET DateTime.MinValue`, пустое значение `0` / `"0"`).
-   - Расширить `_parse_iso_utc_safe`:
-     - корректно парсить Unix timestamp (секунды и миллисекунды > `10_000_000_000`);
-     - поддерживать разделитель пробел и любую длину дробных секунд (1-9 цифр, дополняя/обрезая до 6 для совместимости);
-     - если сервер вернул `.NET` нулевую дату (`year <= 1970`, например `0001-01-01T00:00:00Z`), считать это признаком «еще не играл» (при `paid_cost == 0` и валидном состоянии - бесплатная игра доступна).
-   - Если значение действительно невалидно и сработал fail-closed `unparseable_last_free_play_time`, логировать в `INFO`/`WARNING` само сырое значение (`raw_last_free_play_time=...`, обрезанное до 64 символов) для мгновенной диагностики.
+### 1.3. Обновление фронтенда онбординга (`web/static/js/onboarding.js`, `web/static/index.html`, `web/static/styles.css`)
+1. **Приоритет мобильного UX в окне авторизации:**
+   - **Основной блок (открыт по умолчанию на мобильных):** «Вход по номеру телефона»:
+     - Крупная кнопка **«Поделиться номером (1 тап)»** - вызывает `window.Telegram?.WebApp?.requestContact(...)`. Если в ответе пришел `responseUnsafe.contact.phone_number` - сразу шлет `POST /api/v1/onboarding/phone/start`; иначе коротко опрашивает `GET /api/v1/onboarding/status` (до 5 сек) для подхвата номера от `bot/handlers.py` и сразу стартует отправку кода.
+     - Ниже - аккуратное поле ручного ввода номера (`+7...`) + кнопка «Получить код» (на случай старого клиента или желания ввести номер вручную).
+   - **Вторая вкладка/блок:** «Вход по QR-коду (для ПК / второго устройства)» - полностью сохраняет текущий рабочий QR-флоу.
+   - **Свернутый спойлер внизу:** «Для продвинутых (ручной ввод initData)» - полностью сохраняет текущий рабочий `initData`-флоу.
+2. **Восстановление шага при сворачивании Mini App:**
+   - При открытии/возврате в WebApp (`visibilitychange` / инициализация `onboarding.js`) запрашивается `GET /api/v1/onboarding/status`.
+   - Если на сервере активен шаг `waiting_code` или `waiting_2fa` - UI **автоматически открывает сразу нужное поле** (код или 2FA-пароль) с маскированным номером, без сброса на начальный экран.
+   - На экране ввода кода: крупное поле `inputmode="numeric" autocomplete="one-time-code" maxlength="6"`, понятная подсказка *«Код придет в чат от Telegram. Введите 5 цифр сюда, не пересылая сообщение»*, кнопка «Подтвердить», кнопка «Отправить код повторно» (с живым обратным отсчетом), и кнопка «Изменить номер».
+   - На экране ввода 2FA: поле `type="password"` с переключателем видимости, подсказка от Telegram (`password_hint`, если есть) и пояснение про облачный пароль.
+   - Во время перехода `TG -> Тюряга` - живой 3-шаговый индикатор: `1. Вход в Telegram -> 2. Подключение к Тюряге -> 3. Готово!`.
+   - При `FloodWait` - живой таймер обратного отсчета до разблокировки кнопки.
 
-### 1.4. Исключение игроков с лимитом 5000 друзей в `FriendOutreachWorker` (`workers/friend_outreach_worker.py`, `core/db/social_repo.py`)
-1. Провести аудит обработки ответа `POST /api/friendship/send-request` в `workers/friend_outreach_worker.py` и `core/db/social_repo.py`:
-   - Найти причину, почему при ответе сервера `HTTP 400` с текстом `У этого игрока уже максимальное количество друзей (5000)` (или аналогом про лимит 5000 друзей) кандидат не попадает в `excluded_ids` и снова выбирается каждые 5 минут.
-   - При получении такого отказа:
-     - записывать цель в историю/исключения (например, в `friend_outreach_history` со статусом `skipped_max_friends` или временным кулдауном на 7-14 дней, который учитывается в `excluded_ids` при выборке кандидатов в `_load_candidates_and_friends`);
-     - не считать этот отказ критической ошибкой/сбоем аутрича и сразу переходить к следующему кандидату в очереди, не зацикливаясь на одних и тех же игроках.
+### 1.4. Видимость этапов `pending_auth` в админ-панели (`web/admin_routes.py`, `web/static/admin/admin.js`)
+1. В `GET /admin/accounts` для каждого аккаунта возвращать поля `onboarding_step` и `onboarding_step_label` (например: `Оферта`, `Выбор способа`, `Ждет код`, `Ждет 2FA`, `Сканирует QR`, `Подключение к игре`, `Ошибка входа в игру`).
+2. В `web/static/admin/admin.js` в таблице «Пользователи и слоты» для аккаунтов в статусе `pending_auth` выводить конкретный этап (`Остановлен - Ждет код`, `Остановлен - Оферта` и т.д.) вместо безликого `Остановлен`, без эмодзи.
 
 ---
 
 ## 2. КОНФИГУРАЦИЯ
 
 ### Изменяемые файлы
-- `core/admin_logs.py` - регулярка маскировки Telegram Bot Token (`bot\d+:[A-Za-z0-9_-]{20,}`) в `sanitize_log_message`.
-- `core/admin_snapshot.py` - фильтрация шума в разделе 13 и схлопывание пар `httpx` + `client.http_client` в разделе 12.
-- `client/api/katala.py` - устойчивый парсинг дат/timestamps/`.NET MinValue` в `_parse_iso_utc_safe` и `is_free_game_available` + диагностика сырого значения при fail-closed.
-- `workers/friend_outreach_worker.py`, `core/db/social_repo.py` - фиксация и исключение игроков с лимитом 5000 друзей из повторных попыток аутрича.
-- `tests/test_snapshot_security_and_worker_fixes.py` - новый файл с регрессионными тестами.
-- `RELEASE_NOTES.md` - нейтральная заметка (`<!-- bump: patch -->`).
+- `core/onboarding.py` - state-machine входа по номеру телефона (`start_phone_auth`, `verify_phone_code`, `verify_phone_2fa`, `resend_phone_code`, `cancel_phone_auth`, `store_received_contact`, TTL-очистка клиентов, общий авто-дожим `TG -> Game` с 2 повторами, маппинг ошибок и этапов для админки).
+- `bot/handlers.py` - безопасный обработчик `F.contact` для сохранения контакта от `requestContact()` (с проверкой `contact.user_id == from_user.id`).
+- `web/routers/accounts.py` - эндпоинты `/api/v1/onboarding/phone/{start,verify,2fa,resend,cancel}` и расширение `GET /api/v1/onboarding/status`.
+- `web/admin_routes.py` - передача `onboarding_step` и `onboarding_step_label` в `GET /admin/accounts`.
+- `web/static/js/onboarding.js`, `web/static/index.html`, `web/static/styles.css` - мобильный UI входа по номеру (`requestContact` + ручной ввод), восстановление шага при сворачивании, 2FA, 3-шаговый прогресс `TG -> Game`, сохранение QR и спойлера `initData`.
+- `web/static/admin/admin.js` - отображение этапа `pending_auth` в таблице пользователей.
+- `tests/test_phone_onboarding.py` - новый файл с полным набором регрессионных тестов.
+- `RELEASE_NOTES.md` - нейтральная заметка (`<!-- bump: minor -->`).
 - `version.json` - НЕ изменять.
 
 ---
 
 ## 3. ЛОГИКА / АРХИТЕКТУРА
 
-### 3.1. Маскировка Telegram-токена (`core/admin_logs.py`)
+### 3.1. Поток мобильного входа по номеру (1 тап + восстановление шага)
+```text
+Пользователь в Mini App (на телефоне)
+  ├── Принял оферту -> экран «Вход по номеру телефона»
+  ├── Нажал «Поделиться номером (1 тап)» -> Telegram.WebApp.requestContact()
+  │     ├── Вариант A: callback получил phone_number -> POST /api/v1/onboarding/phone/start
+  │     └── Вариант B: контакт пришел в bot/handlers.py (F.contact, user_id == from_user.id)
+  │           -> сохранен в onboarding -> WebApp подхватил через GET /api/v1/onboarding/status -> start
+  ├── Бэкенд: Telethon send_code_request(phone) -> state = waiting_code (TTL 10 мин)
+  ├── Пользователь свернул Mini App -> прочитал 5 цифр от Telegram -> вернулся в Mini App
+  │     └── WebApp вызывает GET /api/v1/onboarding/status -> сразу открыт экран ввода кода
+  ├── POST /api/v1/onboarding/phone/verify (code)
+  │     ├── Если SessionPasswordNeededError -> state = waiting_2fa -> POST /phone/2fa (password)
+  │     └── Если вход успешен -> единый авто-дожим _finalize_tg_and_connect_game():
+  │           ├── Сохранение зашифрованной TG-сессии
+  │           ├── Открытие WebView «Тюряги» (до 2 ретраев при сетевом сбое)
+  │           ├── Получение игровых токенов + /api/player/me + /api/player/init -> авто-извлечение game_user_id
+  │           └── Активация слота + старт воркеров через LifecycleManager -> state = completed
+  └── При отмене / смене способа / таймауте 10 мин -> гарантированный client.disconnect()
+```
+
+### 3.2. Маскирование чувствительных данных в логах
 ```python
-_TG_BOT_TOKEN_RE = re.compile(r"(\bbot)\d+:[A-Za-z0-9_-]{20,}", re.IGNORECASE)
-# Применение в sanitize_log_message:
-s = _TG_BOT_TOKEN_RE.sub(r"\1<REDACTED_TG_TOKEN>", s)
+def _mask_phone(phone: str) -> str:
+    digits = re.sub(r"\D+", "", str(phone or ""))
+    if len(digits) <= 6:
+        return "***"
+    return f"+{digits[:4]}***{digits[-4:]}"
+# В логах запрещено печатать code, password, phone_code_hash и полный phone.
 ```
 
-### 3.2. Дедупликация «Черного ящика» (`core/admin_snapshot.py`)
-```text
-Если в потоке логов идет:
-  t0: [INFO/ERROR] httpx: HTTP Request: POST .../api/friendship/send-request?... "HTTP/2 400 Bad Request"
-  t1 (t1 - t0 <= 2.0s): [WARNING] client.http_client: API 400 на /api/friendship/send-request?...: {"success":false,...}
-=> В таблицу и вырезки раздела 12 попадает 1 объединенный инцидент (client.http_client с JSON-ответом),
-   а не 2 дублирующихся инцидента.
-```
-
-### 3.3. Обработка лимита 5000 друзей (`workers/friend_outreach_worker.py`)
-```text
-send_friend_request(target_uid) -> HTTP 400 ("максимальное количество друзей (5000)")
-  ├── Сохраняем в friend_outreach_history (status="skipped_max_friends" / cooldown >= 7 дней)
-  ├── _load_candidates_and_friends включает этого target_uid в excluded_ids
-  └── В следующем цикле через 5 мин бот берет новых кандидатов вместо повтора тех же 5 ID
-```
-
-### 3.4. Обновление `RELEASE_NOTES.md`
+### 3.3. Обновление `RELEASE_NOTES.md`
 ```markdown
-<!-- bump: patch -->
-Усилена защита приватных данных в диагностических отчетах, очищена лента событий от повторов, исправлена проверка таймера бесплатной игры у Каталы и исключены повторные заявки игрокам с заполненным списком друзей.
+<!-- bump: minor -->
+Упрощена первая привязка аккаунта на телефоне: добавлен быстрый вход по номеру с сохранением шага при сворачивании, автоматическим подключением игрового профиля и понятными подсказками, а в панели управления отображается текущий этап подключения.
 ```
 
 ---
 
 ## 4. ТЕСТИРОВАНИЕ
 
-1. **Новые регрессионные тесты (`tests/test_snapshot_security_and_worker_fixes.py`):**
-   - **Маскировка Telegram-токена:** `sanitize_log_message` гарантированно вырезает `https://api.telegram.org/bot123456789:AAFakeTokenValue1234567890abcdef/sendMessage` -> `https://api.telegram.org/bot<REDACTED_TG_TOKEN>/sendMessage`, и в итоговом `.md` слепке нет ни одного совпадения с `bot\d+:[A-Za-z0-9_-]{20,}`.
-   - **Чистота раздела 13 и дедупликация раздела 12:**
-     - `Adding job tentatively`, `Added job`, `Активен бой с боссом! Оставшееся HP`, `Пропуск босса #...`, `Цикл проверки боссов завершен` не попадают в раздел 13;
-     - важные события (победа над боссом, сбор бумаги, рефреш токена, ошибки) остаются в разделе 13;
-     - смежная пара `httpx 400` + `client.http_client API 400` схлопывается в 1 инцидент в разделе 12.
-   - **Парсинг дат Каталы:** `_parse_iso_utc_safe` и `is_free_game_available` корректно обрабатывают Unix timestamps (sec и ms), `.NET` `0001-01-01T00:00:00Z`, даты с пробелом и 1-9 цифрами миллисекунд, сохраняя Fail-Closed для платных игр (`paid_cost > 0`) и недавних игр (`< 24ч`).
-   - **Лимит 5000 друзей в `FriendOutreachWorker`:** после получения `HTTP 400` с текстом про `5000` друзей игрок фиксируется в истории и исключается из следующего запуска цикла аутрича.
-2. **Обязательные прогоны на PostgreSQL 18.7:**
-   - Целевые тесты (`test_snapshot_security_and_worker_fixes.py`, `test_smart_snapshot_24h.py`, `test_katala.py`, `test_friend_outreach_worker.py`, `test_versioning.py`).
-   - Полный прогон `python -m pytest -q tests/` -> `0 failed`, `0 errors`.
+1. **Новые регрессионные тесты (`tests/test_phone_onboarding.py`):**
+   - **Полный счастливый путь по номеру (без 2FA):** `phone/start` -> `status` возвращает `waiting_code` и маскированный номер -> `phone/verify` -> авто-дожим `TG -> Game` (автоматически извлекается `game_user_id`) -> аккаунт в статусе `active`, клиент закрыт.
+   - **Путь с 2FA:** `phone/verify` ловит `SessionPasswordNeededError` -> статус `waiting_2fa` (клиент не разорван) -> неверный пароль возвращает понятную ошибку и оставляет `waiting_2fa` -> верный пароль через `phone/2fa` завершает вход и запускает авто-дожим `TG -> Game`.
+   - **Обработка ошибок Telegram:** `PhoneCodeInvalidError`, `PhoneCodeExpiredError`, `FloodWaitError` (возвращает `flood_wait_sec`), `PhoneNumberInvalidError` - понятные русские сообщения без 500-х ошибок.
+   - **Ретрай при сбое подключения к игре:** при разовой сетевой ошибке WebView на первой попытке авто-дожим повторяет попытку и успешно завершает привязку; при полном сбое игры TG-сессия сохраняется и не теряется.
+   - **Обработчик `F.contact` и безопасность:** свой контакт (`contact.user_id == from_user.id`) сохраняется, чужой контакт (`contact.user_id != from_user.id`) строго отклоняется; в логах не появляются ни код, ни пароль 2FA, ни полный номер телефона.
+   - **Очистка ресурсов:** `phone/cancel`, переключение на QR и протухание по TTL (10 мин) гарантированно вызывают `disconnect()` у Telethon-клиента.
+   - **Админка:** `GET /admin/accounts` возвращает корректные `onboarding_step` и `onboarding_step_label` для `pending_auth` аккаунта.
+2. **Проверка сохранности старых методов и синтаксиса JS:**
+   - Существующие тесты QR и `initData` (`test_phase3a_multiuser_auth_and_slots.py`, `test_phase3d_onboarding_and_admin_accounts.py`, `test_phase3e_isolation_and_auth_fixes.py`, `test_bot_handlers.py`) должны пройти без единой регрессии.
+   - `node --check` для `onboarding.js`, `app.js`, `admin/admin.js`, `sw.js`.
+3. **Полный прогон на PostgreSQL 18.7:**
+   - `test_release_notes_neutral_and_admin_zero_emoji` -> `passed`.
+   - `python -m pytest -q tests/` -> `0 failed`, `0 errors`.
 
 ---
 
 ## 5. ПОРЯДОК РЕАЛИЗАЦИИ ДЛЯ АГЕНТА
 
-- [ ] **Шаг 1. Безопасность логов (`core/admin_logs.py`)**:
-  - Добавить маскировку Telegram Bot Token (`_TG_BOT_TOKEN_RE`) в `sanitize_log_message`.
-- [ ] **Шаг 2. Чистота слепка 24ч (`core/admin_snapshot.py`)**:
-  - Убрать стартовый спам APScheduler и повторяющиеся тики `BossWorker` из раздела 13.
-  - Схлопывать смежные пары `httpx` + `client.http_client` в разделе 12 в один инцидент.
-- [ ] **Шаг 3. Фикс Каталы и аутрича (`client/api/katala.py`, `workers/friend_outreach_worker.py`, `core/db/social_repo.py`)**:
-  - Расширить `_parse_iso_utc_safe` и `is_free_game_available` (Unix timestamps, `.NET MinValue`, нестандартные ISO) с сохранением Fail-Closed и логированием сырого значения при отказе.
-  - Исключать игроков с ответом про лимит `5000` друзей из повторных попыток аутрича.
+- [ ] **Шаг 1. Бэкенд входа по номеру и сквозной авто-дожим (`core/onboarding.py`, `web/routers/accounts.py`, `bot/handlers.py`)**:
+  - Реализовать потокобезопасный state-machine входа по номеру (`start`, `verify`, `2fa`, `resend`, `cancel`, TTL-очистка, маскирование в логах).
+  - Выделить общий надежный авто-дожим `TG -> Game` (с 2 авто-повторами при сетевых сбоях WebView и сохранением TG-сессии) для Phone и QR.
+  - Добавить безопасный обработчик `F.contact` в `bot/handlers.py` для поддержки `Telegram.WebApp.requestContact()`.
+  - Проверить полную сохранность QR и ручного `initData`.
+- [ ] **Шаг 2. Мобильный UI онбординга (`web/static/js/onboarding.js`, `web/static/index.html`, `web/static/styles.css`)**:
+  - Добавить вход по номеру (`requestContact` в 1 тап + ручной ввод), восстановление шага при возврате в Mini App (`waiting_code` / `waiting_2fa`), подсказки, обратный отсчет `resend` / `FloodWait` и 3-шаговый прогресс `TG -> Тюряга`.
+  - Сохранить QR-вход (второй вкладкой) и `initData` (под спойлером).
+- [ ] **Шаг 3. Отображение этапа `pending_auth` в админке (`web/admin_routes.py`, `web/static/admin/admin.js`)**:
+  - Добавить `onboarding_step` / `onboarding_step_label` в `GET /admin/accounts` и аккуратный вывод в таблице пользователей без эмодзи.
 - [ ] **Шаг 4. Релиз-ноты, тесты и финальный отчет**:
-  - Обновить `RELEASE_NOTES.md` (`<!-- bump: patch -->`), не трогая `version.json`.
-  - Создать `tests/test_snapshot_security_and_worker_fixes.py`, прогнать целевые тесты и полный `python -m pytest -q tests/` на PostgreSQL 18.7.
+  - Проверить `ASSET_VERSION` / `sw.js`, обновить `RELEASE_NOTES.md` (`<!-- bump: minor -->`), не трогая `version.json`.
+  - Создать `tests/test_phone_onboarding.py`, прогнать `node --check`, целевые тесты и полный `python -m pytest -q tests/` на PostgreSQL 18.7.
   - Очистить `__pycache__` и `.pytest_cache`, проверить `git status --short` (`git commit` и `git push` НЕ делать!).
-  - В отчете указать список изменений, результаты тестов и рекомендованное **нейтральное русскоязычное commit-сообщение**.
+  - В отчете указать список изменений, результаты всех проверок и рекомендованное **нейтральное русскоязычное commit-сообщение**.
 
 ### Команды верификации
 
 ```bash
-python -m pytest -v tests/test_snapshot_security_and_worker_fixes.py tests/test_smart_snapshot_24h.py tests/test_katala.py tests/test_friend_outreach_worker.py tests/test_versioning.py
+node --check web/static/js/onboarding.js
+node --check web/static/app.js
+node --check web/static/admin/admin.js
+node --check web/static/sw.js
+python -m pytest -v tests/test_phone_onboarding.py tests/test_phase3a_multiuser_auth_and_slots.py tests/test_phase3d_onboarding_and_admin_accounts.py tests/test_phase3e_isolation_and_auth_fixes.py tests/test_bot_handlers.py tests/test_versioning.py
 python -m pytest -q tests/
 git status --short
 ```
