@@ -1254,10 +1254,11 @@ async function loadAdminAccounts() {
         ].filter(Boolean).join(" + ") || "Нет";
         const termsLabel = acc.terms_accepted_at ? `Оферта: ${acc.terms_version || "v1"}` : "Оферта: Нет";
         const rtLabel = acc.is_paused ? "На паузе" : (acc.is_running ? `Работает (${acc.jobs_count || 0})` : "Остановлен");
+        const firstLoginLabel = acc.first_login_msk || (acc.first_login_at || acc.created_at ? String(acc.first_login_at || acc.created_at).slice(0, 16).replace("T", " ") : "Нет данных");
         return `
           <tr>
             <td>#${acc.id}</td>
-            <td>${_escAdmin(nameParts.join(" · ") || "Без имени")}</td>
+            <td>${_escAdmin(nameParts.join(" · ") || "Без имени")}<br><small>Первый вход: ${_escAdmin(firstLoginLabel)}</small></td>
             <td><strong>${_escAdmin(acc.status)}</strong><br><small>${_escAdmin(rtLabel)}</small></td>
             <td>
               <select class="admin-input admin-input-sm" data-tier-acc="${acc.id}">

@@ -317,9 +317,10 @@ class SocialWorker:
             if not is_worker_active(config):
                 return {"status": "skipped", "reason": "paused_or_sleep", "accepted": 0, "declined": 0}
             if not getattr(config, "auto_friends", False):
+                if self.state_hub is None:
+                    return {"status": "skipped", "reason": "auto_friends_disabled", "accepted": 0, "declined": 0}
                 has_subs = bool(
-                    self.state_hub is not None
-                    and hasattr(self.state_hub, "has_active_subscribers")
+                    hasattr(self.state_hub, "has_active_subscribers")
                     and self.state_hub.has_active_subscribers(self.account_id)
                 )
                 now_mono = time.monotonic()
@@ -330,7 +331,60 @@ class SocialWorker:
                 ):
                     return {"status": "idle_skip", "reason": "auto_friends_disabled", "accepted": 0, "declined": 0}
                 self._last_idle_friend_req_check_mono = now_mono
-                return {"status": "skipped", "reason": "auto_friends_disabled", "accepted": 0, "declined": 0}
+                try:
+                    raw_enriched = None
+                    if hasattr(self.api, "get_enriched_friend_requests"):
+                        res_enr = await self.api.get_enriched_friend_requests()
+                        if isinstance(res_enr, list):
+                            raw_enriched = res_enr
+                    if raw_enriched is not None:
+                        req_list = raw_enriched
+                    else:
+                        reqs = await self.api.get_friend_requests()
+                        req_list = reqs if isinstance(reqs, list) else reqs.get("requests", []) if isinstance(reqs, dict) else []
+
+                    if self.state_hub is not None:
+                        prev_entry = self.state_hub.get_slice(self.account_id, "friend_requests")
+                        prev_reqs = (
+                            prev_entry.data.get("requests", [])
+                            if prev_entry is not None and isinstance(prev_entry.data, dict)
+                            else None
+                        )
+                        def _req_keys(items):
+                            if not isinstance(items, list):
+                                return []
+                            return [
+                                int(r.get("userId") or r.get("fromUserId") or r.get("senderId") or r.get("id") or 0)
+                                for r in items if isinstance(r, dict)
+                            ]
+                        changed = prev_reqs is None or _req_keys(prev_reqs) != _req_keys(req_list)
+                        self.state_hub.update_slice(
+                            self.account_id,
+                            "friend_requests",
+                            {"success": True, "requests": req_list, "total": len(req_list)},
+                        )
+                        if changed:
+                            self.state_hub.emit_change(
+                                self.account_id,
+                                ["social"],
+                                patch={
+                                    "social": {
+                                        "incoming_requests": req_list,
+                                        "incoming_count": len(req_list),
+                                    }
+                                },
+                                reason="incoming_friend_requests_sync",
+                            )
+                    return {
+                        "status": "synced",
+                        "reason": "auto_friends_disabled",
+                        "accepted": 0,
+                        "declined": 0,
+                        "remaining": len(req_list),
+                    }
+                except Exception as sync_err:
+                    logger.debug("incoming friend requests sync error (auto_friends=False): %s", sync_err)
+                    return {"status": "skipped", "reason": "auto_friends_disabled", "accepted": 0, "declined": 0}
 
             accepted_ids: List[int] = []
             rejected_ids: List[int] = []

@@ -1055,10 +1055,10 @@ async function prepareFittingRoomLayers(currentToken = null) {
       if (currentToken && currentToken !== fittingRenderToken) return;
       if (tImg) {
         layers.push({
-          x: 0,
-          y: 0,
+          x: -205 * 1.192,
+          y: -287 * 1.192,
           scale: 1.192,
-          origin: [1, 1],
+          origin: [0.5, 0.5],
           img: tImg,
           resolution: { legacyWidth: 410, density: 1 },
         });

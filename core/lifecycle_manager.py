@@ -245,6 +245,11 @@ class AccountLifecycleManager:
         )
         if self.db_engine is not None:
             register_global_maintenance_job(self.scheduler, self.db_engine)
+        try:
+            from core.catalog_sync import register_global_catalog_sync_job
+            register_global_catalog_sync_job(self.scheduler, lifecycle_manager=self)
+        except Exception as exc:
+            logger.debug("Не удалось зарегистрировать global_catalog_sync: %s", exc)
 
         runtime = AccountRuntime(
             account_id=acc.id,

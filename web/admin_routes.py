@@ -3,7 +3,7 @@ import hmac
 import logging
 import re
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Literal, Optional
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Response, status
@@ -1880,6 +1880,12 @@ async def get_admin_accounts() -> Dict[str, Any]:
             or acc.status == "paused"
         )
         eff_status = "paused" if (eff_paused and acc.status == "active") else acc.status
+        created_dt = getattr(acc, "created_at", None)
+        first_login_msk = None
+        if created_dt is not None:
+            dt_utc = created_dt.replace(tzinfo=timezone.utc) if created_dt.tzinfo is None else created_dt.astimezone(timezone.utc)
+            dt_msk = dt_utc.astimezone(timezone(timedelta(hours=3)))
+            first_login_msk = dt_msk.strftime("%d.%m.%Y %H:%M МСК")
         items.append({
             "id": acc.id,
             "owner_tg_id": acc.owner_tg_id,
@@ -1900,7 +1906,9 @@ async def get_admin_accounts() -> Dict[str, Any]:
             "is_paused": eff_paused,
             "jobs_count": int(rt_info.get("jobs_count", 0)),
             "expires_at": acc.expires_at.isoformat() if acc.expires_at else None,
-            "created_at": acc.created_at.isoformat() if acc.created_at else None,
+            "created_at": created_dt.isoformat() if created_dt else None,
+            "first_login_at": created_dt.isoformat() if created_dt else None,
+            "first_login_msk": first_login_msk,
         })
 
     return {

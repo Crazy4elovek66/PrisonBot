@@ -127,6 +127,17 @@ class DropCatalogMixin:
     """Загрузка и индексация каталогов одежды, наколок, камер и коллекций."""
 
     @classmethod
+    def invalidate_cosmetic_catalog(cls) -> None:
+        """Сбрасывает in-memory кэш косметики и индекс сетов для перечитывания с диска."""
+        cls._cosmetic_cache_loaded = False
+        cls._tattoo_by_id.clear()
+        cls._clothing_by_id.clear()
+        cls._camera_by_id.clear()
+        cls._clothing_set_ids.clear()
+        cls._tattoo_set_ids.clear()
+        SetCatalogIndex.reset_cache()
+
+    @classmethod
     def load_cosmetic_catalog(cls) -> None:
         """Загружает справочник татуировок, шмота и камер из storage/tattoo_clothing_cache.json."""
         if cls._cosmetic_cache_loaded:

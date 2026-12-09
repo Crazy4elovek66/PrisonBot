@@ -27,6 +27,28 @@ _SYSTEMD_UNIT_RE = re.compile(r"/([^/]+\.service)(?:\s|$)")
 _CACHED_PSUTIL_PROC: Optional[Any] = None
 _CACHED_PSUTIL_PID: Optional[int] = None
 _PSUTIL_CPU_WARMED: bool = False
+_OTHER_PROC_CACHE: Dict[tuple, Any] = {}
+
+
+def _measure_proc_mem_mb(proc: Any) -> float:
+    """Возвращает PSS (если доступен, без двойного учета shared_buffers) или RSS процесса в МБ."""
+    try:
+        full_info = proc.memory_full_info()
+        pss = getattr(full_info, "pss", None)
+        if pss is not None and pss >= 0:
+            return float(pss) / (1024 * 1024)
+        rss = getattr(full_info, "rss", None)
+        if rss is not None and rss >= 0:
+            return float(rss) / (1024 * 1024)
+    except Exception:
+        pass
+    try:
+        mem_info = proc.memory_info()
+        if mem_info is not None:
+            return float(mem_info.rss) / (1024 * 1024)
+    except Exception:
+        pass
+    return 0.0
 
 
 def _get_cached_psutil_process() -> Optional[Any]:
@@ -104,12 +126,26 @@ def _collect_other_services(current_pid: int, sys_total_mb: Optional[float]) -> 
         except Exception:
             pass
 
-        for proc in psutil.process_iter(["pid", "name", "username", "status", "memory_info", "cpu_percent"]):
+        cpu_cores = max(1, int(psutil.cpu_count(logical=True) or 1))
+        seen_keys = set()
+        for proc in psutil.process_iter(["pid", "name", "status", "create_time"]):
             try:
                 info = proc.info
                 pid = int(info.get("pid") or 0)
                 if pid <= 0 or pid in own_pids:
                     continue
+                ctime = float(info.get("create_time") or 0.0)
+                cache_key = (pid, ctime)
+                seen_keys.add(cache_key)
+                cached_p = _OTHER_PROC_CACHE.get(cache_key)
+                if cached_p is None:
+                    cached_p = proc
+                    try:
+                        cached_p.cpu_percent(interval=None)
+                    except Exception:
+                        pass
+                    _OTHER_PROC_CACHE[cache_key] = cached_p
+
                 unit = _extract_systemd_service_name(pid)
                 raw_name = str(info.get("name") or "unknown").strip()
                 norm_name = unit or raw_name.lower()
@@ -118,9 +154,12 @@ def _collect_other_services(current_pid: int, sys_total_mb: Optional[float]) -> 
                 if not norm_name:
                     norm_name = "other"
 
-                mem_info = info.get("memory_info")
-                rss_mb = (float(mem_info.rss) / (1024 * 1024)) if mem_info is not None else 0.0
-                cpu_val = float(info.get("cpu_percent") or 0.0)
+                ram_val_mb = _measure_proc_mem_mb(cached_p)
+                try:
+                    raw_cpu = float(cached_p.cpu_percent(interval=None) or 0.0)
+                except Exception:
+                    raw_cpu = 0.0
+                cpu_val = raw_cpu / cpu_cores
                 st_str = str(info.get("status") or "running").lower()
 
                 agg = services_map.setdefault(
@@ -136,11 +175,14 @@ def _collect_other_services(current_pid: int, sys_total_mb: Optional[float]) -> 
                 )
                 agg["process_count"] += 1
                 agg["cpu_percent"] += cpu_val
-                agg["ram_mb"] += rss_mb
+                agg["ram_mb"] += ram_val_mb
                 if st_str in ("zombie", "stopped", "dead"):
                     agg["status"] = st_str
             except Exception:
                 continue
+        for stale_key in list(_OTHER_PROC_CACHE.keys()):
+            if stale_key not in seen_keys:
+                _OTHER_PROC_CACHE.pop(stale_key, None)
     except Exception:
         return {"services": [], "other_summary": None}
 

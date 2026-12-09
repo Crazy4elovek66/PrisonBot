@@ -889,10 +889,11 @@ def register_account_jobs(
     )
 
     msk_tz = timezone(timedelta(hours=3))
+    tp_sec = (acc_id * 3) % 45
     for cron_id, fn, h, m, s, cname in (
-        (f"acc_{acc_id}_daily_toilet_paper_msk", routine_worker.claim_daily_toilet_paper_if_ready, 0, 1, 0, "Daily Toilet Paper 00:01 MSK"),
-        (f"acc_{acc_id}_daily_podogrev_send_msk", routine_worker.send_podogrev_if_ready, 0, 0, 5, "Daily Podogrev Send 00:00:05 MSK"),
-        (f"acc_{acc_id}_daily_auto_interactions_msk", routine_worker.process_auto_interactions, 0, 0, 10, "Daily Auto Interactions 00:00:10 MSK"),
+        (f"acc_{acc_id}_daily_toilet_paper_msk", routine_worker.claim_daily_toilet_paper_if_ready, 0, 1, tp_sec, "Daily Toilet Paper 00:01 MSK"),
+        (f"acc_{acc_id}_daily_podogrev_send_msk", routine_worker.send_podogrev_if_ready, 0, 0, 5 + (acc_id % 15), "Daily Podogrev Send 00:00:05 MSK"),
+        (f"acc_{acc_id}_daily_auto_interactions_msk", routine_worker.process_auto_interactions, 0, 0, 10 + (acc_id % 15), "Daily Auto Interactions 00:00:10 MSK"),
     ):
         scheduler.add_job(
             fn,
@@ -901,6 +902,8 @@ def register_account_jobs(
             name=f"{cname} for account {acc_id}",
             replace_existing=True,
             max_instances=1,
+            coalesce=True,
+            misfire_grace_time=3600,
         )
         job_ids.append(cron_id)
     routine_worker.on_katala_reschedule = controller.reschedule_katala_in

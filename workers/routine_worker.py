@@ -1224,48 +1224,52 @@ class RoutineWorker:
         """
         Целевой триггер проверки и сбора ежедневной туалетной бумаги (вызывается по расписанию 00:01 МСК).
         """
-        config = await get_or_create_config(self.account_id, self.db_engine)
-        if not is_worker_active(config) or not getattr(config, "auto_toilet_paper", False):
-            return {"status": "skipped", "reason": "disabled_or_paused"}
+        async with self._cycle_lock:
+            config = await get_or_create_config(self.account_id, self.db_engine)
+            if not is_worker_active(config) or not getattr(config, "auto_toilet_paper", False):
+                return {"status": "skipped", "reason": "disabled_or_paused"}
 
-        try:
-            player_data = await self.api.init_player()
-            can_claim = bool(player_data.get("canClaimToiletPaper", False))
-            if not can_claim:
-                return {"status": "already_claimed"}
-
-            paper_res = await self.api.claim_toilet_paper()
-            if not isinstance(paper_res, dict) or not paper_res.get("success", True):
-                return {"status": "rejected", "result": paper_res}
-
-            await self._log_action("claim_toilet_paper", "/api/daily/toilet-paper", 200, True, paper_res)
             try:
-                from core.state_hub import state_hub as _global_hub
-                hub = self.state_hub or _global_hub
-                if hub is not None:
-                    if isinstance(paper_res, dict) and paper_res.get("balance") is not None:
-                        hub.patch_profile_resources(self.account_id, paper=paper_res.get("balance"))
-                    hub.notify_mutation(self.account_id, "routine_action", reason="toilet_paper_claimed", extra_domains=["profile", "notifications"])
-            except Exception:
-                pass
-            from bot.notifier import dispatch_notification
-            await dispatch_notification(
-                self.account_id,
-                DropParser.parse_other(
-                    "Ежедневная бумага",
-                    "Сбор рулона",
-                    rewards=[{"currency": "paper", "label": "Бумага", "amount": 1}],
-                ),
-                db_engine=self.db_engine,
-                notifier=self.notifier,
-                state_hub=self.state_hub,
-                tg_text="🧻 Собрана ежедневная туалетная бумага",
-                config=config,
-            )
-            logger.info(f"[00:01 МСК] Туалетная бумага успешно собрана! Баланс: {paper_res.get('balance')}")
-            if self.prison_worker:
-                asyncio.create_task(self.prison_worker.run_cycle())
-            return {"status": "claimed", "result": paper_res}
-        except Exception as e:
-            logger.warning(f"Ошибка при плановом сборе туалетной бумаги: {e}")
-            return {"status": "error", "error": str(e)}
+                try:
+                    player_data = await self.api.init_player(force=True)
+                except TypeError:
+                    player_data = await self.api.init_player()
+                can_claim = bool(player_data.get("canClaimToiletPaper", False))
+                if not can_claim:
+                    return {"status": "already_claimed"}
+
+                paper_res = await self.api.claim_toilet_paper()
+                if not isinstance(paper_res, dict) or not paper_res.get("success", True):
+                    return {"status": "rejected", "result": paper_res}
+
+                await self._log_action("claim_toilet_paper", "/api/daily/toilet-paper", 200, True, paper_res)
+                try:
+                    from core.state_hub import state_hub as _global_hub
+                    hub = self.state_hub or _global_hub
+                    if hub is not None:
+                        if isinstance(paper_res, dict) and paper_res.get("balance") is not None:
+                            hub.patch_profile_resources(self.account_id, paper=paper_res.get("balance"))
+                        hub.notify_mutation(self.account_id, "routine_action", reason="toilet_paper_claimed", extra_domains=["profile", "notifications"])
+                except Exception:
+                    pass
+                from bot.notifier import dispatch_notification
+                await dispatch_notification(
+                    self.account_id,
+                    DropParser.parse_other(
+                        "Ежедневная бумага",
+                        "Сбор рулона",
+                        rewards=[{"currency": "paper", "label": "Бумага", "amount": 1}],
+                    ),
+                    db_engine=self.db_engine,
+                    notifier=self.notifier,
+                    state_hub=self.state_hub,
+                    tg_text="🧻 Собрана ежедневная туалетная бумага",
+                    config=config,
+                )
+                logger.info(f"[00:01 МСК] Туалетная бумага успешно собрана! Баланс: {paper_res.get('balance')}")
+                if self.prison_worker:
+                    asyncio.create_task(self.prison_worker.run_cycle())
+                return {"status": "claimed", "result": paper_res}
+            except Exception as e:
+                logger.warning(f"Ошибка при плановом сборе туалетной бумаги: {e}")
+                return {"status": "error", "error": str(e)}

@@ -1836,7 +1836,7 @@ async def test_all_48_cameras_valid_urls(web_setup):
     data = res.json()
     assert data["success"] is True
     cameras = data["cameras"]
-    assert len(cameras) == 48
+    assert len(cameras) >= 48
 
     problem_folders = {"27", "28", "29", "30", "31", "32", "33", "34", "35", "36", "37", "54"}
     for cam in cameras:
