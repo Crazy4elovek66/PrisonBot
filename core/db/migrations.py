@@ -390,6 +390,7 @@ def _migrate_performance_indexes(connection) -> None:
         "CREATE INDEX IF NOT EXISTS idx_boss_friend_damage_acc_updated ON boss_friend_damage_logs (account_id, updated_at DESC);",
         "CREATE INDEX IF NOT EXISTS idx_player_snapshots_acc_id_raw_notnull ON player_snapshots (account_id, id) WHERE raw_payload IS NOT NULL;",
         "CREATE INDEX IF NOT EXISTS idx_incoming_friend_req_acc_status_id ON incoming_friend_requests (account_id, status, id DESC);",
+        "CREATE INDEX IF NOT EXISTS idx_system_metrics_recorded_at ON system_metrics_history (recorded_at DESC);",
         "CREATE INDEX IF NOT EXISTS idx_tracked_candidates_obshak_pending ON tracked_candidates (authority DESC, last_seen_at DESC, user_id) WHERE obshak_checked_at IS NULL OR obshak_type IS NULL OR obshak_type IN ('', 'unknown');",
         "DROP INDEX IF EXISTS ix_player_snapshots_account_created;",
         "DROP INDEX IF EXISTS ix_action_logs_account_created;",

@@ -761,3 +761,359 @@ async def collect_admin_stats(
             "series": series,
         },
     }
+
+
+_LAST_ERR_TOTAL: Optional[int] = None
+_LAST_WARN_TOTAL: Optional[int] = None
+_LAST_METRICS_PRUNE_MONO: float = 0.0
+_MSK_TZ = timezone(timedelta(hours=3))
+
+
+def _collect_recent_active_modules(window_sec: float = 120.0) -> List[str]:
+    """Возвращает список модулей, выполнявшихся или активных за последние window_sec секунд."""
+    modules: List[str] = []
+    try:
+        from core.module_registry import module_registry
+        now_utc = datetime.now(timezone.utc)
+        for key in module_registry.keys():
+            rt = module_registry.get_runtime(key)
+            if not isinstance(rt, dict):
+                continue
+            if int(rt.get("running_count") or 0) > 0:
+                modules.append(key)
+                continue
+            last_dt = rt.get("last_finished_at") or rt.get("last_started_at")
+            if isinstance(last_dt, datetime):
+                dt_utc = last_dt.replace(tzinfo=timezone.utc) if last_dt.tzinfo is None else last_dt.astimezone(timezone.utc)
+                if (now_utc - dt_utc).total_seconds() <= window_sec:
+                    modules.append(key)
+    except Exception:
+        pass
+    return modules
+
+
+async def prune_system_metrics_history(
+    engine: Optional[Any] = None,
+    max_age_hours: int = 48,
+) -> int:
+    """Удаляет записи system_metrics_history старше max_age_hours (по умолчанию 48ч)."""
+    from sqlalchemy import delete
+    from core.models import SystemMetricsHistory
+
+    target_engine = engine or get_engine()
+    cutoff = datetime.now(timezone.utc) - timedelta(hours=max(1, int(max_age_hours)))
+    try:
+        async with get_session(target_engine) as session:
+            res = await session.execute(
+                delete(SystemMetricsHistory).where(SystemMetricsHistory.recorded_at < cutoff)
+            )
+            await session.commit()
+            return int(res.rowcount or 0)
+    except Exception:
+        return 0
+
+
+async def record_system_metrics_tick(
+    engine: Optional[Any] = None,
+    *,
+    state_hub: Optional[Any] = None,
+    lifecycle_manager: Optional[Any] = None,
+) -> Optional[Dict[str, Any]]:
+    """Снимает легкий срез ресурсов, ошибок и активных модулей и сохраняет 1 строку в system_metrics_history."""
+    global _LAST_ERR_TOTAL, _LAST_WARN_TOTAL, _LAST_METRICS_PRUNE_MONO
+    import asyncio
+    import json
+    from core.models import BotConfig, SystemMetricsHistory
+
+    target_engine = engine or get_engine()
+    os_m = _collect_os_process_metrics()
+    proc = os_m.get("process") or {}
+    sys_m = os_m.get("system") or {}
+    other_srvs = (os_m.get("other_services") or {}).get("services") or []
+    pg_pss_mb = round(
+        sum(
+            float(s.get("ram_mb") or 0.0)
+            for s in other_srvs
+            if "postgres" in str(s.get("service_name") or "").lower()
+        ),
+        2,
+    )
+
+    err_total, warn_total = admin_log_buffer.get_error_warning_totals()
+    if _LAST_ERR_TOTAL is None:
+        errors_delta = err_total
+        warnings_delta = warn_total
+    else:
+        errors_delta = max(0, err_total - _LAST_ERR_TOTAL)
+        warnings_delta = max(0, warn_total - _LAST_WARN_TOTAL)
+    _LAST_ERR_TOTAL = err_total
+    _LAST_WARN_TOTAL = warn_total
+
+    try:
+        tasks_count = len(asyncio.all_tasks())
+    except Exception:
+        tasks_count = 0
+
+    sse_clients = admin_log_buffer.active_subscribers_count()
+    if state_hub is not None:
+        try:
+            subs_map = getattr(state_hub, "_subscribers", {})
+            sse_clients += sum(len(s) for s in subs_map.values())
+        except Exception:
+            pass
+
+    active_accounts = 0
+    try:
+        async with get_session(target_engine) as session:
+            paused_ids = set(
+                int(aid)
+                for aid in (
+                    await session.execute(
+                        select(BotConfig.account_id).where(BotConfig.is_paused == True)
+                    )
+                ).scalars().all()
+                if aid is not None
+            )
+            acc_ids = (
+                await session.execute(
+                    select(Account.id).where(Account.status == "active", Account.is_active == True)
+                )
+            ).scalars().all()
+            active_accounts = sum(1 for aid in acc_ids if int(aid) not in paused_ids)
+    except Exception:
+        if lifecycle_manager is not None:
+            try:
+                snap = lifecycle_manager.get_status_snapshot()
+                active_accounts = sum(
+                    1 for info in (snap.get("accounts") or {}).values()
+                    if not info.get("is_paused", False)
+                )
+            except Exception:
+                active_accounts = 0
+
+    active_mods = _collect_recent_active_modules(120.0)
+    now_utc = datetime.now(timezone.utc)
+    row_data = {
+        "recorded_at": now_utc,
+        "vps_ram_mb": sys_m.get("mem_used_mb"),
+        "swap_mb": sys_m.get("swap_used_mb"),
+        "bot_rss_mb": proc.get("rss_mb"),
+        "pg_pss_mb": pg_pss_mb,
+        "cpu_pct": sys_m.get("cpu_percent"),
+        "bot_cpu_pct": proc.get("cpu_percent"),
+        "tasks_count": tasks_count,
+        "sse_clients": sse_clients,
+        "active_accounts": active_accounts,
+        "errors_delta": errors_delta,
+        "warnings_delta": warnings_delta,
+        "active_modules_json": json.dumps(active_mods, ensure_ascii=False),
+    }
+
+    try:
+        async with get_session(target_engine) as session:
+            session.add(SystemMetricsHistory(**row_data))
+            await session.commit()
+    except Exception:
+        return None
+
+    now_mono = time.monotonic()
+    if _LAST_METRICS_PRUNE_MONO <= 0 or (now_mono - _LAST_METRICS_PRUNE_MONO) >= 3600.0:
+        _LAST_METRICS_PRUNE_MONO = now_mono
+        await prune_system_metrics_history(target_engine, max_age_hours=48)
+
+    return row_data
+
+
+async def fetch_system_metrics_history(
+    engine: Optional[Any] = None,
+    hours: int = 24,
+) -> List[Dict[str, Any]]:
+    """Читает историю системных метрик за последние hours часов (по возрастанию времени)."""
+    import json
+    from core.models import SystemMetricsHistory
+
+    target_engine = engine or get_engine()
+    cutoff = datetime.now(timezone.utc) - timedelta(hours=max(1, int(hours)))
+    out: List[Dict[str, Any]] = []
+    try:
+        async with get_session(target_engine) as session:
+            rows = (
+                await session.execute(
+                    select(SystemMetricsHistory)
+                    .where(SystemMetricsHistory.recorded_at >= cutoff)
+                    .order_by(SystemMetricsHistory.recorded_at.asc(), SystemMetricsHistory.id.asc())
+                )
+            ).scalars().all()
+            for r in rows:
+                dt = r.recorded_at
+                dt_utc = dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
+                try:
+                    mods = json.loads(r.active_modules_json or "[]")
+                    if not isinstance(mods, list):
+                        mods = []
+                except Exception:
+                    mods = []
+                out.append({
+                    "recorded_at": dt_utc,
+                    "vps_ram_mb": float(r.vps_ram_mb or 0.0),
+                    "swap_mb": float(r.swap_mb or 0.0),
+                    "bot_rss_mb": float(r.bot_rss_mb or 0.0),
+                    "pg_pss_mb": float(r.pg_pss_mb or 0.0),
+                    "cpu_pct": float(r.cpu_pct or 0.0),
+                    "bot_cpu_pct": float(r.bot_cpu_pct or 0.0),
+                    "tasks_count": int(r.tasks_count or 0),
+                    "sse_clients": int(r.sse_clients or 0),
+                    "active_accounts": int(r.active_accounts or 0),
+                    "errors_delta": int(r.errors_delta or 0),
+                    "warnings_delta": int(r.warnings_delta or 0),
+                    "active_modules": mods,
+                })
+    except Exception:
+        return []
+    return out
+
+
+def build_metrics_hourly_and_anomalies(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """Строит почасовую сводку (МСК, до 24 строк) и выявляет скачки/падения ресурсов и ошибки."""
+    hourly_buckets: Dict[str, Dict[str, Any]] = {}
+    anomalies: List[Dict[str, Any]] = []
+
+    prev: Optional[Dict[str, Any]] = None
+    for row in rows:
+        dt_utc: datetime = row["recorded_at"]
+        dt_msk = dt_utc.astimezone(_MSK_TZ)
+        hour_key = dt_msk.strftime("%d.%m %H:00")
+        b = hourly_buckets.setdefault(
+            hour_key,
+            {
+                "hour_msk": hour_key,
+                "bot_rss_vals": [],
+                "pg_pss_vals": [],
+                "swap_vals": [],
+                "cpu_vals": [],
+                "tasks_max": 0,
+                "errors": 0,
+                "warnings": 0,
+            },
+        )
+        b["bot_rss_vals"].append(float(row.get("bot_rss_mb") or 0.0))
+        b["pg_pss_vals"].append(float(row.get("pg_pss_mb") or 0.0))
+        b["swap_vals"].append(float(row.get("swap_mb") or 0.0))
+        b["cpu_vals"].append(float(row.get("cpu_pct") or 0.0))
+        b["tasks_max"] = max(b["tasks_max"], int(row.get("tasks_count") or 0))
+        b["errors"] += int(row.get("errors_delta") or 0)
+        b["warnings"] += int(row.get("warnings_delta") or 0)
+
+        events: List[str] = []
+        if prev is not None:
+            d_rss = float(row.get("bot_rss_mb") or 0.0) - float(prev.get("bot_rss_mb") or 0.0)
+            if abs(d_rss) >= 25.0:
+                sign = "+" if d_rss >= 0 else ""
+                events.append(
+                    f"Bot RSS: {prev['bot_rss_mb']:.0f} -> {row['bot_rss_mb']:.0f} МБ ({sign}{d_rss:.0f} МБ)"
+                )
+            d_pg = float(row.get("pg_pss_mb") or 0.0) - float(prev.get("pg_pss_mb") or 0.0)
+            if abs(d_pg) >= 30.0:
+                sign = "+" if d_pg >= 0 else ""
+                events.append(
+                    f"PG PSS: {prev['pg_pss_mb']:.0f} -> {row['pg_pss_mb']:.0f} МБ ({sign}{d_pg:.0f} МБ)"
+                )
+            d_swap = float(row.get("swap_mb") or 0.0) - float(prev.get("swap_mb") or 0.0)
+            if d_swap >= 20.0:
+                events.append(
+                    f"Swap: {prev['swap_mb']:.0f} -> {row['swap_mb']:.0f} МБ (+{d_swap:.0f} МБ)"
+                )
+        if float(row.get("cpu_pct") or 0.0) >= 60.0:
+            events.append(f"Пик CPU: {row['cpu_pct']:.1f}%")
+        if int(row.get("errors_delta") or 0) > 0:
+            events.append(f"Ошибки в тике: {int(row['errors_delta'])}")
+
+        if events:
+            anomalies.append({
+                "time_msk": dt_msk.strftime("%d.%m %H:%M"),
+                "events": events,
+                "pg_pss_mb": float(row.get("pg_pss_mb") or 0.0),
+                "swap_mb": float(row.get("swap_mb") or 0.0),
+                "cpu_pct": float(row.get("cpu_pct") or 0.0),
+                "active_modules": list(row.get("active_modules") or []),
+            })
+        prev = row
+
+    hourly_summary: List[Dict[str, Any]] = []
+    for b in list(hourly_buckets.values())[-24:]:
+        rss_v = b["bot_rss_vals"]
+        pg_v = b["pg_pss_vals"]
+        sw_v = b["swap_vals"]
+        cpu_v = b["cpu_vals"]
+        hourly_summary.append({
+            "hour_msk": b["hour_msk"],
+            "bot_rss_min": round(min(rss_v), 1) if rss_v else 0.0,
+            "bot_rss_avg": round(sum(rss_v) / len(rss_v), 1) if rss_v else 0.0,
+            "bot_rss_max": round(max(rss_v), 1) if rss_v else 0.0,
+            "pg_pss_avg": round(sum(pg_v) / len(pg_v), 1) if pg_v else 0.0,
+            "pg_pss_max": round(max(pg_v), 1) if pg_v else 0.0,
+            "swap_max": round(max(sw_v), 1) if sw_v else 0.0,
+            "cpu_avg": round(sum(cpu_v) / len(cpu_v), 1) if cpu_v else 0.0,
+            "cpu_max": round(max(cpu_v), 1) if cpu_v else 0.0,
+            "tasks_max": b["tasks_max"],
+            "errors": b["errors"],
+            "warnings": b["warnings"],
+        })
+
+    return {"hourly": hourly_summary, "anomalies": anomalies}
+
+
+def find_nearest_metric(
+    rows: List[Dict[str, Any]],
+    target_ts_utc: datetime,
+    max_delta_sec: float = 180.0,
+) -> Optional[Dict[str, Any]]:
+    """Находит ближайшую точку метрик к target_ts_utc в пределах max_delta_sec секунд."""
+    if not rows or target_ts_utc is None:
+        return None
+    t_utc = target_ts_utc.replace(tzinfo=timezone.utc) if target_ts_utc.tzinfo is None else target_ts_utc.astimezone(timezone.utc)
+    best: Optional[Dict[str, Any]] = None
+    best_diff = float("inf")
+    for r in rows:
+        dt = r.get("recorded_at")
+        if not isinstance(dt, datetime):
+            continue
+        diff = abs((dt - t_utc).total_seconds())
+        if diff < best_diff and diff <= max_delta_sec:
+            best_diff = diff
+            best = r
+    return best
+
+
+def register_global_metrics_history_job(
+    scheduler: Any,
+    db_engine: Any,
+    *,
+    state_hub: Optional[Any] = None,
+    lifecycle_manager: Optional[Any] = None,
+) -> str:
+    """Регистрирует единую глобальную задачу записи системных метрик (каждые 2 минуты)."""
+    job_id = "global_system_metrics_history"
+
+    async def _tick() -> None:
+        try:
+            await record_system_metrics_tick(
+                db_engine,
+                state_hub=state_hub,
+                lifecycle_manager=lifecycle_manager,
+            )
+        except Exception:
+            pass
+
+    scheduler.add_job(
+        _tick,
+        trigger="interval",
+        seconds=120,
+        id=job_id,
+        name="Global System Metrics History",
+        replace_existing=True,
+        max_instances=1,
+        coalesce=True,
+        misfire_grace_time=60,
+    )
+    return job_id

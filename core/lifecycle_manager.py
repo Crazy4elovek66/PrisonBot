@@ -250,6 +250,17 @@ class AccountLifecycleManager:
             register_global_catalog_sync_job(self.scheduler, lifecycle_manager=self)
         except Exception as exc:
             logger.debug("Не удалось зарегистрировать global_catalog_sync: %s", exc)
+        if self.db_engine is not None:
+            try:
+                from core.admin_telemetry import register_global_metrics_history_job
+                register_global_metrics_history_job(
+                    self.scheduler,
+                    self.db_engine,
+                    state_hub=self.state_hub,
+                    lifecycle_manager=self,
+                )
+            except Exception as exc:
+                logger.debug("Не удалось зарегистрировать global_system_metrics_history: %s", exc)
 
         runtime = AccountRuntime(
             account_id=acc.id,

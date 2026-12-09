@@ -1,10 +1,10 @@
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Optional
 from sqlalchemy import and_, delete, func, or_, select, text, update
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from core.db.engine import get_engine, get_session
-from core.models import ActionLog, PlayerSnapshot, TrackedCandidate
+from core.models import ActionLog, PlayerSnapshot, SystemMetricsHistory, TrackedCandidate
 
 
 async def measure_db_size_mb(engine: Optional[AsyncEngine] = None) -> float:
@@ -207,6 +207,19 @@ async def prune_old_records(
             if len(c_ids) < batch_size:
                 break
 
+    # 6. Очистка истории системных метрик старше 48 часов
+    metrics_cutoff = datetime.now(timezone.utc) - timedelta(hours=48) if "timezone" in globals() else now_utc - timedelta(hours=48)
+    deleted_metrics = 0
+    try:
+        async with get_session(engine) as session:
+            m_res = await session.execute(
+                delete(SystemMetricsHistory).where(SystemMetricsHistory.recorded_at < metrics_cutoff)
+            )
+            await session.commit()
+            deleted_metrics = int(m_res.rowcount or 0)
+    except Exception:
+        pass
+
     return {
         "snapshots": downsampled + deleted_old,
         "snapshots_raw_cleared": raw_cleared,
@@ -214,4 +227,5 @@ async def prune_old_records(
         "snapshots_deleted_old": deleted_old,
         "action_logs": deleted_logs,
         "stale_candidates_deleted": deleted_candidates,
+        "system_metrics_deleted": deleted_metrics,
     }

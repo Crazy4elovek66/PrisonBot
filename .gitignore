@@ -40,6 +40,7 @@ storage/*
 !storage/tattoo_clothing_cache.json
 storage/runtime_version.json
 storage/asset_cache/
+storage/logs/
 storage/*.db
 storage/*.db-wal
 storage/*.db-shm

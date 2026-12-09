@@ -1,18 +1,24 @@
 from __future__ import annotations
 
+import asyncio
 import re
+from collections import deque
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Optional
+from pathlib import Path
+from typing import Any, Deque, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 
 import httpx
 from sqlalchemy import func, select
 
-from core.admin_logs import admin_log_buffer, sanitize_log_message
+from core.admin_logs import admin_log_buffer, iter_sanitized_logs_since, sanitize_log_message
 from core.admin_telemetry import (
+    build_metrics_hourly_and_anomalies,
     collect_admin_stats,
     collect_global_candidates_summary,
     collect_system_telemetry,
+    fetch_system_metrics_history,
+    find_nearest_metric,
 )
 from core.config import settings
 from core.database import get_engine, get_session
@@ -178,6 +184,167 @@ def _fmt_dt_msk_iso(val: Any) -> str:
     return dt.astimezone(MSK_TZ).strftime("%H:%M:%S %d.%m.%Y МСК")
 
 
+_HTTPX_REQ_RE = re.compile(
+    r'HTTP Request:\s+(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+(\S+)\s+"HTTP/[^"]+\s+(\d{3})',
+    re.IGNORECASE,
+)
+_HTTP_ERR_STATUS_RE = re.compile(r'"HTTP/[^"]+\s+([45]\d{2})\b|\bHTTP\s+([45]\d{2})\b', re.IGNORECASE)
+_NUM_SEG_RE = re.compile(r"/\d+(?=/|$)")
+_NUM_NORM_RE = re.compile(r"\b\d+\b")
+_MAX_SNAPSHOT_BYTES = 1_500_000
+
+
+def _normalize_http_endpoint(raw_url: str) -> str:
+    try:
+        parsed = urlparse(raw_url)
+        path = parsed.path or raw_url
+    except Exception:
+        path = raw_url.split("?")[0]
+    path = _NUM_SEG_RE.sub("/{id}", path)
+    return path[:120]
+
+
+def _normalize_error_signature(logger_name: str, msg: str) -> str:
+    first_line = str(msg or "").splitlines()[0] if msg else ""
+    first_line = sanitize_log_message(first_line)
+    sig = _NUM_NORM_RE.sub("{n}", first_line)
+    sig = re.sub(r"\s+", " ", sig).strip()
+    if len(sig) > 130:
+        sig = sig[:127] + "..."
+    return f"{logger_name}: {sig}" if logger_name else sig
+
+
+def _is_routine_noise(logger_name: str, level: str, msg: str) -> bool:
+    lvl = level.upper()
+    if lvl in ("WARNING", "ERROR", "CRITICAL"):
+        return False
+    low_logger = logger_name.lower()
+    if "httpx" in low_logger and "HTTP Request:" in msg and '"HTTP/' in msg and ' 200 ' in msg:
+        return True
+    if "apscheduler.executors" in low_logger and ("Running job" in msg or "executed successfully" in msg):
+        return True
+    if "Запуск цикла" in msg or "Завершение цикла" in msg or ("=== [Аккаунт" in msg and "Запуск цикла" in msg):
+        return True
+    return False
+
+
+def analyze_24h_logs_streaming(
+    since_utc: datetime,
+    *,
+    log_path: Optional[Path] = None,
+) -> Dict[str, Any]:
+    """
+    Выполняет однопроходный потоковый анализ суточных логов без загрузки файлов в память.
+    Возвращает HTTP-сводку, уникальные сбои + контекст (8 до / 5 после),
+    отфильтрованную ленту значимых событий (до 1500) и свежий сырой хвост (250 строк).
+    """
+    prev_window: Deque[str] = deque(maxlen=8)
+    tail_lines: Deque[str] = deque(maxlen=250)
+    http_stats: Dict[Tuple[str, str], Dict[str, int]] = {}
+    sig_groups: Dict[str, Dict[str, Any]] = {}
+    incidents_by_sig: Dict[str, Dict[str, Any]] = {}
+    open_after_captures: List[Dict[str, Any]] = []
+    significant_events: List[str] = []
+    total_lines_scanned = 0
+
+    for entry in iter_sanitized_logs_since(since_utc, log_path=log_path):
+        total_lines_scanned += 1
+        ts_dt: datetime = entry["ts_dt"]
+        ts_msk_str = ts_dt.astimezone(MSK_TZ).strftime("%d.%m %H:%M:%S")
+        lvl = str(entry.get("level") or "INFO").upper()
+        lgr = str(entry.get("logger") or "root")
+        msg = str(entry.get("message") or "")
+        raw_fmt = f"[{ts_msk_str}] [{lvl}] {lgr}: {sanitize_log_message(msg.splitlines()[0] if msg else '')}"
+
+        for inc in list(open_after_captures):
+            inc["after_lines"].append(raw_fmt)
+            if len(inc["after_lines"]) >= 5:
+                open_after_captures.remove(inc)
+
+        tail_lines.append(sanitize_log_message(str(entry.get("raw") or raw_fmt)))
+
+        m_http = _HTTPX_REQ_RE.search(msg)
+        if m_http:
+            method = m_http.group(1).upper()
+            norm_path = _normalize_http_endpoint(m_http.group(2))
+            code = int(m_http.group(3))
+            bucket = http_stats.setdefault(
+                (method, norm_path),
+                {"method": method, "endpoint": norm_path, "total": 0, "c2xx": 0, "c4xx": 0, "c5xx": 0, "c429": 0},
+            )
+            bucket["total"] += 1
+            if 200 <= code < 300:
+                bucket["c2xx"] += 1
+            elif 400 <= code < 500:
+                bucket["c4xx"] += 1
+                if code == 429:
+                    bucket["c429"] += 1
+            elif 500 <= code < 600:
+                bucket["c5xx"] += 1
+
+        is_http_err = bool(_HTTP_ERR_STATUS_RE.search(msg))
+        has_tb = "Traceback (most recent call last)" in msg
+        if lvl in ("WARNING", "ERROR", "CRITICAL") or is_http_err or has_tb:
+            eff_lvl = lvl if lvl in ("WARNING", "ERROR", "CRITICAL") else "ERROR"
+            sig = _normalize_error_signature(lgr, msg)
+            grp = sig_groups.get(sig)
+            if grp is None:
+                sig_groups[sig] = {
+                    "level": eff_lvl,
+                    "count": 1,
+                    "first_ts": ts_dt,
+                    "last_ts": ts_dt,
+                    "signature": sig,
+                }
+            else:
+                grp["count"] += 1
+                if eff_lvl in ("ERROR", "CRITICAL"):
+                    grp["level"] = eff_lvl
+                if ts_dt < grp["first_ts"]:
+                    grp["first_ts"] = ts_dt
+                if ts_dt > grp["last_ts"]:
+                    grp["last_ts"] = ts_dt
+
+            err_body = f"[{ts_msk_str}] [{eff_lvl}] {lgr}: {sanitize_log_message(msg)}"
+            inc_obj = {
+                "ts_dt": ts_dt,
+                "time_msk": ts_msk_str,
+                "level": eff_lvl,
+                "signature": sig,
+                "before_lines": list(prev_window),
+                "error_line": err_body,
+                "after_lines": [],
+            }
+            incidents_by_sig[sig] = inc_obj
+            open_after_captures.append(inc_obj)
+
+        if not _is_routine_noise(lgr, lvl, msg):
+            significant_events.append(raw_fmt)
+
+        prev_window.append(raw_fmt)
+
+    if len(significant_events) > 1500:
+        omitted = len(significant_events) - 1500
+        significant_events = (
+            significant_events[:150]
+            + [f"... [пропущено {omitted} промежуточных событий для компактности] ..."]
+            + significant_events[-1350:]
+        )
+
+    http_sorted = sorted(http_stats.values(), key=lambda x: (-x["total"], x["endpoint"]))
+    sig_sorted = sorted(sig_groups.values(), key=lambda x: (-x["count"], -x["last_ts"].timestamp()))
+    incidents_sorted = sorted(incidents_by_sig.values(), key=lambda x: x["ts_dt"])[-15:]
+
+    return {
+        "total_lines_scanned": total_lines_scanned,
+        "http_summary": http_sorted,
+        "error_signatures": sig_sorted,
+        "incidents": incidents_sorted,
+        "significant_events": significant_events,
+        "raw_tail": list(tail_lines),
+    }
+
+
 async def build_admin_diagnostic_snapshot_md(
     engine: Optional[Any] = None,
     *,
@@ -187,6 +354,7 @@ async def build_admin_diagnostic_snapshot_md(
     account_id: int = 1,
     guards_snapshot: Optional[List[Dict[str, Any]]] = None,
     modules_snapshot: Optional[List[Dict[str, Any]]] = None,
+    log_path: Optional[Path] = None,
 ) -> str:
     """
     Собирает единый диагностический слепок админ-панели в формате Markdown со строгой очисткой секретов.
@@ -490,19 +658,147 @@ async def build_admin_diagnostic_snapshot_md(
         lines.append("- Событий пользователей пока нет.")
     lines.append("")
 
-    # 9. Системные логи
-    safe_log_lim = max(100, min(1000, int(log_limit or 1000)))
-    recent_logs = admin_log_buffer.get_recent(level="ALL", q="", limit=safe_log_lim)
-    lines.append(f"## 9. Системные логи (последние {len(recent_logs)} из лимита {safe_log_lim})")
+    # 9. Системные логи (свежий сырой хвост, последних 250 строк)
+    since_24h = now_utc - timedelta(hours=24)
+    metrics_rows = await fetch_system_metrics_history(eng, hours=24)
+    metrics_analysis = build_metrics_hourly_and_anomalies(metrics_rows)
+    log_analysis = await asyncio.to_thread(
+        analyze_24h_logs_streaming,
+        since_24h,
+        log_path=log_path,
+    )
+
+    raw_tail = log_analysis.get("raw_tail") or []
+    if not raw_tail:
+        safe_log_lim = max(50, min(250, int(log_limit or 250)))
+        recent_logs = admin_log_buffer.get_recent(level="ALL", q="", limit=safe_log_lim)
+        raw_tail = [
+            f"[{entry.get('ts', '-')}] [{entry.get('level', 'INFO')}] {entry.get('logger', 'root')}: {sanitize_log_message(entry.get('message', ''))}"
+            for entry in recent_logs
+        ]
+    lines.append(f"## 9. Системные логи (свежий сырой хвост, последних {len(raw_tail)} строк)")
     lines.append("```text")
-    if recent_logs:
-        for entry in recent_logs:
-            msg = sanitize_log_message(entry.get("message", ""))
-            lines.append(f"[{entry.get('ts', '-')}] [{entry.get('level', 'INFO')}] {entry.get('logger', 'root')}: {msg}")
+    if raw_tail:
+        lines.extend(raw_tail)
     else:
         lines.append("(лог-буфер пуст)")
     lines.append("```")
     lines.append("")
 
+    # 10. Динамика ресурсов системы за 24ч (PostgreSQL system_metrics_history)
+    lines.append("## 10. Динамика ресурсов системы за 24ч")
+    hourly = metrics_analysis.get("hourly") or []
+    if hourly:
+        lines.append("### Почасовая сводка (МСК)")
+        lines.append("| Час (МСК) | Bot RSS (min/avg/max МБ) | PG PSS (avg/max МБ) | Swap (max МБ) | CPU% (avg/max) | Задачи (max) | Ошибки / Предупр. |")
+        lines.append("|---|---:|---:|---:|---:|---:|---:|")
+        for h in hourly:
+            lines.append(
+                f"| {h['hour_msk']} | {h['bot_rss_min']}/{h['bot_rss_avg']}/{h['bot_rss_max']} | "
+                f"{h['pg_pss_avg']}/{h['pg_pss_max']} | {h['swap_max']} | "
+                f"{h['cpu_avg']}/{h['cpu_max']} | {h['tasks_max']} | {h['errors']} / {h['warnings']} |"
+            )
+    else:
+        lines.append("- История системных метрик за 24ч еще накапливается.")
+
+    anomalies = metrics_analysis.get("anomalies") or []
+    lines.append("")
+    lines.append("### Аномалии и скачки ресурсов")
+    if anomalies:
+        for an in anomalies[-40:]:
+            ev_txt = "; ".join(an["events"])
+            mods_txt = ", ".join(an.get("active_modules") or []) or "нет"
+            lines.append(
+                f"- `{an['time_msk']} МСК` | {ev_txt} | PG PSS={an['pg_pss_mb']:.0f} МБ, Swap={an['swap_mb']:.0f} МБ, "
+                f"CPU={an['cpu_pct']:.1f}% | модули: `{mods_txt}`"
+            )
+    else:
+        lines.append("- Значимых скачков ресурсов или аномалий за 24ч не выявлено.")
+    lines.append("")
+
+    # 11. Сводка HTTP-трафика за 24ч
+    lines.append("## 11. Сводка HTTP-трафика за 24ч")
+    http_rows = log_analysis.get("http_summary") or []
+    if http_rows:
+        lines.append("| Эндпоинт | Всего | 2xx | 4xx | 5xx | 429 |")
+        lines.append("|---|---:|---:|---:|---:|---:|")
+        top_http = http_rows[:30]
+        for hr in top_http:
+            lines.append(
+                f"| `{hr['method']} {hr['endpoint']}` | {hr['total']} | {hr['c2xx']} | {hr['c4xx']} | {hr['c5xx']} | {hr['c429']} |"
+            )
+        rest_http = http_rows[30:]
+        if rest_http:
+            lines.append(
+                f"| Прочие ({len(rest_http)} эндпоинтов) | {sum(x['total'] for x in rest_http)} | "
+                f"{sum(x['c2xx'] for x in rest_http)} | {sum(x['c4xx'] for x in rest_http)} | "
+                f"{sum(x['c5xx'] for x in rest_http)} | {sum(x['c429'] for x in rest_http)} |"
+            )
+    else:
+        lines.append("- HTTP-запросов в суточном логе не зафиксировано.")
+    lines.append("")
+
+    # 12. Черный ящик ошибок и предупреждений за 24ч
+    lines.append("## 12. Черный ящик ошибок и предупреждений за 24ч")
+    err_sigs = log_analysis.get("error_signatures") or []
+    if err_sigs:
+        lines.append("### Таблица уникальных сбоев")
+        lines.append("| Уровень | Кол-во | Первое (МСК) | Последнее (МСК) | Сигнатура |")
+        lines.append("|---|---:|---|---|---|")
+        for es in err_sigs[:40]:
+            f_str = es["first_ts"].astimezone(MSK_TZ).strftime("%d.%m %H:%M:%S")
+            l_str = es["last_ts"].astimezone(MSK_TZ).strftime("%d.%m %H:%M:%S")
+            lines.append(f"| `{es['level']}` | {es['count']} | `{f_str}` | `{l_str}` | `{es['signature']}` |")
+
+        incidents = log_analysis.get("incidents") or []
+        if incidents:
+            lines.append("")
+            lines.append(f"### Контекстные вырезки по инцидентам ({len(incidents)} последних уникальных)")
+            for idx, inc in enumerate(incidents, start=1):
+                near = find_nearest_metric(metrics_rows, inc["ts_dt"])
+                res_line = (
+                    f"[Ресурсы: Bot RSS={near['bot_rss_mb']:.0f} МБ, PG PSS={near['pg_pss_mb']:.0f} МБ, "
+                    f"Swap={near['swap_mb']:.0f} МБ, CPU={near['cpu_pct']:.1f}%]"
+                    if near is not None
+                    else "[Ресурсы: нет точки метрик в пределах ±3 мин]"
+                )
+                lines.append(f"#### Инцидент #{idx} ({inc['time_msk']} МСК) - {inc['level']}")
+                lines.append(res_line)
+                lines.append("```text")
+                for bl in inc.get("before_lines") or []:
+                    lines.append(bl)
+                lines.append(f">>> {inc['error_line']}")
+                for al in inc.get("after_lines") or []:
+                    lines.append(al)
+                lines.append("```")
+    else:
+        lines.append("- Ошибок и предупреждений в суточном логе не зафиксировано.")
+    lines.append("")
+
+    # 13. Хронология значимых событий за 24ч (без фонового шума)
+    sig_events = log_analysis.get("significant_events") or []
+    sig_start_idx = len(lines)
+    lines.append(f"## 13. Хронология значимых событий за 24ч (без фонового шума, записей: {len(sig_events)})")
+    lines.append("```text")
+    if sig_events:
+        lines.extend(sig_events)
+    else:
+        lines.append("(значимых событий за 24ч не зафиксировано)")
+    lines.append("```")
+    lines.append("")
+    sig_end_idx = len(lines)
+
     raw_md = "\n".join(lines)
+    if len(raw_md.encode("utf-8")) > _MAX_SNAPSHOT_BYTES and sig_events:
+        # Мягкий предохранитель общего размера: подрезаем только длинную ленту значимых событий
+        trimmed_sig = sig_events[-250:]
+        lines[sig_start_idx:sig_end_idx] = [
+            f"## 13. Хронология значимых событий за 24ч (сокращено до {len(trimmed_sig)} последних записей по лимиту размера)",
+            "```text",
+            *trimmed_sig,
+            "```",
+            "",
+        ]
+        raw_md = "\n".join(lines)
+
     return redact_snapshot_secrets(raw_md)

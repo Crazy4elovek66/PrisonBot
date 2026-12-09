@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Optional, Any
 from sqlalchemy import (
     BigInteger,
@@ -611,5 +611,29 @@ class AccountDailyStats(Base):
 
     __table_args__ = (
         UniqueConstraint("account_id", "date_msk", name="uq_account_daily_stats_acc_date"),
+    )
+
+
+class SystemMetricsHistory(Base):
+    """Таймлайн системных метрик (шаг 2 мин, автоочистка старше 48 часов)."""
+    __tablename__ = "system_metrics_history"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    recorded_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False)
+    vps_ram_mb = Column(Float, nullable=True)
+    swap_mb = Column(Float, nullable=True)
+    bot_rss_mb = Column(Float, nullable=True)
+    pg_pss_mb = Column(Float, nullable=True)
+    cpu_pct = Column(Float, nullable=True)
+    bot_cpu_pct = Column(Float, nullable=True)
+    tasks_count = Column(Integer, nullable=False, default=0)
+    sse_clients = Column(Integer, nullable=False, default=0)
+    active_accounts = Column(Integer, nullable=False, default=0)
+    errors_delta = Column(Integer, nullable=False, default=0)
+    warnings_delta = Column(Integer, nullable=False, default=0)
+    active_modules_json = Column(Text, nullable=False, default="[]")
+
+    __table_args__ = (
+        Index("idx_system_metrics_recorded_at", desc("recorded_at")),
     )
 
