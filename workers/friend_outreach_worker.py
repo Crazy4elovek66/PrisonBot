@@ -673,6 +673,7 @@ class FriendOutreachWorker:
                         or "maximum number of friends" in low_msg
                         or "max friends" in low_msg
                     ):
+                        logger.info("Кандидат %s имеет лимит 5000 друзей - установлен кулдаун 14 суток.", uid)
                         await record_outreach_history(
                             self.account_id, uid, nick, cand["source"], cand["damage"], cand["authority"],
                             status="skipped_max_friends", error_message=msg[:250], sent_at=get_game_now_ts(), engine=self.db_engine,
@@ -712,6 +713,7 @@ class FriendOutreachWorker:
                         or "maximum number of friends" in low_err
                         or "target_friends_limit_reached" in low_err
                     ):
+                        logger.info("Кандидат %s имеет лимит 5000 друзей (HTTP 400) - установлен кулдаун 14 суток.", uid)
                         await record_outreach_history(
                             self.account_id, uid, nick, cand["source"], cand["damage"], cand["authority"],
                             status="skipped_max_friends", error_message=err_str[:250], sent_at=get_game_now_ts(), engine=self.db_engine,

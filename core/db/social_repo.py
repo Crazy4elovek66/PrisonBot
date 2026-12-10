@@ -182,6 +182,18 @@ async def get_outreach_excluded_ids(
                     continue
             excluded.add(int(uid))
 
+        # Глобальный 14-дневный кулдаун для игроков с лимитом 5000 друзей (для всех аккаунтов)
+        res_max_f = await session.execute(
+            select(FriendOutreachHistory.target_id, FriendOutreachHistory.sent_at).where(
+                FriendOutreachHistory.status == "skipped_max_friends",
+                FriendOutreachHistory.sent_at.is_not(None),
+                FriendOutreachHistory.sent_at >= (now_ts - max_friends_cooldown_sec),
+            )
+        )
+        for uid, _ in res_max_f.all():
+            if uid is not None:
+                excluded.add(int(uid))
+
         res_l = await session.execute(
             select(SentFriendRequest.target_user_id).where(
                 SentFriendRequest.account_id == account_id,

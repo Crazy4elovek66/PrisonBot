@@ -1202,7 +1202,7 @@ class SocialAPI:
 
     async def get_dungeon_run_ratings(self) -> Dict[str, Any]:
         """Получение рейтинга прохождения подземелий (GET /api/dungeons/run/ratings)."""
-        resp = await self.http.get("/api/dungeons/run/ratings")
+        resp = await self.http.get("/api/dungeons/run/ratings", quiet_statuses=(403, 404))
         resp.raise_for_status()
         return resp.json()
 

@@ -543,13 +543,20 @@ class RoutineWorker:
                         limit_hit_today.add(action_type)
                         break
                 except httpx.HTTPStatusError as err:
-                    err_txt = (err.response.text or "").lower()
+                    status_code = getattr(getattr(err, "response", None), "status_code", 0)
+                    err_txt = (err.response.text or "").lower() if getattr(err, "response", None) is not None else ""
                     if any(m in err_txt for m in already_markers):
                         acted_set.add(uid)
                         await self._record_daily_interaction_target(msk_today, action_group, uid, action_type)
-                    elif any(m in err_txt for m in limit_markers):
+                    elif status_code == 400 or any(m in err_txt for m in limit_markers):
                         hit_limit = True
                         limit_hit_today.add(action_type)
+                        logger.info(
+                            "Авто-действие '%s' прервано по HTTP %s (limit_reached=True): %s",
+                            title,
+                            status_code,
+                            err_txt[:180],
+                        )
                         break
                 except Exception as e:
                     logger.debug(f"auto_interactions ({action_type} -> {uid}): {e}")

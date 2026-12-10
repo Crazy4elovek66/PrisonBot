@@ -243,6 +243,9 @@ class PrisonWorker:
                 if not isinstance(prisons_list, list):
                     prisons_list = []
             except Exception as e:
+                if type(e).__name__ == "GameClientClosedError":
+                    logger.info("Цикл тюрьмы остановлен: HTTP-клиент аккаунта остановлен.")
+                    return {"status": "stopped", "runsCompleted": 0, "works_done": 0}
                 logger.error("Ошибка загрузки списка тюрем: %s", e)
                 return {"status": "error", "error": str(e), "runsCompleted": 0, "works_done": 0}
 
@@ -342,6 +345,9 @@ class PrisonWorker:
                         logger.error("HTTP ошибка при выполнении ходки: %s", e)
                         break
                     except Exception as e:
+                        if type(e).__name__ == "GameClientClosedError":
+                            logger.info("Выполнение ходки остановлено: HTTP-клиент аккаунта остановлен.")
+                            break
                         logger.error("Непредвиденная ошибка при выполнении ходки: %s", e)
                         break
 

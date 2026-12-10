@@ -565,10 +565,15 @@ async def build_admin_diagnostic_snapshot_md(
             cfg = configs_by_acc.get(aid)
             auth_ok = "OK" if aid in auth_acc_ids else "NO"
             raw_status = str(getattr(a, "status", "") or "").strip().lower()
-            if raw_status == "pending_auth" or (aid not in auth_acc_ids and raw_status not in ("deleted", "waitlisted", "paused")):
+            sub_paused = getattr(a, "subscription_paused_at", None) is not None
+            if raw_status == "pending_auth" or (aid not in auth_acc_ids and raw_status not in ("deleted", "waitlisted", "paused", "suspended")):
                 st_lbl = "pending_auth"
-            elif cfg and cfg.is_paused:
+            elif sub_paused:
+                st_lbl = "paused (нет подписки)"
+            elif raw_status == "paused" or (cfg and cfg.is_paused):
                 st_lbl = "paused"
+            elif raw_status in ("deleted", "waitlisted", "suspended"):
+                st_lbl = raw_status
             elif a.is_active:
                 st_lbl = "active"
             else:

@@ -895,7 +895,7 @@ class BossSummonMixin:
                         "boss_preset_step_skip",
                         "/api/boss/start-attack",
                         200,
-                        False,
+                        True,
                         {
                             "preset_id": active_preset.id,
                             "step_index": active_preset.current_step_index,
@@ -903,6 +903,7 @@ class BossSummonMixin:
                             "boss": step["bossName"],
                             "boss_name": step["bossName"],
                             "mode": b_mode,
+                            "skipped": True,
                             "reason": block_reason,
                         },
                     )
@@ -961,15 +962,17 @@ class BossSummonMixin:
                         str((summon_res or {}).get("message") or (summon_res or {}).get("error") or "preset_start_rejected"),
                     )
                 except Exception as err:
-                    logger.warning(f"Ошибка призыва босса в пресете (ID={b_id_int}): {err}")
                     if self._is_business_start_rejection(err):
+                        logger.info(f"Пресет '{active_preset.name}': штатный пропуск шага (ID={b_id_int}): {err}")
                         from core.admin_snapshot import format_http_error_short
                         await self._record_daily_buy_block(config, b_id_int, b_mode, format_http_error_short(err))
+                    else:
+                        logger.warning(f"Ошибка призыва босса в пресете (ID={b_id_int}): {err}")
                     await self._log_action(
                         "boss_preset_step_skip",
                         "/api/boss/start-attack",
-                        400,
-                        False,
+                        200 if self._is_business_start_rejection(err) else 400,
+                        True,
                         {
                             "preset_id": active_preset.id,
                             "step_index": active_preset.current_step_index,
@@ -977,6 +980,7 @@ class BossSummonMixin:
                             "boss": step["bossName"],
                             "boss_name": step["bossName"],
                             "mode": b_mode,
+                            "skipped": True,
                             "reason": str(err),
                         },
                     )

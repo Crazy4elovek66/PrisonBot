@@ -27,6 +27,41 @@ _GLOBAL_DISCOVERY_LAST_RUN_MONO: float = 0.0
 GLOBAL_DISCOVERY_COOLDOWN_SEC: float = 240.0
 _GLOBAL_ENRICHMENT_LOCK = asyncio.Lock()
 _IN_FLIGHT_ENRICHMENT_IDS: Set[int] = set()
+_DUNGEON_ENDPOINT_COOLDOWNS: Dict[tuple[int, str], float] = {}
+_DUNGEON_404_COOLDOWN_SEC = 3600.0
+_DUNGEON_403_COOLDOWN_SEC = 6 * 3600.0
+
+
+def _get_dungeon_cd_key(social_api: Any, endpoint_name: str) -> tuple[int, str]:
+    acc_id = (
+        getattr(getattr(getattr(social_api, "http", None), "auth_provider", None), "account_id", None)
+        or id(social_api)
+    )
+    return (int(acc_id), str(endpoint_name))
+
+
+def _is_dungeon_endpoint_on_cooldown(social_api: Any, endpoint_name: str) -> bool:
+    key = _get_dungeon_cd_key(social_api, endpoint_name)
+    until = _DUNGEON_ENDPOINT_COOLDOWNS.get(key, 0.0)
+    return until > time.monotonic()
+
+
+def _handle_dungeon_endpoint_error(social_api: Any, endpoint_name: str, exc: Exception) -> None:
+    if type(exc).__name__ == "GameClientClosedError":
+        logger.info("[DISCOVERY] HTTP-клиент аккаунта остановлен при запросе %s", endpoint_name)
+        return
+    status_code = getattr(getattr(exc, "response", None), "status_code", None)
+    key = _get_dungeon_cd_key(social_api, endpoint_name)
+    now_m = time.monotonic()
+    if status_code == 404:
+        _DUNGEON_ENDPOINT_COOLDOWNS[key] = now_m + _DUNGEON_404_COOLDOWN_SEC
+        logger.info("[DISCOVERY] %s вернул 404 - установлен кулдаун 60 мин.", endpoint_name)
+        return
+    if status_code == 403:
+        _DUNGEON_ENDPOINT_COOLDOWNS[key] = now_m + _DUNGEON_403_COOLDOWN_SEC
+        logger.info("[DISCOVERY] %s вернул 403 - установлен кулдаун 6 ч.", endpoint_name)
+        return
+    logger.debug("[DISCOVERY] Ошибка запроса %s: %s", endpoint_name, exc)
 
 
 def parse_damage_string(val_str: str) -> int:
@@ -475,16 +510,19 @@ class RaidsAPI:
             logger.warning("[DISCOVERY] Ошибка получения списка набора бригад: %s", e)
 
         if hasattr(social_api, "get_dungeon_guild_damage"):
-            try:
-                dg_res = await social_api.get_dungeon_guild_damage(top_n=50)
-                if isinstance(dg_res, dict):
-                    dg_items = dg_res.get("items") or dg_res.get("guilds") or dg_res.get("data") or []
-                    if isinstance(dg_items, list):
-                        raw_guilds.extend(dg_items)
-                elif isinstance(dg_res, list):
-                    raw_guilds.extend(dg_res)
-            except Exception as e:
-                logger.debug("[DISCOVERY] Ошибка получения /api/dungeons/guild-damage: %s", e)
+            if _is_dungeon_endpoint_on_cooldown(social_api, "guild_damage"):
+                logger.debug("[DISCOVERY] Пропуск /api/dungeons/guild-damage: активен кулдаун")
+            else:
+                try:
+                    dg_res = await social_api.get_dungeon_guild_damage(top_n=50)
+                    if isinstance(dg_res, dict):
+                        dg_items = dg_res.get("items") or dg_res.get("guilds") or dg_res.get("data") or []
+                        if isinstance(dg_items, list):
+                            raw_guilds.extend(dg_items)
+                    elif isinstance(dg_res, list):
+                        raw_guilds.extend(dg_res)
+                except Exception as e:
+                    _handle_dungeon_endpoint_error(social_api, "guild_damage", e)
 
         guild_by_id: Dict[int, Dict[str, Any]] = {}
         for g in raw_guilds:
@@ -997,16 +1035,19 @@ class RaidsAPI:
                 logger.debug("[DISCOVERY] Ошибка загрузки /api/prisons/tops-all: %s", e)
 
         if hasattr(social_api, "get_dungeon_run_ratings"):
-            try:
-                dr_res = await social_api.get_dungeon_run_ratings()
-                items = (
-                    dr_res.get("items") or dr_res.get("ratings") or dr_res.get("players") or dr_res.get("data") or []
-                    if isinstance(dr_res, dict)
-                    else dr_res
-                )
-                _append_items(items, "weekly_top")
-            except Exception as e:
-                logger.debug("[DISCOVERY] Ошибка загрузки /api/dungeons/run/ratings: %s", e)
+            if _is_dungeon_endpoint_on_cooldown(social_api, "run_ratings"):
+                logger.debug("[DISCOVERY] Пропуск /api/dungeons/run/ratings: активен кулдаун")
+            else:
+                try:
+                    dr_res = await social_api.get_dungeon_run_ratings()
+                    items = (
+                        dr_res.get("items") or dr_res.get("ratings") or dr_res.get("players") or dr_res.get("data") or []
+                        if isinstance(dr_res, dict)
+                        else dr_res
+                    )
+                    _append_items(items, "weekly_top")
+                except Exception as e:
+                    _handle_dungeon_endpoint_error(social_api, "run_ratings", e)
 
         if hasattr(social_api, "get_masters_list") and hasattr(social_api, "get_master_top"):
             try:
