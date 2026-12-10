@@ -84,7 +84,9 @@ def _format_event_html(
             k_safe = html.escape(sanitize_text(k, max_len=64))
             v_str = sanitize_text(v, max_len=1200)
             v_safe = html.escape(v_str)
-            if "\n" in v_str or len(v_str) > 90:
+            if k_safe == "Username" and v_str.startswith("@"):
+                lines.append(f"{k_safe}: {v_safe}")
+            elif "\n" in v_str or len(v_str) > 90:
                 lines.append(f"<b>{k_safe}:</b>\n<code>{v_safe}</code>")
             else:
                 lines.append(f"{k_safe}: <code>{v_safe}</code>")
@@ -425,21 +427,54 @@ def _fmt_who(tg_id: Optional[int], username: Optional[str], full_name: Optional[
     return f"{name_part} (@{uname})" if uname else name_part
 
 
+def format_admin_user_lines(
+    *,
+    full_name: Optional[str] = None,
+    username: Optional[str] = None,
+    tg_id: Optional[int] = None,
+    account_id: Optional[int] = None,
+    nickname: Optional[str] = None,
+    game_user_id: Optional[int] = None,
+) -> Dict[str, Any]:
+    """Единый порядок полей для всех пользовательских админ-уведомлений (каждый показатель с новой строки)."""
+    out: Dict[str, Any] = {}
+    name_clean = str(full_name or "").strip()
+    if name_clean:
+        out["Имя"] = name_clean
+    uname = str(username or "").strip().lstrip("@")
+    if uname:
+        out["Username"] = f"@{uname}"
+    if tg_id is not None:
+        out["TG ID"] = int(tg_id)
+    if account_id is not None:
+        out["account_id"] = int(account_id)
+    nick_clean = str(nickname or "").strip()
+    if nick_clean and nick_clean != "-":
+        out["Ник"] = nick_clean
+    if game_user_id is not None and str(game_user_id).strip() not in ("", "-", "0"):
+        out["Игровой профиль"] = str(game_user_id).strip()
+    return out
+
+
 def notify_new_bot_user(
     tg_id: int,
     username: Optional[str] = None,
     full_name: Optional[str] = None,
     is_first_visit: bool = True,
+    account_id: Optional[int] = None,
 ) -> bool:
     if not is_first_visit:
         return False
+    details = format_admin_user_lines(
+        full_name=full_name,
+        username=username,
+        tg_id=tg_id,
+        account_id=account_id,
+    )
     return emit_admin_event(
         "НОВЫЙ ПОЛЬЗОВАТЕЛЬ",
         "Первый вход в бота",
-        {
-            "Кто": _fmt_who(tg_id, username, full_name),
-            "TG ID": tg_id,
-        },
+        details,
         dedup_key=f"bot_first:{tg_id}",
         cooldown_sec=3600.0,
     )
@@ -452,15 +487,17 @@ def notify_first_webapp_open(
     account_id: Optional[int] = None,
     platform: str = "webapp",
 ) -> bool:
+    details = format_admin_user_lines(
+        full_name=full_name,
+        username=username,
+        tg_id=tg_id,
+        account_id=account_id,
+    )
+    details["Платформа"] = platform
     return emit_admin_event(
         "MINI APP",
         "Первое открытие WebApp",
-        {
-            "Кто": _fmt_who(tg_id, username, full_name),
-            "TG ID": tg_id,
-            "account_id": account_id,
-            "Платформа": platform,
-        },
+        details,
         dedup_key=f"webapp_first:{tg_id}",
         cooldown_sec=3600.0,
     )
@@ -476,17 +513,20 @@ def notify_user_authorized(
     method: str = "init_data",
     is_new: bool = False,
 ) -> bool:
+    details = format_admin_user_lines(
+        full_name=full_name,
+        username=username,
+        tg_id=tg_id,
+        account_id=account_id,
+        nickname=nickname,
+        game_user_id=game_user_id,
+    )
+    details["Метод"] = method
+    details["Статус"] = "новый" if is_new else "повторный вход"
     return emit_admin_event(
         "АВТОРИЗАЦИЯ",
         "Авторизация в боте" if not is_new else "Новая авторизация в игре",
-        {
-            "Кто": _fmt_who(tg_id, username, full_name) if (tg_id or username or full_name) else f"Аккаунт #{account_id}",
-            "TG ID": tg_id,
-            "account_id": account_id,
-            "Игровой профиль": f"{nickname or '-'} (ID: {game_user_id or '-'})",
-            "Метод": method,
-            "Статус": "новый" if is_new else "повторный вход",
-        },
+        details,
     )
 
 
@@ -495,16 +535,54 @@ def notify_terms_accepted(
     tg_id: Optional[int] = None,
     username: Optional[str] = None,
     version: str = "v1",
+    full_name: Optional[str] = None,
+    nickname: Optional[str] = None,
+    game_user_id: Optional[int] = None,
 ) -> bool:
+    details = format_admin_user_lines(
+        full_name=full_name,
+        username=username,
+        tg_id=tg_id,
+        account_id=account_id,
+        nickname=nickname,
+        game_user_id=game_user_id,
+    )
+    details["Версия"] = version
     return emit_admin_event(
         "СОГЛАШЕНИЕ",
         "Приняты условия использования",
-        {
-            "account_id": account_id,
-            "TG ID": tg_id,
-            "Username": f"@{str(username).lstrip('@')}" if username else None,
-            "Версия": version,
-        },
+        details,
+    )
+
+
+def notify_channel_subscription(
+    *,
+    channel_username: str,
+    context: str,
+    account_id: Optional[int] = None,
+    tg_id: Optional[int] = None,
+    username: Optional[str] = None,
+    full_name: Optional[str] = None,
+    nickname: Optional[str] = None,
+    game_user_id: Optional[int] = None,
+) -> bool:
+    details = format_admin_user_lines(
+        full_name=full_name,
+        username=username,
+        tg_id=tg_id,
+        account_id=account_id,
+        nickname=nickname,
+        game_user_id=game_user_id,
+    )
+    details["Канал"] = channel_username
+    details["Контекст"] = context
+    dedup_uid = tg_id if tg_id is not None else account_id
+    return emit_admin_event(
+        "ПОДПИСКА",
+        "Подписка на канал подтверждена",
+        details,
+        dedup_key=f"channel_sub_ok:{dedup_uid}:{context}",
+        cooldown_sec=300.0,
     )
 
 

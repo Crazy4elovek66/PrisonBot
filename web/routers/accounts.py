@@ -217,7 +217,7 @@ async def post_account_accept_offer(
 ) -> Dict[str, Any]:
     """Фиксирует принятие пользовательского соглашения строго до авторизации."""
     from datetime import datetime
-    from sqlalchemy import update
+    from sqlalchemy import or_, update
 
     principal = await _require_account_caller(request, x_telegram_init_data, x_admin_token)
     eng = _resolve_db_engine()
@@ -226,23 +226,34 @@ async def post_account_accept_offer(
     now_dt = datetime.utcnow()
 
     async with get_session(eng) as session:
-        await session.execute(
+        upd_res = await session.execute(
             update(Account)
-            .where(Account.id == acc.id)
+            .where(
+                Account.id == acc.id,
+                or_(
+                    Account.terms_accepted_at.is_(None),
+                    Account.terms_version.is_(None),
+                    Account.terms_version != cur_ver,
+                ),
+            )
             .values(terms_accepted_at=now_dt, terms_version=cur_ver)
         )
         await session.commit()
 
-    try:
-        from core.admin_observer import notify_terms_accepted
-        notify_terms_accepted(
-            account_id=int(acc.id),
-            tg_id=getattr(acc, "owner_tg_id", None),
-            username=getattr(acc, "owner_username", None),
-            version=cur_ver,
-        )
-    except Exception:
-        pass
+    if int(getattr(upd_res, "rowcount", 0) or 0) == 1:
+        try:
+            from core.admin_observer import notify_terms_accepted
+            notify_terms_accepted(
+                account_id=int(acc.id),
+                tg_id=getattr(acc, "owner_tg_id", None),
+                username=getattr(acc, "owner_username", None),
+                version=cur_ver,
+                full_name=getattr(principal, "full_name", None),
+                nickname=getattr(acc, "nickname", None),
+                game_user_id=getattr(acc, "game_user_id", None),
+            )
+        except Exception:
+            pass
 
     return {
         "success": True,

@@ -587,14 +587,20 @@ function _obBindHandlers(me, isReconnect) {
   const btnAcceptOffer = document.getElementById("ob-btn-accept-offer");
   if (btnAcceptOffer) {
     btnAcceptOffer.onclick = async () => {
+      if (btnAcceptOffer.disabled || btnAcceptOffer.dataset.inFlight === "1") return;
+      btnAcceptOffer.dataset.inFlight = "1";
       _obSetError("");
       btnAcceptOffer.disabled = true;
+      const origTxt = btnAcceptOffer.textContent;
+      btnAcceptOffer.textContent = "Сохранение...";
       try {
         await _obRequest("/account/accept-offer", { method: "POST", body: {} });
         await checkOnboardingGate({ onConnected: _obOnConnectedCb });
       } catch (e) {
         _obSetError(e.message);
         btnAcceptOffer.disabled = false;
+        btnAcceptOffer.textContent = origTxt;
+        btnAcceptOffer.dataset.inFlight = "0";
       }
     };
   }

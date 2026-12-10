@@ -450,17 +450,50 @@ class ChannelSubscriptionService:
         bot: Optional[Any] = None,
     ) -> bool:
         tg_bot = self._get_bot(bot)
-        if tg_bot is None:
+        if tg_bot is not None:
+            try:
+                await tg_bot.send_message(
+                    chat_id=int(tg_user_id),
+                    text=text,
+                    reply_markup=reply_markup,
+                )
+                return True
+            except Exception as exc:
+                logger.warning("Ошибка отправки через bot_context.bot user_id=%s: %s", tg_user_id, exc)
+
+        token = self._get_public_bot_token()
+        if not token:
+            logger.warning("Не удалось отправить TG-уведомление user_id=%s: TG_BOT_TOKEN не настроен", tg_user_id)
             return False
+
+        payload: Dict[str, Any] = {"chat_id": int(tg_user_id), "text": str(text)}
+        if reply_markup is not None:
+            try:
+                if hasattr(reply_markup, "model_dump"):
+                    payload["reply_markup"] = reply_markup.model_dump(exclude_none=True)
+                elif isinstance(reply_markup, dict):
+                    payload["reply_markup"] = reply_markup
+            except Exception:
+                pass
         try:
-            await tg_bot.send_message(
-                chat_id=int(tg_user_id),
-                text=text,
-                reply_markup=reply_markup,
+            async with httpx.AsyncClient(timeout=8.0) as client:
+                resp = await client.post(
+                    f"https://api.telegram.org/bot{token}/sendMessage",
+                    json=payload,
+                )
+            data = resp.json() if resp.content else {}
+            if resp.status_code == 200 and isinstance(data, dict) and data.get("ok"):
+                return True
+            desc = (data or {}).get("description") if isinstance(data, dict) else resp.text
+            logger.warning(
+                "Не удалось отправить TG-уведомление user_id=%s через Bot API (HTTP %s): %s",
+                tg_user_id,
+                resp.status_code,
+                desc,
             )
-            return True
+            return False
         except Exception as exc:
-            logger.debug("Не удалось отправить TG-уведомление user_id=%s: %s", tg_user_id, exc)
+            logger.warning("Не удалось отправить TG-уведомление user_id=%s через Bot API: %s", tg_user_id, exc)
             return False
 
     async def pause_account_for_subscription(
@@ -477,7 +510,7 @@ class ChannelSubscriptionService:
             return False
 
         from core.database import get_engine, get_session
-        from core.models import Account
+        from core.models import Account, BotConfig
         from core.runtime_registry import get_lifecycle_manager
 
         engine = db_engine or get_engine()
@@ -491,10 +524,17 @@ class ChannelSubscriptionService:
         now_utc = _utcnow()
         cfg = await self.get_settings(db_engine=engine)
         already_notified = False
+        target_chat_id = tg_user_id
         async with get_session(engine) as session:
             acc = (await session.execute(select(Account).where(Account.id == acc_id))).scalar_one_or_none()
             if acc is None:
                 return False
+            if not target_chat_id:
+                target_chat_id = acc.owner_tg_id
+            if not target_chat_id:
+                bcfg = (await session.execute(select(BotConfig).where(BotConfig.account_id == acc_id))).scalar_one_or_none()
+                if bcfg is not None and getattr(bcfg, "tg_chat_id", None):
+                    target_chat_id = int(bcfg.tg_chat_id)
             already_notified = acc.subscription_notified_at is not None
             acc.status = "paused"
             if acc.subscription_paused_at is None:
@@ -509,7 +549,7 @@ class ChannelSubscriptionService:
             int((paused_at + timedelta(hours=int(cfg["grace_hours"])) - now_utc).total_seconds()),
         )
 
-        if not already_notified and tg_user_id:
+        if not already_notified and target_chat_id:
             kb = InlineKeyboardMarkup(
                 inline_keyboard=[
                     [InlineKeyboardButton(text=f"Подписаться на {cfg['channel_username']}", url=cfg["channel_url"])],
@@ -521,7 +561,7 @@ class ChannelSubscriptionService:
                 f"Чтобы продолжить пользоваться ботом, подпишитесь на канал и нажмите кнопку проверки ниже. "
                 f"Если не возобновить подписку в течение 3 суток, аккаунт будет автоматически удален из системы."
             )
-            await self._send_tg_message(int(tg_user_id), msg, reply_markup=kb, bot=bot)
+            await self._send_tg_message(int(target_chat_id), msg, reply_markup=kb, bot=bot)
 
         self._emit_sse_subscription_status(
             acc_id,
@@ -553,11 +593,18 @@ class ChannelSubscriptionService:
         cfg = await self.get_settings(db_engine=engine)
 
         was_paused = False
+        acc_snap: Dict[str, Any] = {}
         async with get_session(engine) as session:
             acc = (await session.execute(select(Account).where(Account.id == acc_id))).scalar_one_or_none()
             if acc is None:
                 return False
             was_paused = acc.subscription_paused_at is not None or str(acc.status or "").lower() == "paused"
+            acc_snap = {
+                "owner_tg_id": acc.owner_tg_id,
+                "owner_username": acc.owner_username,
+                "nickname": acc.nickname,
+                "game_user_id": acc.game_user_id,
+            }
             acc.subscription_paused_at = None
             acc.subscription_notified_at = None
             if str(acc.status or "").lower() == "paused":
@@ -570,12 +617,27 @@ class ChannelSubscriptionService:
             except Exception as exc:
                 logger.warning("Ошибка start_account(%s) после подтверждения подписки: %s", acc_id, exc)
 
-        if was_paused and notify_user and tg_user_id:
-            await self._send_tg_message(
-                int(tg_user_id),
-                f"Подписка на {cfg['channel_username']} подтверждена! Бот снова запущен в работу.",
-                bot=bot,
-            )
+        if was_paused and notify_user:
+            notify_tg = tg_user_id or acc_snap.get("owner_tg_id")
+            if notify_tg:
+                await self._send_tg_message(
+                    int(notify_tg),
+                    f"Подписка на {cfg['channel_username']} подтверждена! Бот снова запущен в работу.",
+                    bot=bot,
+                )
+            try:
+                from core.admin_observer import notify_channel_subscription
+                notify_channel_subscription(
+                    channel_username=cfg["channel_username"],
+                    context="возобновление после паузы",
+                    account_id=acc_id,
+                    tg_id=notify_tg,
+                    username=acc_snap.get("owner_username"),
+                    nickname=acc_snap.get("nickname"),
+                    game_user_id=acc_snap.get("game_user_id"),
+                )
+            except Exception:
+                pass
 
         self._emit_sse_subscription_status(
             acc_id,
@@ -713,6 +775,29 @@ class ChannelSubscriptionService:
                 bot=bot,
             ):
                 resumed = True
+
+        if not resumed:
+            acc_obj = None
+            try:
+                async with get_session(engine) as session:
+                    acc_obj = (
+                        await session.execute(select(Account).where(Account.owner_tg_id == uid))
+                    ).scalar_one_or_none()
+            except Exception:
+                acc_obj = None
+            try:
+                from core.admin_observer import notify_channel_subscription
+                notify_channel_subscription(
+                    channel_username=cfg["channel_username"],
+                    context="первый вход",
+                    account_id=acc_obj.id if acc_obj is not None else None,
+                    tg_id=uid,
+                    username=getattr(acc_obj, "owner_username", None) if acc_obj is not None else None,
+                    nickname=getattr(acc_obj, "nickname", None) if acc_obj is not None else None,
+                    game_user_id=getattr(acc_obj, "game_user_id", None) if acc_obj is not None else None,
+                )
+            except Exception:
+                pass
 
         return {
             "subscribed": True,

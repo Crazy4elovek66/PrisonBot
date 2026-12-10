@@ -533,3 +533,18 @@ def get_client_asset_version() -> str:
         pass
     _CLIENT_ASSET_VERSION_CACHE = CLIENT_ASSET_VERSION
     return _CLIENT_ASSET_VERSION_CACHE
+
+
+def _init_running_app_version() -> str:
+    try:
+        return str((get_version_info() or {}).get("version") or "3.0.0")
+    except Exception:
+        return "3.0.0"
+
+
+RUNNING_APP_VERSION: str = _init_running_app_version()
+
+
+def get_running_app_version() -> str:
+    """Возвращает версию, зафиксированную в RAM при старте процесса (не перечитывает version.json с диска)."""
+    return RUNNING_APP_VERSION
