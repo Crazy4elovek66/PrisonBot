@@ -285,6 +285,9 @@ function applyStateData(data) {
   if (data.maintenance) {
     renderMaintenanceOverlay(data.maintenance);
   }
+  if (data.subscription_gate && typeof renderSubscriptionPauseOverlay === "function") {
+    renderSubscriptionPauseOverlay(data.subscription_gate);
+  }
   if (data.katala_guard && data.katala_guard.rubles_guard_tripped) {
     renderKatalaFreeStatus({ success: true, guard_tripped: true, free_available: false });
   }
@@ -668,6 +671,94 @@ document.getElementById("btn-maintenance-recheck")?.addEventListener("click", as
     btn.textContent = orig;
   }
 });
+
+let _subPauseActive = false;
+let _subPauseChannelUrl = "https://t.me/obwak_channel";
+let _subPauseCheckInFlight = false;
+
+function _formatSubDeleteRemaining(sec) {
+  if (sec === null || sec === undefined) return "";
+  const total = Math.max(0, Math.floor(Number(sec) || 0));
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  return `До автоматического удаления аккаунта: ${h} ч ${m} мин`;
+}
+
+function renderSubscriptionPauseOverlay(gateState) {
+  const isPaused = Boolean(gateState && gateState.paused);
+  _subPauseActive = isPaused;
+  const chUser = (gateState && gateState.channel_username) || "@obwak_channel";
+  _subPauseChannelUrl = (gateState && gateState.channel_url) || "https://t.me/obwak_channel";
+
+  if (typeof document === "undefined") return;
+  const overlay = document.getElementById("subscription-pause-overlay");
+  if (!overlay) return;
+  overlay.style.display = isPaused ? "flex" : "none";
+  if (isPaused) {
+    const txtEl = document.getElementById("sub-pause-text");
+    if (txtEl) {
+      txtEl.textContent = `Для продолжения работы подпишитесь на канал ${chUser}. После подписки бот автоматически вернется в работу. При отсутствии подписки более 3 суток аккаунт будет удален.`;
+    }
+    const openBtn = document.getElementById("btn-sub-pause-open");
+    if (openBtn) {
+      openBtn.textContent = `Подписаться на ${chUser}`;
+    }
+    const metaEl = document.getElementById("sub-pause-meta");
+    if (metaEl) {
+      metaEl.textContent = _formatSubDeleteRemaining(gateState.delete_in_sec);
+    }
+  }
+}
+if (typeof window !== "undefined") {
+  window.renderSubscriptionPauseOverlay = renderSubscriptionPauseOverlay;
+}
+
+async function checkSubscriptionPauseNow(silent = false) {
+  if (!_subPauseActive || _subPauseCheckInFlight) return;
+  _subPauseCheckInFlight = true;
+  const btn = document.getElementById("btn-sub-pause-check");
+  if (btn && !silent) btn.disabled = true;
+  try {
+    const res = await apiFetch("/account/subscription/check", { method: "POST", body: JSON.stringify({}) });
+    if (res && res.subscribed) {
+      renderSubscriptionPauseOverlay({ paused: false });
+      if (typeof showToast === "function") {
+        showToast("Подписка подтверждена! Бот снова запущен.", "success");
+      }
+      if (typeof refreshState === "function") {
+        refreshState(true);
+      }
+    } else if (!silent && typeof showToast === "function") {
+      showToast("Подписка пока не найдена. Подпишитесь на канал и нажмите снова.", "warning");
+    }
+  } catch (e) {
+    if (!silent && typeof showToast === "function") {
+      showToast(e.message || "Ошибка проверки подписки", "error");
+    }
+  } finally {
+    _subPauseCheckInFlight = false;
+    if (btn) btn.disabled = false;
+  }
+}
+
+if (typeof document !== "undefined") {
+  document.getElementById("btn-sub-pause-open")?.addEventListener("click", () => {
+    const tg = typeof window !== "undefined" && window.Telegram && window.Telegram.WebApp;
+    if (tg && typeof tg.openTelegramLink === "function") {
+      tg.openTelegramLink(_subPauseChannelUrl);
+    } else if (typeof window !== "undefined") {
+      window.open(_subPauseChannelUrl, "_blank", "noopener,noreferrer");
+    }
+  });
+  document.getElementById("btn-sub-pause-check")?.addEventListener("click", () => {
+    checkSubscriptionPauseNow(false);
+  });
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible" && _subPauseActive) {
+      checkSubscriptionPauseNow(true);
+    }
+  });
+}
 
 let _katalaStatusSeq = 0;
 

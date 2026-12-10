@@ -6,6 +6,7 @@ from aiogram import F, Router
 from aiogram.filters import Command
 from aiogram.types import (
     BotCommand,
+    CallbackQuery,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
     MenuButtonWebApp,
@@ -196,6 +197,41 @@ async def handle_onboarding_contact(message: Message) -> None:
         await message.answer("Номер получен, вернитесь в окно подключения для ввода кода.")
     except OnboardingError:
         await message.answer("Не удалось распознать номер телефона. Введите его вручную в окне подключения.")
+
+
+@public_bot_router.callback_query(F.data == "channel_sub_check")
+async def handle_channel_sub_check_callback(callback: CallbackQuery) -> None:
+    """Мгновенно проверяет подписку на канал по нажатию inline-кнопки в Telegram-чате."""
+    from core.channel_subscription import channel_subscription_service
+
+    user = getattr(callback, "from_user", None)
+    if user is None or not getattr(user, "id", None):
+        await callback.answer("Не удалось определить пользователя.", show_alert=True)
+        return
+
+    eng = getattr(bot_context, "db_engine", None)
+    res = await channel_subscription_service.verify_user_now(
+        int(user.id),
+        db_engine=eng,
+        bot=getattr(callback, "bot", None) or getattr(bot_context, "bot", None),
+    )
+    ch_name = res.get("channel_username") or "@obwak_channel"
+    if res.get("subscribed"):
+        await callback.answer("Подписка подтверждена! Бот запущен.", show_alert=False)
+        msg = getattr(callback, "message", None)
+        if msg is not None:
+            try:
+                await msg.edit_text(
+                    f"Подписка на {ch_name} подтверждена! Бот снова запущен в работу.",
+                    reply_markup=None,
+                )
+            except Exception:
+                pass
+    else:
+        await callback.answer(
+            f"Подписка на {ch_name} пока не найдена. Подпишитесь и нажмите снова.",
+            show_alert=True,
+        )
 
 
 async def setup_bot_ui(bot: Any, webapp_url: Optional[str] = None) -> None:

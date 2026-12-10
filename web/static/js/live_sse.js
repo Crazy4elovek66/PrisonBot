@@ -401,6 +401,19 @@ const liveSyncClient = (() => {
         }
       });
 
+      evtSource.addEventListener("subscription_status", e => {
+        try {
+          const payload = JSON.parse(e.data);
+          if (typeof renderSubscriptionPauseOverlay === "function") {
+            renderSubscriptionPauseOverlay(payload);
+          } else if (typeof window !== "undefined" && typeof window.renderSubscriptionPauseOverlay === "function") {
+            window.renderSubscriptionPauseOverlay(payload);
+          }
+        } catch (err) {
+          console.debug("SSE subscription_status parse error:", err);
+        }
+      });
+
       evtSource.addEventListener("account_deleted", () => {
         if (typeof liveSyncClient !== "undefined" && typeof liveSyncClient.stop === "function") {
           liveSyncClient.stop();

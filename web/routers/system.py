@@ -75,6 +75,44 @@ def _get_seasonal_events_safe() -> Dict[str, Any]:
         return {}
 
 
+async def _get_subscription_gate_safe(account_id: int, eng: Any) -> Dict[str, Any]:
+    """Возвращает состояние подписочного гейта для GET /api/v1/state без лишних сетевых запросов."""
+    try:
+        from datetime import datetime, timedelta, timezone
+        from core.channel_subscription import channel_subscription_service
+        from core.database import get_account_by_id
+
+        cfg = await channel_subscription_service.get_settings(db_engine=eng)
+        acc = await get_account_by_id(int(account_id), engine=eng)
+        targeted = channel_subscription_service.is_user_targeted(
+            getattr(acc, "owner_tg_id", None) if acc is not None else None,
+            account_id=int(account_id),
+            settings_dict=cfg,
+        )
+        paused_at = getattr(acc, "subscription_paused_at", None) if acc is not None else None
+        is_paused = bool(paused_at is not None) and targeted
+        del_in_sec: Optional[int] = None
+        if is_paused and paused_at is not None:
+            p_aware = paused_at if paused_at.tzinfo is not None else paused_at.replace(tzinfo=timezone.utc)
+            deadline = p_aware + timedelta(hours=int(cfg["grace_hours"]))
+            del_in_sec = max(0, int((deadline - datetime.now(timezone.utc)).total_seconds()))
+        return {
+            "required": bool(targeted),
+            "paused": is_paused,
+            "channel_username": cfg["channel_username"],
+            "channel_url": cfg["channel_url"],
+            "delete_in_sec": del_in_sec,
+        }
+    except Exception:
+        return {
+            "required": False,
+            "paused": False,
+            "channel_username": "@obwak_channel",
+            "channel_url": "https://t.me/obwak_channel",
+            "delete_in_sec": None,
+        }
+
+
 @public_subrouter.get("/ui/appearance")
 async def get_public_ui_appearance():
     """Публичный легкий эндпоинт глобальной сезонной темы оформления."""
@@ -386,6 +424,7 @@ async def get_state(
         "katala_guard": katala_guard,
         "maintenance": server_health_monitor.to_dict(),
         "seasonal_events": _get_seasonal_events_safe(),
+        "subscription_gate": await _get_subscription_gate_safe(account_id, engine),
         "scheduler": {
             "is_paused": eff_is_paused,
             "status": scheduler_status,

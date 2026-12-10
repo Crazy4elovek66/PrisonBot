@@ -122,6 +122,10 @@ async def get_account_me(
         has_game_session=has_game_session,
         tg_user_id=principal.tg_id,
     )
+    sub_ctx = await _get_subscription_context(principal, acc, eng)
+    eff_step = ob_st.get("onboarding_step")
+    if eff_step not in ("offer", "completed") and sub_ctx["channel_sub_required"] and not sub_ctx["channel_subscribed"]:
+        eff_step = "subscribe_channel"
     return {
         "ok": True,
         "registered": acc is not None,
@@ -139,12 +143,69 @@ async def get_account_me(
         "offer_accepted": offer_accepted,
         "offer_accepted_version": acc_offer_ver,
         "current_offer_version": cur_offer_ver,
-        "onboarding_step": ob_st.get("onboarding_step"),
+        "onboarding_step": eff_step,
         "requires_onboarding": bool(not (acc is not None and (acc.status == "active" or principal.is_superadmin))),
         "is_running": is_running,
         "telethon_available": TelegramOnboardingManager.is_telethon_available(),
         "slots": slots,
+        **sub_ctx,
     }
+
+
+async def _get_subscription_context(
+    principal: Any,
+    acc: Optional[Account],
+    eng: Any,
+) -> Dict[str, Any]:
+    from datetime import datetime, timedelta, timezone
+    from core.channel_subscription import channel_subscription_service
+
+    cfg = await channel_subscription_service.get_settings(db_engine=eng)
+    targeted = channel_subscription_service.is_user_targeted(
+        principal.tg_id,
+        account_id=acc.id if acc is not None else principal.account_id,
+        settings_dict=cfg,
+    ) and not bool(getattr(principal, "is_superadmin", False))
+
+    if targeted and principal.tg_id is not None:
+        member_st = await channel_subscription_service.check_member_status(int(principal.tg_id), db_engine=eng)
+        subscribed = member_st != "unsubscribed"
+    else:
+        subscribed = True
+
+    paused_at = getattr(acc, "subscription_paused_at", None) if acc is not None else None
+    sub_paused = bool(paused_at is not None) and targeted
+    del_in_sec: Optional[int] = None
+    paused_at_iso: Optional[str] = None
+    if sub_paused and paused_at is not None:
+        p_aware = paused_at if paused_at.tzinfo is not None else paused_at.replace(tzinfo=timezone.utc)
+        paused_at_iso = p_aware.isoformat()
+        deadline = p_aware + timedelta(hours=int(cfg["grace_hours"]))
+        del_in_sec = max(0, int((deadline - datetime.now(timezone.utc)).total_seconds()))
+
+    return {
+        "channel_sub_required": bool(targeted),
+        "channel_subscribed": bool(subscribed),
+        "channel_username": cfg["channel_username"],
+        "channel_url": cfg["channel_url"],
+        "subscription_paused": sub_paused,
+        "subscription_paused_at": paused_at_iso,
+        "subscription_delete_in_sec": del_in_sec,
+    }
+
+
+async def _ensure_channel_subscription_gate(principal: Any, acc: Optional[Account], eng: Any) -> None:
+    sub_ctx = await _get_subscription_context(principal, acc, eng)
+    if sub_ctx["channel_sub_required"] and not sub_ctx["channel_subscribed"]:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={
+                "detail": "subscription_required",
+                "code": "subscription_required",
+                "channel_url": sub_ctx["channel_url"],
+                "channel_username": sub_ctx["channel_username"],
+            },
+        )
 
 
 @public_subrouter.post("/account/accept-offer")
@@ -331,6 +392,7 @@ async def post_account_connect_init_data(
     principal = await _require_account_caller(request, x_telegram_init_data, x_admin_token)
     eng = _resolve_db_engine()
     acc = await _resolve_connectable_account(principal, eng)
+    await _ensure_channel_subscription_gate(principal, acc, eng)
     raw = payload.raw_input or payload.init_data or payload.url or ""
     try:
         res = await connect_account_via_game_input(
@@ -366,6 +428,7 @@ async def post_account_connect_tg_phone_start(
     principal = await _require_account_caller(request, x_telegram_init_data, x_admin_token)
     eng = _resolve_db_engine()
     acc = await _resolve_connectable_account(principal, eng)
+    await _ensure_channel_subscription_gate(principal, acc, eng)
     try:
         res = await telegram_onboarding_manager.start_phone_login(acc.id, payload.phone)
         return {"success": True, **res}
@@ -423,6 +486,7 @@ async def post_account_connect_tg_qr_start(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Сначала примите пользовательское соглашение.",
         )
+    await _ensure_channel_subscription_gate(principal, acc, eng)
     try:
         res = await telegram_onboarding_manager.start_qr_login(
             acc.id,
@@ -560,6 +624,9 @@ async def get_onboarding_status_route(
         has_game_session=has_game_session,
         tg_user_id=principal.tg_id,
     )
+    sub_ctx = await _get_subscription_context(principal, acc, eng)
+    if st.get("onboarding_step") not in ("offer", "completed") and sub_ctx["channel_sub_required"] and not sub_ctx["channel_subscribed"]:
+        st["onboarding_step"] = "subscribe_channel"
     return {
         "success": True,
         "registered": acc is not None,
@@ -567,6 +634,39 @@ async def get_onboarding_status_route(
         "status": acc.status if acc is not None else principal.account_status,
         "telethon_available": TelegramOnboardingManager.is_telethon_available(),
         **st,
+        **sub_ctx,
+    }
+
+
+@public_subrouter.post("/account/subscription/check")
+async def post_account_subscription_check(
+    request: Request,
+    x_telegram_init_data: Optional[str] = Header(None, alias="X-Telegram-Init-Data"),
+    x_admin_token: Optional[str] = Header(None, alias="X-Admin-Token"),
+) -> Dict[str, Any]:
+    """Проверяет подписку пользователя на канал и при необходимости снимает аккаунт с паузы."""
+    from core.channel_subscription import channel_subscription_service
+
+    principal = await _require_account_caller(request, x_telegram_init_data, x_admin_token)
+    eng = _resolve_db_engine()
+    if principal.tg_id is None:
+        cfg = await channel_subscription_service.get_settings(db_engine=eng)
+        return {
+            "subscribed": True,
+            "resumed": False,
+            "channel_url": cfg["channel_url"],
+            "channel_username": cfg["channel_username"],
+        }
+    res = await channel_subscription_service.verify_user_now(
+        int(principal.tg_id),
+        db_engine=eng,
+        lifecycle_manager=get_lifecycle_manager(),
+    )
+    return {
+        "subscribed": bool(res.get("subscribed", False)),
+        "resumed": bool(res.get("resumed", False)),
+        "channel_url": str(res.get("channel_url") or ""),
+        "channel_username": str(res.get("channel_username") or ""),
     }
 
 
@@ -588,6 +688,19 @@ async def post_onboarding_phone_start(
                 "detail": "Сначала примите пользовательское соглашение.",
                 "code": "offer_required",
                 "onboarding_step": "offer",
+            },
+        )
+    sub_ctx = await _get_subscription_context(principal, acc, eng)
+    if sub_ctx["channel_sub_required"] and not sub_ctx["channel_subscribed"]:
+        return JSONResponse(
+            status_code=status.HTTP_403_FORBIDDEN,
+            content={
+                "success": False,
+                "detail": "subscription_required",
+                "code": "subscription_required",
+                "onboarding_step": "subscribe_channel",
+                "channel_url": sub_ctx["channel_url"],
+                "channel_username": sub_ctx["channel_username"],
             },
         )
     try:

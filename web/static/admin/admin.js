@@ -1279,8 +1279,73 @@ async function adminEventAction(eventKey, action) {
   }
 }
 
+async function loadAdminChannelSub() {
+  const sumEl = document.getElementById("admin-sub-summary");
+  try {
+    const data = await adminFetch("/channel-subscription");
+    const chk = document.getElementById("admin-sub-enabled");
+    if (chk) chk.checked = Boolean(data.enabled);
+    const uname = document.getElementById("admin-sub-username");
+    if (uname && data.channel_username) uname.value = String(data.channel_username);
+    const testIdsEl = document.getElementById("admin-sub-test-ids");
+    if (testIdsEl) testIdsEl.value = String(data.test_tg_ids_raw || "");
+    if (sumEl) {
+      const stateTxt = data.enabled ? "Включена" : "Отключена";
+      const testList = Array.isArray(data.test_tg_ids) ? data.test_tg_ids : [];
+      const scopeTxt = data.scope_mode === "test_only" || testList.length > 0
+        ? `Охват: только тестовые TG ID (${testList.length})`
+        : "Охват: все пользователи";
+      const pausedN = Number(data.paused_count || 0);
+      const lastAudit = data.last_audit_at ? String(data.last_audit_at).slice(0, 19).replace("T", " ") : "Нет";
+      sumEl.textContent = `Статус: ${stateTxt} | ${scopeTxt} | На паузе без подписки: ${pausedN} | Авто-удаление: ${data.grace_hours || 72} ч | Последняя проверка: ${lastAudit}`;
+    }
+  } catch (e) {
+    if (sumEl) sumEl.textContent = `Ошибка загрузки: ${e.message || "unknown"}`;
+  }
+}
+
+async function saveAdminChannelSub() {
+  const enabled = Boolean(document.getElementById("admin-sub-enabled")?.checked);
+  const channel_username = String(document.getElementById("admin-sub-username")?.value || "@obwak_channel").trim();
+  const test_tg_ids = String(document.getElementById("admin-sub-test-ids")?.value || "").trim();
+  try {
+    await adminFetch("/channel-subscription", {
+      method: "POST",
+      body: JSON.stringify({ enabled, channel_username, test_tg_ids }),
+    });
+    if (typeof showAdminToast === "function") {
+      showAdminToast(enabled ? "Обязательная подписка включена" : "Обязательная подписка отключена", "success");
+    }
+    await loadAdminChannelSub();
+    await loadAdminAccounts();
+  } catch (e) {
+    if (typeof showAdminToast === "function") showAdminToast(e.message || "Ошибка сохранения подписки", "error");
+  }
+}
+
+async function checkNowAdminChannelSub() {
+  const btn = document.getElementById("btn-sub-check-now");
+  if (btn) btn.disabled = true;
+  try {
+    const res = await adminFetch("/channel-subscription/check-now", { method: "POST" });
+    if (typeof showAdminToast === "function") {
+      showAdminToast(
+        `Проверка завершена: проверено ${res.checked || 0}, пауза ${res.paused || 0}, возобновлено ${res.resumed || 0}, удалено ${res.deleted || 0}`,
+        "success"
+      );
+    }
+    await loadAdminChannelSub();
+    await loadAdminAccounts();
+  } catch (e) {
+    if (typeof showAdminToast === "function") showAdminToast(e.message || "Ошибка проверки подписки", "error");
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
 async function loadAdminAccounts() {
   loadAdminEvents();
+  loadAdminChannelSub();
   try {
     const data = await adminFetch("/accounts");
     const slots = data.slots || {};
@@ -1314,7 +1379,10 @@ async function loadAdminAccounts() {
         ].filter(Boolean).join(" + ") || "Нет";
         const termsLabel = acc.terms_accepted_at ? `Оферта: ${acc.terms_version || "v1"}` : "Оферта: Нет";
         let rtLabel = acc.is_paused ? "На паузе" : (acc.is_running ? `Работает (${acc.jobs_count || 0})` : "Остановлен");
-        if (!acc.is_paused && !acc.is_running && acc.status === "pending_auth" && acc.onboarding_step_label) {
+        if (acc.subscription_paused) {
+          const hrsLeft = acc.subscription_delete_in_sec != null ? Math.max(0, Math.ceil(Number(acc.subscription_delete_in_sec) / 3600)) : 72;
+          rtLabel = `Пауза - нет подписки (удаление через ${hrsLeft} ч.)`;
+        } else if (!acc.is_paused && !acc.is_running && acc.status === "pending_auth" && acc.onboarding_step_label) {
           rtLabel = `Остановлен - ${acc.onboarding_step_label}`;
         }
         const firstLoginLabel = acc.first_login_msk || (acc.first_login_at || acc.created_at ? String(acc.first_login_at || acc.created_at).slice(0, 16).replace("T", " ") : "Нет данных");
@@ -1483,6 +1551,16 @@ function _bindAdminUsersControls() {
   if (btnEventsCheck && !btnEventsCheck._bound) {
     btnEventsCheck._bound = true;
     btnEventsCheck.addEventListener("click", () => adminEventAction("sled", "check"));
+  }
+  const btnSubSave = document.getElementById("btn-sub-save");
+  if (btnSubSave && !btnSubSave._bound) {
+    btnSubSave._bound = true;
+    btnSubSave.addEventListener("click", saveAdminChannelSub);
+  }
+  const btnSubCheck = document.getElementById("btn-sub-check-now");
+  if (btnSubCheck && !btnSubCheck._bound) {
+    btnSubCheck._bound = true;
+    btnSubCheck.addEventListener("click", checkNowAdminChannelSub);
   }
 }
 

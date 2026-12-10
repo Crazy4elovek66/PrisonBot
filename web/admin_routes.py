@@ -1917,6 +1917,13 @@ async def get_admin_accounts() -> Dict[str, Any]:
             "first_login_msk": first_login_msk,
             "onboarding_step": ob_st.get("onboarding_step"),
             "onboarding_step_label": ob_st.get("onboarding_step_label"),
+            "subscription_paused": getattr(acc, "subscription_paused_at", None) is not None,
+            "subscription_paused_at": acc.subscription_paused_at.isoformat() if getattr(acc, "subscription_paused_at", None) else None,
+            "subscription_delete_in_sec": (
+                max(0, int(((acc.subscription_paused_at if acc.subscription_paused_at.tzinfo else acc.subscription_paused_at.replace(tzinfo=timezone.utc)) + timedelta(hours=72) - datetime.now(timezone.utc)).total_seconds()))
+                if getattr(acc, "subscription_paused_at", None) is not None
+                else None
+            ),
         })
 
     return {
@@ -2216,57 +2223,20 @@ def remove_account_session_files(account_id: int, session_name: Optional[str] = 
 async def delete_admin_account(account_id: int, request: Request) -> Dict[str, Any]:
     """Полностью удаляет пользователя, его рантайм, файлы сессии и все записи в БД (кроме superadmin)."""
     engine = _get_engine()
-    from core.database import (
-        clear_last_known_resources,
-        delete_account_completely,
-        get_account_by_id,
-        get_slot_capacity_stats,
-    )
-    from core.onboarding import telegram_onboarding_manager
-    from core.runtime_registry import get_lifecycle_manager
-    from core.state_hub import state_hub
+    from core.account_purge import purge_account_completely
+    from core.database import get_slot_capacity_stats
 
     acc_id = int(account_id)
-    acc = await get_account_by_id(acc_id, engine=engine)
-    if acc is None:
-        raise HTTPException(status_code=404, detail="Аккаунт не найден")
-    if acc_id == 1 or str(acc.role or "").strip().lower() == "superadmin":
-        raise HTTPException(status_code=400, detail="Нельзя удалить аккаунт суперадмина")
-
-    await telegram_onboarding_manager.clear_account_onboarding(
-        acc_id,
-        tg_user_id=getattr(acc, "owner_tg_id", None),
-    )
-    mgr = get_lifecycle_manager()
-    if mgr is not None and acc_id in getattr(mgr, "_runtimes", {}):
-        await mgr.stop_account(acc_id)
-
     try:
-        del_res = await delete_account_completely(acc_id, engine=engine)
+        del_res = await purge_account_completely(acc_id, engine=engine)
     except ValueError:
         raise HTTPException(status_code=400, detail="Нельзя удалить аккаунт суперадмина")
 
     if not del_res.get("deleted"):
         raise HTTPException(status_code=404, detail="Аккаунт не найден")
 
-    clear_last_known_resources(acc_id)
-    try:
-        from web.auth import revoke_live_tickets_for_account
-        revoke_live_tickets_for_account(acc_id)
-    except Exception:
-        pass
-    try:
-        from web.deps import invalidate_subcaches
-        invalidate_subcaches(acc_id)
-    except Exception:
-        pass
-    try:
-        state_hub.clear_account(acc_id)
-    except Exception:
-        pass
-
     snap = del_res.get("snapshot") or {}
-    removed_files = remove_account_session_files(acc_id, snap.get("session_name"))
+    removed_files = del_res.get("session_files_removed") or []
 
     actor = await get_admin_actor(request=request) or "admin"
     try:
@@ -2365,3 +2335,99 @@ async def post_admin_event_state(
         ip_address=get_client_ip(request),
     )
     return {"success": True, "event": after, "check": check_res}
+
+
+class ChannelSubscriptionPayload(BaseModel):
+    enabled: Optional[bool] = None
+    channel_username: Optional[str] = None
+    channel_url: Optional[str] = None
+    grace_hours: Optional[int] = None
+    test_tg_ids: Optional[Any] = None
+
+
+@admin_router.get("/channel-subscription")
+async def get_admin_channel_subscription() -> Dict[str, Any]:
+    """Возвращает настройки и статистику обязательной подписки на канал."""
+    from core.channel_subscription import channel_subscription_service
+
+    engine = _get_engine()
+    cfg = await channel_subscription_service.get_settings(db_engine=engine, force_db=True)
+    async with get_session(engine) as session:
+        paused_count = (
+            await session.execute(
+                select(func.count(Account.id)).where(Account.subscription_paused_at.is_not(None))
+            )
+        ).scalar_one()
+    return {
+        "enabled": bool(cfg["enabled"]),
+        "channel_username": cfg["channel_username"],
+        "channel_url": cfg["channel_url"],
+        "grace_hours": int(cfg["grace_hours"]),
+        "test_tg_ids": list(cfg.get("test_tg_ids") or []),
+        "test_tg_ids_raw": str(cfg.get("test_tg_ids_raw") or ""),
+        "scope_mode": str(cfg.get("scope_mode") or "all_users"),
+        "paused_count": int(paused_count or 0),
+        "last_audit_at": channel_subscription_service.get_last_audit_at(),
+    }
+
+
+@admin_router.post("/channel-subscription")
+async def post_admin_channel_subscription(
+    payload: ChannelSubscriptionPayload,
+    request: Request,
+) -> Dict[str, Any]:
+    """Сохраняет настройки обязательной подписки на канал и запускает аудит или снятие пауз."""
+    from core.channel_subscription import channel_subscription_service
+    from core.runtime_registry import get_lifecycle_manager
+
+    engine = _get_engine()
+    before = await channel_subscription_service.get_settings(db_engine=engine, force_db=True)
+    try:
+        after = await channel_subscription_service.update_settings(
+            enabled=payload.enabled,
+            channel_username=payload.channel_username,
+            channel_url=payload.channel_url,
+            grace_hours=payload.grace_hours,
+            test_tg_ids=payload.test_tg_ids,
+            db_engine=engine,
+            lifecycle_manager=get_lifecycle_manager(),
+            trigger_audit=True,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    actor = await get_admin_actor(request=request) or "admin"
+    await log_admin_action(
+        engine,
+        1,
+        actor,
+        "channel_subscription_config",
+        target="platform_settings:channel_sub",
+        before=before,
+        after=after,
+        ip_address=get_client_ip(request),
+    )
+    return {"success": True, **after}
+
+
+@admin_router.post("/channel-subscription/check-now")
+async def post_admin_channel_subscription_check_now(request: Request) -> Dict[str, Any]:
+    """Принудительно запускает глобальный цикл проверки подписки на канал."""
+    from core.channel_subscription import channel_subscription_service
+    from core.runtime_registry import get_lifecycle_manager
+
+    engine = _get_engine()
+    stats = await channel_subscription_service.run_global_subscription_audit(
+        db_engine=engine,
+        lifecycle_manager=get_lifecycle_manager(),
+    )
+    actor = await get_admin_actor(request=request) or "admin"
+    await log_admin_action(
+        engine,
+        1,
+        actor,
+        "channel_subscription_check_now",
+        target="platform_settings:channel_sub",
+        after=stats,
+        ip_address=get_client_ip(request),
+    )
+    return {"success": True, **stats}

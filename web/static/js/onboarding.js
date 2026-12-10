@@ -237,9 +237,39 @@ function _obRenderSuspendedScreen() {
   `;
 }
 
+function _obRenderSubscribeChannelScreen(me) {
+  const chUser = _obEscapeHtml((me && me.channel_username) || "@obwak_channel");
+  const chUrl = _obEscapeHtml((me && me.channel_url) || "https://t.me/obwak_channel");
+  return `
+    <div class="ob-panel">
+      <div class="ob-progress-steps" style="display:flex; margin-bottom:12px;">
+        <span class="ob-step-pill is-done">1. Оферта</span>
+        <span class="ob-step-arrow">-&gt;</span>
+        <span class="ob-step-pill is-active">2. Подписка</span>
+        <span class="ob-step-arrow">-&gt;</span>
+        <span class="ob-step-pill">3. Вход</span>
+      </div>
+      <div class="ob-brand-head">
+        <div class="ob-title">Подписка на канал ${chUser}</div>
+        <div class="ob-subtitle">Для запуска бота подпишитесь на официальный канал с новостями, обновлениями и статусом работы сервиса</div>
+      </div>
+      <div id="ob-error-box" class="ob-error" style="display:none;"></div>
+      <button type="button" id="ob-btn-open-channel" data-url="${chUrl}" class="btn btn-primary ob-btn-full ob-btn-lg" style="margin-bottom:10px;">Подписаться на ${chUser}</button>
+      <button type="button" id="ob-btn-check-sub" class="btn btn-secondary ob-btn-full">Я подписался - проверить</button>
+    </div>
+  `;
+}
+
 function _obRenderOfferScreen() {
   return `
     <div class="ob-panel">
+      <div class="ob-progress-steps" style="display:flex; margin-bottom:12px;">
+        <span class="ob-step-pill is-active">1. Оферта</span>
+        <span class="ob-step-arrow">-&gt;</span>
+        <span class="ob-step-pill">2. Подписка</span>
+        <span class="ob-step-arrow">-&gt;</span>
+        <span class="ob-step-pill">3. Вход</span>
+      </div>
       <div class="ob-brand-head">
         <div class="ob-title">Пользовательское соглашение</div>
         <div class="ob-subtitle">Перед входом ознакомьтесь с условиями использования ObwakBot</div>
@@ -468,9 +498,35 @@ function _obApplyPhoneStepUI(step, info) {
   }
 }
 
+async function _obCheckChannelSubscription(silent = false) {
+  const btn = document.getElementById("ob-btn-check-sub");
+  if (btn && !silent) btn.disabled = true;
+  if (!silent) _obSetError("");
+  try {
+    const res = await _obRequest("/account/subscription/check", { method: "POST", body: {} });
+    if (res && res.subscribed) {
+      await checkOnboardingGate({ onConnected: _obOnConnectedCb });
+      return true;
+    }
+    if (!silent) {
+      _obSetError(`Подписка на ${(res && res.channel_username) || "@obwak_channel"} пока не найдена. Подпишитесь и нажмите снова.`);
+    }
+    return false;
+  } catch (e) {
+    if (!silent) _obSetError(e.message || "Не удалось проверить подписку");
+    return false;
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
 async function _obSyncServerOnboardingStatus() {
   const gate = document.getElementById("onboarding-gate");
   if (!gate || gate.style.display === "none") return;
+  if (document.getElementById("ob-btn-check-sub")) {
+    await _obCheckChannelSubscription(true);
+    return;
+  }
   try {
     const st = await _obRequest("/onboarding/status");
     if (!st) return;
@@ -505,6 +561,26 @@ function _obBindHandlers(me, isReconnect) {
         _obSetError(e.message);
         btnReg.disabled = false;
       }
+    };
+  }
+
+  const btnOpenChannel = document.getElementById("ob-btn-open-channel");
+  if (btnOpenChannel) {
+    btnOpenChannel.onclick = () => {
+      const url = btnOpenChannel.getAttribute("data-url") || "https://t.me/obwak_channel";
+      const tg = window.Telegram && window.Telegram.WebApp;
+      if (tg && typeof tg.openTelegramLink === "function") {
+        tg.openTelegramLink(url);
+      } else {
+        window.open(url, "_blank", "noopener,noreferrer");
+      }
+    };
+  }
+
+  const btnCheckSub = document.getElementById("ob-btn-check-sub");
+  if (btnCheckSub) {
+    btnCheckSub.onclick = async () => {
+      await _obCheckChannelSubscription(false);
     };
   }
 
@@ -881,6 +957,8 @@ function renderOnboardingGate(me, isReconnect) {
     html = _obRenderSuspendedScreen();
   } else if (me && me.offer_accepted === false && !me.is_superadmin) {
     html = _obRenderOfferScreen(me);
+  } else if (me && !me.is_superadmin && me.channel_sub_required && !me.channel_subscribed) {
+    html = _obRenderSubscribeChannelScreen(me);
   } else if (isReconnect) {
     html = _obRenderConnectScreen(me, true);
   } else {
@@ -890,7 +968,7 @@ function renderOnboardingGate(me, isReconnect) {
   gate.innerHTML = html;
   gate.style.display = "flex";
   _obBindHandlers(me, Boolean(isReconnect));
-  if (me && me.registered && me.status !== "waitlisted" && me.status !== "suspended" && me.offer_accepted !== false) {
+  if (me && me.registered && me.status !== "waitlisted" && me.status !== "suspended" && me.offer_accepted !== false && !(me.channel_sub_required && !me.channel_subscribed)) {
     _obSyncServerOnboardingStatus();
   }
   if (!_obVisibilityBound && typeof document !== "undefined") {
@@ -900,6 +978,11 @@ function renderOnboardingGate(me, isReconnect) {
         _obSyncServerOnboardingStatus();
       }
     });
+    if (typeof window !== "undefined") {
+      window.addEventListener("focus", () => {
+        _obSyncServerOnboardingStatus();
+      });
+    }
   }
 }
 
@@ -946,6 +1029,26 @@ async function checkOnboardingGate(options) {
     }
     if (me && me.registered && (me.is_superadmin === true || me.status === "active") && !me.requires_onboarding) {
       _obHideGate();
+      if (me.subscription_paused && typeof window.renderSubscriptionPauseOverlay === "function") {
+        window.renderSubscriptionPauseOverlay({
+          paused: true,
+          channel_username: me.channel_username,
+          channel_url: me.channel_url,
+          delete_in_sec: me.subscription_delete_in_sec,
+        });
+      }
+      return { allowed: true, me };
+    }
+    if (me && me.subscription_paused && !me.is_superadmin) {
+      _obHideGate();
+      if (typeof window.renderSubscriptionPauseOverlay === "function") {
+        window.renderSubscriptionPauseOverlay({
+          paused: true,
+          channel_username: me.channel_username,
+          channel_url: me.channel_url,
+          delete_in_sec: me.subscription_delete_in_sec,
+        });
+      }
       return { allowed: true, me };
     }
     _obClearLocalAccountCaches();

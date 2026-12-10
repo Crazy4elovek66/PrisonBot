@@ -42,6 +42,8 @@ class Account(Base):
     waitlist_notified_at = Column(DateTime, nullable=True)
     terms_accepted_at = Column(DateTime, nullable=True)
     terms_version = Column(String(32), nullable=True)
+    subscription_paused_at = Column(DateTime(timezone=True), nullable=True)
+    subscription_notified_at = Column(DateTime(timezone=True), nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
 
     __table_args__ = (

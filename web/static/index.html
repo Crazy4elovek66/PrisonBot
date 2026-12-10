@@ -3149,6 +3149,20 @@
     </div>
   </div>
 
+  <!-- Channel Subscription Pause Overlay -->
+  <div id="subscription-pause-overlay" class="maintenance-overlay" role="dialog" aria-modal="true" style="display: none;">
+    <div class="maintenance-card">
+      <h2 class="maintenance-title">Бот поставлен на паузу</h2>
+      <p id="sub-pause-text" class="maintenance-subtitle">Для продолжения работы подпишитесь на канал @obwak_channel. После подписки бот автоматически вернется в работу. При отсутствии подписки более 3 суток аккаунт будет удален.</p>
+      <div id="sub-pause-meta" class="maintenance-meta"></div>
+      <div style="display:flex; flex-direction:column; gap:8px; width:100%; margin-top:12px;">
+        <button id="btn-sub-pause-open" type="button" class="maintenance-btn">Подписаться на @obwak_channel</button>
+        <button id="btn-sub-pause-check" type="button" class="btn btn-secondary" style="width:100%;">Проверить подписку</button>
+      </div>
+      <div class="maintenance-hint">Экран закроется автоматически после возврата из канала</div>
+    </div>
+  </div>
+
   <!-- Poker Paid Soap Confirmation Modal -->
   <div id="poker-soap-modal"
     style="display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.8); z-index: 110; align-items: center; justify-content: center; padding: 16px;">

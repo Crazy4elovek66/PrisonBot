@@ -386,6 +386,33 @@
             </table>
           </div>
         </div>
+
+        <div class="admin-card" id="admin-channel-sub-card" style="margin-top: 16px;">
+          <div class="admin-card-head">
+            <div>
+              <h2 class="admin-card-title">Обязательная подписка на канал</h2>
+              <p class="admin-card-sub" id="admin-sub-summary">Загрузка настроек подписки...</p>
+            </div>
+            <div class="admin-toolbar-row">
+              <button id="btn-sub-check-now" type="button" class="admin-btn admin-btn-primary admin-btn-sm">Проверить сейчас</button>
+            </div>
+          </div>
+          <div class="admin-slots-config-row">
+            <label class="admin-inline-field" style="flex-direction: row; align-items: center; gap: 8px;">
+              <input type="checkbox" id="admin-sub-enabled">
+              <span>Требовать подписку на канал</span>
+            </label>
+            <label class="admin-inline-field">
+              <span>Канал</span>
+              <input type="text" id="admin-sub-username" value="@obwak_channel" class="admin-input admin-input-sm">
+            </label>
+            <label class="admin-inline-field" style="min-width: 260px;">
+              <span>Тестовые TG ID (через запятую; пусто - для всех пользователей)</span>
+              <input type="text" id="admin-sub-test-ids" placeholder="Например: 123456789" class="admin-input admin-input-sm">
+            </label>
+            <button id="btn-sub-save" type="button" class="admin-btn admin-btn-secondary admin-btn-sm">Сохранить</button>
+          </div>
+        </div>
       </section>
 
       <!-- Вкладка: Журнал аудита -->

@@ -102,6 +102,8 @@ class AccountLifecycleManager:
             raise ValueError(f"Account {acc_id} not found")
         if str(acc.status or "").lower() != "active":
             raise ValueError(f"Account {acc_id} is not active (status={acc.status})")
+        if getattr(acc, "subscription_paused_at", None) is not None:
+            raise ValueError(f"Account {acc_id} is paused due to missing channel subscription")
 
         decrypted_proxy: Optional[str] = None
         if acc.proxy_url:
@@ -270,6 +272,15 @@ class AccountLifecycleManager:
                 )
             except Exception as exc:
                 logger.debug("Не удалось зарегистрировать global_event_lifecycle_check: %s", exc)
+            try:
+                from core.channel_subscription import register_global_channel_subscription_job
+                register_global_channel_subscription_job(
+                    self.scheduler,
+                    lifecycle_manager=self,
+                    db_engine=self.db_engine,
+                )
+            except Exception as exc:
+                logger.debug("Не удалось зарегистрировать global_channel_subscription_audit: %s", exc)
 
         runtime = AccountRuntime(
             account_id=acc.id,
@@ -391,9 +402,17 @@ class AccountLifecycleManager:
                 await event_lifecycle_service.load_from_db(db_engine=self.db_engine)
             except Exception as exc:
                 logger.debug("Ошибка загрузки event_lifecycle_service: %s", exc)
+            try:
+                from core.channel_subscription import channel_subscription_service
+                await channel_subscription_service.get_settings(db_engine=self.db_engine, force_db=True)
+            except Exception as exc:
+                logger.debug("Ошибка загрузки channel_subscription_service: %s", exc)
         accounts = await list_accounts(engine=self.db_engine, status="active")
         started_ids: List[int] = []
         for idx, acc in enumerate(accounts):
+            if getattr(acc, "subscription_paused_at", None) is not None:
+                logger.info("Пропускаем автозапуск account_id=%s: активна подписочная пауза", acc.id)
+                continue
             try:
                 await self.start_account(acc.id, stagger_index=idx)
                 started_ids.append(acc.id)

@@ -295,6 +295,8 @@ def _migrate_accounts(connection) -> None:
         ("waitlist_notified_at", "DATETIME"),
         ("terms_accepted_at", "DATETIME"),
         ("terms_version", "VARCHAR(32)"),
+        ("subscription_paused_at", "TIMESTAMPTZ" if _is_pg(connection) else "DATETIME"),
+        ("subscription_notified_at", "TIMESTAMPTZ" if _is_pg(connection) else "DATETIME"),
     ]
 
     for col_name, col_type in col_defs:
