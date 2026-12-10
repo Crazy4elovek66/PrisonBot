@@ -575,11 +575,47 @@ class SledAPI:
     def __init__(self, http_client: Any) -> None:
         self._http = http_client
 
-    async def get_state(self) -> Dict[str, Any]:
-        resp = await self._http.get("/api/sani/state")
-        resp.raise_for_status()
-        data = resp.json()
-        return data if isinstance(data, dict) else {}
+    async def get_state(self, bypass_lifecycle: bool = False) -> Dict[str, Any]:
+        from core.event_lifecycle import event_lifecycle_service
+
+        if not bypass_lifecycle and not event_lifecycle_service.is_event_active("sled"):
+            st = event_lifecycle_service.get_event_state("sled")
+            return {
+                "active": False,
+                "ended": True,
+                "event_key": "sled",
+                "reason": st.get("status_reason") or "ended",
+                "message": "Событие «Санки» завершено",
+            }
+        try:
+            resp = await self._http.get("/api/sani/state")
+            if getattr(resp, "status_code", 200) in (404, 410):
+                await event_lifecycle_service.mark_event_ended("sled", reason="endpoint_404")
+                return {
+                    "active": False,
+                    "ended": True,
+                    "event_key": "sled",
+                    "reason": "endpoint_404",
+                    "message": "Событие «Санки» завершено",
+                }
+            resp.raise_for_status()
+            data = resp.json()
+            out = data if isinstance(data, dict) else {}
+            if not bypass_lifecycle:
+                await event_lifecycle_service.sync_from_state_payload("sled", out)
+            return out
+        except Exception as exc:
+            resp_obj = getattr(exc, "response", None)
+            if resp_obj is not None and getattr(resp_obj, "status_code", None) in (404, 410):
+                await event_lifecycle_service.mark_event_ended("sled", reason="endpoint_404")
+                return {
+                    "active": False,
+                    "ended": True,
+                    "event_key": "sled",
+                    "reason": "endpoint_404",
+                    "message": "Событие «Санки» завершено",
+                }
+            raise
 
     async def get_config(self, force: bool = False) -> Dict[str, Any]:
         global _SLED_CONFIG_CACHE, _SLED_CONFIG_CACHE_TS

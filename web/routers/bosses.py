@@ -257,6 +257,10 @@ async def get_live_boss(account_id: int = 1, force: bool = Query(False)) -> Dict
             _flight_cache.get_or_set(f"wardrobe_inv:{account_id}", 600.0, _safe_wardrobe_inv),
         )
     except Exception as e:
+        from core.server_health import GameMaintenanceError
+        if isinstance(e, GameMaintenanceError):
+            logger.info("Game maintenance while fetching boss live data (account_id=%s): %s", account_id, e)
+            raise e
         logger.error("Error fetching boss live data: %s", e)
         raise HTTPException(status_code=502, detail=f"Failed to fetch boss data: {e}")
 

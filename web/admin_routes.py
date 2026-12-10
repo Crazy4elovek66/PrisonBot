@@ -2133,20 +2133,22 @@ async def post_admin_slots_config(
     """Оперативно обновляет лимит активных слотов и режим регистрации."""
     engine = _get_engine()
     from core.database import get_slot_capacity_stats
+    from core.db.accounts_repo import get_max_slots, set_max_slots, set_platform_setting
 
-    before_max = int(getattr(settings, "MAX_ACTIVE_USER_SLOTS", 10))
+    before_max = await get_max_slots(engine=engine)
     before_mode = str(getattr(settings, "REGISTRATION_MODE", "open"))
 
     if payload.max_active_user_slots is not None:
         val = int(payload.max_active_user_slots)
         if val < 0 or val > 10000:
             raise HTTPException(status_code=422, detail="Лимит слотов должен быть от 0 до 10000")
-        settings.MAX_ACTIVE_USER_SLOTS = val
+        await set_max_slots(val, engine=engine)
 
     if payload.registration_mode is not None:
         mode = str(payload.registration_mode).strip().lower()
         if mode not in ("open", "waitlist_only", "closed"):
             raise HTTPException(status_code=422, detail="Допустимые режимы: open, waitlist_only, closed")
+        await set_platform_setting("registration_mode", mode, engine=engine)
         settings.REGISTRATION_MODE = mode
 
     slots = await get_slot_capacity_stats(engine=engine)
@@ -2301,3 +2303,65 @@ async def delete_admin_account(account_id: int, request: Request) -> Dict[str, A
         "session_files_removed": len(removed_files),
         "slots": slots,
     }
+
+
+@admin_router.get("/events")
+async def get_admin_events():
+    """Возвращает состояние сезонных игровых событий."""
+    from core.event_lifecycle import event_lifecycle_service
+
+    engine = getattr(bot_context, "db_engine", None) or get_engine()
+    if not getattr(event_lifecycle_service, "_loaded", False):
+        await event_lifecycle_service.load_from_db(db_engine=engine)
+    return {"events": event_lifecycle_service.get_all_events_state()}
+
+
+class AdminEventActionPayload(BaseModel):
+    action: Literal["enable", "disable", "reset", "check"] = "reset"
+
+
+@admin_router.post("/events/{event_key}/state")
+async def post_admin_event_state(
+    event_key: str,
+    payload: AdminEventActionPayload,
+    request: Request,
+):
+    """Ручное управление статусом сезонного события или немедленная проверка."""
+    from core.event_lifecycle import event_lifecycle_service
+    from core.lifecycle_manager import lifecycle_manager
+
+    engine = getattr(bot_context, "db_engine", None) or get_engine()
+    if not getattr(event_lifecycle_service, "_loaded", False):
+        await event_lifecycle_service.load_from_db(db_engine=engine)
+
+    key = str(event_key or "").strip().lower()
+    if not key:
+        raise HTTPException(status_code=422, detail="event_key is required")
+
+    before = event_lifecycle_service.get_event_state(key)
+    check_res: Optional[Dict[str, Any]] = None
+    if payload.action == "enable":
+        after = await event_lifecycle_service.set_manual_override(key, True, db_engine=engine)
+    elif payload.action == "disable":
+        after = await event_lifecycle_service.set_manual_override(key, False, db_engine=engine)
+    elif payload.action == "reset":
+        after = await event_lifecycle_service.set_manual_override(key, None, db_engine=engine)
+    else:
+        check_res = await event_lifecycle_service.run_global_check(
+            lifecycle_manager=lifecycle_manager,
+            db_engine=engine,
+        )
+        after = event_lifecycle_service.get_event_state(key)
+
+    actor = await get_admin_actor(request=request) or "admin"
+    await log_admin_action(
+        engine,
+        1,
+        actor,
+        f"event_{payload.action}",
+        target=f"event:{key}",
+        before=before,
+        after=after,
+        ip_address=get_client_ip(request),
+    )
+    return {"success": True, "event": after, "check": check_res}

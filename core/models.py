@@ -637,3 +637,12 @@ class SystemMetricsHistory(Base):
         Index("idx_system_metrics_recorded_at", desc("recorded_at")),
     )
 
+
+class PlatformSetting(Base):
+    """Глобальные персистентные настройки платформы (слоты, режим регистрации, сезонные события)."""
+    __tablename__ = "platform_settings"
+
+    key = Column(String(64), primary_key=True)
+    value = Column(Text, nullable=False)
+    updated_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False)
+

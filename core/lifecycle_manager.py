@@ -261,6 +261,15 @@ class AccountLifecycleManager:
                 )
             except Exception as exc:
                 logger.debug("Не удалось зарегистрировать global_system_metrics_history: %s", exc)
+            try:
+                from core.event_lifecycle import register_global_event_lifecycle_job
+                register_global_event_lifecycle_job(
+                    self.scheduler,
+                    lifecycle_manager=self,
+                    db_engine=self.db_engine,
+                )
+            except Exception as exc:
+                logger.debug("Не удалось зарегистрировать global_event_lifecycle_check: %s", exc)
 
         runtime = AccountRuntime(
             account_id=acc.id,
@@ -371,6 +380,17 @@ class AccountLifecycleManager:
                 return None
 
     async def start_all_active_accounts(self) -> List[int]:
+        if self.db_engine is not None:
+            try:
+                from core.db.accounts_repo import load_platform_settings_into_runtime
+                await load_platform_settings_into_runtime(engine=self.db_engine)
+            except Exception as exc:
+                logger.debug("Ошибка загрузки platform_settings: %s", exc)
+            try:
+                from core.event_lifecycle import event_lifecycle_service
+                await event_lifecycle_service.load_from_db(db_engine=self.db_engine)
+            except Exception as exc:
+                logger.debug("Ошибка загрузки event_lifecycle_service: %s", exc)
         accounts = await list_accounts(engine=self.db_engine, status="active")
         started_ids: List[int] = []
         for idx, acc in enumerate(accounts):

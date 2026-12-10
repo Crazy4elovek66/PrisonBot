@@ -275,6 +275,9 @@ function applyStateData(data) {
   if (data.app_version) {
     renderAppVersionBadge(data.app_version);
   }
+  if (data.seasonal_events && typeof window.applySeasonalEventsVisibility === "function") {
+    window.applySeasonalEventsVisibility(data.seasonal_events);
+  }
 
   botConfig = data.config || {};
   updateConfigUI(botConfig);

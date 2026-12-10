@@ -3,6 +3,46 @@
 // ============================================================================
 
 let _sledLastState = null;
+let _sledEventActive = true;
+if (typeof window !== "undefined") {
+  window._sledEventActive = true;
+}
+
+function applySeasonalEventsVisibility(seasonalEvents) {
+  if (!seasonalEvents || typeof seasonalEvents !== "object") return;
+  const sledEv = seasonalEvents.sled;
+  if (!sledEv || typeof sledEv !== "object") return;
+  const isActive = sledEv.is_active !== false;
+  _sledEventActive = isActive;
+  if (typeof window !== "undefined") {
+    window._sledEventActive = isActive;
+  }
+  if (typeof document !== "undefined") {
+    document.querySelectorAll('.drawer-item[data-sec="sled"]').forEach((el) => {
+      el.style.display = isActive ? "" : "none";
+    });
+    const secEl = document.getElementById("sec-sled");
+    if (secEl) {
+      let stubEl = document.getElementById("sled-ended-stub");
+      if (!isActive) {
+        if (!stubEl) {
+          stubEl = document.createElement("div");
+          stubEl.id = "sled-ended-stub";
+          stubEl.className = "card";
+          stubEl.style.marginBottom = "12px";
+          stubEl.innerHTML = '<div class="card-title">Событие «Санки» завершено</div><div class="card-subtitle">Раздел автоматически переведен в режим ожидания до следующего запуска события в игре.</div>';
+          secEl.prepend(stubEl);
+        }
+        stubEl.style.display = "";
+      } else if (stubEl) {
+        stubEl.style.display = "none";
+      }
+    }
+  }
+}
+if (typeof window !== "undefined") {
+  window.applySeasonalEventsVisibility = applySeasonalEventsVisibility;
+}
 let _sledBreathTracker = {
   baseCurrent: null,
   max: 200,
@@ -113,7 +153,12 @@ function renderSledState(data) {
   const src = data.state && typeof data.state === "object" ? data.state : data;
   _sledLastState = src;
 
-  const active = Boolean(src.active);
+  const active = Boolean(src.active) && !Boolean(src.ended || data.ended);
+  if (!active && (src.ended || data.ended)) {
+    applySeasonalEventsVisibility({ sled: { is_active: false } });
+  } else if (active) {
+    applySeasonalEventsVisibility({ sled: { is_active: true } });
+  }
   const badgeEl = document.getElementById("sled-status-badge");
   if (badgeEl) {
     badgeEl.textContent = active ? `День ${Number(src.day || 1)} - Активно` : "Событие завершено";
@@ -273,6 +318,7 @@ let _sledLastLoadMs = 0;
 const SLED_REFRESH_COOLDOWN_MS = 15000;
 
 async function loadSledState(force = false) {
+  if (_sledEventActive === false || (typeof window !== "undefined" && window._sledEventActive === false)) return;
   if (typeof document !== "undefined" && document.hidden) return;
   if (_sledLoadInFlight) return;
   const nowMs = Date.now();

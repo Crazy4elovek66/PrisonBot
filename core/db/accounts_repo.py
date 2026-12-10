@@ -160,18 +160,126 @@ async def _ensure_bot_config_in_session(session: AsyncSession, account_id: int) 
         session.add(BotConfig(account_id=account_id))
 
 
+async def get_platform_setting(
+    key: str,
+    default: Optional[str] = None,
+    *,
+    engine: Optional[AsyncEngine] = None,
+) -> Optional[str]:
+    """Читает глобальную настройку платформы из platform_settings."""
+    from core.models import PlatformSetting
+
+    eng = engine or get_engine()
+    try:
+        async with get_session(eng) as session:
+            val = (
+                await session.execute(select(PlatformSetting.value).where(PlatformSetting.key == str(key)))
+            ).scalar_one_or_none()
+            return val if val is not None else default
+    except Exception:
+        return default
+
+
+async def set_platform_setting(
+    key: str,
+    value: str,
+    *,
+    engine: Optional[AsyncEngine] = None,
+) -> None:
+    """Атомарно сохраняет глобальную настройку платформы (PostgreSQL ON CONFLICT DO UPDATE)."""
+    from sqlalchemy.dialects.postgresql import insert as pg_insert
+    from core.models import PlatformSetting
+
+    eng = engine or get_engine()
+    now_utc = datetime.now(timezone.utc)
+    async with get_session(eng) as session:
+        stmt = (
+            pg_insert(PlatformSetting)
+            .values(key=str(key), value=str(value), updated_at=now_utc)
+            .on_conflict_do_update(
+                index_elements=["key"],
+                set_={"value": str(value), "updated_at": now_utc},
+            )
+        )
+        await session.execute(stmt)
+        await session.commit()
+
+
+async def get_max_slots(engine: Optional[AsyncEngine] = None) -> int:
+    """Возвращает лимит слотов (приоритет у PostgreSQL platform_settings над settings.MAX_ACTIVE_USER_SLOTS)."""
+    raw = await get_platform_setting("max_slots", engine=engine)
+    if raw is not None:
+        try:
+            val = max(0, int(raw))
+            settings.MAX_ACTIVE_USER_SLOTS = val
+            return val
+        except (TypeError, ValueError):
+            pass
+    return max(0, int(getattr(settings, "MAX_ACTIVE_USER_SLOTS", 10)))
+
+
+async def set_max_slots(value: int, engine: Optional[AsyncEngine] = None) -> int:
+    """Персистентно сохраняет лимит слотов в PostgreSQL и синхронизирует settings.MAX_ACTIVE_USER_SLOTS."""
+    val = max(0, int(value))
+    await set_platform_setting("max_slots", str(val), engine=engine)
+    settings.MAX_ACTIVE_USER_SLOTS = val
+    return val
+
+
+async def load_platform_settings_into_runtime(engine: Optional[AsyncEngine] = None) -> Dict[str, Any]:
+    """Загружает персистентные настройки (max_slots, registration_mode) из БД в рантайм при старте."""
+    max_s = await get_max_slots(engine=engine)
+    reg_mode = await get_platform_setting("registration_mode", engine=engine)
+    if reg_mode and str(reg_mode).strip().lower() in ("open", "waitlist_only", "closed"):
+        settings.REGISTRATION_MODE = str(reg_mode).strip().lower()
+    return {
+        "max_slots": max_s,
+        "registration_mode": str(getattr(settings, "REGISTRATION_MODE", "open")),
+    }
+
+
 async def _compute_slots_in_session(
     session: AsyncSession,
     *,
     max_active_slots: Optional[int] = None,
     registration_mode: Optional[str] = None,
 ) -> Dict[str, Any]:
+    db_max_slots: Optional[int] = None
+    db_reg_mode: Optional[str] = None
+    if max_active_slots is None or registration_mode is None:
+        try:
+            from core.models import PlatformSetting
+            ps_rows = (
+                await session.execute(
+                    select(PlatformSetting.key, PlatformSetting.value).where(
+                        PlatformSetting.key.in_(["max_slots", "registration_mode"])
+                    )
+                )
+            ).all()
+            for pk, pv in ps_rows:
+                if pk == "max_slots" and pv is not None:
+                    db_max_slots = max(0, int(pv))
+                    settings.MAX_ACTIVE_USER_SLOTS = db_max_slots
+                elif pk == "registration_mode" and pv:
+                    m = str(pv).strip().lower()
+                    if m in ("open", "waitlist_only", "closed"):
+                        db_reg_mode = m
+                        settings.REGISTRATION_MODE = m
+        except Exception:
+            pass
+
     effective_max = max(
         0,
-        int(max_active_slots if max_active_slots is not None else getattr(settings, "MAX_ACTIVE_USER_SLOTS", 10)),
+        int(
+            max_active_slots
+            if max_active_slots is not None
+            else (db_max_slots if db_max_slots is not None else getattr(settings, "MAX_ACTIVE_USER_SLOTS", 10))
+        ),
     )
     mode = str(
-        registration_mode if registration_mode is not None else getattr(settings, "REGISTRATION_MODE", "open") or "open"
+        registration_mode
+        if registration_mode is not None
+        else (db_reg_mode if db_reg_mode is not None else (getattr(settings, "REGISTRATION_MODE", "open") or "open"))
     ).strip().lower()
 
     from core.models import SessionData

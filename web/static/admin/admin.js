@@ -1220,7 +1220,67 @@ function _escAdmin(str) {
     .replace(/"/g, "&quot;");
 }
 
+async function loadAdminEvents() {
+  const tbody = document.getElementById("admin-events-tbody");
+  if (!tbody) return;
+  try {
+    const data = await adminFetch("/events");
+    const eventsObj = (data && data.events) || {};
+    const keys = Object.keys(eventsObj);
+    if (!keys.length) {
+      tbody.innerHTML = '<tr><td colspan="5">Нет зарегистрированных событий</td></tr>';
+      return;
+    }
+    tbody.innerHTML = keys
+      .map((key) => {
+        const ev = eventsObj[key] || {};
+        const isActive = Boolean(ev.is_active);
+        const statusText = isActive ? "Активно" : "Завершено / отключено";
+        const reasonText = ev.status_reason ? ` (${_escAdmin(ev.status_reason)})` : "";
+        const endsText = ev.ends_at_utc ? String(ev.ends_at_utc).slice(0, 19).replace("T", " ") : "Нет данных";
+        const ov = ev.manual_override === true ? "Вкл (вручную)" : ev.manual_override === false ? "Выкл (вручную)" : "Авто";
+        return `
+          <tr>
+            <td><strong>${_escAdmin(ev.title || key)}</strong><br><small>${_escAdmin(key)}</small></td>
+            <td><strong>${statusText}</strong><br><small>${reasonText}</small></td>
+            <td>${_escAdmin(endsText)}</td>
+            <td>${_escAdmin(ov)}</td>
+            <td>
+              <div class="admin-toolbar-row">
+                <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" onclick="adminEventAction('${_escAdmin(key)}', 'enable')">Вкл</button>
+                <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" onclick="adminEventAction('${_escAdmin(key)}', 'disable')">Выкл</button>
+                <button type="button" class="admin-btn admin-btn-secondary admin-btn-sm" onclick="adminEventAction('${_escAdmin(key)}', 'reset')">Авто</button>
+                <button type="button" class="admin-btn admin-btn-primary admin-btn-sm" onclick="adminEventAction('${_escAdmin(key)}', 'check')">Проверить</button>
+              </div>
+            </td>
+          </tr>
+        `;
+      })
+      .join("");
+  } catch (e) {
+    tbody.innerHTML = `<tr><td colspan="5">Ошибка загрузки: ${_escAdmin(e.message || "unknown")}</td></tr>`;
+  }
+}
+
+async function adminEventAction(eventKey, action) {
+  try {
+    await adminFetch(`/events/${encodeURIComponent(eventKey)}/state`, {
+      method: "POST",
+      body: JSON.stringify({ action }),
+    });
+    if (typeof showAdminToast === "function") {
+      showAdminToast(`Событие ${eventKey}: действие ${action} выполнено`, "success");
+    }
+    await loadAdminEvents();
+  } catch (e) {
+    if (typeof showAdminToast === "function") {
+      showAdminToast(e.message || "Ошибка управления событием", "error");
+    }
+  }
+}
+
 async function loadAdminAccounts() {
+  loadAdminEvents();
   try {
     const data = await adminFetch("/accounts");
     const slots = data.slots || {};
@@ -1418,6 +1478,11 @@ function _bindAdminUsersControls() {
   if (btnSlotsSave && !btnSlotsSave._bound) {
     btnSlotsSave._bound = true;
     btnSlotsSave.addEventListener("click", adminSaveSlotsConfig);
+  }
+  const btnEventsCheck = document.getElementById("btn-events-check-all");
+  if (btnEventsCheck && !btnEventsCheck._bound) {
+    btnEventsCheck._bound = true;
+    btnEventsCheck.addEventListener("click", () => adminEventAction("sled", "check"));
   }
 }
 

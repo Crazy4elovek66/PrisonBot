@@ -139,6 +139,20 @@ def _get_sled_state_lock(account_id: int) -> asyncio.Lock:
 @router.get("/sled/state")
 async def get_sled_state(force: bool = False, account_id: int = 1) -> Dict[str, Any]:
     """Возвращает состояние события «Санки» для текущего account_id (из StateHub с локальным пересчетом или из игры с single-flight и cooldown)."""
+    from core.event_lifecycle import event_lifecycle_service
+
+    if not event_lifecycle_service.is_event_active("sled"):
+        st = event_lifecycle_service.get_event_state("sled")
+        return {
+            "success": True,
+            "account_id": account_id,
+            "active": False,
+            "ended": True,
+            "event_key": "sled",
+            "reason": st.get("status_reason") or "ended",
+            "message": "Событие «Санки» завершено",
+        }
+
     rt = get_runtime(account_id)
     cfg = await get_or_create_config(account_id, rt.db_engine) if rt.db_engine is not None else None
     hub = _get_hub(account_id)
@@ -178,6 +192,16 @@ async def get_sled_state(force: bool = False, account_id: int = 1) -> Dict[str, 
                 s_api = _get_sled_api(account_id)
                 worker = _get_sled_worker(account_id, s_api)
                 raw_state = await s_api.get_state()
+                if isinstance(raw_state, dict) and raw_state.get("ended"):
+                    return {
+                        "success": True,
+                        "account_id": account_id,
+                        "active": False,
+                        "ended": True,
+                        "event_key": "sled",
+                        "reason": raw_state.get("reason") or "endpoint_404",
+                        "message": raw_state.get("message") or "Событие «Санки» завершено",
+                    }
                 cfg_payload = await worker._ensure_event_config(raw_state)
                 parsed = parse_sled_state(
                     raw_state,
@@ -233,6 +257,9 @@ async def post_sled_race(
     account_id: int = 1,
 ) -> Dict[str, Any]:
     """Ручной запуск 1 заезда в событии «Санки» (требует >= 10 дыхалки, без платных покупок)."""
+    from core.event_lifecycle import event_lifecycle_service
+    if not event_lifecycle_service.is_event_active("sled"):
+        raise HTTPException(status_code=409, detail="Событие «Санки» завершено")
     rt = get_runtime(account_id)
     cfg = await get_or_create_config(account_id, rt.db_engine) if rt.db_engine is not None else None
     s_api = _get_sled_api(account_id)
@@ -382,6 +409,11 @@ async def post_sled_apply_preset(
     account_id: int = 1,
 ) -> Dict[str, Any]:
     """Ручное применение выбранного пресета сборки саней (per-account lock + 5s cooldown)."""
+    from core.event_lifecycle import event_lifecycle_service
+
+    if not event_lifecycle_service.is_event_active("sled"):
+        raise HTTPException(status_code=409, detail="Событие «Санки» завершено.")
+
     now_m = time.monotonic()
     last_ts = _SLED_APPLY_PRESET_TS.get(int(account_id), 0.0)
     if last_ts > 0.0 and (now_m - last_ts) < 5.0:

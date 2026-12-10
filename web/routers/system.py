@@ -65,6 +65,16 @@ router = APIRouter()
 public_subrouter = APIRouter()
 
 
+def _get_seasonal_events_safe() -> Dict[str, Any]:
+    """Возвращает текущее состояние сезонных событий без сетевых запросов."""
+    try:
+        from core.event_lifecycle import event_lifecycle_service
+
+        return event_lifecycle_service.get_all_events_state()
+    except Exception:
+        return {}
+
+
 @public_subrouter.get("/ui/appearance")
 async def get_public_ui_appearance():
     """Публичный легкий эндпоинт глобальной сезонной темы оформления."""
@@ -375,6 +385,7 @@ async def get_state(
         "config": cfg_data,
         "katala_guard": katala_guard,
         "maintenance": server_health_monitor.to_dict(),
+        "seasonal_events": _get_seasonal_events_safe(),
         "scheduler": {
             "is_paused": eff_is_paused,
             "status": scheduler_status,

@@ -526,6 +526,10 @@ class SledWorker:
         if server_health_monitor.is_maintenance:
             return {"status": "skipped", "reason": "maintenance"}
 
+        from core.event_lifecycle import event_lifecycle_service
+        if not event_lifecycle_service.is_event_active("sled"):
+            return {"status": "ok", "active": False, "ended": True, "races_done": 0}
+
         async with self._lock:
             if config is None and self.db_engine is not None:
                 config = await get_or_create_config(self.account_id, self.db_engine)
@@ -566,6 +570,8 @@ class SledWorker:
 
             try:
                 raw_state = await self.sled_api.get_state()
+                if isinstance(raw_state, dict) and raw_state.get("ended"):
+                    return {"status": "ok", "active": False, "ended": True, "races_done": 0}
                 await server_health_monitor.record_success()
                 await self._ensure_event_config(raw_state)
                 parsed = parse_sled_state(

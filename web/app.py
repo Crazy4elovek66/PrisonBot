@@ -332,6 +332,20 @@ def create_app() -> FastAPI:
         lifespan=lifespan,
     )
 
+    from core.server_health import GameMaintenanceError
+
+    @app.exception_handler(GameMaintenanceError)
+    async def maintenance_exception_handler(request: Request, exc: GameMaintenanceError):
+        logger.info("Game maintenance on %s %s: %s", request.method, request.url.path, exc)
+        return JSONResponse(
+            status_code=503,
+            content={
+                "detail": "Игровые сервера на технических работах",
+                "maintenance": True,
+                "active": False,
+            },
+        )
+
     @app.exception_handler(httpx.HTTPStatusError)
     async def upstream_http_status_handler(request: Request, exc: httpx.HTTPStatusError):
         status_code = exc.response.status_code if exc.response is not None else 502

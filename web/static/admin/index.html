@@ -360,6 +360,32 @@
             </table>
           </div>
         </div>
+
+        <div class="admin-card" id="admin-events-card" style="margin-top: 16px;">
+          <div class="admin-card-head">
+            <div>
+              <h2 class="admin-card-title">Сезонные события игры</h2>
+              <p class="admin-card-sub" id="admin-events-summary">Глобальный мониторинг активности временных событий (раз в 2 часа)</p>
+            </div>
+            <div class="admin-toolbar-row">
+              <button id="btn-events-check-all" type="button" class="admin-btn admin-btn-secondary admin-btn-sm">Проверить сейчас</button>
+            </div>
+          </div>
+          <div class="admin-table-wrap">
+            <table class="admin-table">
+              <thead>
+                <tr>
+                  <th>Событие</th>
+                  <th>Статус</th>
+                  <th>Окончание (UTC)</th>
+                  <th>Переопределение</th>
+                  <th>Действия</th>
+                </tr>
+              </thead>
+              <tbody id="admin-events-tbody"></tbody>
+            </table>
+          </div>
+        </div>
       </section>
 
       <!-- Вкладка: Журнал аудита -->
