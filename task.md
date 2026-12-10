@@ -1,18 +1,20 @@
-# ТЕХНИЧЕСКОЕ ЗАДАНИЕ: БЕЛЫЙ СПИСОК ИСКЛЮЧЕНИЙ ОТ ПРОВЕРКИ ПОДПИСКИ НА КАНАЛ И ОКОНЧАТЕЛЬНОЕ УСТРАНЕНИЕ ДУБЛЕЙ ОПОВЕЩЕНИЯ [СОГЛАШЕНИЕ]
+# ТЕХНИЧЕСКОЕ ЗАДАНИЕ: ОПТИМИЗАЦИЯ ВОРКЕРОВ И ЧИСТКА ЛОГОВ ПО ИТОГАМ СУТОЧНОГО СЛЕПКА (INTERACTION 400, ACTIONLOG, ЛИМИТ 5000 ДРУЗЕЙ, ДАНЖИ, СТАТУС В СЛЕПКЕ)
 
-Ты выступаешь в роли Senior Principal Full-Stack & Reliability инженера (Python 3.11 / FastAPI / SQLAlchemy 2.0 Async / PostgreSQL 18 / Vanilla JS / Pytest).
+Ты выступаешь в роли Senior Principal Backend & Reliability инженера (Python 3.11 / FastAPI / SQLAlchemy 2.0 Async / PostgreSQL 18 / APScheduler / Pytest).
 
-**Контекст текущего состояния (`ObwakBot`, PostgreSQL 18.7, `677 passed`):**
-- Перед глобальным включением обязательной подписки на `@obwak_channel` на всех пользователей требуется добавить **белый список исключений (иммунитет)** по `tg_user_id` в админ-панели, чтобы администратор мог вручную освободить конкретного важного пользователя от проверки подписки (с мгновенным снятием паузы, возвратом воркеров в работу и сбросом 72-часового таймера авто-удаления).
-- На проде после предыдущего фикса все равно пришло **два** оповещения `[СОГЛАШЕНИЕ] Приняты условия использования` для одного и того же аккаунта с разницей в 2 секунды, причем с разным набором полей:
-  - `23:33:26` - с полем `Ник: Иначе всё это зря` (`account_id: 50`, `TG ID: 420039157`, `Версия: v1`);
-  - `23:33:28` - без поля `Ник` (`account_id: 50`, `TG ID: 420039157`, `Версия: v1`).
-  Это однозначно указывает на наличие **второго места вызова** `notify_terms_accepted(...)` (другой роут, хендлер бота или фронтенд-вызов), который обошел `rowcount == 1` в `POST /api/v1/account/accept-offer`.
+**Контекст текущего состояния (`ObwakBot`, PostgreSQL 18.7, `678 passed`):**
+- Анализ суточного диагностического слепка (`v3.26.3`, 10-11.12.2026) показал стабильную работу системы (`560/560` успешных действий, `0` критических сбоев), но выявил 5 источников лишнего HTTP-трафика и шума в логах:
+  1. **Шквал `400 Bad Request` на `POST /api/interaction/perform` в `00:00 МСК` (`269` ошибок за 1 минуту):** при запуске `Daily Auto Interactions` цикл авто-действий не прерывается при получении `400 Bad Request` (лимит / недоступность действия) и продолжает слать запросы до конца пачки.
+  2. **Засорение блока «Последние ошибки (`ActionLog`)» пропусками пресетов (`boss_preset_step_skip`):** 39 из 40 последних записей в `ActionLog` - это штатные пропуски шагов пресета боссов (`Не хватает ключей`, `daily_limit_reached`), которые вытесняют реальные ошибки.
+  3. **Повторные заявки в друзья игрокам с лимитом 5000 друзей (`119` предупреждений за сутки):** `Friend Outreach Worker` раз за разом пытается добавить одних и тех же игроков, получая `400: У этого игрока уже максимальное количество друзей (5000)`.
+  4. **Лишние `404` / `403` по данжам (`146` запросов за сутки):** `Global Candidate Discovery` регулярно дергает `/api/dungeons/guild-damage` (`77x 404`, `22x 403`) и `/api/dungeons/run/ratings` (`32x 404 no_active_run`, `15x 403 forbidden`) без кулдауна.
+  5. **Шум при остановке аккаунта и расхождение статуса в слепке:**
+     - при постановке аккаунта на паузу активные воркеры (`prison_worker`, `raids`, `social`) логируют `HTTP-клиент аккаунта остановлен` как `ERROR`/`WARNING` вместо `INFO`/`DEBUG`;
+     - в таблице аккаунтов диагностического слепка (Раздел 3) после паузы в `00:01` статус аккаунтов в `00:06` отображался как `active`, хотя в админ-панели они корректно отображаются как `paused`.
 
 **Жесткие ограничения:**
-- Не ломать существующую логику подписки на канал, тестового фильтра `test_tg_ids`, онбординга, админ-оповещений и все `677` тестов.
+- Не ломать бизнес-логику рутины, боссов, рассылки друзей, поиска кандидатов, обязательной подписки и все `678` существующих тестов.
 - В админ-панели строго **0 эмодзи** (`test_release_notes_neutral_and_admin_zero_emoji`).
-- Проверить синтаксис измененных JS через `node --check`.
 - Файл `version.json` **НЕ изменять**.
 - **НЕ выполнять** `git commit`, `git push` и правки на VPS.
 - В `RELEASE_NOTES.md` (`<!-- bump: patch -->`) и рекомендованном commit-сообщении использовать нейтральные пользовательские формулировки.
@@ -22,53 +24,46 @@
 
 ## 1. ЦЕЛЬ И БИЗНЕС-ТРЕБОВАНИЯ
 
-### 1.1. Белый список исключений от проверки подписки (`core/channel_subscription.py`, `web/admin_routes.py`, `web/static/admin/*`)
-1. **Хранение в `platform_settings` (`core/channel_subscription.py`):**
-   - Добавить персистентный ключ `channel_sub_exempt_tg_ids` (строка со списком целых положительных `tg_user_id` через запятую, по умолчанию `""`).
-   - Использовать общую функцию парсинга и валидации списка ID (`parse_tg_id_list` / `parse_test_tg_ids`): пустая строка -> `[]`, дедупликация, при невалидных значениях -> `ValueError` (в админ-роутере -> `HTTP 400`).
-2. **Приоритет иммунитета в `is_user_targeted(...)`:**
-   - В `ChannelSubscriptionService.is_user_targeted(tg_user_id, account_id, settings_dict)`:
-     1. Если `enabled == False` -> `False`.
-     2. Если админ (`account_id == 1` или `tg_user_id == settings.ADMIN_TG_ID`) -> `False`.
-     3. **Если `tg_user_id is not None and int(tg_user_id) in exempt_tg_ids` -> всегда `False`** (иммунитет имеет высший приоритет, обходит и глобальный режим, и `test_tg_ids`).
-     4. Далее текущая проверка `test_tg_ids`.
-3. **Мгновенное снятие паузы при добавлении в исключения:**
-   - В `update_settings(enabled, channel_username, channel_url, test_tg_ids, exempt_tg_ids)`:
-     - Сохранять `channel_sub_exempt_tg_ids` в `platform_settings`.
-     - Если появились новые ID в `exempt_tg_ids` (или изменился список исключений при `enabled == True`), немедленно находить среди них аккаунты с `subscription_paused_at IS NOT NULL` и сразу вызывать `resume_account_after_subscription(acc.id, acc.tg_user_id, notify_user=False)` (сбрасывает `subscription_paused_at=None`, `subscription_notified_at=None`, ставит `status="active"`, запускает воркеры в `LifecycleManager` и шлет SSE `subscription_status` `paused=False` в `StateHub`, чтобы WebApp сразу разблокировался).
-   - В `run_global_subscription_audit()` также соблюдать: если аккаунт стоит на подписочной паузе (`subscription_paused_at IS NOT NULL`), но `is_user_targeted(...) == False` (например, попал в `exempt_tg_ids`), автоматически снимать его с паузы без уведомления админу о подписке.
-4. **API и UI админ-панели (`web/admin_routes.py`, `web/static/admin/index.html`, `web/static/admin/admin.js`):**
-   - В `GET /api/v1/admin/channel-subscription` добавить:
-     - `exempt_tg_ids`: `list[int]`
-     - `exempt_tg_ids_raw`: `str`
-   - В `POST /api/v1/admin/channel-subscription` принимать опциональное поле `exempt_tg_ids` (`str` или `list[int]`), валидировать (`HTTP 400` при ошибке) и сохранять.
-   - В `web/static/admin/index.html` и `web/static/admin/admin.js` (строго **без эмодзи**):
-     - В блоке «Обязательная подписка на канал» добавить поле ввода:
-       - Подпись: `Исключения - TG ID без проверки (через запятую)`
-       - Placeholder: `Например: 1335131776`
-     - В строке статуса блока, если `exempt_tg_ids.length > 0`, выводить `| Исключений: N`.
+### 1.1. Корректный выход из цикла авто-действий при `400 Bad Request` (`workers/routine_worker.py`, `client/api/*`)
+1. Проверить цикл выполнения `POST /api/interaction/perform` (качалка бицухи, плевок в баланду, дрожжи и прочие ежедневные авто-действия).
+2. При получении `HTTP 400` от `/api/interaction/perform` (достигнут лимит, нет ресурса, действие недоступно):
+   - Немедленно прерывать текущую серию для данного типа действия (`break`), выставлять признак `limit_reached=True` (если причина - лимит) и логировать один компактный `INFO` вместо десятков повторных `400 Bad Request`.
+   - При единичном сетевом сбое (не `400`) сохранять текущее поведение с ретраями.
 
-### 1.2. Полный аудит и устранение дублирования `[СОГЛАШЕНИЕ] Приняты условия использования` (`core/admin_observer.py`, `web/routers/*`, `bot/*`, `web/static/js/*`)
-1. **Поиск всех точек вызова:**
-   - Проверить по всему репозиторию все вхождения `notify_terms_accepted`, `Приняты условия использования`, `accept-offer`, `terms/accept`, `terms_accepted` (включая бэкенд-роутеры, бот-хендлеры и фронтенд JS).
-   - Найти точную причину, почему у `account_id: 50` пришло 2 сообщения с разницей в 2 секунды (первое с `Ник: ...`, второе без `Ник`). Явно описать найденную первопричину в финальном отчете.
-2. **Устранение лишнего вызова и единый атомарный путь:**
-   - Убрать дублирующий вызов (на фронтенде и/или во втором бэкенд-роуте), чтобы принятие оферты одной версии `terms_version` всегда проходило через единый атомарный `UPDATE accounts ... WHERE id = :id AND (terms_accepted_at IS NULL OR terms_version IS NULL OR terms_version != :ver)` с проверкой `rowcount == 1`.
-   - Убедиться, что единственное отправляемое оповещение `[СОГЛАШЕНИЕ]` использует `format_admin_user_lines(...)` со всеми доступными полями аккаунта (`Имя`, `Username`, `TG ID`, `account_id`, и при наличии `Ник`, `Игровой профиль`).
-3. **Защитная дедупликация в `core/admin_observer.py`:**
-   - Внутри `notify_terms_accepted(...)` добавить дедупликацию по ключу `(account_id, terms_version)` (TTL не менее 600 секунд в памяти процесса, защищенную от гонки), чтобы даже при повторном вызове из любого другого модуля второе сообщение `[СОГЛАШЕНИЕ]` для той же пары `(account_id, terms_version)` гарантированно отбрасывалось.
+### 1.2. Очистка `ActionLog` от штатных пропусков пресетов (`workers/boss_worker.py`, `web/admin_routes.py` / генератор слепка)
+1. Найти, где пишется запись `boss_preset_step_skip` в `ActionLog` со статусом ошибки (`success=False`).
+2. Перевести `boss_preset_step_skip` из категории ошибок:
+   - Либо не писать каждый пропущенный шаг пресета в `ActionLog` как ошибку (логировать в обычный `logger.info`), либо агрегировать пропуски в одну итоговую запись цикла со статусом `success=True` (или `skipped`), чтобы они не попадали в выборку «Последние ошибки (`ActionLog`)» в админке и диагностическом слепке.
+
+### 1.3. Кулдаун кандидатов с лимитом 5000 друзей (`workers/friend_outreach_worker.py` / `client/api/social.py` / `core/db/*`)
+1. При получении от `POST /api/friendship/send-request` ответа `400` с признаком переполненного списка друзей (например, `"максимальное количество друзей"` или `"5000"`):
+   - Помечать этого `toUserId` в базе `tracked_candidates` (или таблице статусов заявок) с длительным кулдауном (например, `14` суток), чтобы ни один аккаунт/цикл рассылки не пытался снова отправлять ему заявку в течение этого срока.
+   - Логировать событие на уровне `INFO` (не `WARNING`), чтобы не засорять черный ящик.
+
+### 1.4. Кулдаун для `404` / `403` в данжах при поиске кандидатов (`client/api/raids.py` / `workers/*`)
+1. В модуле `Global Candidate Discovery` для эндпоинтов `/api/dungeons/guild-damage` и `/api/dungeons/run/ratings`:
+   - При получении `404` (`no_active_run` / `Not Found`) ставить per-account in-memory кулдаун на **60 минут** (не дергать повторно, пока нет активного забега).
+   - При получении `403` (`forbidden` - аккаунт не в бригаде или нет доступа к данжам) ставить per-account in-memory кулдаун на **6 часов**.
+   - Понизить уровень логирования этих ожидаемых ответов с `ERROR`/`WARNING` до `DEBUG`/`INFO`.
+
+### 1.5. Тихое завершение воркеров при остановке клиента и актуальный статус в слепке (`workers/prison_worker.py`, `client/api/raids.py`, `client/api/social.py`, генератор слепка)
+1. В `workers/prison_worker.py`, `client/api/raids.py`, `client/api/social.py`:
+   - При перехвате ошибки остановки HTTP-клиента (`HTTP-клиент аккаунта остановлен` / `AccountClientStoppedError`) логировать на уровне `INFO` (или `DEBUG`) и штатно завершать цикл без `ERROR`/`WARNING`.
+2. В генераторе диагностического слепка (Раздел 3 «Общая база игроков и аккаунты платформы»):
+   - Проверить, откуда берется колонка `Статус` (`active` / `paused`). Обеспечить чтение актуального `Account.status` из БД (с учетом `subscription_paused_at`, как в админ-панели, например `paused (нет подписки)`), чтобы слепок всегда совпадал с таблицей пользователей в админке.
 
 ---
 
 ## 2. КОНФИГУРАЦИЯ
 
 ### Изменяемые файлы
-- `core/channel_subscription.py` - ключ `channel_sub_exempt_tg_ids`, приоритет иммунитета в `is_user_targeted`, мгновенное снятие паузы при добавлении в исключения.
-- `web/admin_routes.py` - поддержка `exempt_tg_ids` / `exempt_tg_ids_raw` в `GET/POST /api/v1/admin/channel-subscription`.
-- `web/static/admin/index.html`, `web/static/admin/admin.js` - поле «Исключения - TG ID без проверки» и счетчик исключений (строго без эмодзи).
-- `core/admin_observer.py` - дедупликация в `notify_terms_accepted(...)` по `(account_id, terms_version)`.
-- Найденные файлы с дублирующим вызовом принятия оферты (`web/routers/*`, `bot/*`, `web/static/js/*`).
-- `tests/test_channel_subscription.py` и `tests/test_notifications_and_lifecycle_fixes.py` - регрессионные тесты на исключения и защиту от дублей `[СОГЛАШЕНИЕ]`.
+- `workers/routine_worker.py` (и/или `client/api/*`) - немедленный выход из пачки `/api/interaction/perform` при `400 Bad Request`.
+- `workers/boss_worker.py` - исключение массовых `boss_preset_step_skip` из ошибок `ActionLog`.
+- `workers/friend_outreach_worker.py` / `client/api/social.py` / `core/db/*` - 14-дневный кулдаун для кандидатов с лимитом 5000 друзей.
+- `client/api/raids.py` - per-account кулдауны (`60 мин` на `404`, `6 ч` на `403`) для `/api/dungeons/guild-damage` и `/api/dungeons/run/ratings`.
+- `workers/prison_worker.py`, `client/api/raids.py`, `client/api/social.py` - штатное логирование остановки HTTP-клиента (`INFO`/`DEBUG`).
+- Модуль генерации диагностического слепка (`core/diagnostics.py` / `web/admin_routes.py`) - синхронизация колонки `Статус` с актуальным статусом в БД.
+- `tests/test_worker_optimizations.py` - новый файл с регрессионными тестами по всем 5 пунктам.
 - `RELEASE_NOTES.md` - нейтральная заметка (`<!-- bump: patch -->`).
 - `version.json` - НЕ изменять.
 
@@ -76,47 +71,33 @@
 
 ## 3. ЛОГИКА / АРХИТЕКТУРА
 
-### 3.1. Приоритет проверки `is_user_targeted`
 ```text
-is_user_targeted(tg_user_id, account_id):
-  1. enabled == False                         -> False
-  2. account_id == 1 или tg_user_id == ADMIN  -> False (неприкосновенность админа)
-  3. tg_user_id in exempt_tg_ids              -> False (ручной иммунитет из админки)
-  4. test_tg_ids пуст                         -> True  (глобальный режим)
-  5. tg_user_id in test_tg_ids                -> True  (тестовый режим)
-  6. иначе                                    -> False
+Оптимизация фонового трафика и диагностики:
+  ├── /api/interaction/perform -> HTTP 400 -> немедленный break (1 запрос вместо 50-100)
+  ├── boss_preset_step_skip -> не пишется как ошибка в ActionLog
+  ├── /api/friendship/send-request -> HTTP 400 (5000 друзей) -> кулдаун 14 суток в БД
+  ├── /api/dungeons/{guild-damage,run/ratings} -> 404 (кулдаун 60м), 403 (кулдаун 6ч)
+  ├── HTTP-клиент остановлен при паузе -> INFO/DEBUG вместо ERROR/WARNING
+  └── Раздел 3 слепка -> актуальный статус из БД (paused совпадает с админкой)
 ```
 
-### 3.2. Сценарий выдачи иммунитета пользователю на паузе
-```text
-Админ добавляет 1335131776 в поле «Исключения» -> POST /api/v1/admin/channel-subscription:
-  ├── Сохраняет channel_sub_exempt_tg_ids в platform_settings
-  ├── Находит аккаунт с tg_user_id=1335131776 и subscription_paused_at != None
-  ├── Снимает паузу (subscription_paused_at=None, status="active") + start_account()
-  ├── Шлет SSE subscription_status (paused=False) -> оверлей в WebApp исчезает
-  └── Дальнейшие аудиты, онбординг и 72-часовое удаление обходят 1335131776 стороной
-```
-
-### 3.3. Обновление `RELEASE_NOTES.md`
+### Обновление `RELEASE_NOTES.md`
 ```markdown
 <!-- bump: patch -->
-Добавлена возможность задавать исключения для проверки подписки на канал в панели управления и окончательно устранено дублирование служебных уведомлений о принятии соглашения.
+Оптимизирована работа фоновых задач: сокращено количество лишних запросов к игровому серверу, очищен журнал ошибок от штатных пропусков и синхронизирован статус аккаунтов в диагностическом отчете.
 ```
 
 ---
 
 ## 4. ТЕСТИРОВАНИЕ
 
-1. **Новые тесты в `tests/test_channel_subscription.py`:**
-   - **Иммунитет при глобальной проверке и в онбординге:** при `enabled=True`, `test_tg_ids=[]`, `exempt_tg_ids=[1335131776]` аудит не ставит на паузу и не удаляет неподписанного `1335131776` (включая проверку с `subscription_paused_at = now - 73h`), а онбординг и `/api/v1/state` отдают для него `required=False, paused=False`.
-   - **Мгновенное снятие паузы при добавлении в исключения:** неподписанный `1335131776` сначала ставится на паузу аудитом (`subscription_paused_at is not None`); затем через `POST /api/v1/admin/channel-subscription` добавляется `exempt_tg_ids="1335131776"` -> аккаунт немедленно снимается с паузы (`subscription_paused_at is None`, `status == "active"`, воркеры запущены).
-   - **Валидация `exempt_tg_ids`:** передача `"abc, -1"` в `POST /api/v1/admin/channel-subscription` возвращает `HTTP 400`.
-2. **Новые тесты в `tests/test_notifications_and_lifecycle_fixes.py`:**
-   - **Отсутствие дублей `[СОГЛАШЕНИЕ]`:** проверка всех найденных маршрутов принятия соглашения и прямого повторного вызова `notify_terms_accepted(...)` для одной пары `(account_id, terms_version)` -> уходит строго **1** сообщение.
-3. **Проверка синтаксиса JS:**
-   - `node --check web/static/admin/admin.js`
-   - `node --check web/static/js/onboarding.js` (и других измененных JS-файлов).
-4. **Полный прогон на PostgreSQL 18.7:**
+1. **Новые регрессионные тесты (`tests/test_worker_optimizations.py`):**
+   - **Остановка пачки `interaction/perform` при 400:** при моке `HTTP 400` на первом/втором запросе цикл немедленно завершается и не шлет оставшиеся запросы пачки.
+   - **Чистый `ActionLog` при пропусках пресета:** пропуск шагов пресета из-за нехватки ключей или `daily_limit_reached` не создает записей `success=False` в `ActionLog`.
+   - **Кулдаун 5000 друзей:** после ответа `400` с текстом про `5000` друзей кандидат получает кулдаун и не выбирается в следующем цикле рассылки.
+   - **Кулдаун данжей `404`/`403`:** после получения `404` или `403` повторный вызов discovery в пределах окна кулдауна не делает HTTP-запрос к `/api/dungeons/*`.
+   - **Актуальный статус в слепке:** аккаунт со статусом `paused` и `subscription_paused_at != None` отображается в Разделе 3 диагностического слепка как `paused`, а не `active`.
+2. **Полный прогон на PostgreSQL 18.7:**
    - `test_release_notes_neutral_and_admin_zero_emoji` -> `passed`.
    - `python -m pytest -q tests/` -> `0 failed`, `0 errors`.
 
@@ -124,22 +105,25 @@ is_user_targeted(tg_user_id, account_id):
 
 ## 5. ПОРЯДОК РЕАЛИЗАЦИИ ДЛЯ АГЕНТА
 
-- [ ] **Шаг 1. Белый список исключений (`core/channel_subscription.py`, `web/admin_routes.py`, `web/static/admin/*`)**:
-  - Добавить `channel_sub_exempt_tg_ids` в `platform_settings`, приоритетную проверку в `is_user_targeted`, мгновенное снятие паузы в `update_settings` и поле «Исключения - TG ID без проверки» в UI админки (без эмодзи).
-- [ ] **Шаг 2. Аудит и окончательный фикс дублей `[СОГЛАШЕНИЕ]`**:
-  - Найти все места вызова `notify_terms_accepted` / принятия оферты по всему проекту, устранить дублирующий вызов и добавить дедупликацию по `(account_id, terms_version)` в `core/admin_observer.py`.
-- [ ] **Шаг 3. Релиз-ноты, тесты и финальная верификация**:
+- [ ] **Шаг 1. Фикс `interaction/perform` и `boss_preset_step_skip` (`workers/routine_worker.py`, `workers/boss_worker.py`)**:
+  - Прерывать серию авто-действий при `400 Bad Request`.
+  - Убрать запись штатных пропусков пресета как ошибок `ActionLog`.
+- [ ] **Шаг 2. Кулдауны для 5000 друзей и данжей (`workers/friend_outreach_worker.py`, `client/api/raids.py`, `client/api/social.py`)**:
+  - Добавить 14-дневный кулдаун для кандидатов с лимитом 5000 друзей.
+  - Добавить per-account кулдауны `60 мин` (`404`) и `6 ч` (`403`) для данжей.
+- [ ] **Шаг 3. Тихое завершение воркеров и статус в слепке (`workers/prison_worker.py`, `client/api/*`, генератор слепка)**:
+  - Перевести `HTTP-клиент аккаунта остановлен` в `INFO`/`DEBUG`.
+  - Проверить и исправить отображение статуса `paused` в Разделе 3 диагностического слепка.
+- [ ] **Шаг 4. Релиз-ноты, тесты и финальная верификация**:
   - Обновить `RELEASE_NOTES.md` (`<!-- bump: patch -->`), не трогая `version.json`.
-  - Дополнить `tests/test_channel_subscription.py` и `tests/test_notifications_and_lifecycle_fixes.py`, прогнать `node --check`, целевые тесты и полный `python -m pytest -q tests/` на PostgreSQL 18.7.
+  - Создать `tests/test_worker_optimizations.py`, прогнать целевые тесты и полный `python -m pytest -q tests/` на PostgreSQL 18.7.
   - Очистить `__pycache__` и `.pytest_cache`, проверить `git status --short` (`git commit` и `git push` НЕ делать!).
-  - В отчете указать точную первопричину второго сообщения `[СОГЛАШЕНИЕ]`, список изменений, результаты тестов и рекомендованное **нейтральное русскоязычное commit-сообщение**.
+  - В отчете указать список изменений, результаты тестов и рекомендованное **нейтральное русскоязычное commit-сообщение**.
 
 ### Команды верификации
 
 ```bash
-node --check web/static/admin/admin.js
-node --check web/static/js/onboarding.js
-python -m pytest -v tests/test_channel_subscription.py tests/test_notifications_and_lifecycle_fixes.py tests/test_versioning.py
+python -m pytest -v tests/test_worker_optimizations.py tests/test_versioning.py
 python -m pytest -q tests/
 git status --short
 ```
