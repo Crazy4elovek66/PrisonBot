@@ -23,6 +23,7 @@ _KEY_USERNAME = "channel_sub_username"
 _KEY_URL = "channel_sub_url"
 _KEY_GRACE_HOURS = "channel_sub_grace_hours"
 _KEY_TEST_TG_IDS = "channel_sub_test_tg_ids"
+_KEY_EXEMPT_TG_IDS = "channel_sub_exempt_tg_ids"
 
 _DEFAULT_USERNAME = "@obwak_channel"
 _DEFAULT_URL = "https://t.me/obwak_channel"
@@ -171,12 +172,19 @@ class ChannelSubscriptionService:
         account_id: Optional[int] = None,
         settings_dict: Optional[Dict[str, Any]] = None,
     ) -> bool:
-        """Проверяет, попадает ли пользователь под действие проверки подписки с учетом test_tg_ids."""
+        """Проверяет, попадает ли пользователь под действие проверки подписки с учетом exempt_tg_ids и test_tg_ids."""
         cfg = settings_dict if settings_dict is not None else (self._cached_settings or {})
         if not bool(cfg.get("enabled", False)):
             return False
         if self.is_admin_exempt(account_id=account_id, tg_user_id=tg_user_id):
             return False
+        exempt_ids = cfg.get("exempt_tg_ids") or []
+        if tg_user_id is not None:
+            try:
+                if int(tg_user_id) in exempt_ids:
+                    return False
+            except (TypeError, ValueError):
+                pass
         test_ids = cfg.get("test_tg_ids") or []
         if not test_ids:
             return True
@@ -219,6 +227,7 @@ class ChannelSubscriptionService:
         raw_url = await get_platform_setting(_KEY_URL, engine=db_engine)
         raw_grace = await get_platform_setting(_KEY_GRACE_HOURS, engine=db_engine)
         raw_test_ids = await get_platform_setting(_KEY_TEST_TG_IDS, engine=db_engine)
+        raw_exempt_ids = await get_platform_setting(_KEY_EXEMPT_TG_IDS, engine=db_engine)
 
         enabled = _parse_bool(raw_req, default=False)
         channel_username = _normalize_username(raw_user)
@@ -231,6 +240,10 @@ class ChannelSubscriptionService:
             test_tg_ids = parse_test_tg_ids(raw_test_ids)
         except ValueError:
             test_tg_ids = []
+        try:
+            exempt_tg_ids = parse_test_tg_ids(raw_exempt_ids)
+        except ValueError:
+            exempt_tg_ids = []
 
         cfg = {
             "enabled": enabled,
@@ -239,6 +252,8 @@ class ChannelSubscriptionService:
             "grace_hours": grace_hours,
             "test_tg_ids": test_tg_ids,
             "test_tg_ids_raw": ", ".join(str(x) for x in test_tg_ids),
+            "exempt_tg_ids": exempt_tg_ids,
+            "exempt_tg_ids_raw": ", ".join(str(x) for x in exempt_tg_ids),
             "scope_mode": "test_only" if test_tg_ids else "all_users",
         }
         self._cached_settings = dict(cfg)
@@ -252,6 +267,7 @@ class ChannelSubscriptionService:
         channel_url: Optional[str] = None,
         grace_hours: Optional[int] = None,
         test_tg_ids: Optional[Any] = None,
+        exempt_tg_ids: Optional[Any] = None,
         db_engine: Optional[AsyncEngine] = None,
         lifecycle_manager: Optional[Any] = None,
         trigger_audit: bool = True,
@@ -261,6 +277,7 @@ class ChannelSubscriptionService:
         prev = await self.get_settings(db_engine=db_engine, force_db=True)
         prev_enabled = bool(prev.get("enabled", False))
         prev_test_ids = list(prev.get("test_tg_ids") or [])
+        prev_exempt_ids = list(prev.get("exempt_tg_ids") or [])
 
         new_enabled = prev_enabled if enabled is None else bool(enabled)
         new_username = (
@@ -275,12 +292,14 @@ class ChannelSubscriptionService:
         )
         new_grace = prev["grace_hours"] if grace_hours is None else max(1, int(grace_hours))
         new_test_ids = prev_test_ids if test_tg_ids is None else parse_test_tg_ids(test_tg_ids)
+        new_exempt_ids = prev_exempt_ids if exempt_tg_ids is None else parse_test_tg_ids(exempt_tg_ids)
 
         await set_platform_setting(_KEY_REQUIRED, "true" if new_enabled else "false", engine=db_engine)
         await set_platform_setting(_KEY_USERNAME, new_username, engine=db_engine)
         await set_platform_setting(_KEY_URL, new_url, engine=db_engine)
         await set_platform_setting(_KEY_GRACE_HOURS, str(new_grace), engine=db_engine)
         await set_platform_setting(_KEY_TEST_TG_IDS, ",".join(str(x) for x in new_test_ids), engine=db_engine)
+        await set_platform_setting(_KEY_EXEMPT_TG_IDS, ",".join(str(x) for x in new_exempt_ids), engine=db_engine)
 
         self._cached_settings = {
             "enabled": new_enabled,
@@ -289,9 +308,19 @@ class ChannelSubscriptionService:
             "grace_hours": new_grace,
             "test_tg_ids": list(new_test_ids),
             "test_tg_ids_raw": ", ".join(str(x) for x in new_test_ids),
+            "exempt_tg_ids": list(new_exempt_ids),
+            "exempt_tg_ids_raw": ", ".join(str(x) for x in new_exempt_ids),
             "scope_mode": "test_only" if new_test_ids else "all_users",
         }
         self._sub_cache.clear()
+
+        added_exempt = [uid for uid in new_exempt_ids if uid not in prev_exempt_ids]
+        if new_exempt_ids and (added_exempt or new_exempt_ids != prev_exempt_ids):
+            await self._resume_exempt_paused_accounts(
+                new_exempt_ids,
+                db_engine=db_engine,
+                lifecycle_manager=lifecycle_manager,
+            )
 
         if new_enabled and trigger_audit and (not prev_enabled or new_test_ids != prev_test_ids):
             try:
@@ -671,6 +700,40 @@ class ChannelSubscriptionService:
                 int(acc_id),
                 tg_id,
                 notify_user=True,
+                db_engine=engine,
+                lifecycle_manager=lifecycle_manager,
+            ):
+                resumed += 1
+        return resumed
+
+    async def _resume_exempt_paused_accounts(
+        self,
+        exempt_tg_ids: List[int],
+        *,
+        db_engine: Optional[AsyncEngine] = None,
+        lifecycle_manager: Optional[Any] = None,
+    ) -> int:
+        if not exempt_tg_ids:
+            return 0
+        from core.database import get_engine, get_session
+        from core.models import Account
+
+        engine = db_engine or get_engine()
+        async with get_session(engine) as session:
+            rows = (
+                await session.execute(
+                    select(Account.id, Account.owner_tg_id).where(
+                        Account.owner_tg_id.in_([int(x) for x in exempt_tg_ids]),
+                        Account.subscription_paused_at.is_not(None),
+                    )
+                )
+            ).all()
+        resumed = 0
+        for acc_id, tg_id in rows:
+            if await self.resume_account_after_subscription(
+                int(acc_id),
+                tg_id,
+                notify_user=False,
                 db_engine=engine,
                 lifecycle_manager=lifecycle_manager,
             ):

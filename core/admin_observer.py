@@ -5,6 +5,7 @@ import html
 import logging
 import os
 import re
+import threading
 import time
 import traceback
 from typing import Any, Deque, Dict, Optional, Tuple
@@ -530,6 +531,11 @@ def notify_user_authorized(
     )
 
 
+_TERMS_DEDUP_CACHE: Dict[tuple[int, str], float] = {}
+_TERMS_DEDUP_LOCK = threading.Lock()
+_TERMS_DEDUP_TTL_SEC = 600.0
+
+
 def notify_terms_accepted(
     account_id: int,
     tg_id: Optional[int] = None,
@@ -539,6 +545,18 @@ def notify_terms_accepted(
     nickname: Optional[str] = None,
     game_user_id: Optional[int] = None,
 ) -> bool:
+    ver_clean = str(version or "v1").strip() or "v1"
+    dedup_pair = (int(account_id), ver_clean)
+    now_m = time.monotonic()
+    with _TERMS_DEDUP_LOCK:
+        exp = _TERMS_DEDUP_CACHE.get(dedup_pair, 0.0)
+        if exp > now_m:
+            return False
+        if len(_TERMS_DEDUP_CACHE) > 2048:
+            for k in [kk for kk, vv in _TERMS_DEDUP_CACHE.items() if vv <= now_m]:
+                _TERMS_DEDUP_CACHE.pop(k, None)
+        _TERMS_DEDUP_CACHE[dedup_pair] = now_m + _TERMS_DEDUP_TTL_SEC
+
     details = format_admin_user_lines(
         full_name=full_name,
         username=username,
@@ -547,11 +565,13 @@ def notify_terms_accepted(
         nickname=nickname,
         game_user_id=game_user_id,
     )
-    details["Версия"] = version
+    details["Версия"] = ver_clean
     return emit_admin_event(
         "СОГЛАШЕНИЕ",
         "Приняты условия использования",
         details,
+        dedup_key=f"terms_acc:{int(account_id)}:{ver_clean}",
+        cooldown_sec=_TERMS_DEDUP_TTL_SEC,
     )
 
 

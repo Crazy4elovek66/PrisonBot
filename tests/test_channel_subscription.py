@@ -502,3 +502,71 @@ async def test_scheduler_registers_10m_audit_job_with_next_run_time(db_engine):
         assert next_at is not None
     finally:
         sched.shutdown(wait=False)
+
+
+@pytest.mark.asyncio
+async def test_exempt_tg_ids_immunity_and_instant_resume_on_add(db_engine, monkeypatch):
+    """exempt_tg_ids дает полный иммунитет (аудит, 73ч удаление, онбординг, /state) и сразу снимает паузу."""
+    import core.channel_subscription as cs_mod
+    import web.admin_routes as adm_mod
+    import web.routers.accounts as acc_router
+    import web.routers.system as sys_router
+    from web.app import app
+    from web.auth import require_admin
+
+    svc = ChannelSubscriptionService()
+    await svc.update_settings(enabled=True, test_tg_ids=[], exempt_tg_ids=[1335131776], db_engine=db_engine, trigger_audit=False)
+    monkeypatch.setattr(cs_mod, "channel_subscription_service", svc)
+    monkeypatch.setattr(adm_mod, "_get_engine", lambda: db_engine)
+    monkeypatch.setattr(acc_router, "_resolve_db_engine", lambda: db_engine)
+
+    await _create_account(db_engine, acc_id=1, tg_id=111001, status="active", role="superadmin")
+    await _create_account(db_engine, acc_id=14, tg_id=1335131776, status="active")
+    await _create_account(db_engine, acc_id=15, tg_id=999888777, status="active")
+
+    fake_mgr = MagicMock()
+    fake_mgr.stop_account = AsyncMock(return_value=True)
+    fake_mgr.start_account = AsyncMock(return_value=True)
+    fake_bot = MagicMock()
+    fake_bot.send_message = AsyncMock()
+    fake_bot.get_chat_member = AsyncMock(return_value=SimpleNamespace(status="left", is_member=False))
+    monkeypatch.setattr(svc, "_get_bot", lambda bot=None: fake_bot)
+
+    # 1. Аудит не трогает 1335131776, но паузит 999888777
+    stats = await svc.run_global_subscription_audit(db_engine=db_engine, lifecycle_manager=fake_mgr, bot=fake_bot)
+    assert stats["paused"] == 1
+    fake_mgr.stop_account.assert_awaited_once_with(15)
+
+    # 2. Онбординг и /state для 1335131776 -> required=False, paused=False
+    async def _fake_caller(*args, **kwargs):
+        return SimpleNamespace(tg_id=1335131776, account_id=14, role="user", account_status="active", tier="free", is_superadmin=False)
+
+    monkeypatch.setattr(acc_router, "_require_account_caller", _fake_caller)
+    with TestClient(app) as client:
+        me_r = client.get("/api/v1/account/me").json()
+        assert me_r["channel_sub_required"] is False
+    gate = await sys_router._get_subscription_gate_safe(14, db_engine)
+    assert gate["required"] is False
+    assert gate["paused"] is False
+
+    # 3. Добавление 999888777 (стоящего на паузе) в exempt_tg_ids -> мгновенно снимает паузу + валидация 400
+    app.dependency_overrides[require_admin] = lambda: "admin"
+    monkeypatch.setattr(adm_mod, "get_lifecycle_manager", lambda: fake_mgr, raising=False)
+    try:
+        with TestClient(app) as client:
+            r_bad = client.post("/api/v1/admin/channel-subscription", json={"exempt_tg_ids": "abc, -1"})
+            assert r_bad.status_code == 400
+
+            r_ok = client.post(
+                "/api/v1/admin/channel-subscription",
+                json={"exempt_tg_ids": "1335131776, 999888777"},
+            )
+            assert r_ok.status_code == 200
+            assert r_ok.json()["exempt_tg_ids"] == [1335131776, 999888777]
+    finally:
+        app.dependency_overrides.pop(require_admin, None)
+
+    async with get_session(db_engine) as session:
+        acc15 = (await session.execute(select(Account).where(Account.id == 15))).scalar_one()
+        assert acc15.status == "active"
+        assert acc15.subscription_paused_at is None

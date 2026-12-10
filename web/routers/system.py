@@ -450,25 +450,36 @@ async def accept_terms(
         (payload or {}).get("version") or getattr(_cfg_settings, "CURRENT_TERMS_VERSION", "v1") or "v1"
     ).strip()[:32]
     now_dt = datetime.utcnow()
+    from sqlalchemy import or_
     async with get_session(engine) as session:
         acc_row = (await session.execute(select(Account).where(Account.id == account_id))).scalar_one_or_none()
-        await session.execute(
+        upd_res = await session.execute(
             update(Account)
-            .where(Account.id == account_id)
+            .where(
+                Account.id == account_id,
+                or_(
+                    Account.terms_accepted_at.is_(None),
+                    Account.terms_version.is_(None),
+                    Account.terms_version != terms_ver,
+                ),
+            )
             .values(terms_accepted_at=now_dt, terms_version=terms_ver)
         )
         await session.commit()
 
-    try:
-        from core.admin_observer import notify_terms_accepted
-        notify_terms_accepted(
-            account_id=int(account_id),
-            tg_id=getattr(acc_row, "owner_tg_id", None) if acc_row is not None else None,
-            username=getattr(acc_row, "owner_username", None) if acc_row is not None else None,
-            version=terms_ver,
-        )
-    except Exception:
-        pass
+    if int(getattr(upd_res, "rowcount", 0) or 0) == 1:
+        try:
+            from core.admin_observer import notify_terms_accepted
+            notify_terms_accepted(
+                account_id=int(account_id),
+                tg_id=getattr(acc_row, "owner_tg_id", None) if acc_row is not None else None,
+                username=getattr(acc_row, "owner_username", None) if acc_row is not None else None,
+                version=terms_ver,
+                nickname=getattr(acc_row, "nickname", None) if acc_row is not None else None,
+                game_user_id=getattr(acc_row, "game_user_id", None) if acc_row is not None else None,
+            )
+        except Exception:
+            pass
 
     hub = _get_hub(account_id)
     hub.invalidate_slice(account_id, "state")

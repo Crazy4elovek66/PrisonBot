@@ -1289,18 +1289,22 @@ async function loadAdminChannelSub() {
     if (uname && data.channel_username) uname.value = String(data.channel_username);
     const testIdsEl = document.getElementById("admin-sub-test-ids");
     if (testIdsEl) testIdsEl.value = String(data.test_tg_ids_raw || "");
+    const exemptIdsEl = document.getElementById("admin-sub-exempt-ids");
+    if (exemptIdsEl) exemptIdsEl.value = String(data.exempt_tg_ids_raw || "");
     if (sumEl) {
       const stateTxt = data.enabled ? "Включена" : "Отключена";
       const testList = Array.isArray(data.test_tg_ids) ? data.test_tg_ids : [];
+      const exemptList = Array.isArray(data.exempt_tg_ids) ? data.exempt_tg_ids : [];
       const scopeTxt = data.scope_mode === "test_only" || testList.length > 0
         ? `Охват: только тестовые TG ID (${testList.length})`
         : "Охват: все пользователи";
+      const exemptTxt = exemptList.length > 0 ? ` | Исключений: ${exemptList.length}` : "";
       const pausedN = Number(data.paused_count || 0);
       const lastAudit = data.last_audit_at ? String(data.last_audit_at).slice(0, 19).replace("T", " ") : "Нет";
       const nextAudit = data.next_audit_at
         ? `Следующая проверка: ${String(data.next_audit_at).slice(0, 19).replace("T", " ")}`
         : "Таймер: не запущен";
-      sumEl.textContent = `Статус: ${stateTxt} | ${scopeTxt} | На паузе без подписки: ${pausedN} | Авто-удаление: ${data.grace_hours || 72} ч | Последняя проверка: ${lastAudit} | ${nextAudit}`;
+      sumEl.textContent = `Статус: ${stateTxt} | ${scopeTxt}${exemptTxt} | На паузе без подписки: ${pausedN} | Авто-удаление: ${data.grace_hours || 72} ч | Последняя проверка: ${lastAudit} | ${nextAudit}`;
     }
     const errEl = document.getElementById("admin-sub-error");
     if (errEl) {
@@ -1321,10 +1325,11 @@ async function saveAdminChannelSub() {
   const enabled = Boolean(document.getElementById("admin-sub-enabled")?.checked);
   const channel_username = String(document.getElementById("admin-sub-username")?.value || "@obwak_channel").trim();
   const test_tg_ids = String(document.getElementById("admin-sub-test-ids")?.value || "").trim();
+  const exempt_tg_ids = String(document.getElementById("admin-sub-exempt-ids")?.value || "").trim();
   try {
     await adminFetch("/channel-subscription", {
       method: "POST",
-      body: JSON.stringify({ enabled, channel_username, test_tg_ids }),
+      body: JSON.stringify({ enabled, channel_username, test_tg_ids, exempt_tg_ids }),
     });
     if (typeof showAdminToast === "function") {
       showAdminToast(enabled ? "Обязательная подписка включена" : "Обязательная подписка отключена", "success");

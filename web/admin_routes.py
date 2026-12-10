@@ -2343,6 +2343,7 @@ class ChannelSubscriptionPayload(BaseModel):
     channel_url: Optional[str] = None
     grace_hours: Optional[int] = None
     test_tg_ids: Optional[Any] = None
+    exempt_tg_ids: Optional[Any] = None
 
 
 @admin_router.get("/channel-subscription")
@@ -2368,6 +2369,8 @@ async def get_admin_channel_subscription() -> Dict[str, Any]:
         "grace_hours": int(cfg["grace_hours"]),
         "test_tg_ids": list(cfg.get("test_tg_ids") or []),
         "test_tg_ids_raw": str(cfg.get("test_tg_ids_raw") or ""),
+        "exempt_tg_ids": list(cfg.get("exempt_tg_ids") or []),
+        "exempt_tg_ids_raw": str(cfg.get("exempt_tg_ids_raw") or ""),
         "scope_mode": str(cfg.get("scope_mode") or "all_users"),
         "paused_count": int(paused_count or 0),
         "last_audit_at": channel_subscription_service.get_last_audit_at(),
@@ -2396,6 +2399,7 @@ async def post_admin_channel_subscription(
             channel_url=payload.channel_url,
             grace_hours=payload.grace_hours,
             test_tg_ids=payload.test_tg_ids,
+            exempt_tg_ids=payload.exempt_tg_ids,
             db_engine=engine,
             lifecycle_manager=get_lifecycle_manager(),
             trigger_audit=True,

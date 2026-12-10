@@ -177,30 +177,56 @@ def test_unified_copyable_admin_user_format(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_accept_offer_idempotent_single_notification(db_engine, monkeypatch):
-    """Последовательные и параллельные вызовы POST /account/accept-offer шлют ровно 1 уведомление [СОГЛАШЕНИЕ]."""
+    """Оба маршрута принятия оферты и прямой вызов notify_terms_accepted шлют ровно 1 уведомление [СОГЛАШЕНИЕ]."""
+    import core.admin_observer as obs_mod
     import web.routers.accounts as acc_router
+    import web.routers.system as sys_router
     from web.app import app
+    from web.auth import verify_admin
+
+    obs_mod._TERMS_DEDUP_CACHE.clear()
 
     async with get_session(db_engine) as session:
-        session.add(Account(id=40, phone="+79990000040", owner_tg_id=404040, owner_username="tester40", role="user", status="pending_auth"))
+        session.add(
+            Account(
+                id=50,
+                phone="+79990000050",
+                owner_tg_id=420039157,
+                owner_username="tester50",
+                nickname="Иначе всё это зря",
+                role="user",
+                status="pending_auth",
+            )
+        )
         await session.commit()
 
     monkeypatch.setattr(acc_router, "_resolve_db_engine", lambda: db_engine)
+    monkeypatch.setattr(sys_router, "get_runtime", lambda account_id=1: SimpleNamespace(db_engine=db_engine))
 
     async def _fake_caller(*args, **kwargs):
-        return SimpleNamespace(tg_id=404040, account_id=40, role="user", account_status="pending_auth", tier="free", is_superadmin=False, full_name="Тестер")
+        return SimpleNamespace(tg_id=420039157, account_id=50, role="user", account_status="pending_auth", tier="free", is_superadmin=False, full_name="Тестер")
 
     monkeypatch.setattr(acc_router, "_require_account_caller", _fake_caller)
+    app.dependency_overrides[verify_admin] = lambda: "admin"
 
     sent = []
-    monkeypatch.setattr("core.admin_observer.notify_terms_accepted", lambda **kw: sent.append(kw) or True)
+    monkeypatch.setattr(obs_mod, "emit_admin_event", lambda cat, title, det, **kw: sent.append((cat, title, det)) or True)
 
-    with TestClient(app) as client:
-        r1 = client.post("/api/v1/account/accept-offer", json={})
-        r2 = client.post("/api/v1/account/accept-offer", json={})
-        assert r1.status_code == 200
-        assert r2.status_code == 200
+    try:
+        with TestClient(app) as client:
+            r1 = client.post("/api/v1/account/accept-offer", json={})
+            r2 = client.post("/api/v1/account/accept-offer", json={})
+            r3 = client.post("/api/v1/auth/accept-terms?account_id=50", json={})
+            assert r1.status_code == 200
+            assert r2.status_code == 200
+            assert r3.status_code == 200
+
+        # Прямой повторный вызов notify_terms_accepted для той же пары (50, "v1") тоже отбрасывается
+        assert obs_mod.notify_terms_accepted(account_id=50, tg_id=420039157, version="v1") is False
         assert len(sent) == 1
+        assert sent[0][2]["Ник"] == "Иначе всё это зря"
+    finally:
+        app.dependency_overrides.pop(verify_admin, None)
 
 
 def test_running_app_version_frozen_on_startup(tmp_path, monkeypatch):

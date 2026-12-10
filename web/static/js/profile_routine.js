@@ -487,7 +487,8 @@ if (typeof document !== "undefined" && typeof window !== "undefined") {
       _termsBtn.disabled = !_termsChk.checked;
     });
     _termsBtn.addEventListener("click", async () => {
-      if (!_termsChk.checked) return;
+      if (!_termsChk.checked || _termsBtn.disabled || _termsBtn.dataset.inFlight === "1") return;
+      _termsBtn.dataset.inFlight = "1";
       _termsBtn.disabled = true;
       try {
         await apiFetch("/auth/accept-terms", {
@@ -499,6 +500,7 @@ if (typeof document !== "undefined" && typeof window !== "undefined") {
         await refreshState(true);
       } catch (err) {
         _termsBtn.disabled = false;
+        _termsBtn.dataset.inFlight = "0";
         if (typeof showToast === "function") showToast(`Ошибка: ${err.message}`, "error");
       }
     });
