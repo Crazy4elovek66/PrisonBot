@@ -118,7 +118,24 @@ class ChannelSubscriptionService:
         self._sub_cache: Dict[int, tuple[float, Literal["subscribed", "unsubscribed", "error"]]] = {}
         self._cached_settings: Optional[Dict[str, Any]] = None
         self._last_audit_at: Optional[str] = None
+        self._last_error: Optional[str] = None
+        self._last_error_at: Optional[str] = None
+        self._last_audit_errors: int = 0
+        self._last_bot_source: str = "none"
         self._last_error_alert_mono: float = 0.0
+
+    def _set_last_error(self, message: str) -> None:
+        self._last_error = str(message)
+        self._last_error_at = _utcnow().isoformat()
+
+    def get_last_error(self) -> Optional[str]:
+        return self._last_error
+
+    def get_last_audit_errors(self) -> int:
+        return int(self._last_audit_errors or 0)
+
+    def get_last_bot_source(self) -> str:
+        return str(self._last_bot_source or "none")
 
     def invalidate_cache(self, tg_user_id: Optional[int] = None) -> None:
         if tg_user_id is None:
@@ -303,6 +320,14 @@ class ChannelSubscriptionService:
         except Exception:
             return None
 
+    @staticmethod
+    def _get_public_bot_token() -> str:
+        return str(
+            getattr(settings, "PUBLIC_BOT_TOKEN", "")
+            or getattr(settings, "TG_BOT_TOKEN", "")
+            or ""
+        ).strip()
+
     async def check_member_status(
         self,
         tg_user_id: int,
@@ -329,14 +354,20 @@ class ChannelSubscriptionService:
 
         try:
             if tg_bot is not None:
+                self._last_bot_source = "bot_instance"
                 member = await tg_bot.get_chat_member(chat_id=chat_id, user_id=uid)
-                status_raw = str(getattr(member, "status", "") or "").lower()
+                raw_status = getattr(member, "status", None)
+                status_str = str(getattr(raw_status, "value", raw_status) or "").strip().lower()
                 is_member = getattr(member, "is_member", None)
             else:
-                token = str(getattr(settings, "BOT_TOKEN", "") or "").strip()
+                token = self._get_public_bot_token()
                 if not token:
-                    logger.warning("ChannelSubscriptionService: BOT_TOKEN отсутствует, fail-open")
+                    err_msg = "PUBLIC_BOT_TOKEN / TG_BOT_TOKEN не настроен"
+                    self._last_bot_source = "missing_token"
+                    self._set_last_error(err_msg)
+                    logger.warning("ChannelSubscriptionService: %s, fail-open", err_msg)
                     return "error"
+                self._last_bot_source = "public_bot_token"
                 async with httpx.AsyncClient(timeout=8.0) as client:
                     resp = await client.get(
                         f"https://api.telegram.org/bot{token}/getChatMember",
@@ -346,34 +377,40 @@ class ChannelSubscriptionService:
                     raise RuntimeError(f"Telegram Bot API HTTP {resp.status_code}")
                 data = resp.json()
                 if not isinstance(data, dict) or not data.get("ok"):
+                    err_code = (data or {}).get("error_code") or resp.status_code
                     desc = str((data or {}).get("description") or f"HTTP {resp.status_code}")
-                    raise RuntimeError(f"getChatMember failed: {desc}")
+                    raise RuntimeError(f"Telegram API {err_code}: {desc}")
                 res = data.get("result") or {}
-                status_raw = str(res.get("status") or "").lower()
+                raw_status = res.get("status")
+                status_str = str(getattr(raw_status, "value", raw_status) or "").strip().lower()
                 is_member = res.get("is_member")
 
-            # Aiogram enum values may look like "ChatMemberStatus.MEMBER" or "member"
-            if "." in status_raw:
-                status_raw = status_raw.split(".")[-1]
+            if "." in status_str:
+                status_str = status_str.split(".")[-1]
 
-            if status_raw in ("member", "administrator", "creator"):
+            if status_str in ("member", "administrator", "creator"):
                 self._sub_cache[uid] = (now_m, "subscribed")
                 return "subscribed"
-            if status_raw == "restricted":
+            if status_str == "restricted":
                 if is_member is True:
                     self._sub_cache[uid] = (now_m, "subscribed")
                     return "subscribed"
+                self._sub_cache.pop(uid, None)
                 return "unsubscribed"
-            if status_raw in ("left", "kicked"):
+            if status_str in ("left", "kicked"):
                 self._sub_cache.pop(uid, None)
                 return "unsubscribed"
 
-            logger.warning("Неожиданный статус getChatMember=%r для tg_user_id=%s, fail-open", status_raw, uid)
+            err_msg = f"Неожиданный статус getChatMember={status_str!r} для user_id={uid}"
+            self._set_last_error(err_msg)
+            logger.warning("%s, fail-open", err_msg)
             return "error"
         except Exception as exc:
-            logger.warning("Ошибка getChatMember для chat_id=%s user_id=%s (fail-open): %s", chat_id, uid, exc)
+            err_msg = str(exc) or exc.__class__.__name__
+            self._set_last_error(err_msg)
+            logger.warning("Ошибка getChatMember для chat_id=%s user_id=%s (fail-open): %s", chat_id, uid, err_msg)
             self._notify_admin_error_once(
-                f"Ошибка проверки подписки в {chat_id}: {exc}. Включен fail-open (пауза не применяется)."
+                f"Ошибка проверки подписки в {chat_id}: {err_msg}. Включен fail-open (пауза не применяется)."
             )
             return "error"
 
@@ -782,6 +819,21 @@ class ChannelSubscriptionService:
                             stats["deleted"] += 1
 
             self._last_audit_at = _utcnow().isoformat()
+            self._last_audit_errors = int(stats["errors"])
+            if stats["errors"] == 0:
+                self._last_error = None
+                self._last_error_at = None
+            stats["last_error"] = self._last_error
+            stats["bot_source"] = self._last_bot_source
+            logger.info(
+                "Аудит подписки на канал завершен: checked=%s paused=%s resumed=%s deleted=%s errors=%s bot_source=%s",
+                stats["checked"],
+                stats["paused"],
+                stats["resumed"],
+                stats["deleted"],
+                stats["errors"],
+                self._last_bot_source,
+            )
             return stats
 
     def get_last_audit_at(self) -> Optional[str]:
@@ -791,6 +843,19 @@ class ChannelSubscriptionService:
 channel_subscription_service = ChannelSubscriptionService()
 
 
+def get_next_audit_at(scheduler: Any) -> Optional[str]:
+    """Возвращает ISO-время следующего запуска global_channel_subscription_audit из планировщика."""
+    if scheduler is None:
+        return None
+    try:
+        job = scheduler.get_job("global_channel_subscription_audit")
+        if job is not None and getattr(job, "next_run_time", None) is not None:
+            return job.next_run_time.isoformat()
+    except Exception:
+        pass
+    return None
+
+
 def register_global_channel_subscription_job(
     scheduler: Any,
     *,
@@ -798,6 +863,8 @@ def register_global_channel_subscription_job(
     db_engine: Optional[AsyncEngine] = None,
 ) -> None:
     """Регистрирует единую глобальную задачу аудита подписки на канал (раз в 10 минут)."""
+    from apscheduler.triggers.interval import IntervalTrigger
+
     job_id = "global_channel_subscription_audit"
     try:
         existing = scheduler.get_job(job_id)
@@ -813,15 +880,14 @@ def register_global_channel_subscription_job(
                 lifecycle_manager=lifecycle_manager,
             )
         except Exception as exc:
-            logger.debug("Ошибка в global_channel_subscription_audit: %s", exc)
+            logger.warning("Ошибка в global_channel_subscription_audit: %s", exc)
 
     scheduler.add_job(
         _job,
-        trigger="interval",
-        minutes=10,
+        trigger=IntervalTrigger(minutes=10),
         id=job_id,
         replace_existing=True,
         max_instances=1,
         coalesce=True,
-        misfire_grace_time=120,
+        misfire_grace_time=300,
     )

@@ -388,3 +388,117 @@ async def test_test_tg_ids_filter_onboarding_and_state_isolation(db_engine, monk
 
     gate_222 = await sys_router._get_subscription_gate_safe(10, db_engine)
     assert gate_222["required"] is True
+
+
+@pytest.mark.asyncio
+async def test_aiogram_enum_status_left_and_member_parsing(db_engine, monkeypatch):
+    """Реальный aiogram.enums.ChatMemberStatus.LEFT/MEMBER корректно парсится в unsubscribed/subscribed."""
+    from aiogram.enums import ChatMemberStatus
+
+    svc = ChannelSubscriptionService()
+    await svc.update_settings(enabled=True, db_engine=db_engine, trigger_audit=False)
+
+    await _create_account(db_engine, acc_id=12, tg_id=8712229364, status="active")
+
+    fake_mgr = MagicMock()
+    fake_mgr.stop_account = AsyncMock(return_value=True)
+    fake_mgr.start_account = AsyncMock(return_value=True)
+    fake_bot = MagicMock()
+    fake_bot.send_message = AsyncMock()
+    fake_bot.get_chat_member = AsyncMock(return_value=SimpleNamespace(status=ChatMemberStatus.LEFT, is_member=False))
+    monkeypatch.setattr(svc, "_get_bot", lambda bot=None: fake_bot)
+
+    stats = await svc.run_global_subscription_audit(db_engine=db_engine, lifecycle_manager=fake_mgr, bot=fake_bot)
+    assert stats["paused"] == 1
+    assert stats["errors"] == 0
+    assert stats["last_error"] is None
+
+    fake_bot.get_chat_member = AsyncMock(return_value=SimpleNamespace(status=ChatMemberStatus.MEMBER, is_member=True))
+    res = await svc.verify_user_now(8712229364, db_engine=db_engine, lifecycle_manager=fake_mgr, bot=fake_bot)
+    assert res["subscribed"] is True
+    assert res["resumed"] is True
+
+
+@pytest.mark.asyncio
+async def test_uses_public_bot_token_and_reports_last_error_diagnostics(db_engine, monkeypatch):
+    """Fallback использует публичный TG_BOT_TOKEN (не TG_ADMIN_BOT_TOKEN), а ошибка попадает в last_error."""
+    import core.channel_subscription as cs_mod
+    import web.admin_routes as adm_mod
+    from web.app import app
+    from web.auth import require_admin
+
+    svc = ChannelSubscriptionService()
+    await svc.update_settings(enabled=True, db_engine=db_engine, trigger_audit=False)
+    monkeypatch.setattr(cs_mod, "channel_subscription_service", svc)
+    monkeypatch.setattr(adm_mod, "_get_engine", lambda: db_engine)
+
+    await _create_account(db_engine, acc_id=1, tg_id=111001, status="active", role="superadmin")
+    await _create_account(db_engine, acc_id=13, tg_id=8712229364, status="active")
+
+    monkeypatch.setattr(svc, "_get_bot", lambda bot=None: None)
+    monkeypatch.setattr(settings, "TG_BOT_TOKEN", "999:PUBLIC_TOKEN_TEST")
+    monkeypatch.setattr(settings, "TG_ADMIN_BOT_TOKEN", "111:ADMIN_TOKEN_MUST_NOT_BE_USED")
+
+    called_urls = []
+
+    class _FakeResp:
+        status_code = 400
+
+        def json(self):
+            return {"ok": False, "error_code": 400, "description": "Bad Request: member list is inaccessible"}
+
+    class _FakeClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def get(self, url, params=None):
+            called_urls.append(url)
+            return _FakeResp()
+
+    monkeypatch.setattr(cs_mod.httpx, "AsyncClient", _FakeClient)
+
+    fake_mgr = MagicMock()
+    fake_mgr.stop_account = AsyncMock()
+    stats = await svc.run_global_subscription_audit(db_engine=db_engine, lifecycle_manager=fake_mgr)
+    assert len(called_urls) == 1
+    assert "999:PUBLIC_TOKEN_TEST" in called_urls[0]
+    assert "111:ADMIN_TOKEN_MUST_NOT_BE_USED" not in called_urls[0]
+    assert stats["errors"] == 1
+    assert stats["paused"] == 0
+    assert "member list is inaccessible" in (stats["last_error"] or "")
+
+    app.dependency_overrides[require_admin] = lambda: "admin"
+    try:
+        with TestClient(app) as client:
+            r = client.get("/api/v1/admin/channel-subscription")
+            assert r.status_code == 200
+            body = r.json()
+            assert body["last_audit_errors"] == 1
+            assert "member list is inaccessible" in (body["last_error"] or "")
+    finally:
+        app.dependency_overrides.pop(require_admin, None)
+
+
+@pytest.mark.asyncio
+async def test_scheduler_registers_10m_audit_job_with_next_run_time(db_engine):
+    """global_channel_subscription_audit регистрируется в AsyncIOScheduler с интервалом 10 минут и next_audit_at."""
+    from apscheduler.schedulers.asyncio import AsyncIOScheduler
+    from core.channel_subscription import get_next_audit_at, register_global_channel_subscription_job
+
+    sched = AsyncIOScheduler()
+    sched.start()
+    try:
+        register_global_channel_subscription_job(sched, db_engine=db_engine)
+        job = sched.get_job("global_channel_subscription_audit")
+        assert job is not None
+        assert int(job.trigger.interval.total_seconds()) == 600
+        next_at = get_next_audit_at(sched)
+        assert next_at is not None
+    finally:
+        sched.shutdown(wait=False)

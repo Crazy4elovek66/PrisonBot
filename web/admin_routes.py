@@ -2348,7 +2348,8 @@ class ChannelSubscriptionPayload(BaseModel):
 @admin_router.get("/channel-subscription")
 async def get_admin_channel_subscription() -> Dict[str, Any]:
     """Возвращает настройки и статистику обязательной подписки на канал."""
-    from core.channel_subscription import channel_subscription_service
+    from core.channel_subscription import channel_subscription_service, get_next_audit_at
+    from core.runtime_registry import get_lifecycle_manager
 
     engine = _get_engine()
     cfg = await channel_subscription_service.get_settings(db_engine=engine, force_db=True)
@@ -2358,6 +2359,8 @@ async def get_admin_channel_subscription() -> Dict[str, Any]:
                 select(func.count(Account.id)).where(Account.subscription_paused_at.is_not(None))
             )
         ).scalar_one()
+    mgr = get_lifecycle_manager()
+    sched = getattr(mgr, "scheduler", None) if mgr is not None else None
     return {
         "enabled": bool(cfg["enabled"]),
         "channel_username": cfg["channel_username"],
@@ -2368,6 +2371,10 @@ async def get_admin_channel_subscription() -> Dict[str, Any]:
         "scope_mode": str(cfg.get("scope_mode") or "all_users"),
         "paused_count": int(paused_count or 0),
         "last_audit_at": channel_subscription_service.get_last_audit_at(),
+        "next_audit_at": get_next_audit_at(sched),
+        "last_error": channel_subscription_service.get_last_error(),
+        "last_audit_errors": channel_subscription_service.get_last_audit_errors(),
+        "bot_source": channel_subscription_service.get_last_bot_source(),
     }
 
 

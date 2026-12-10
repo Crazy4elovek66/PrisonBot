@@ -1297,7 +1297,20 @@ async function loadAdminChannelSub() {
         : "Охват: все пользователи";
       const pausedN = Number(data.paused_count || 0);
       const lastAudit = data.last_audit_at ? String(data.last_audit_at).slice(0, 19).replace("T", " ") : "Нет";
-      sumEl.textContent = `Статус: ${stateTxt} | ${scopeTxt} | На паузе без подписки: ${pausedN} | Авто-удаление: ${data.grace_hours || 72} ч | Последняя проверка: ${lastAudit}`;
+      const nextAudit = data.next_audit_at
+        ? `Следующая проверка: ${String(data.next_audit_at).slice(0, 19).replace("T", " ")}`
+        : "Таймер: не запущен";
+      sumEl.textContent = `Статус: ${stateTxt} | ${scopeTxt} | На паузе без подписки: ${pausedN} | Авто-удаление: ${data.grace_hours || 72} ч | Последняя проверка: ${lastAudit} | ${nextAudit}`;
+    }
+    const errEl = document.getElementById("admin-sub-error");
+    if (errEl) {
+      if (data.last_error) {
+        errEl.textContent = `Последняя ошибка проверки: ${String(data.last_error)}`;
+        errEl.style.display = "";
+      } else {
+        errEl.textContent = "";
+        errEl.style.display = "none";
+      }
     }
   } catch (e) {
     if (sumEl) sumEl.textContent = `Ошибка загрузки: ${e.message || "unknown"}`;
@@ -1329,9 +1342,11 @@ async function checkNowAdminChannelSub() {
   try {
     const res = await adminFetch("/channel-subscription/check-now", { method: "POST" });
     if (typeof showAdminToast === "function") {
+      const errCount = Number(res.errors || 0);
+      const errDetail = res.last_error ? ` (${res.last_error})` : "";
       showAdminToast(
-        `Проверка завершена: проверено ${res.checked || 0}, пауза ${res.paused || 0}, возобновлено ${res.resumed || 0}, удалено ${res.deleted || 0}`,
-        "success"
+        `Проверка завершена: проверено ${res.checked || 0}, пауза ${res.paused || 0}, возобновлено ${res.resumed || 0}, удалено ${res.deleted || 0}, ошибок ${errCount}${errDetail}`,
+        errCount > 0 ? "error" : "success"
       );
     }
     await loadAdminChannelSub();

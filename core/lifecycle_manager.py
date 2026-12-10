@@ -403,8 +403,16 @@ class AccountLifecycleManager:
             except Exception as exc:
                 logger.debug("Ошибка загрузки event_lifecycle_service: %s", exc)
             try:
-                from core.channel_subscription import channel_subscription_service
+                from core.channel_subscription import (
+                    channel_subscription_service,
+                    register_global_channel_subscription_job,
+                )
                 await channel_subscription_service.get_settings(db_engine=self.db_engine, force_db=True)
+                register_global_channel_subscription_job(
+                    self.scheduler,
+                    lifecycle_manager=self,
+                    db_engine=self.db_engine,
+                )
             except Exception as exc:
                 logger.debug("Ошибка загрузки channel_subscription_service: %s", exc)
         accounts = await list_accounts(engine=self.db_engine, status="active")
