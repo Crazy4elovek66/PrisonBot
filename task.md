@@ -1,142 +1,185 @@
-# ТЕХНИЧЕСКОЕ ЗАДАНИЕ: ОФЕРТА СТРОГО ДО АВТОРИЗАЦИИ, ФИКС INTEGRITYERROR В /FRIENDS/STATS, ПЛАВНЫЙ СКРОЛЛ НА IOS И МГНОВЕННЫЙ ОТКЛИК ЧЕКБОКСОВ В МЕНЮ БОССОВ
+# ТЕХНИЧЕСКОЕ ЗАДАНИЕ: ГЛОБАЛЬНЫЙ ТРЕКЕР СЕЗОННЫХ СОБЫТИЙ, ЗАЩИТА ОТ 404/ТЕХРАБОТ (САНКИ) И ПЕРСИСТЕНТНОЕ ХРАНЕНИЕ ЛИМИТА СЛОТОВ В POSTGRESQL
 
-Ты выступаешь в роли Senior Principal Full-Stack & Mobile WebApp инженера (Python 3.11 / FastAPI / SQLAlchemy 2.0 Async / PostgreSQL 18 / Vanilla JS / iOS Safari WebKit / Pytest).
+Ты выступаешь в роли Senior Principal Full-Stack & Reliability инженера (Python 3.11 / FastAPI / SQLAlchemy 2.0 Async / PostgreSQL 18 / APScheduler / Vanilla JS / Pytest).
 
-**Контекст текущего состояния (`ObwakBot`, PostgreSQL 18.7, `654 passed`):**
-- Боевой тест нового мобильного входа на iPhone (Telegram Mini App) прошел успешно, но выявил 4 конкретные проблемы, которые нужно исправить:
-  1. **Порядок экранов онбординга:** для нового (или переподключающегося) пользователя сейчас сначала показывается окно авторизации, а нужно **строго сначала показывать пользовательское соглашение (оферту)**, и только после его принятия переходить к выбору способа входа (номер / QR / `initData`).
-  2. **HTTP 500 `IntegrityError` на `GET /api/v1/friends/stats` сразу после авторизации:** в момент первого входа нового аккаунта параллельные запросы (`GET /api/v1/friends/stats` + фоновые воркеры) ловят конфликт уникальности в PostgreSQL 18 (`asyncpg` -> `sqlalchemy.exc.IntegrityError`).
-  3. **Пропадание контента («пустые дыры») при быстром скролле на iOS WebApp:** на скриншотах с iPhone видно, что при быстром скролле основной ленты и модального окна «Меню боссов» часть карточек становится полностью пустой/прозрачной (классический баг композитинга iOS WebKit с `content-visibility: auto`, тяжелым `backdrop-filter` или обрезкой `overflow`), а в «Меню боссов» при 14 боссах блок «Порядок ротации (14)» занимает почти всю высоту экрана, схлопывая список боссов в узкую щель.
-  4. **Тормоза и пропуски нажатий на чекбоксы в «Меню боссов»:** при выборе боссов в очередь автоатаки галочки ставятся с задержкой, и часто приходится нажимать по 2-3 раза, чтобы чекбокс сработал (из-за полной перерисовки DOM списка на каждый клик, гонки `PATCH /api/v1/config` без дебаунса и/или перезаписи состояния входящим SSE-патчем).
+**Контекст текущего состояния (`ObwakBot`, PostgreSQL 18.7, 2 ГБ VPS, `657 passed`):**
+- `10.12.2026` после обновления игрового сервера завершилось временное событие **«Санки»**, и эндпоинт `/api/sani/state` начал возвращать `HTTP 404 Not Found`. Кроме того, во время самих техработ `http_client.py` выбрасывал `GameMaintenanceError`.
+- В результате вскрылись 3 системные проблемы, которые нужно решить комплексно и на многопользовательском уровне:
+  1. **Отсутствие глобального контроля жизненного цикла временных событий:** после окончания «Санок» модули бота и фронтенд продолжают дергать `/api/v1/sled/state` -> `/api/sani/state`, получая `HTTP 404` -> необработанный `HTTP 500` и массовый спам ошибками в Telegram админу. Нужен глобальный модуль отслеживания активности и таймингов сезонных событий (автоотключение по таймеру окончания или `404`, мягкое уведомление админа о старте/окончании или появлении нового события, скрытие/заглушка в UI без ошибок).
+  2. **Необработанные `GameMaintenanceError` и `HTTPStatusError (404)` в FastAPI:** во время техработ игрового сервера `GET /api/v1/sled/state` и `web/routers/bosses.py` падают с `HTTP 500` и засыпают Telegram-уведомлениями `[НОВАЯ ОШИБКА]` / `[HTTP 500]`, хотя техработы - это штатное состояние, которое должно отдаваться клиенту чисто (без 500 и без ложных алертов).
+  3. **Сброс количества слотов при перезапуске/деплое:** изменение лимита свободных слотов через админку не сохраняется персистентно в PostgreSQL 18 и при каждом обновлении или рестарте откатывается к дефолтному значению `10`, из-за чего новые пользователи могут упираться в лимит.
 
 **Жесткие ограничения:**
-- **Нулевые регрессии:** не ломать мобильный вход по номеру, QR, `initData`, удаление аккаунтов и сохранение очереди боссов.
-- **Проверка статики:** проверить синтаксис всех измененных JS через `node --check` и актуальность `ASSET_VERSION` / `sw.js`.
+- **Многопользовательская эффективность:** проверка жизненного цикла событий должна быть **глобальной** (1 проверка на всю платформу, а не отдельный опрос от каждого аккаунта). При неактивном событии `SledWorker` и `LiveStateHub` обязаны делать **0 сетевых запросов** к `/api/sani/*`.
+- **Никакого спама в Telegram при техработах и завершенных событиях:** `GameMaintenanceError` и `404` завершенного события не должны генерировать `HTTP 500` и `[НОВАЯ ОШИБКА]`.
+- **Обратная совместимость:** не ломать существующие модули, админ-панель, онбординг и тесты `test_sled.py` (обновить/дополнить их корректно с учетом жизненного цикла события).
+- При изменении JS проверить синтаксис через `node --check` и актуальность `ASSET_VERSION` / `sw.js`.
 - Файл `version.json` **НЕ изменять**.
 - **НЕ выполнять** `git commit`, `git push` и правки на VPS.
-- В `RELEASE_NOTES.md` (`<!-- bump: patch -->`) и рекомендованном commit-сообщении использовать строго нейтральные пользовательские формулировки без технических терминов (`test_release_notes_neutral_and_admin_zero_emoji`).
+- В `RELEASE_NOTES.md` (`<!-- bump: minor -->`) и рекомендованном commit-сообщении использовать строго нейтральные пользовательские формулировки без технических терминов; в админке не использовать эмодзи (`test_release_notes_neutral_and_admin_zero_emoji`).
 - Во всех файлах, комментариях и текстах использовать обычный дефис `-` вместо длинного тире.
 
 ---
 
 ## 1. ЦЕЛЬ И БИЗНЕС-ТРЕБОВАНИЯ
 
-### 1.1. Пользовательское соглашение (оферта) строго ДО окна авторизации (`web/static/js/onboarding.js`, `web/routers/accounts.py`, `core/onboarding.py`)
-1. Проверить порядок шагов в `web/static/js/onboarding.js` (`checkOnboardingGate` / `renderOnboardingModal`) и `GET /api/v1/account/me` / `GET /api/v1/onboarding/status`:
-   - Если у пользователя не принята актуальная версия оферты (`offer_accepted` is `False` / `offer_accepted_version != CURRENT_OFFER_VERSION`), **первым и единственным экраном** обязан показываться экран пользовательского соглашения с кнопкой принятия.
-   - Переход к экрану авторизации (номер телефона / QR / `initData`) происходит **только после** успешного принятия оферты (`POST /api/v1/account/accept-offer`).
-   - На бэкенде убедиться, что `POST /api/v1/onboarding/phone/start` и `POST /api/v1/account/connect/qr/start` также проверяют принятие оферты (если оферта не принята - возвращают понятный статус/ошибку, а не обходят шаг).
+### 1.1. Персистентное хранилище глобальных настроек платформы и лимита слотов (`core/models.py`, `core/db/migrations.py`, `core/db/accounts_repo.py`, `web/admin_routes.py`)
+1. В `core/models.py` и `core/db/migrations.py` добавить таблицу `platform_settings` (идемпотентная миграция):
+   - `key`: `String(64)`, primary key.
+   - `value`: `Text`, `nullable=False` (хранит строку или JSON).
+   - `updated_at`: `DateTime(timezone=True)`, `nullable=False`.
+2. Реализовать универсальные функции чтения/записи (`get_platform_setting`, `set_platform_setting`, `get_max_slots`, `set_max_slots`) с атомарным PostgreSQL `ON CONFLICT (key) DO UPDATE`:
+   - При старте приложения (`main.py` / `web/app.py` / `LifecycleManager`) значение `max_slots` читается из `platform_settings` и синхронизируется в рантайм (`settings.MAX_ACCOUNTS` / менеджер слотов).
+   - Если запись `max_slots` есть в БД - она **всегда имеет приоритет** над дефолтным `10` из `.env` / `config.py`, переживая любые перезапуски, деплои и аварийные падения.
+   - Если записи в БД еще нет - используется дефолт из конфигурации (`settings.MAX_ACCOUNTS`).
+3. В админ-панели (`web/admin_routes.py` и `web/static/admin/admin.js`):
+   - Найти все точки чтения и изменения лимита слотов (включая `onboarding.py`, `accounts_repo.py`, `admin_routes.py`) и перевести их на единый источник истины (`get_max_slots` / `set_max_slots`).
+   - При изменении количества слотов в админке значение атомарно записывается в PostgreSQL `platform_settings` и мгновенно применяется без перезапуска сервиса.
+   - Валидировать диапазон (например, от `1` до `1000`, не ниже текущего числа активных аккаунтов или с четким предупреждением).
 
-### 1.2. Устранение `HTTP 500 IntegrityError` на `GET /api/v1/friends/stats` (`web/routers/social.py`, `core/db/social_repo.py`)
-1. Провести аудит `GET /api/v1/friends/stats` в `web/routers/social.py` и всех вызываемых им методов в `core/db/social_repo.py`:
-   - Найти точное место, где при первом открытии нового аккаунта возникает гонка вставок (например, одновременная запись в `BotConfig`, `FriendStat`, `AccountFriend`, `TrackedCandidate` или другую таблицу с `UNIQUE`-индексом через паттерн `SELECT -> if None: INSERT`).
-   - Заменить небезопасные `SELECT -> INSERT` на атомарный PostgreSQL upsert (`sqlalchemy.dialects.postgresql.insert(...).on_conflict_do_update(...)` / `on_conflict_do_nothing(...)`) и/или безопасную обработку `IntegrityError` с `session.rollback()` и повторным чтением.
-   - Убедиться, что при 5 параллельных одновременных запросах `GET /api/v1/friends/stats` для только что созданного аккаунта все 5 возвращают `HTTP 200 OK` без единой ошибки в логах.
+### 1.2. Глобальный модуль жизненного цикла сезонных событий (`core/event_lifecycle.py`)
+1. Создать единый сервис `EventLifecycleService` (`core/event_lifecycle.py`), хранящий состояние событий в `platform_settings` (ключ `seasonal_events_state`, JSON) + быстрый in-memory кэш:
+   - Для каждого известного события (базовый реестр включает `sled` - «Санки», эндпоинт `/api/sani/state`) хранятся поля:
+     - `event_key`, `title`;
+     - `is_active`: `bool`;
+     - `ends_at_utc`: `Optional[str]` (ISO-таймстамп окончания из API игры `activeUntil` / `endsAtUtc`, если приходил);
+     - `status_reason`: `"active"` | `"ended_by_timer"` | `"endpoint_404"` | `"inactive_flag"` | `"manual_disabled"`;
+     - `last_checked_at`: ISO-таймстамп;
+     - `manual_override`: `Optional[bool]` (возможность ручного включения/выключения админом).
+2. **Автоматическое определение окончания события:**
+   - При каждом успешном ответе `/api/sani/state` (если событие активно) извлекать и сохранять `ends_at_utc` (`activeUntil` / `endsAt`).
+   - Если текущее время `now_utc >= ends_at_utc` -> автоматически переводить событие в `is_active = False` (`ended_by_timer`) без единого лишнего запроса к серверу игры.
+   - Если сервер игры вернул `HTTP 404` / `HTTP 410` или `{"active": false}` -> немедленно переводить событие в `is_active = False` (`endpoint_404` / `inactive_flag`) и сохранять в БД.
+   - При переходе состояния `active -> inactive` отправить **однократное** информационное уведомление админу в Telegram: *«Событие "Санки" завершено (причина: ...). Фоновый опрос и раздел автоматически переведены в режим ожидания.»*
+3. **Глобальная проверка старта событий и обнаружения новинок (1 раз на платформу):**
+   - Зарегистрировать в `core/lifecycle_manager.py` **единую глобальную задачу** `global_event_lifecycle_check` с редким интервалом (например, раз в **2 часа**, 1 запрос на всю платформу через активный аккаунт с приоритетом админа):
+     - Проверяет известные события из реестра (если `is_active=False` и нет `manual_override=False` - делает 1 легкий запрос; если событие снова ожило и вернуло `200 OK` с `active=True` -> автоматически включает `is_active=True` и шлет 1 уведомление админу).
+     - Анализирует ответ `init_player` / `player/me` на появление новых неизвестных ключей/флагов сезонных событий (например, `event`, `activeEvents`, `seasonalEvent`, новые `eventId`), и при обнаружении неизвестного активного события отправляет однократное уведомление админу в Telegram (с дедупликацией по ключу в `platform_settings`), чтобы админ мог оперативно подключить его вручную.
+4. **Чистая работа воркеров, API и UI при неактивном событии:**
+   - `workers/sled_worker.py`: перед любым запросом проверяет `event_lifecycle.is_event_active("sled")`. Если `False` - немедленно выходит (`0` сетевых запросов, без ошибок и предупреждений в лог).
+   - `core/state_hub.py` / `core/scheduler.py`: не опрашивают `/api/sani/state`, если `sled` неактивен.
+   - `client/api/sled.py` и `web/routers/sled.py`:
+     - При `is_event_active("sled") == False` эндпоинт `GET /api/v1/sled/state` сразу (без запроса в игру) возвращает `HTTP 200 OK` с чистым JSON:
+       `{"active": False, "ended": True, "event_key": "sled", "reason": "...", "message": "Событие «Санки» завершено"}`.
+     - Если запрос все же дошел до `/api/sani/state` и получил `HTTP 404` / `410` - `SledAPI` / роутер перехватывает его, вызывает `event_lifecycle.mark_event_ended("sled", "endpoint_404")` и возвращает тот же чистый `HTTP 200 OK` (`active: False, ended: True`) вместо `HTTP 500`!
+     - Для POST-действий в `web/routers/sled.py` (гонка, покупка, апгрейд) при неактивном событии возвращать чистый `HTTP 409` / `400` с понятным сообщением *«Событие "Санки" завершено»* (без `500`).
+   - Фронтенд (`web/static/js/sled.js`, `web/static/app.js`, `web/static/js/live_sse.js`):
+     - Получать список активных событий (в `GET /api/v1/state` -> `seasonal_events` или при ответе `sled/state` с `ended: true`).
+     - Если событие `sled` завершено (`active: false`): автоматически скрывать кнопку/вкладку «Санки» в навигации (либо показывать аккуратную заглушку «Событие завершено» при прямом переходе) и полностью останавливать любые фоновые запросы к `/api/v1/sled/state`.
+   - Админ-панель (`web/admin_routes.py`, `web/static/admin/admin.js`):
+     - Добавить компактный блок/эндпоинты управления сезонными событиями (`GET /admin/events`, `POST /admin/events/{event_key}/state` для ручного включения/выключения/сброса и принудительной проверки).
 
-### 1.3. Плавный скролл без «пустых дыр» на iOS WebApp и эргономика «Меню боссов» (`web/static/styles.css`, `web/static/theme_concrete_copper.css`, `web/static/theme_winter.css`, `web/static/js/boss_menu_presets.js`)
-1. **Устранение пропадания блоков при быстром скролле на iOS Safari / Telegram WebApp:**
-   - Провести аудит всех CSS-файлов (`styles.css`, `theme_concrete_copper.css`, `theme_winter.css`):
-     - Найти и убрать проблемные для iOS WebKit свойства на скроллируемых элементах и карточках: `content-visibility: auto` (главная причина белых/пустых дыр при быстром скролле на iOS), избыточный `contain: layout paint` на динамических карточках, тяжелые `backdrop-filter: blur(...)` внутри скроллируемых списков.
-     - Добавить корректные правила скролла для мобильных контейнеров (`-webkit-overflow-scrolling: touch`, `overscroll-behavior: contain`) без сломанных `transform: translateZ(0)` на родителях `position: sticky/fixed`.
-2. **Верстка модального окна «Меню боссов» на мобильных экранах:**
-   - Блок «Порядок ротации (N)» не должен съедать 70% высоты экрана, когда выбрано 10-14 боссов: ограничить его высоту на мобильных (например, `max-height: 110px; overflow-y: auto` или компактная сворачиваемая полоса), чтобы основной список боссов всегда занимал большую часть модального окна и комфортно скроллился.
-
-### 1.4. Мгновенный отклик чекбоксов в «Меню боссов» (`web/static/js/boss_menu_presets.js`, `web/static/js/bosses_prisons.js`, `web/static/js/live_sse.js`)
-1. **Optimistic UI без полной перерисовки DOM:**
-   - При клике на чекбокс босса (или изменении режима/лимита) немедленно (`0 мс`) обновлять визуальное состояние конкретной карточки (класс `selected`, галочка, бейдж порядка) и компактный блок «Порядок ротации», **НЕ перерисовывая `innerHTML` всего списка боссов** (это убирает дерганье скролла и потерю тапов на iOS).
-   - Увеличить кликабельную область чекбокса на мобильных (`min-width: 36px; min-height: 36px; touch-action: manipulation`), чтобы на iPhone не было промахов и 300ms-задержек.
-2. **Debounce сохранения и защита от гонки с SSE:**
-   - Вместо отправки отдельного `PATCH /api/v1/config` на каждый одиночный клик использовать дебаунс (`350-450 мс`) + немедленную отправку при нажатии кнопки «Готово» / закрытии модалки.
-   - Пока модальное окно «Меню боссов» открыто или идет сохранение (`_bossMenuDirty` / `_bossMenuSaving`), игнорировать перезапись локальной очереди боссов из входящих SSE-событий `domain_sync` / `config`, чтобы серверный кэш не «отщелкивал» только что поставленную пользователем галочку обратно.
+### 1.3. Глобальная корректная обработка техработ игрового сервера (`GameMaintenanceError`)
+1. В `web/app.py` добавить глобальный обработчик исключений `@app.exception_handler(GameMaintenanceError)`:
+   - Возвращает `JSONResponse(status_code=503, content={"detail": "Игровые сервера на технических работах", "maintenance": True, "active": False})`.
+   - **НЕ** логирует traceback как `ERROR` / `Unhandled server exception` и **НЕ** отправляет `[НОВАЯ ОШИБКА]` / `[HTTP 500]` в Telegram-алерты админа (только `logger.info` или `logger.debug`).
+2. В `web/routers/bosses.py` (и проверить другие роутеры в `web/routers/`):
+   - При перехвате `GameMaintenanceError` не писать `logger.error("Error fetching boss live data: ...")` (что вызывает спам `[НОВАЯ ОШИБКА]` в Telegram) - обрабатывать штатно через `logger.info` и отдавать аккуратный ответ с флагом `maintenance: True` (или пробрасывать в глобальный `503`-хендлер).
 
 ---
 
 ## 2. КОНФИГУРАЦИЯ
 
-### Изменяемые файлы
-- `web/static/js/onboarding.js`, `web/routers/accounts.py`, `core/onboarding.py` - строгий порядок `Оферта -> Авторизация`.
-- `web/routers/social.py`, `core/db/social_repo.py` - атомарный upsert и защита от `IntegrityError` на `GET /api/v1/friends/stats`.
-- `web/static/styles.css`, `web/static/theme_concrete_copper.css`, `web/static/theme_winter.css` - удаление iOS-ломающих правил (`content-visibility: auto` и т.п.), адаптивная высота блока «Порядок ротации» в модалке боссов, `touch-action: manipulation` и удобная зона тапа для чекбоксов.
-- `web/static/js/boss_menu_presets.js`, `web/static/js/bosses_prisons.js`, `web/static/js/live_sse.js` - Optimistic UI без перерисовки всего списка, дебаунс `PATCH /api/v1/config`, защита от перезаписи состояния через SSE во время редактирования.
-- `tests/test_ux_and_friends_stats_fixes.py` - новый файл с регрессионными тестами.
-- `RELEASE_NOTES.md` - нейтральная заметка (`<!-- bump: patch -->`).
+### Изменяемые и создаваемые файлы
+- `core/models.py` - ORM-модель `PlatformSetting` (`platform_settings`).
+- `core/db/migrations.py` - идемпотентное создание таблицы `platform_settings`.
+- `core/db/accounts_repo.py` (или `core/db/config_repo.py`) - функции `get_platform_setting`, `set_platform_setting`, `get_max_slots`, `set_max_slots` с атомарным PostgreSQL upsert.
+- `core/event_lifecycle.py` (новый) - глобальный `EventLifecycleService` (трекинг таймингов, авто-отключение по `ends_at` и `404`, редкая глобальная проверка старта/новых событий, дедуплицированные уведомления админу).
+- `core/lifecycle_manager.py` - загрузка `max_slots` и `event_lifecycle` из БД при старте + регистрация глобальной задачи `global_event_lifecycle_check`.
+- `web/app.py` - глобальный `@app.exception_handler(GameMaintenanceError)` -> чистый `503` без спама `[HTTP 500]`.
+- `web/routers/sled.py`, `client/api/sled.py`, `workers/sled_worker.py`, `core/state_hub.py` - интеграция с `EventLifecycleService`, чистый возврат `200 {"active": False, "ended": True}` при `404`/окончании, 0 запросов при неактивном событии.
+- `web/routers/bosses.py`, `web/routers/system.py` - штатная обработка `GameMaintenanceError` без `logger.error` и передача `seasonal_events` в `/api/v1/state`.
+- `web/admin_routes.py`, `web/static/admin/admin.js` - персистентное сохранение слотов в PostgreSQL + управление/статус сезонных событий (без эмодзи).
+- `web/static/js/sled.js`, `web/static/app.js` - авто-скрытие/заглушка завершенного события «Санки» и остановка лишних запросов.
+- `tests/test_events_lifecycle_and_slots.py` - новый файл с регрессионными тестами.
+- `RELEASE_NOTES.md` - нейтральная заметка (`<!-- bump: minor -->`).
 - `version.json` - НЕ изменять.
 
 ---
 
 ## 3. ЛОГИКА / АРХИТЕКТУРА
 
-### 3.1. Порядок онбординга
+### 3.1. Жизненный цикл сезонного события (`core/event_lifecycle.py`)
 ```text
-Новый / удаленный пользователь открывает WebApp:
-  1. Проверка offer_accepted_version:
-     ├── НЕ принята -> показать ТОЛЬКО экран «Пользовательское соглашение»
-     │     └── Клик «Принять» -> POST /api/v1/account/accept-offer -> переход к шагу 2
-     └── Принята -> переход к шагу 2
-  2. Экран авторизации (Номер телефона / QR / initData) -> авто-дожим TG -> Игра -> Основной UI
+Активное событие (sled):
+  ├── Успешный ответ /api/sani/state -> обновляет ends_at_utc в platform_settings
+  ├── Условие окончания:
+  │     ├── now_utc >= ends_at_utc -> mark_ended("ended_by_timer")
+  │     └── HTTP 404 / 410 или active=false -> mark_ended("endpoint_404" / "inactive_flag")
+  └── После перехода active -> inactive:
+        ├── Сохраняется в PostgreSQL platform_settings (переживает рестарты)
+        ├── 1 уведомление админу в Telegram
+        ├── SledWorker + LiveStateHub -> 0 сетевых запросов
+        ├── GET /api/v1/sled/state -> HTTP 200 {"active": False, "ended": True} (0 ошибок 500)
+        └── UI -> скрывает вкладку «Санки» / показывает заглушку без поллинга
+
+Глобальная проверка (1 раз в 2 часа на всю платформу):
+  ├── Проверяет, не стартовало ли событие снова (при 200 + active=True -> авто-включение + TG админу)
+  └── Проверяет init_player на неизвестные ключи новых событий -> 1 уведомление админу в TG
 ```
 
-### 3.2. Мгновенный чекбокс в «Меню боссов»
+### 3.2. Персистентный лимит слотов (`platform_settings`)
 ```text
-Тап по чекбоксу босса #ID:
-  ├── 0 мс: обновить локальный массив _draftQueue + точечно обновить DOM карточки и бейджи ротации (БЕЗ innerHTML всего списка)
-  ├── _bossMenuDirty = true (входящие SSE-обновления config не перезаписывают _draftQueue)
-  ├── Перезапуск таймера debounce (400 мс)
-  └── По таймеру (или клику «Готово»): 1 запрос PATCH /api/v1/config -> статус «Сохранено» -> _bossMenuDirty = false
+Админ меняет слоты (например 10 -> 25):
+  ├── UPSERT platform_settings (key="max_slots", value="25") в PostgreSQL 18
+  ├── Немедленное обновление runtime-лимита (settings.MAX_ACCOUNTS = 25)
+  └── После рестарта / деплоя / падения:
+        └── Startup читает platform_settings["max_slots"] -> снова 25 (не откатывается к 10!)
 ```
 
 ### 3.3. Обновление `RELEASE_NOTES.md`
 ```markdown
-<!-- bump: patch -->
-Улучшена плавность прокрутки и отклик выбора боссов на телефонах, пользовательское соглашение теперь отображается строго до входа, а также устранена ошибка загрузки статистики друзей сразу после подключения.
+<!-- bump: minor -->
+Добавлено автоматическое отслеживание сроков временных событий с корректным отключением после их завершения, устранены лишние ошибки во время технических работ игрового сервера, а настройки лимита слотов теперь надежно сохраняются после перезапусков.
 ```
 
 ---
 
 ## 4. ТЕСТИРОВАНИЕ
 
-1. **Новые регрессионные тесты (`tests/test_ux_and_friends_stats_fixes.py`):**
-   - **Оферта до авторизации:** новый пользователь получает `offer_accepted=False` и `onboarding_step="offer"`; попытка стартовать авторизацию до принятия оферты корректно блокируется; после `accept-offer` открывается шаг авторизации.
-   - **Конкурентный `GET /api/v1/friends/stats`:** 5 параллельных `asyncio.gather` вызовов `GET /api/v1/friends/stats` на свежем аккаунте завершаются с `200 OK` без `IntegrityError`.
-   - **Фронтенд-контракты:** проверка, что в CSS нет `content-visibility: auto` на скроллируемых блоках/карточках, а в `boss_menu_presets.js` используется дебаунс сохранения и защита от перезаписи SSE.
+1. **Новые регрессионные тесты (`tests/test_events_lifecycle_and_slots.py`):**
+   - **Персистентность слотов:** `set_max_slots(25)` сохраняет значение в `platform_settings`, имитация «рестарта» (сброс in-memory `settings.MAX_ACCOUNTS = 10` и повторная загрузка из БД) восстанавливает `25`, а не `10`; проверка доступности слотов использует именно `25`.
+   - **Завершение события по `404`:** при ответе `404 Not Found` от `/api/sani/state` вызов `GET /api/v1/sled/state` возвращает `HTTP 200 OK` (`active: False, ended: True`), событие помечается неактивным в `platform_settings`, а последующие вызовы `SledWorker` и `GET /api/v1/sled/state` делают **0 сетевых запросов** к игровому серверу.
+   - **Завершение события по таймеру `ends_at_utc`:** если `ends_at_utc` в прошлом, событие автоматически считается завершенным без единого HTTP-запроса.
+   - **Обработка `GameMaintenanceError`:** `GET /api/v1/sled/state` и `web/routers/bosses.py` при `GameMaintenanceError` не падают с `HTTP 500` (возвращают чистый `503` / штатный ответ `maintenance: True`) и не триггерят `logger.error` / алерты `[НОВАЯ ОШИБКА]`.
+   - **Админ-управление событиями:** `GET /admin/events` и ручное переключение статуса события сохраняются в БД.
 2. **Проверка синтаксиса JS:**
    - `node --check web/static/app.js`
-   - `node --check web/static/js/onboarding.js`
-   - `node --check web/static/js/boss_menu_presets.js`
-   - `node --check web/static/js/bosses_prisons.js`
-   - `node --check web/static/js/live_sse.js`
+   - `node --check web/static/js/sled.js`
+   - `node --check web/static/admin/admin.js`
    - `node --check web/static/sw.js`
 3. **Полный прогон на PostgreSQL 18.7:**
    - `test_release_notes_neutral_and_admin_zero_emoji` -> `passed`.
+   - `test_sled.py` -> все тесты зеленые.
    - `python -m pytest -q tests/` -> `0 failed`, `0 errors`.
 
 ---
 
 ## 5. ПОРЯДОК РЕАЛИЗАЦИИ ДЛЯ АГЕНТА
 
-- [ ] **Шаг 1. Порядок оферты до авторизации (`web/static/js/onboarding.js`, `web/routers/accounts.py`, `core/onboarding.py`)**:
-  - Гарантировать, что экран оферты всегда показывается строго до окна авторизации для новых и повторно входящих пользователей.
-- [ ] **Шаг 2. Фикс `IntegrityError` на `GET /api/v1/friends/stats` (`web/routers/social.py`, `core/db/social_repo.py`)**:
-  - Найти источник гонки и перевести запись на атомарный PostgreSQL `ON CONFLICT` / безопасный retry.
-- [ ] **Шаг 3. Плавный скролл на iOS и мгновенное «Меню боссов» (`styles.css`, `theme_*.css`, `boss_menu_presets.js`, `bosses_prisons.js`, `live_sse.js`)**:
-  - Убрать причины пустых дыр при быстром скролле на iOS WebKit, сделать блок «Порядок ротации» компактным/скроллируемым на мобильных.
-  - Перевести чекбоксы «Меню боссов» на мгновенный Optimistic UI (точечное обновление DOM), дебаунс сохранения и защиту от отката через SSE.
+- [ ] **Шаг 1. Персистентные настройки платформы и слоты (`core/models.py`, `core/db/migrations.py`, `core/db/accounts_repo.py`, `web/admin_routes.py`, `core/lifecycle_manager.py`)**:
+  - Добавить таблицу `platform_settings`, атомарные `get_max_slots` / `set_max_slots` и загрузку при старте сервиса.
+  - Перевести изменение и проверку лимита слотов на PostgreSQL, чтобы значение никогда не откатывалось к `10` после рестарта/деплоя.
+- [ ] **Шаг 2. Глобальный `EventLifecycleService` (`core/event_lifecycle.py`, `core/lifecycle_manager.py`)**:
+  - Реализовать трекинг активности и таймингов (`ends_at_utc`, `404`, `active: false`), сохранение в `platform_settings`, однократные TG-уведомления админу о завершении/старте/новых событиях и единую глобальную задачу проверки раз в 2 часа.
+- [ ] **Шаг 3. Защита от `404` и `GameMaintenanceError` (`web/app.py`, `web/routers/sled.py`, `client/api/sled.py`, `workers/sled_worker.py`, `web/routers/bosses.py`, `core/state_hub.py`)**:
+  - Добавить глобальный обработчик `GameMaintenanceError` (`503`, без 500 и без спама в Telegram).
+  - Перевести `sled` на `EventLifecycleService` (0 запросов после завершения, `200 {"active": False, "ended": True}` на `/api/v1/sled/state`).
+  - Скрывать/показывать заглушку для завершенного события «Санки» в `web/static/js/sled.js` и `web/static/app.js`; добавить блок статуса событий в админке.
 - [ ] **Шаг 4. Релиз-ноты, тесты и финальный отчет**:
-  - Проверить `ASSET_VERSION` / `sw.js`, обновить `RELEASE_NOTES.md` (`<!-- bump: patch -->`), не трогая `version.json`.
-  - Создать `tests/test_ux_and_friends_stats_fixes.py`, прогнать `node --check`, целевые тесты и полный `python -m pytest -q tests/` на PostgreSQL 18.7.
+  - Проверить `ASSET_VERSION` / `sw.js`, обновить `RELEASE_NOTES.md` (`<!-- bump: minor -->`), не трогая `version.json`.
+  - Создать `tests/test_events_lifecycle_and_slots.py`, прогнать `node --check`, целевые тесты и полный `python -m pytest -q tests/` на PostgreSQL 18.7.
   - Очистить `__pycache__` и `.pytest_cache`, проверить `git status --short` (`git commit` и `git push` НЕ делать!).
-  - В отчете указать первопричину каждого из 4 пунктов, список изменений, результаты тестов и рекомендованное **нейтральное русскоязычное commit-сообщение**.
+  - В отчете указать список изменений, результаты всех проверок и рекомендованное **нейтральное русскоязычное commit-сообщение**.
 
 ### Команды верификации
 
 ```bash
 node --check web/static/app.js
-node --check web/static/js/onboarding.js
-node --check web/static/js/boss_menu_presets.js
-node --check web/static/js/bosses_prisons.js
-node --check web/static/js/live_sse.js
+node --check web/static/js/sled.js
+node --check web/static/admin/admin.js
 node --check web/static/sw.js
-python -m pytest -v tests/test_ux_and_friends_stats_fixes.py tests/test_phone_onboarding.py tests/test_admin_delete_account.py tests/test_versioning.py
+python -m pytest -v tests/test_events_lifecycle_and_slots.py tests/test_sled.py tests/test_admin_panel.py tests/test_versioning.py
 python -m pytest -q tests/
 git status --short
 ```
