@@ -1,20 +1,18 @@
-# ТЕХНИЧЕСКОЕ ЗАДАНИЕ: ДИАГНОСТИКА И ИСПРАВЛЕНИЕ ПРОВЕРКИ ПОДПИСКИ НА КАНАЛ (ТОКЕН ПУБЛИЧНОГО БОТА, СТАТУС AIOGRAM, ТАЙМЕР АУДИТА И ВИДИМОСТЬ ОШИБОК В АДМИНКЕ)
+# ТЕХНИЧЕСКОЕ ЗАДАНИЕ: ДОСТАВКА УВЕДОМЛЕНИЙ В ЧАТ БОТА ПРИ ПАУЗЕ, ЕДИНЫЙ КОПИРУЕМЫЙ ФОРМАТ АДМИН-ОПОВЕЩЕНИЙ, УВЕДОМЛЕНИЕ О ПОДПИСКЕ, ФИКС ДУБЛЕЙ СОГЛАШЕНИЯ И ВЕРСИИ ПРИ ПЕРЕЗАПУСКЕ
 
-Ты выступаешь в роли Senior Principal Full-Stack & Reliability инженера (Python 3.11 / FastAPI / Aiogram 3 / SQLAlchemy 2.0 Async / PostgreSQL 18 / APScheduler / Vanilla JS / Pytest).
+Ты выступаешь в роли Senior Principal Full-Stack & Reliability инженера (Python 3.11 / FastAPI / Aiogram 3 / SQLAlchemy 2.0 Async / PostgreSQL 18 / Vanilla JS / Pytest).
 
-**Контекст текущего состояния (`ObwakBot`, PostgreSQL 18.7, `669 passed`):**
-- Боевой тест на проде с тестовым фильтром (`@obwak_channel`, `test_tg_ids = [8712229364]`, аккаунт `#30`, статус `active`) выявил критический баг:
-  1. Аккаунт `8712229364` **НЕ подписан** на `@obwak_channel`, но при нажатии кнопки **«Проверить сейчас»** в админке появляется зеленый тост: `Проверка завершена: проверено 1, пауза 0, возобновлено 0, удалено 0`, а аккаунт остается `active` и никаких сообщений в Telegram не приходит.
-  2. После ожидания 10 минут автоматический фоновый аудит также не поставил аккаунт на паузу.
-- **Наиболее вероятные причины (проверить все 4 в коде!):**
-  1. **Неверный бот/токен:** в проекте есть два бота - публичный `@obwak_bot` (`PUBLIC_BOT_TOKEN`, именно он добавлен в админы `@obwak_channel` и общается с пользователями) и админ-бот для алертов (`TELEGRAM_BOT_TOKEN`). Если `ChannelSubscriptionService` использует админ-бота вместо публичного, то `getChatMember` падает с ошибкой прав (`member list is inaccessible` / `Forbidden`), срабатывает `fail-open` (`status == "error"`), а счетчик `errors` скрыт от админа!
-  2. **Баг парсинга Enum в Python 3.11+ / Aiogram 3:** `str(ChatMemberStatus.LEFT)` в Python 3.11 возвращает `"chatmemberstatus.left"`, а не `"left"`. Если сравнение идет со строкой `"left"` без `.value`, статус `"unsubscribed"` никогда не распознается.
-  3. **Скрытый `errors` в UI админки:** тост «Проверить сейчас» не показывает количество ошибок `errors` и текст `last_error`, из-за чего сбой `getChatMember` выглядит как успешная проверка (`проверено 1, пауза 0`).
-  4. **Таймер APScheduler:** необходимо проверить регистрацию и фактический запуск задачи `global_channel_subscription_audit` в `LifecycleManager` (интервал 10 минут, `misfire_grace_time`, `next_run_time`).
+**Контекст текущего состояния (`ObwakBot`, PostgreSQL 18.7, `672 passed`):**
+- Боевой тест проверки подписки на `@obwak_channel` на втором аккаунте (`#30`, `TG:8712229364`) показал, что сама пауза, защита от обхода в WebApp и мгновенный возврат в работу после подписки функционируют отлично, но выявил 5 конкретных недочетов в уведомлениях:
+  1. **Не пришло уведомление пользователю в чат основного бота (`@obwak_bot`):** при постановке аккаунта на паузу из-за отсутствия подписки пользователь не получил сообщение в тот чат, куда приходят уведомления о боссах и рутинных сборах (нужно найти причину и гарантировать доставку при паузе, возобновлении и удалении).
+  2. **Нет уведомления админу о подписке пользователя на канал:** в админский бот (`Odmin`) нужно присылать оповещение, когда пользователь успешно подтвердил подписку на `@obwak_channel` (при первом входе или при снятии с паузы).
+  3. **Разнобой и неудобное копирование в админ-оповещениях о пользователях:** в сообщениях `[НОВЫЙ ПОЛЬЗОВАТЕЛЬ]`, `[СОГЛАШЕНИЕ]`, `[АВТОРИЗАЦИЯ]` поля оформлены по-разному, а `Игровой профиль: Геха (ID: 9000000000522465)` и `Кто: синт (@ceahu)` склеивают несколько значений в один кликабельный блок - неудобно копировать чистый ID или username в один тап.
+  4. **Дублирование `[СОГЛАШЕНИЕ] Приняты условия использования`:** практически на каждого нового пользователя приходят по 2 одинаковых сообщения с разницей 2-12 секунд.
+  5. **Одинаковая версия в `[СИСТЕМА] Система остановлена` и `[СИСТЕМА] Система запущена`:** при деплое (`git pull` до `systemctl restart`) старый процесс при остановке заново читает `version.json` с диска (где уже лежит новая версия `3.26.1`), поэтому оба уведомления показывают новую версию вместо пары `старая -> новая`.
 
 **Жесткие ограничения:**
-- Сохранить строгий `fail-open` при реальных сетевых сбоях Telegram API и неприкосновенность админа (`id == 1` / `ADMIN_TG_ID`).
-- В админ-панели строго **0 эмодзи** (`test_release_notes_neutral_and_admin_zero_emoji`).
+- Не ломать существующую логику подписки на канал, тестовый фильтр по TG ID, онбординг и `672` существующих теста.
+- В админ-оповещениях и админ-панели соблюдать чистоту стиля (`test_release_notes_neutral_and_admin_zero_emoji`, без эмодзи в админке).
 - Проверить синтаксис измененных JS через `node --check`.
 - Файл `version.json` **НЕ изменять**.
 - **НЕ выполнять** `git commit`, `git push` и правки на VPS.
@@ -25,56 +23,74 @@
 
 ## 1. ЦЕЛЬ И БИЗНЕС-ТРЕБОВАНИЯ
 
-### 1.1. Аудит и исправление `ChannelSubscriptionService` (`core/channel_subscription.py`)
-1. **Использование строго публичного бота (`@obwak_bot`):**
-   - Проверить, откуда `ChannelSubscriptionService` берет экземпляр бота и токен для `getChatMember` и `sendMessage` пользователям.
-   - Использовать **строго публичный бот** (токен `settings.PUBLIC_BOT_TOKEN` / активный инстанс публичного бота из `bot/`), а **НЕ** админ-бот `TELEGRAM_BOT_TOKEN`.
-   - Если `PUBLIC_BOT_TOKEN` не задан, логировать явную ошибку `"PUBLIC_BOT_TOKEN не настроен"` в `last_error`.
-2. **Корректный парсинг статуса `getChatMember` (Aiogram 3 + raw HTTP JSON):**
-   - Извлекать статус участника безопасно для `Enum` и `str`:
-     ```python
-     raw_status = getattr(member, "status", None) if not isinstance(member, dict) else member.get("status")
-     status_str = str(getattr(raw_status, "value", raw_status) or "").strip().lower()
+### 1.1. Гарантированная доставка уведомления пользователю в чат основного бота (`core/channel_subscription.py`, `core/notifications.py`)
+1. Провести аудит отправки сообщений пользователю в `ChannelSubscriptionService` (`_send_user_tg_message` / `pause_account_for_subscription` / `resume_account_after_subscription` / `delete_expired_unsubscribed_account`):
+   - Выяснить, почему сообщение о паузе не дошло в чат `@obwak_bot` (проверить: используется ли тот же бот/токен `TG_BOT_TOKEN` и тот же `chat_id`, что и в уведомлениях о боссах/рутине; не падает ли тихо `sendMessage` из-за `parse_mode`, `reply_markup` или отсутствия `bot_context.bot`).
+   - Использовать единый надежный путь отправки через публичный бот (`bot_context.bot` -> fallback `httpx.post` к `https://api.telegram.org/bot{TG_BOT_TOKEN}/sendMessage`) на `tg_user_id` пользователя (а если у аккаунта в конфиге задан `tg_chat_id`, брать `tg_user_id or tg_chat_id`).
+   - При любой ошибке доставки логировать ее через `logger.warning(...)` с текстом ответа Telegram API и не глотать молча.
+2. В момент постановки аккаунта на паузу (`pause_account_for_subscription`) пользователь **обязательно** получает в чат `@obwak_bot` понятное сообщение с inline-кнопками `[Подписаться на @obwak_channel]` и `[Я подписался - проверить]`. При возобновлении (`resume_account_after_subscription`) - подтверждение запуска.
+
+### 1.2. Админ-оповещение о подписке пользователя на канал (`core/channel_subscription.py`, `core/admin_alerts.py` / `core/notifications.py`)
+1. При успешном подтверждении подписки пользователя на `@obwak_channel`:
+   - В шаге онбординга `subscribe_channel` (при первом прохождении проверки подписки).
+   - При возобновлении работы после паузы (`resume_account_after_subscription`, когда `notify_user=True`, то есть реальное возвращение пользователя, а не массовое снятие паузы при выключении тумблера).
+2. Отправлять в админ-бот (`Odmin`) оповещение с заголовком `[ПОДПИСКА] Подписка на канал подтверждена` в новом едином формате (см. п. 1.3), с указанием:
+   - канала (`@obwak_channel`);
+   - контекста (`первый вход` или `возобновление после паузы`);
+   - дедупликации (не спамить повторным `[ПОДПИСКА]`, если пользователь дважды кликнул «Проверить» в рамках одной сессии).
+
+### 1.3. Единый, удобный для копирования формат всех пользовательских админ-оповещений (`core/admin_alerts.py` / `core/notifications.py`, `bot/handlers.py`, `web/routers/accounts.py`, `core/channel_subscription.py`)
+1. Создать единый helper (например, `format_admin_user_lines(...)` в модуле админ-уведомлений) и перевести на него **все** пользовательские админ-оповещения:
+   - `[НОВЫЙ ПОЛЬЗОВАТЕЛЬ] Первый вход в бота`
+   - `[СОГЛАШЕНИЕ] Приняты условия использования`
+   - `[ПОДПИСКА] Подписка на канал подтверждена`
+   - `[АВТОРИЗАЦИЯ] ...`
+2. **Строгие правила форматирования (HTML `<code>...</code>` для мгновенного копирования чистого значения по клику):**
+   - Каждый показатель строго с **новой строки**, без склейки двух сущностей в одну строку.
+   - Внутри тега `<code>...</code>` находится **только чистое значение** (без префиксов `ID:`, скобок и пробелов).
+   - Единый порядок полей (пропускать только те поля, которых на данном этапе еще реально нет, например игровой профиль до авторизации):
+     ```html
+     Имя: <code>Захар Капустин</code>
+     Username: @zaxkap
+     TG ID: <code>558436611</code>
+     account_id: <code>47</code>
+     Ник: <code>Снитч</code>
+     Игровой профиль: <code>9000000000531074</code>
      ```
-   - Обрабатывать все статусы Bot API:
-     - Подписан (`"subscribed"`): `status_str in {"member", "administrator", "creator"}` или (`status_str == "restricted"` и `is_member is True`).
-     - Не подписан (`"unsubscribed"`): `status_str in {"left", "kicked"}` или (`status_str == "restricted"` и `is_member is False`).
-     - Любой неизвестный статус или ошибка API -> `"error"` с записью точного текста причины в `self._last_error` (включая `error_code` и `description` от Telegram API) и `logger.warning(...)`.
-   - Проверить также случай, когда Telegram возвращает `400 Bad Request: user not found` / `PARTICIPANT_ID_INVALID` (пользователь никогда не был в канале и не виден в списке) vs `400 Bad Request: member list is inaccessible` (бот не админ канала - это строго `"error"`).
-3. **Обход кэша при аудите и сохранение диагностики:**
-   - В `run_global_subscription_audit(force=True)` всегда передавать `force=True` в `check_member_status`, чтобы ручная и плановая проверки всегда получали свежий статус от Telegram API.
-   - Сохранять `self._last_error: Optional[str]` (сбрасывать в `None`, если цикл прошел с `errors == 0`), `self._last_error_at`, а в возвращаемый словарь аудита обязательно включать:
-     `{ "checked": int, "paused": int, "resumed": int, "deleted": int, "errors": int, "last_error": Optional[str], "bot_source": str }`.
+   - `Username` оставлять кликабельным `@username` (или `<code>@username</code>` - если важно копирование, либо `@username` без скобок и без склейки с именем; использовать `Имя: ...` и `Username: @...` на разных строках).
+   - Убрать старую склейку вида `Кто: Имморталис (@Ignis_imm)` и `Игровой профиль: Имморталис (ID: 9000000000533134)` во всех точках отправки!
+   - Подтягивать из БД `Account` доступные поля (`tg_username`, `tg_first_name`, `game_nick`, `game_user_id`), чтобы в `[СОГЛАШЕНИЕ]` и `[ПОДПИСКА]` всегда были актуальные `Имя`, `Username`, `TG ID`, `account_id` (и `Ник` / `Игровой профиль`, если аккаунт уже авторизован в игре).
 
-### 1.2. Аудит и надежный запуск 10-минутного таймера (`core/lifecycle_manager.py`, `core/channel_subscription.py`)
-1. Проверить регистрацию задачи `global_channel_subscription_audit` в `LifecycleManager`:
-   - Убедиться, что задача гарантированно добавляется в активный `AsyncIOScheduler` при старте приложения (проверить, не падает ли регистрация тихо и не сбрасывается ли планировщик после нее).
-   - Задать явные параметры: `IntervalTrigger(minutes=10)`, `id="global_channel_subscription_audit"`, `replace_existing=True`, `max_instances=1`, `coalesce=True`, `misfire_grace_time=300`.
-   - При каждом запуске задачи обновлять `last_audit_at` и логировать в `logger.info(...)` итог цикла (`checked`, `paused`, `resumed`, `deleted`, `errors`).
-2. Добавить в `GET /api/v1/admin/channel-subscription` поля диагностики:
-   - `next_audit_at`: `Optional[str]` (из `scheduler.get_job("global_channel_subscription_audit").next_run_time`, чтобы в админке было видно, что таймер реально живой и тикает!).
-   - `last_error`: `Optional[str]` (если последний запрос к Telegram API упал с ошибкой).
-   - `last_audit_errors`: `int`.
+### 1.4. Устранение дублирования `[СОГЛАШЕНИЕ] Приняты условия использования` (`web/routers/accounts.py`, `web/routers/system.py`, `web/static/js/onboarding.js`, `web/static/js/profile_routine.js`)
+1. Найти точную первопричину, почему каждому новому пользователю уходит 2 одинаковых уведомления `[СОГЛАШЕНИЕ]` с разницей 2-12 секунд:
+   - Проверить все эндпоинты принятия оферты (`POST /api/v1/account/accept-offer`, `POST /api/v1/terms/accept` и любые другие).
+   - Проверить фронтенд (`onboarding.js`, `profile_routine.js`): не дергается ли старый эндпоинт повторно после нового, и блокируется ли кнопка «Принять» на время запроса (`disabled = true`).
+2. **Серверная идемпотентность (главная защита):**
+   - Перед отправкой админ-уведомления `[СОГЛАШЕНИЕ]` проверять (атомарно под БД-состоянием): если для этого `account_id` версия оферты `CURRENT_OFFER_VERSION` **уже была принята ранее** (`was_already_accepted == True`) - возвращать `200 OK` без повторной отправки админ-оповещения!
+   - Дополнительно защитить от параллельного двойного клика (2 запроса в одну миллисекунду) через условный `UPDATE accounts SET offer_accepted_version = :v, ... WHERE id = :id AND (offer_accepted_version IS NULL OR offer_accepted_version != :v)` с проверкой `rowcount == 1` (отправлять уведомление только если `rowcount == 1`).
 
-### 1.3. Прозрачный статус и ошибки в админ-панели (`web/admin_routes.py`, `web/static/admin/admin.js`, `web/static/admin/index.html`)
-1. В `web/static/admin/admin.js` (строго **без эмодзи**):
-   - В тосте после нажатия **«Проверить сейчас»** всегда выводить:
-     `Проверка завершена: проверено X, пауза Y, возобновлено Z, удалено W, ошибок E`
-     Если `errors > 0`, показывать тост как предупреждение/ошибку с добавлением текста `last_error` (чтобы сбой Telegram API никогда не маскировался под зеленый успех).
-   - В строке статуса блока «Обязательная подписка на канал» отображать:
-     - `Следующая проверка: ...` (если таймер активен) или `Таймер: не запущен`.
-     - При наличии `last_error` выводить отдельной красной/оранжевой строкой: `Последняя ошибка проверки: <текст>`.
+### 1.5. Корректная версия в оповещениях `[СИСТЕМА] Система остановлена` / `Система запущена` (`core/version.py`, `web/app.py` / `main.py`)
+1. Найти, где формируются сообщения `[СИСТЕМА] Система остановлена` и `[СИСТЕМА] Система запущена`, и как они читают версию (`get_app_version()`).
+2. **Первопричина:** при деплое сначала обновляются файлы на диске (`git pull` обновляет `version.json` до новой версии `3.26.1`), и только затем выполняется `systemctl restart`, который шлет `SIGTERM` старому процессу. Старый процесс при shutdown снова читает `version.json` с диска и ошибочно пишет новую версию `3.26.1`.
+3. **Исправление:**
+   - В `core/version.py` (или на старте приложения в `main.py` / `web/app.py`) один раз при запуске процесса зафиксировать неизменяемую константу `RUNNING_APP_VERSION = get_app_version()` (в памяти процесса, **не перечитывать с диска при shutdown**).
+   - В `[СИСТЕМА] Система остановлена` всегда выводить `RUNNING_APP_VERSION` (версию процесса, который реально останавливается).
+   - В `[СИСТЕМА] Система запущена` выводить актуальную версию нового стартовавшего процесса (`RUNNING_APP_VERSION` нового процесса).
+   - В результате при обновлении с `3.26.0` на `3.26.1` уведомления будут выглядеть логично:
+     - `[СИСТЕМА] Система остановлена` -> `Версия: 3.26.0`
+     - `[СИСТЕМА] Система запущена` -> `Версия: 3.26.1`
 
 ---
 
 ## 2. КОНФИГУРАЦИЯ
 
 ### Изменяемые файлы
-- `core/channel_subscription.py` - исправление выбора публичного бота (`PUBLIC_BOT_TOKEN`), парсинг `Enum.value`, `force=True` в аудите, сохранение `last_error` и `last_audit_errors`.
-- `core/lifecycle_manager.py` - проверка и надежная регистрация `global_channel_subscription_audit` + метод получения `next_run_time` задачи.
-- `web/admin_routes.py` - отдача `next_audit_at`, `last_error`, `last_audit_errors` в `/api/v1/admin/channel-subscription` и `/check-now`.
-- `web/static/admin/admin.js`, `web/static/admin/index.html` - отображение `ошибок` в тосте, `Следующая проверка` и `Последняя ошибка проверки` (без эмодзи).
-- `tests/test_channel_subscription.py` - новые регрессионные тесты на парсинг Aiogram `Enum`, выбор `PUBLIC_BOT_TOKEN`, диагностику `last_error` и регистрацию таймера.
+- `core/channel_subscription.py` - исправление доставки сообщений пользователю в чат `@obwak_bot` + отправка админ-оповещения `[ПОДПИСКА]`.
+- `core/admin_alerts.py` (или модуль админ-уведомлений, где лежат `[НОВЫЙ ПОЛЬЗОВАТЕЛЬ]`, `[СОГЛАШЕНИЕ]`, `[АВТОРИЗАЦИЯ]`, `[СИСТЕМА]`) - единый `format_admin_user_lines(...)` и новый helper `notify_admin_channel_subscription(...)`.
+- `bot/handlers.py`, `web/routers/accounts.py`, `web/routers/system.py` - перевод админ-оповещений на единый формат + атомарная идемпотентность принятия оферты (`WHERE offer_accepted_version IS DISTINCT FROM :v`, `rowcount == 1`).
+- `web/static/js/onboarding.js` (и при необходимости `profile_routine.js`) - защита кнопки принятия оферты от повторного клика и устранение двойного вызова API.
+- `core/version.py`, `main.py` / `web/app.py` - фиксация `RUNNING_APP_VERSION` при старте процесса и использование ее в уведомлении об остановке системы.
+- `tests/test_notifications_and_lifecycle_fixes.py` (или дополнение `tests/test_channel_subscription.py` и `tests/test_versioning.py`) - регрессионные тесты по всем 5 пунктам.
 - `RELEASE_NOTES.md` - нейтральная заметка (`<!-- bump: patch -->`).
 - `version.json` - НЕ изменять.
 
@@ -82,31 +98,52 @@
 
 ## 3. ЛОГИКА / АРХИТЕКТУРА
 
+### 3.1. Единый формат админ-оповещения о пользователе
 ```text
-getChatMember(chat_id="@obwak_channel", user_id=tg_user_id) через PUBLIC_BOT_TOKEN (@obwak_bot):
-  ├── raw_status = getattr(member.status, "value", member.status).lower()
-  ├── {"member", "administrator", "creator"} -> "subscribed"
-  ├── {"left", "kicked"} (или restricted + is_member=False) -> "unsubscribed" -> пауза + TG-уведомление + SSE
-  └── Ошибка API / сети -> "error" (fail-open) + last_error = "<код и описание>" -> видно в админке!
+[АВТОРИЗАЦИЯ] Новая авторизация в игре
+Имя: Захар Капустин
+Username: @zaxkap
+TG ID: 558436611
+account_id: 47
+Ник: Снитч
+Игровой профиль: 9000000000531074
+Метод: tg_phone
+Статус: новый
+Время: 10.12.2026 20:48:56 МСК
+```
+*(Все значения `Имя`, `TG ID`, `account_id`, `Ник`, `Игровой профиль` обернуты в чистый `<code>...</code>` без скобок и префиксов внутри, `Username` - кликабельный `@username` на отдельной строке.)*
+
+### 3.2. Жизненный цикл версии при деплое
+```text
+Старый процесс запущен на v3.26.0:
+  └── startup -> RUNNING_APP_VERSION = "3.26.0" (заморожено в RAM)
+Деплой:
+  ├── git pull перезаписывает version.json на диске -> "3.26.1"
+  ├── systemctl restart -> SIGTERM старому процессу:
+  │     └── shutdown-уведомление читает RUNNING_APP_VERSION -> "Версия: 3.26.0"
+  └── Новый процесс запускается -> читает version.json -> RUNNING_APP_VERSION = "3.26.1":
+        └── startup-уведомление -> "Версия: 3.26.1"
 ```
 
-### Обновление `RELEASE_NOTES.md`
+### 3.3. Обновление `RELEASE_NOTES.md`
 ```markdown
 <!-- bump: patch -->
-Исправлена автоматическая проверка подписки на официальный канал и добавлено отображение статуса и ошибок проверки в панели управления.
+Исправлена доставка уведомлений в чат бота при приостановке из-за отсутствия подписки на канал, устранено дублирование служебных уведомлений и улучшено их оформление.
 ```
 
 ---
 
 ## 4. ТЕСТИРОВАНИЕ
 
-1. **Новые тесты в `tests/test_channel_subscription.py`:**
-   - **Парсинг Enum (`ChatMemberStatus.LEFT` / `ChatMemberStatus.MEMBER`):** проверка, что реальный `Enum` из `aiogram.enums.ChatMemberStatus` (где `str(enum)` в Python 3.11 дает `"ChatMemberStatus.LEFT"`) корректно распознается как `"unsubscribed"` / `"subscribed"`, и аккаунт реально ставится на паузу.
-   - **Выбор публичного бота:** проверка, что `ChannelSubscriptionService` использует именно `PUBLIC_BOT_TOKEN` (публичный бот), а не админ-токен `TELEGRAM_BOT_TOKEN`.
-   - **Диагностика `last_error` и `errors`:** при ошибке `getChatMember` (например, `Bad Request: member list is inaccessible`) аудит возвращает `errors == 1`, `paused == 0` и заполняет `last_error`, который отдается в `GET /api/v1/admin/channel-subscription`.
-   - **Регистрация таймера:** проверка, что `global_channel_subscription_audit` регистрируется в планировщике с интервалом 10 минут и возвращает `next_audit_at`.
+1. **Новые регрессионные тесты (`tests/test_notifications_and_lifecycle_fixes.py`):**
+   - **Доставка в чат бота при паузе:** при `pause_account_for_subscription(...)` реально вызывается отправка сообщения пользователю через публичный бот (`TG_BOT_TOKEN` / `bot_context.bot`) на `tg_user_id` с inline-кнопками подписки и проверки.
+   - **Админ-оповещение `[ПОДПИСКА]`:** при подтверждении подписки (на онбординге и при возобновлении после паузы) уходит одно админ-оповещение в едином формате с `@obwak_channel`.
+   - **Единый копируемый формат:** `format_admin_user_lines(...)` и админ-оповещения выводят `Имя`, `Username`, `TG ID`, `account_id`, `Ник`, `Игровой профиль` на отдельных строках с чистым `<code>9000000000522465</code>` (без `(ID: ...)` внутри).
+   - **Идемпотентность `[СОГЛАШЕНИЕ]`:** два последовательных и два параллельных вызова принятия оферты для одного `account_id` отправляют ровно **1** админ-уведомление `[СОГЛАШЕНИЕ]`, а не 2.
+   - **Версия при остановке системы:** если после старта процесса файл `version.json` на диске изменился с `3.26.0` на `3.26.1`, уведомление `[СИСТЕМА] Система остановлена` все равно отправляет `Версия: 3.26.0` (замороженную при старте).
 2. **Проверка синтаксиса JS:**
-   - `node --check web/static/admin/admin.js`
+   - `node --check web/static/js/onboarding.js`
+   - `node --check web/static/js/profile_routine.js`
 3. **Полный прогон на PostgreSQL 18.7:**
    - `test_release_notes_neutral_and_admin_zero_emoji` -> `passed`.
    - `python -m pytest -q tests/` -> `0 failed`, `0 errors`.
@@ -115,23 +152,25 @@ getChatMember(chat_id="@obwak_channel", user_id=tg_user_id) через PUBLIC_BO
 
 ## 5. ПОРЯДОК РЕАЛИЗАЦИИ ДЛЯ АГЕНТА
 
-- [ ] **Шаг 1. Диагностика первопричины (`core/channel_subscription.py`, `core/lifecycle_manager.py`)**:
-  - Проверить в коде, какой бот/токен использовался в `ChannelSubscriptionService`, как парсился `member.status` и как регистрировался 10-минутный таймер. В отчете явно назвать найденную первопричину бага.
-- [ ] **Шаг 2. Исправление проверки и таймера (`core/channel_subscription.py`, `core/lifecycle_manager.py`)**:
-  - Перевести проверку и отправку уведомлений строго на публичный бот (`PUBLIC_BOT_TOKEN`), исправить парсинг `Enum.value`, добавить `force=True` в аудит, сохранение `last_error` и надежный 10-минутный таймер с `next_audit_at`.
-- [ ] **Шаг 3. Диагностика в админке (`web/admin_routes.py`, `web/static/admin/admin.js`, `web/static/admin/index.html`)**:
-  - Выводить `ошибок: E` в тосте, `Следующая проверка` и `Последняя ошибка проверки` в блоке подписки (строго без эмодзи).
-- [ ] **Шаг 4. Релиз-ноты, тесты и финальная верификация**:
+- [ ] **Шаг 1. Фикс доставки сообщений пользователю в чат бота и админ-уведомление `[ПОДПИСКА]` (`core/channel_subscription.py`)**:
+  - Найти причину недоставки сообщения о паузе в чат `@obwak_bot`, исправить и добавить админ-оповещение `[ПОДПИСКА]` при подтверждении подписки.
+- [ ] **Шаг 2. Единый копируемый формат админ-оповещений (`core/admin_alerts.py` / `core/notifications.py`, `bot/handlers.py`, `web/routers/accounts.py`)**:
+  - Реализовать `format_admin_user_lines(...)` (каждый показатель с новой строки, `Ник` и `Игровой профиль` раздельно, чистый `<code>...</code>`) и перевести на него все пользовательские админ-оповещения.
+- [ ] **Шаг 3. Фикс дублирования `[СОГЛАШЕНИЕ]` и версии при остановке системы (`web/routers/accounts.py`, `web/static/js/onboarding.js`, `core/version.py`, `web/app.py` / `main.py`)**:
+  - Сделать принятие оферты атомарно идемпотентным (`rowcount == 1`) + заблокировать повторные клики на фронтенде.
+  - Заморозить `RUNNING_APP_VERSION` при старте процесса и использовать ее в `[СИСТЕМА] Система остановлена`.
+- [ ] **Шаг 4. Релиз-ноты, тесты и финальный отчет**:
   - Обновить `RELEASE_NOTES.md` (`<!-- bump: patch -->`), не трогая `version.json`.
-  - Дополнить `tests/test_channel_subscription.py`, прогнать `node --check`, целевые тесты и полный `python -m pytest -q tests/` на PostgreSQL 18.7.
+  - Создать `tests/test_notifications_and_lifecycle_fixes.py`, прогнать `node --check`, целевые тесты и полный `python -m pytest -q tests/` на PostgreSQL 18.7.
   - Очистить `__pycache__` и `.pytest_cache`, проверить `git status --short` (`git commit` и `git push` НЕ делать!).
-  - В отчете указать точную найденную первопричину, список изменений, результаты тестов и рекомендованное **нейтральное русскоязычное commit-сообщение**.
+  - В отчете указать первопричину каждого из 5 пунктов, список изменений, результаты тестов и рекомендованное **нейтральное русскоязычное commit-сообщение**.
 
 ### Команды верификации
 
 ```bash
-node --check web/static/admin/admin.js
-python -m pytest -v tests/test_channel_subscription.py tests/test_versioning.py
+node --check web/static/js/onboarding.js
+node --check web/static/js/profile_routine.js
+python -m pytest -v tests/test_notifications_and_lifecycle_fixes.py tests/test_channel_subscription.py tests/test_versioning.py
 python -m pytest -q tests/
 git status --short
 ```
