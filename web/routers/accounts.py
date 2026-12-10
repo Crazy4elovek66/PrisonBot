@@ -107,6 +107,21 @@ async def get_account_me(
     mgr = get_lifecycle_manager()
     is_running = bool(acc is not None and mgr is not None and acc.id in getattr(mgr, "_runtimes", {}))
     slots = await get_slot_capacity_stats(engine=eng, cleanup_stale=True)
+    cur_offer_ver = str(getattr(settings, "CURRENT_TERMS_VERSION", "v1") or "v1").strip()
+    acc_offer_ver = getattr(acc, "terms_version", None) if acc is not None else None
+    offer_accepted = bool(
+        principal.is_superadmin
+        or (
+            acc is not None
+            and getattr(acc, "terms_accepted_at", None) is not None
+            and str(acc_offer_ver or cur_offer_ver) == cur_offer_ver
+        )
+    )
+    ob_st = telegram_onboarding_manager.get_onboarding_status(
+        acc,
+        has_game_session=has_game_session,
+        tg_user_id=principal.tg_id,
+    )
     return {
         "ok": True,
         "registered": acc is not None,
@@ -121,10 +136,58 @@ async def get_account_me(
         "nickname": acc.nickname if acc is not None else None,
         "has_game_session": has_game_session,
         "has_tg_session": has_tg_session,
+        "offer_accepted": offer_accepted,
+        "offer_accepted_version": acc_offer_ver,
+        "current_offer_version": cur_offer_ver,
+        "onboarding_step": ob_st.get("onboarding_step"),
         "requires_onboarding": bool(not (acc is not None and (acc.status == "active" or principal.is_superadmin))),
         "is_running": is_running,
         "telethon_available": TelegramOnboardingManager.is_telethon_available(),
         "slots": slots,
+    }
+
+
+@public_subrouter.post("/account/accept-offer")
+async def post_account_accept_offer(
+    request: Request,
+    payload: Dict[str, Any] = Body(default_factory=dict),
+    x_telegram_init_data: Optional[str] = Header(None, alias="X-Telegram-Init-Data"),
+    x_admin_token: Optional[str] = Header(None, alias="X-Admin-Token"),
+) -> Dict[str, Any]:
+    """Фиксирует принятие пользовательского соглашения строго до авторизации."""
+    from datetime import datetime
+    from sqlalchemy import update
+
+    principal = await _require_account_caller(request, x_telegram_init_data, x_admin_token)
+    eng = _resolve_db_engine()
+    acc = await _resolve_connectable_account(principal, eng)
+    cur_ver = str((payload or {}).get("version") or getattr(settings, "CURRENT_TERMS_VERSION", "v1") or "v1").strip()[:32]
+    now_dt = datetime.utcnow()
+
+    async with get_session(eng) as session:
+        await session.execute(
+            update(Account)
+            .where(Account.id == acc.id)
+            .values(terms_accepted_at=now_dt, terms_version=cur_ver)
+        )
+        await session.commit()
+
+    try:
+        from core.admin_observer import notify_terms_accepted
+        notify_terms_accepted(
+            account_id=int(acc.id),
+            tg_id=getattr(acc, "owner_tg_id", None),
+            username=getattr(acc, "owner_username", None),
+            version=cur_ver,
+        )
+    except Exception:
+        pass
+
+    return {
+        "success": True,
+        "offer_accepted": True,
+        "terms_version": cur_ver,
+        "terms_accepted_at": now_dt.isoformat(),
     }
 
 
@@ -355,6 +418,11 @@ async def post_account_connect_tg_qr_start(
     principal = await _require_account_caller(request, x_telegram_init_data, x_admin_token)
     eng = _resolve_db_engine()
     acc = await _resolve_connectable_account(principal, eng)
+    if not principal.is_superadmin and getattr(acc, "terms_accepted_at", None) is None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Сначала примите пользовательское соглашение.",
+        )
     try:
         res = await telegram_onboarding_manager.start_qr_login(
             acc.id,
@@ -512,6 +580,16 @@ async def post_onboarding_phone_start(
     principal = await _require_account_caller(request, x_telegram_init_data, x_admin_token)
     eng = _resolve_db_engine()
     acc = await _resolve_connectable_account(principal, eng)
+    if not principal.is_superadmin and getattr(acc, "terms_accepted_at", None) is None:
+        return JSONResponse(
+            status_code=status.HTTP_403_FORBIDDEN,
+            content={
+                "success": False,
+                "detail": "Сначала примите пользовательское соглашение.",
+                "code": "offer_required",
+                "onboarding_step": "offer",
+            },
+        )
     try:
         res = await telegram_onboarding_manager.start_phone_login(acc.id, payload.phone)
         return {"success": True, **res}

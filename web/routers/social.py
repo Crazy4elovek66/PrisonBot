@@ -12,6 +12,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, sta
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel
 from sqlalchemy import String, and_, cast, delete, func, or_, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import load_only
 
 from client.api.raids import RaidsAPI
@@ -1516,7 +1517,24 @@ async def get_friends_summary(account_id: int = 1, force: bool = Query(False)) -
     return summary_payload
 
 
+_FRIENDS_STATS_SYNC_LOCKS: Dict[int, asyncio.Lock] = {}
+
+
+def _get_friends_stats_sync_lock(account_id: int) -> asyncio.Lock:
+    aid = int(account_id)
+    lock = _FRIENDS_STATS_SYNC_LOCKS.get(aid)
+    if lock is None:
+        lock = asyncio.Lock()
+        _FRIENDS_STATS_SYNC_LOCKS[aid] = lock
+    return lock
+
+
 async def _sync_friends_stats_to_db(account_id: int, engine: Any, force: bool = False) -> int:
+    async with _get_friends_stats_sync_lock(account_id):
+        return await _sync_friends_stats_to_db_locked(account_id, engine, force=force)
+
+
+async def _sync_friends_stats_to_db_locked(account_id: int, engine: Any, force: bool = False) -> int:
     """
     Синхронизирует актуальный список друзей (профили + ID), урон по боссам и статус отправленных заявок
     в таблицы FriendStats, BossFriendDamageLog, FriendsCountSnapshot и SentFriendRequest.
@@ -1602,10 +1620,14 @@ async def _sync_friends_stats_to_db(account_id: int, engine: Any, force: bool = 
     from client.api.social import calculate_level_from_authority
 
     async with get_session(engine) as session:
+        from sqlalchemy.dialects.postgresql import insert as pg_insert
+        from sqlalchemy.exc import IntegrityError
+
         existing_stats = (
             await session.execute(select(FriendStats).where(FriendStats.account_id == account_id))
         ).scalars().all()
         stats_map = {s.user_id: s for s in existing_stats}
+        new_friend_rows: List[Dict[str, Any]] = []
 
         for uid in current_friend_ids:
             p = profiles_by_id.get(uid, {})
@@ -1633,24 +1655,36 @@ async def _sync_friends_stats_to_db(account_id: int, engine: Any, force: bool = 
                     fs.authority = auth
                 fs.updated_at = now
             else:
-                fs = FriendStats(
-                    account_id=account_id,
-                    user_id=uid,
-                    nickname=nick or f"Кореш {uid}",
-                    photo_url=photo,
-                    level=lvl,
-                    authority=auth,
-                    prev_authority=auth,
-                    total_damage_to_my_bosses=0,
-                    boss_hits_count=0,
-                    last_active_at=now,
-                    is_whitelisted=False,
-                    is_current_friend=True,
-                    first_seen_at=now,
-                    updated_at=now,
+                new_friend_rows.append({
+                    "account_id": account_id,
+                    "user_id": uid,
+                    "nickname": nick or f"Кореш {uid}",
+                    "photo_url": photo,
+                    "level": lvl,
+                    "authority": auth,
+                    "prev_authority": auth,
+                    "total_damage_to_my_bosses": 0,
+                    "boss_hits_count": 0,
+                    "last_active_at": now,
+                    "is_whitelisted": False,
+                    "is_current_friend": True,
+                    "first_seen_at": now,
+                    "updated_at": now,
+                })
+
+        if new_friend_rows:
+            for i in range(0, len(new_friend_rows), 200):
+                chunk = new_friend_rows[i : i + 200]
+                stmt_fs = (
+                    pg_insert(FriendStats)
+                    .values(chunk)
+                    .on_conflict_do_nothing(index_elements=["account_id", "user_id"])
                 )
-                session.add(fs)
-                stats_map[uid] = fs
+                await session.execute(stmt_fs)
+            refreshed = (
+                await session.execute(select(FriendStats).where(FriendStats.account_id == account_id))
+            ).scalars().all()
+            stats_map = {s.user_id: s for s in refreshed}
 
         if current_friend_ids:
             for uid, fs in stats_map.items():
@@ -1732,7 +1766,11 @@ async def _sync_friends_stats_to_db(account_id: int, engine: Any, force: bool = 
             if last_snap is None or last_snap.friends_count != total_now or (now - last_snap.created_at).total_seconds() >= 900:
                 session.add(FriendsCountSnapshot(account_id=account_id, friends_count=total_now, created_at=now))
 
-        await session.commit()
+        try:
+            await session.commit()
+        except IntegrityError:
+            await session.rollback()
+            logger.debug("Concurrent IntegrityError resolved gracefully in _sync_friends_stats_to_db (account_id=%s)", account_id)
     return len(current_friend_ids)
 
 

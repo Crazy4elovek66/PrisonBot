@@ -253,7 +253,6 @@ html[data-season="winter"] #seasonal-snow-layer {
   pointer-events: none;
   z-index: 1;
   overflow: hidden;
-  contain: strict;
 }
 
 html[data-season="winter"] #seasonal-snow-layer.paused .winter-flake {

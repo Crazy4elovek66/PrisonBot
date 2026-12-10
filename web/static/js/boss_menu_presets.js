@@ -15,6 +15,49 @@ let bossQueueLimitDebounceTimer = null;
 let bossQueueActiveSavePromise = null;
 let bossQueueLastMovedId = null;
 let bossQueueMovedTimer = null;
+let _bossMenuDirty = false;
+let _bossMenuSaving = false;
+
+window.isBossMenuEditing = function isBossMenuEditing() {
+  const modal = document.getElementById("modal-boss-menu");
+  const isOpen = Boolean(modal && modal.style.display && modal.style.display !== "none");
+  return Boolean(
+    isOpen
+    || _bossMenuDirty
+    || _bossMenuSaving
+    || bossQueueSaveInFlight
+    || bossQueuePendingSave
+    || bossQueueLimitDebounceTimer !== null
+  );
+};
+
+function syncBossMenuCardsInPlace() {
+  const container = document.getElementById("boss-menu-list");
+  if (!container) return;
+  const enabledQueue = getEnabledBossQueue(bossTargetsWorkingCopy);
+  const queuePosMap = new Map();
+  enabledQueue.forEach((t, idx) => queuePosMap.set(String(t.bossId), idx));
+
+  container.querySelectorAll(".boss-menu-item[data-boss-id]").forEach((card) => {
+    const bIdStr = String(card.dataset.bossId || "");
+    const pos = queuePosMap.has(bIdStr) ? queuePosMap.get(bIdStr) : -1;
+    const isEnabled = pos !== -1;
+    card.classList.toggle("in-queue", isEnabled);
+    const chk = card.querySelector(".boss-queue-toggle");
+    if (chk && chk.checked !== isEnabled) {
+      chk.checked = isEnabled;
+    }
+    const posBadge = card.querySelector(".boss-queue-pos-badge");
+    if (posBadge) {
+      posBadge.textContent = isEnabled ? `#${pos + 1}` : "";
+      posBadge.style.display = isEnabled ? "" : "none";
+    }
+    const upBtn = card.querySelector(".boss-move-up");
+    if (upBtn) upBtn.disabled = !isEnabled || pos <= 0;
+    const downBtn = card.querySelector(".boss-move-down");
+    if (downBtn) downBtn.disabled = !isEnabled || pos >= enabledQueue.length - 1;
+  });
+}
 
 const BOSS_MODE_SHORT_LABELS = {
   pacansky: "Пац",
@@ -181,6 +224,7 @@ async function flushBossQueueSave() {
   }
 
   bossQueueSaveInFlight = true;
+  _bossMenuSaving = true;
   bossQueueActiveSavePromise = (async () => {
     do {
       bossQueuePendingSave = false;
@@ -204,6 +248,7 @@ async function flushBossQueueSave() {
           }
           if (!bossQueuePendingSave) {
             bossTargetsWorkingCopy = JSON.parse(JSON.stringify(savedTargets));
+            _bossMenuDirty = false;
             updateBossQueueUI(bossTargetsWorkingCopy);
             setBossQueueSyncStatus("saved", "Сохранено ");
           }
@@ -211,6 +256,7 @@ async function flushBossQueueSave() {
       } catch (err) {
         if (seq === bossQueueRequestSeq) {
           bossQueuePendingSave = false;
+          _bossMenuDirty = false;
           bossTargetsWorkingCopy = JSON.parse(JSON.stringify(bossQueueLastConfirmed || []));
           renderBossMenuList();
           updateBossQueueUI(bossTargetsWorkingCopy);
@@ -225,6 +271,7 @@ async function flushBossQueueSave() {
     await bossQueueActiveSavePromise;
   } finally {
     bossQueueSaveInFlight = false;
+    _bossMenuSaving = false;
   }
 }
 
@@ -279,6 +326,13 @@ async function openBossMenu() {
 }
 
 function closeBossMenu() {
+  if (bossQueueLimitDebounceTimer) {
+    clearTimeout(bossQueueLimitDebounceTimer);
+    bossQueueLimitDebounceTimer = null;
+    flushBossQueueSave();
+  } else if (_bossMenuDirty) {
+    flushBossQueueSave();
+  }
   const modal = document.getElementById("modal-boss-menu");
   if (modal) modal.style.display = "none";
 }
@@ -575,8 +629,9 @@ function renderBossMenuList() {
         }
         if (String(bossQueueLastMovedId) === bIdStr) bossQueueLastMovedId = null;
       }
-      renderBossMenuList();
-      scheduleBossQueueSave({ immediate: true });
+      _bossMenuDirty = true;
+      syncBossMenuCardsInPlace();
+      scheduleBossQueueSave({ immediate: false, debounceMs: 400 });
     });
 
     item.querySelectorAll(".boss-mode-pill").forEach(pBtn => {

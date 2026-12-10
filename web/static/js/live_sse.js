@@ -23,7 +23,12 @@ const liveSyncClient = (() => {
     if (slice === "profile") renderProfileData(data);
     else if (slice === "state") applyStateData(data);
     else if (slice === "config" && data) {
+      const editingBoss = typeof window.isBossMenuEditing === "function" && window.isBossMenuEditing();
+      const prevTargets = editingBoss && botConfig ? botConfig.boss_targets : undefined;
       botConfig = data;
+      if (editingBoss && prevTargets !== undefined) {
+        botConfig.boss_targets = prevTargets;
+      }
       updateConfigUI(botConfig);
     } else if (slice === "boss") renderBossData(data);
     else if (slice === "talents" && data) {
@@ -127,7 +132,12 @@ const liveSyncClient = (() => {
       renderBossTalentsWidget(patch.talents);
     }
     if (patch.config && typeof patch.config === "object") {
+      const editingBoss = typeof window.isBossMenuEditing === "function" && window.isBossMenuEditing();
+      const prevTargets = editingBoss && botConfig ? botConfig.boss_targets : undefined;
       botConfig = { ...(botConfig || {}), ...patch.config };
+      if (editingBoss && prevTargets !== undefined) {
+        botConfig.boss_targets = prevTargets;
+      }
       updateConfigUI(botConfig);
     }
     if (patch.scheduler && typeof patch.scheduler === "object") {

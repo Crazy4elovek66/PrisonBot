@@ -2,6 +2,7 @@ from datetime import datetime, timezone
 import json
 from typing import Any, Dict, List, Optional
 from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from core.config import MSK_TZ
@@ -23,7 +24,7 @@ _BOSS_MODE_ALIASES = {
 
 
 async def get_or_create_config(account_id: int, engine: Optional[AsyncEngine] = None):
-    """Получение или создание динамического конфига BotConfig для аккаунта."""
+    """Получение или атомарное создание динамического конфига BotConfig для аккаунта."""
     async with get_session(engine) as session:
         stmt = select(BotConfig).where(BotConfig.account_id == account_id)
         res = await session.execute(stmt)
@@ -31,10 +32,15 @@ async def get_or_create_config(account_id: int, engine: Optional[AsyncEngine] = 
         if not cfg:
             from core.status_guard_settings import get_global_status_guard_enabled
             global_sg = await get_global_status_guard_enabled(session=session)
-            cfg = BotConfig(account_id=account_id, status_guard_enabled=global_sg)
-            session.add(cfg)
+            ins_stmt = (
+                pg_insert(BotConfig)
+                .values(account_id=account_id, status_guard_enabled=global_sg)
+                .on_conflict_do_nothing(index_elements=["account_id"])
+            )
+            await session.execute(ins_stmt)
             await session.commit()
-            await session.refresh(cfg)
+            res = await session.execute(stmt)
+            cfg = res.scalar_one()
         return cfg
 
 

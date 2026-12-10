@@ -237,6 +237,26 @@ function _obRenderSuspendedScreen() {
   `;
 }
 
+function _obRenderOfferScreen() {
+  return `
+    <div class="ob-panel">
+      <div class="ob-brand-head">
+        <div class="ob-title">Пользовательское соглашение</div>
+        <div class="ob-subtitle">Перед входом ознакомьтесь с условиями использования ObwakBot</div>
+      </div>
+      <div class="ob-offer-body">
+        <ul>
+          <li>Бот автоматизирует игровые действия исключительно по вашей инициативе и вашим настройкам.</li>
+          <li>Личные переписки в Telegram не читаются и не сохраняются; данные сессии хранятся в зашифрованном виде.</li>
+          <li>Вы можете в любой момент отключить сессию в настройках Telegram или остановить автоматизацию.</li>
+        </ul>
+      </div>
+      <div id="ob-error-box" class="ob-error" style="display:none;"></div>
+      <button type="button" id="ob-btn-accept-offer" class="btn btn-primary ob-btn-full ob-btn-lg">Принять и продолжить</button>
+    </div>
+  `;
+}
+
 function _obRenderConnectScreen(me, isReconnect) {
   const telethonOk = me.telethon_available !== false;
   const closeBtn = isReconnect
@@ -484,6 +504,21 @@ function _obBindHandlers(me, isReconnect) {
       } catch (e) {
         _obSetError(e.message);
         btnReg.disabled = false;
+      }
+    };
+  }
+
+  const btnAcceptOffer = document.getElementById("ob-btn-accept-offer");
+  if (btnAcceptOffer) {
+    btnAcceptOffer.onclick = async () => {
+      _obSetError("");
+      btnAcceptOffer.disabled = true;
+      try {
+        await _obRequest("/account/accept-offer", { method: "POST", body: {} });
+        await checkOnboardingGate({ onConnected: _obOnConnectedCb });
+      } catch (e) {
+        _obSetError(e.message);
+        btnAcceptOffer.disabled = false;
       }
     };
   }
@@ -838,14 +873,16 @@ function renderOnboardingGate(me, isReconnect) {
   if (!gate) return;
 
   let html = "";
-  if (isReconnect) {
-    html = _obRenderConnectScreen(me, true);
-  } else if (!me.registered) {
+  if (!me.registered && !isReconnect) {
     html = _obRenderRegisterScreen(me);
   } else if (me.status === "waitlisted") {
     html = _obRenderWaitlistScreen(me);
   } else if (me.status === "suspended") {
     html = _obRenderSuspendedScreen();
+  } else if (me && me.offer_accepted === false && !me.is_superadmin) {
+    html = _obRenderOfferScreen(me);
+  } else if (isReconnect) {
+    html = _obRenderConnectScreen(me, true);
   } else {
     html = _obRenderConnectScreen(me, false);
   }
@@ -853,7 +890,7 @@ function renderOnboardingGate(me, isReconnect) {
   gate.innerHTML = html;
   gate.style.display = "flex";
   _obBindHandlers(me, Boolean(isReconnect));
-  if (me && me.registered && me.status !== "waitlisted" && me.status !== "suspended") {
+  if (me && me.registered && me.status !== "waitlisted" && me.status !== "suspended" && me.offer_accepted !== false) {
     _obSyncServerOnboardingStatus();
   }
   if (!_obVisibilityBound && typeof document !== "undefined") {

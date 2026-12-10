@@ -793,8 +793,10 @@ function updateConfigUI(cfg) {
     cb.disabled = !tgEnabled;
   });
 
-  // Sync Boss Queue UI
-  updateBossQueueUI(cfg.boss_targets || []);
+  // Sync Boss Queue UI (skip if Boss Menu is actively being edited)
+  if (!(typeof window.isBossMenuEditing === "function" && window.isBossMenuEditing())) {
+    updateBossQueueUI(cfg.boss_targets || []);
+  }
 
   // Sync Boss Auto-Buy Keys UI
   syncBossAutoBuyKeysUI(cfg);
