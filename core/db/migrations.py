@@ -400,3 +400,35 @@ def _migrate_performance_indexes(connection) -> None:
     )
     for sql in stmts:
         connection.execute(text(sql))
+
+
+def _migrate_daily_boss_combos(connection) -> None:
+    """Создает общую суточную таблицу daily_boss_combos и уникальный индекс (PostgreSQL 18 + legacy SQLite)."""
+    id_col = "SERIAL PRIMARY KEY" if _is_pg(connection) else "INTEGER PRIMARY KEY AUTOINCREMENT"
+    ts_col = "TIMESTAMPTZ DEFAULT NOW() NOT NULL" if _is_pg(connection) else "DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL"
+    connection.execute(
+        text(
+            f"""
+            CREATE TABLE IF NOT EXISTS daily_boss_combos (
+                id {id_col},
+                day_msk VARCHAR(10) NOT NULL,
+                boss_id INTEGER NOT NULL,
+                boss_name VARCHAR(120) NOT NULL DEFAULT '',
+                combo_mode VARCHAR(32) NOT NULL,
+                sequence_json TEXT NOT NULL DEFAULT '[]',
+                rewards_json TEXT NOT NULL DEFAULT '{{}}',
+                cost_rubles INTEGER NOT NULL DEFAULT 0,
+                cost_breakdown_json TEXT NOT NULL DEFAULT '{{}}',
+                source VARCHAR(32) NOT NULL DEFAULT 'pending',
+                solver_name VARCHAR(128) DEFAULT NULL,
+                updated_at {ts_col}
+            )
+            """
+        )
+    )
+    connection.execute(text("CREATE INDEX IF NOT EXISTS ix_daily_boss_combos_day_msk ON daily_boss_combos (day_msk);"))
+    connection.execute(text("CREATE INDEX IF NOT EXISTS ix_daily_boss_combos_boss_id ON daily_boss_combos (boss_id);"))
+    connection.execute(
+        text("CREATE UNIQUE INDEX IF NOT EXISTS uq_daily_boss_combos_day_boss_mode ON daily_boss_combos (day_msk, boss_id, combo_mode);")
+    )
+

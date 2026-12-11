@@ -640,6 +640,28 @@ class SystemMetricsHistory(Base):
     )
 
 
+class DailyBossCombo(Base):
+    """Суточная таблица комбо боссов на текущую дату МСК (общая для всей платформы)."""
+    __tablename__ = "daily_boss_combos"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    day_msk = Column(String(10), nullable=False, index=True)  # "YYYY-MM-DD"
+    boss_id = Column(Integer, nullable=False, index=True)
+    boss_name = Column(String(120), nullable=False, default="")
+    combo_mode = Column(String(32), nullable=False)  # "pacansky" | "blotnoy" | "avtoritetny"
+    sequence_json = Column(Text, nullable=False, default="[]")
+    rewards_json = Column(Text, nullable=False, default="{}")
+    cost_rubles = Column(Integer, nullable=False, default=0)
+    cost_breakdown_json = Column(Text, nullable=False, default="{}")
+    source = Column(String(32), nullable=False, default="pending")  # "game_api" | "solved_live" | "community" | "pending"
+    solver_name = Column(String(128), nullable=True)
+    updated_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False)
+
+    __table_args__ = (
+        UniqueConstraint("day_msk", "boss_id", "combo_mode", name="uq_daily_boss_combos_day_boss_mode"),
+    )
+
+
 class PlatformSetting(Base):
     """Глобальные персистентные настройки платформы (слоты, режим регистрации, сезонные события)."""
     __tablename__ = "platform_settings"

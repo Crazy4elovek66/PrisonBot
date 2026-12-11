@@ -25,6 +25,7 @@ from core.db.migrations import (
     _migrate_cleanup_obsolete_boss_targets,
     _migrate_cleanup_garbage_status_texts,
     _migrate_performance_indexes,
+    _migrate_daily_boss_combos,
 )
 
 logger = logging.getLogger(__name__)
@@ -175,6 +176,7 @@ async def init_db(engine: Optional[AsyncEngine] = None) -> None:
         await conn.execute(text("CREATE INDEX IF NOT EXISTS idx_action_logs_acc_created ON action_logs (account_id, created_at);"))
         await conn.execute(text("CREATE INDEX IF NOT EXISTS idx_tracked_candidates_obshak_seen ON tracked_candidates (obshak_type, last_seen_at);"))
         await conn.run_sync(_migrate_performance_indexes)
+        await conn.run_sync(_migrate_daily_boss_combos)
         await conn.execute(
             text(
                 """

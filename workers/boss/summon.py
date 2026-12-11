@@ -61,9 +61,14 @@ class BossSummonMixin:
                 limit_val = max(1, min(50, int(raw_limit if raw_limit is not None else 7)))
             except (ValueError, TypeError):
                 limit_val = 7
+            raw_cm = item.get("combo_mode") if item.get("combo_mode") is not None else item.get("comboMode")
+            cm_str = str(raw_cm).strip().lower() if raw_cm else None
+            if cm_str not in ("pacansky", "blotnoy", "avtoritetny"):
+                cm_str = None
             return {
                 "bossId": b_id,
                 "mode": normalize_boss_mode(item.get("mode"), default="pacansky"),
+                "combo_mode": cm_str,
                 "limit": limit_val,
                 "name": item.get("name") or item.get("bossName"),
                 "enabled": True,
@@ -918,8 +923,12 @@ class BossSummonMixin:
                     await self._transition_pause()
 
                 try:
-                    logger.info(f"Пресет '{active_preset.name}': призыв босса ID={b_id_int} {step['bossName']} (режим {b_mode})...")
-                    summon_res = await self.api.start_battle(boss_id=b_id_int, mode=b_mode)
+                    step_combo_mode = step.get("combo_mode") or step.get("comboMode") or None
+                    logger.info(f"Пресет '{active_preset.name}': призыв босса ID={b_id_int} {step['bossName']} (режим {b_mode}, комбо {step_combo_mode})...")
+                    if step_combo_mode:
+                        summon_res = await self.api.start_battle(boss_id=b_id_int, mode=b_mode, combo_mode=step_combo_mode)
+                    else:
+                        summon_res = await self.api.start_battle(boss_id=b_id_int, mode=b_mode)
                     if summon_res.get("success") is not False:
                         sess_obj = (summon_res.get("session") or summon_res) if isinstance(summon_res, dict) else {}
                         await self._save_active_boss_context(
@@ -1158,7 +1167,11 @@ class BossSummonMixin:
                         f"mode={b_mode}, queue_position={q_idx + 1}/{len(normalized_targets)}, "
                         f"daily_wins={daily_wins}/{b_limit}"
                     )
-                    summon_res = await self.api.start_battle(boss_id=b_id_int, mode=b_mode)
+                    target_combo_mode = target.get("combo_mode") or target.get("comboMode") or None
+                    if target_combo_mode:
+                        summon_res = await self.api.start_battle(boss_id=b_id_int, mode=b_mode, combo_mode=target_combo_mode)
+                    else:
+                        summon_res = await self.api.start_battle(boss_id=b_id_int, mode=b_mode)
                     if summon_res.get("success") is not False:
                         sess_obj = (summon_res.get("session") or summon_res) if isinstance(summon_res, dict) else {}
                         await self._save_active_boss_context(

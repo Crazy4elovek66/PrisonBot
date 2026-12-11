@@ -55,7 +55,7 @@
   </style>
   <script>
     (function () {
-      var allowed = ["main", "home", "bosses", "prisons", "wardrobe", "routine", "poker", "fartovy", "wheel", "zaruby", "sled", "friends", "raids", "notifications", "settings"];
+      var allowed = ["main", "home", "bosses", "combo", "prisons", "wardrobe", "routine", "poker", "fartovy", "wheel", "zaruby", "sled", "friends", "raids", "notifications", "settings"];
       var hash = (window.location.hash || "").replace(/^#/, "").trim();
       if (hash === "home") hash = "main";
       var saved = "";
@@ -167,6 +167,13 @@
           <span class="nav-icon-metal" aria-hidden="true"><svg viewBox="0 0 24 24" class="cc-nav-svg"><path d="M12 2C7.58 2 4 5.36 4 9.5c0 2.52 1.33 4.74 3.35 6.08L7 19.5A1.5 1.5 0 0 0 8.5 21h7a1.5 1.5 0 0 0 1.5-1.5l-.35-3.92C18.67 14.24 20 12.02 20 9.5 20 5.36 16.42 2 12 2Zm-3 9.5a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3Zm6 0a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3Zm-4.5 5.5v2h1v-2h1v2h1v-2h1v2h-5v-2h1Z"/></svg></span>
         </span>
         <span>Боссы</span>
+      </div>
+      <div class="drawer-item" data-sec="combo">
+        <span class="item-icon">
+          <span class="nav-icon-stock"><img class="nav-icon-img" src="assets/icons/boss.webp?v=20261207_03" alt="" loading="eager"></span>
+          <span class="nav-icon-metal" aria-hidden="true"><svg viewBox="0 0 24 24" class="cc-nav-svg" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg></span>
+        </span>
+        <span>Комбо</span>
       </div>
       <div class="drawer-item" data-sec="prisons">
         <span class="item-icon">
@@ -616,6 +623,42 @@
     </section>
 
     <!-- ----------------------------------------------------------------------
+         SECTION: КОМБО БОССОВ (ЕЖЕДНЕВНАЯ ТАБЛИЦА 00:00 МСК)
+         ---------------------------------------------------------------------- -->
+    <section id="sec-combo" class="section-pane">
+      <div class="card combo-header-card">
+        <div class="combo-header-top">
+          <div>
+            <h2 class="combo-title" id="combo-day-title">Комбо на сегодня (МСК)</h2>
+            <div class="combo-tariffs-note">Яд 18р | Самопал 5р | Финка 4р | Сброс рукопашки 3р</div>
+          </div>
+          <div class="combo-header-actions">
+            <span id="combo-reset-timer" class="combo-timer-pill" title="До суточного сброса в 00:00 МСК">Сброс: --:--:--</span>
+            <button id="btn-combo-refresh" type="button" class="btn btn-secondary btn-sm">Обновить</button>
+          </div>
+        </div>
+
+        <div class="combo-filters-row">
+          <input id="combo-search-input" type="search" class="input combo-search-input" placeholder="Поиск босса..." autocomplete="off">
+          <div id="combo-mode-filters" class="combo-mode-filters">
+            <button type="button" class="filter-pill active" data-cmode="all">Все</button>
+            <button type="button" class="filter-pill" data-cmode="pacansky">Пацанский</button>
+            <button type="button" class="filter-pill" data-cmode="blotnoy">Блатной</button>
+            <button type="button" class="filter-pill" data-cmode="avtoritetny">Авторитетный</button>
+          </div>
+          <label class="combo-only-solved-label">
+            <input type="checkbox" id="combo-only-solved">
+            <span>Только с известной комбинацией</span>
+          </label>
+        </div>
+      </div>
+
+      <div id="combo-daily-list" class="combo-daily-list">
+        <div class="card" style="text-align:center;color:var(--muted-foreground);">Загрузка комбо...</div>
+      </div>
+    </section>
+
+    <!-- ----------------------------------------------------------------------
          SECTION: РЕЙДЫ И НОВОСТИ
          ---------------------------------------------------------------------- -->
     <!-- ----------------------------------------------------------------------
@@ -953,6 +996,42 @@
     </section>
 
     <!-- ----------------------------------------------------------------------
+         SECTION: КОМБО БОССОВ (ЕЖЕДНЕВНАЯ ТАБЛИЦА 00:00 МСК)
+         ---------------------------------------------------------------------- -->
+    <section id="sec-combo" class="section-pane">
+      <div class="card combo-header-card">
+        <div class="combo-header-top">
+          <div>
+            <h2 class="combo-title" id="combo-day-title">Комбо на сегодня (МСК)</h2>
+            <div class="combo-tariffs-note">Яд 18р | Самопал 5р | Финка 4р | Сброс рукопашки 3р</div>
+          </div>
+          <div class="combo-header-actions">
+            <span id="combo-reset-timer" class="combo-timer-pill" title="До суточного сброса в 00:00 МСК">Сброс: --:--:--</span>
+            <button id="btn-combo-refresh" type="button" class="btn btn-secondary btn-sm">Обновить</button>
+          </div>
+        </div>
+
+        <div class="combo-filters-row">
+          <input id="combo-search-input" type="search" class="input combo-search-input" placeholder="Поиск босса..." autocomplete="off">
+          <div id="combo-mode-filters" class="combo-mode-filters">
+            <button type="button" class="filter-pill active" data-cmode="all">Все</button>
+            <button type="button" class="filter-pill" data-cmode="pacansky">Пацанский</button>
+            <button type="button" class="filter-pill" data-cmode="blotnoy">Блатной</button>
+            <button type="button" class="filter-pill" data-cmode="avtoritetny">Авторитетный</button>
+          </div>
+          <label class="combo-only-solved-label">
+            <input type="checkbox" id="combo-only-solved">
+            <span>Только с известной комбинацией</span>
+          </label>
+        </div>
+      </div>
+
+      <div id="combo-daily-list" class="combo-daily-list">
+        <div class="card" style="text-align:center;color:var(--muted-foreground);">Загрузка комбо...</div>
+      </div>
+    </section>
+
+    <!-- ----------------------------------------------------------------------
          SECTION: РЕЙДЫ И НОВОСТИ
          ---------------------------------------------------------------------- -->
     <!-- ----------------------------------------------------------------------
@@ -1073,6 +1152,42 @@
         <div id="masters-catalog-grid" class="masters-grid prisons-grid">
           <!-- Rendered by JS -->
         </div>
+      </div>
+    </section>
+
+    <!-- ----------------------------------------------------------------------
+         SECTION: КОМБО БОССОВ (ЕЖЕДНЕВНАЯ ТАБЛИЦА 00:00 МСК)
+         ---------------------------------------------------------------------- -->
+    <section id="sec-combo" class="section-pane">
+      <div class="card combo-header-card">
+        <div class="combo-header-top">
+          <div>
+            <h2 class="combo-title" id="combo-day-title">Комбо на сегодня (МСК)</h2>
+            <div class="combo-tariffs-note">Яд 18р | Самопал 5р | Финка 4р | Сброс рукопашки 3р</div>
+          </div>
+          <div class="combo-header-actions">
+            <span id="combo-reset-timer" class="combo-timer-pill" title="До суточного сброса в 00:00 МСК">Сброс: --:--:--</span>
+            <button id="btn-combo-refresh" type="button" class="btn btn-secondary btn-sm">Обновить</button>
+          </div>
+        </div>
+
+        <div class="combo-filters-row">
+          <input id="combo-search-input" type="search" class="input combo-search-input" placeholder="Поиск босса..." autocomplete="off">
+          <div id="combo-mode-filters" class="combo-mode-filters">
+            <button type="button" class="filter-pill active" data-cmode="all">Все</button>
+            <button type="button" class="filter-pill" data-cmode="pacansky">Пацанский</button>
+            <button type="button" class="filter-pill" data-cmode="blotnoy">Блатной</button>
+            <button type="button" class="filter-pill" data-cmode="avtoritetny">Авторитетный</button>
+          </div>
+          <label class="combo-only-solved-label">
+            <input type="checkbox" id="combo-only-solved">
+            <span>Только с известной комбинацией</span>
+          </label>
+        </div>
+      </div>
+
+      <div id="combo-daily-list" class="combo-daily-list">
+        <div class="card" style="text-align:center;color:var(--muted-foreground);">Загрузка комбо...</div>
       </div>
     </section>
 
@@ -1286,6 +1401,42 @@
         <div id="wardrobe-cameras-grid" class="cameras-grid">
           <!-- Rendered by JS -->
         </div>
+      </div>
+    </section>
+
+    <!-- ----------------------------------------------------------------------
+         SECTION: КОМБО БОССОВ (ЕЖЕДНЕВНАЯ ТАБЛИЦА 00:00 МСК)
+         ---------------------------------------------------------------------- -->
+    <section id="sec-combo" class="section-pane">
+      <div class="card combo-header-card">
+        <div class="combo-header-top">
+          <div>
+            <h2 class="combo-title" id="combo-day-title">Комбо на сегодня (МСК)</h2>
+            <div class="combo-tariffs-note">Яд 18р | Самопал 5р | Финка 4р | Сброс рукопашки 3р</div>
+          </div>
+          <div class="combo-header-actions">
+            <span id="combo-reset-timer" class="combo-timer-pill" title="До суточного сброса в 00:00 МСК">Сброс: --:--:--</span>
+            <button id="btn-combo-refresh" type="button" class="btn btn-secondary btn-sm">Обновить</button>
+          </div>
+        </div>
+
+        <div class="combo-filters-row">
+          <input id="combo-search-input" type="search" class="input combo-search-input" placeholder="Поиск босса..." autocomplete="off">
+          <div id="combo-mode-filters" class="combo-mode-filters">
+            <button type="button" class="filter-pill active" data-cmode="all">Все</button>
+            <button type="button" class="filter-pill" data-cmode="pacansky">Пацанский</button>
+            <button type="button" class="filter-pill" data-cmode="blotnoy">Блатной</button>
+            <button type="button" class="filter-pill" data-cmode="avtoritetny">Авторитетный</button>
+          </div>
+          <label class="combo-only-solved-label">
+            <input type="checkbox" id="combo-only-solved">
+            <span>Только с известной комбинацией</span>
+          </label>
+        </div>
+      </div>
+
+      <div id="combo-daily-list" class="combo-daily-list">
+        <div class="card" style="text-align:center;color:var(--muted-foreground);">Загрузка комбо...</div>
       </div>
     </section>
 
@@ -1698,6 +1849,42 @@
         <div style="display: flex; gap: 8px;">
           <button id="btn-open-baul" class="btn btn-primary" style="flex: 1;"><svg class="ui-svg-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/></svg> Открыть баул</button>
         </div>
+      </div>
+    </section>
+
+    <!-- ----------------------------------------------------------------------
+         SECTION: КОМБО БОССОВ (ЕЖЕДНЕВНАЯ ТАБЛИЦА 00:00 МСК)
+         ---------------------------------------------------------------------- -->
+    <section id="sec-combo" class="section-pane">
+      <div class="card combo-header-card">
+        <div class="combo-header-top">
+          <div>
+            <h2 class="combo-title" id="combo-day-title">Комбо на сегодня (МСК)</h2>
+            <div class="combo-tariffs-note">Яд 18р | Самопал 5р | Финка 4р | Сброс рукопашки 3р</div>
+          </div>
+          <div class="combo-header-actions">
+            <span id="combo-reset-timer" class="combo-timer-pill" title="До суточного сброса в 00:00 МСК">Сброс: --:--:--</span>
+            <button id="btn-combo-refresh" type="button" class="btn btn-secondary btn-sm">Обновить</button>
+          </div>
+        </div>
+
+        <div class="combo-filters-row">
+          <input id="combo-search-input" type="search" class="input combo-search-input" placeholder="Поиск босса..." autocomplete="off">
+          <div id="combo-mode-filters" class="combo-mode-filters">
+            <button type="button" class="filter-pill active" data-cmode="all">Все</button>
+            <button type="button" class="filter-pill" data-cmode="pacansky">Пацанский</button>
+            <button type="button" class="filter-pill" data-cmode="blotnoy">Блатной</button>
+            <button type="button" class="filter-pill" data-cmode="avtoritetny">Авторитетный</button>
+          </div>
+          <label class="combo-only-solved-label">
+            <input type="checkbox" id="combo-only-solved">
+            <span>Только с известной комбинацией</span>
+          </label>
+        </div>
+      </div>
+
+      <div id="combo-daily-list" class="combo-daily-list">
+        <div class="card" style="text-align:center;color:var(--muted-foreground);">Загрузка комбо...</div>
       </div>
     </section>
 
@@ -3278,6 +3465,7 @@
   <script src="js/raids.js?v=20261207_03"></script>
   <script src="js/games_ui.js?v=20261207_03"></script>
   <script src="js/sled.js?v=20261207_03"></script>
+  <script src="js/combo.js?v=20261207_03"></script>
 </body>
 
 </html>

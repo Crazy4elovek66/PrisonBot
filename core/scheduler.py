@@ -749,7 +749,49 @@ def register_global_maintenance_job(scheduler: AsyncIOScheduler, db_engine: Any)
         max_instances=1,
     )
     register_pending_auth_cleanup_job(scheduler, db_engine)
+    register_global_combo_sync_job(scheduler, db_engine)
     return job_id
+
+
+def register_global_combo_sync_job(scheduler: AsyncIOScheduler, db_engine: Any) -> str:
+    """Регистрирует глобальное обновление комбо в 00:00:15 МСК и фоновый сбор разгаданных комбо раз в 20 мин."""
+    from client.api.combo import sync_daily_combos_from_game
+    from core.runtime_registry import get_lifecycle_manager
+
+    cron_id = "global_daily_combo_sync_msk"
+    poll_id = "global_daily_combo_poll"
+    msk_tz = timezone(timedelta(hours=3))
+
+    async def _run_combo_sync() -> None:
+        try:
+            await sync_daily_combos_from_game(
+                db_engine,
+                lifecycle_manager=get_lifecycle_manager(),
+            )
+        except Exception as exc:
+            logger.debug("Ошибка плановой синхронизации комбо: %s", exc)
+
+    scheduler.add_job(
+        _run_combo_sync,
+        trigger=CronTrigger(hour=0, minute=0, second=15, timezone=msk_tz),
+        id=cron_id,
+        name="Global Daily Combo Sync 00:00:15 MSK",
+        replace_existing=True,
+        max_instances=1,
+        coalesce=True,
+        misfire_grace_time=3600,
+    )
+    scheduler.add_job(
+        _run_combo_sync,
+        trigger="interval",
+        minutes=20,
+        id=poll_id,
+        name="Global Daily Combo Poll (20m)",
+        replace_existing=True,
+        max_instances=1,
+        coalesce=True,
+    )
+    return cron_id
 
 
 def register_pending_auth_cleanup_job(scheduler: AsyncIOScheduler, db_engine: Any) -> str:

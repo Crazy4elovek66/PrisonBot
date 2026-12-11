@@ -4,6 +4,7 @@ from web.routers.accounts import public_subrouter as accounts_public_router
 from web.routers.assets import public_subrouter as assets_public_router
 from web.routers.assets import router as assets_router
 from web.routers.bosses import router as bosses_router
+from web.routers.combo import router as combo_router
 from web.routers.games import router as games_router
 from web.routers.notifications import router as notifications_router
 from web.routers.prisons import router as prisons_router
@@ -28,6 +29,7 @@ def include_all_routers(api_router: APIRouter, public_router: APIRouter) -> None
     api_router.include_router(notifications_router)
     api_router.include_router(profile_router)
     api_router.include_router(bosses_router)
+    api_router.include_router(combo_router)
     api_router.include_router(prisons_router)
     api_router.include_router(wardrobe_router)
     api_router.include_router(games_router)

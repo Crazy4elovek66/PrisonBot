@@ -418,7 +418,7 @@ class CatalogSyncService:
                     else:
                         cur = by_id[bid_int]
                         changed = False
-                        for fk in ("baseHp", "hp", "keyLabel", "requiredKeyBossId", "requiredKeyBossName", "requiredKeysCount", "categoryId"):
+                        for fk in ("baseHp", "hp", "keyLabel", "requiredKeyBossId", "requiredKeyBossName", "requiredKeysCount", "categoryId", "combos"):
                             if lb.get(fk) and lb.get(fk) != cur.get(fk):
                                 cur[fk] = lb[fk]
                                 changed = True

@@ -367,11 +367,18 @@ class BossAPI:
                         target["unlockReason"] = str(boss_data["unlockReason"])
                     if "cooldownSeconds" in boss_data and boss_data["cooldownSeconds"] is not None:
                         target["cooldownSeconds"] = int(boss_data["cooldownSeconds"])
+                    if isinstance(boss_data.get("combos"), dict):
+                        target["combos"] = boss_data["combos"]
+                    elif isinstance(item.get("combos"), dict):
+                        target["combos"] = item["combos"]
+                    if isinstance(target.get("combos"), dict):
+                        target["comboModes"] = target["combos"]
                 else:
                     base_hp = int(boss_data.get("hp") or boss_data.get("baseHp") or 0)
                     kr = boss_data.get("keysRequired") or {}
                     acc_obj = item.get("access") or boss_data.get("access")
                     parsed_modes = _normalize_live_boss_modes(boss_data, item, base_hp)
+                    live_combos = boss_data.get("combos") if isinstance(boss_data.get("combos"), dict) else (item.get("combos") if isinstance(item.get("combos"), dict) else None)
                     bosses_by_id[b_id] = {
                         "id": b_id,
                         "name": boss_data.get("name") or boss_data.get("title") or f"Босс #{b_id}",
@@ -381,6 +388,8 @@ class BossAPI:
                         "baseHp": base_hp,
                         "hp": base_hp,
                         "modes": parsed_modes,
+                        "combos": live_combos,
+                        "comboModes": live_combos,
                         "requiredKeyBossId": kr.get("bossId"),
                         "requiredKeyBossName": kr.get("bossName"),
                         "requiredKeysCount": kr.get("count", 0),

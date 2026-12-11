@@ -585,6 +585,22 @@ function renderBossMenuList() {
           <span>В одного</span>
         </button>
       </div>
+      ${(() => {
+        const cModes = b.combos || b.comboModes;
+        if (!cModes || typeof cModes !== "object" || Object.keys(cModes).length === 0) return "";
+        const savedCm = (savedTarget && (savedTarget.combo_mode || savedTarget.comboMode)) || "";
+        return `
+          <div style="display:flex;align-items:center;gap:6px;margin-top:6px;font-size:11px;">
+            <span style="color:var(--muted-foreground);">Режим комбо:</span>
+            <select class="boss-combo-mode-select btn btn-secondary btn-sm" data-boss-id="${b.id}" style="padding:2px 6px;font-size:11px;">
+              <option value="" ${!savedCm ? "selected" : ""}>Без комбо</option>
+              ${cModes.pacansky ? `<option value="pacansky" ${savedCm === "pacansky" ? "selected" : ""}>Пацанский</option>` : ""}
+              ${cModes.blotnoy ? `<option value="blotnoy" ${savedCm === "blotnoy" ? "selected" : ""}>Блатной</option>` : ""}
+              ${cModes.avtoritetny ? `<option value="avtoritetny" ${savedCm === "avtoritetny" ? "selected" : ""}>Авторитетный</option>` : ""}
+            </select>
+          </div>
+        `;
+      })()}
 
       <!-- Drop Block -->
       <div class="boss-drop-block" data-boss-id="${b.id}">
@@ -667,6 +683,28 @@ function renderBossMenuList() {
         }
       });
     });
+
+    const comboSelect = item.querySelector(".boss-combo-mode-select");
+    if (comboSelect) {
+      comboSelect.addEventListener("change", () => {
+        const cmVal = comboSelect.value || null;
+        const idx = bossTargetsWorkingCopy.findIndex(t => String(t.bossId) === bIdStr);
+        if (idx !== -1) {
+          bossTargetsWorkingCopy[idx].combo_mode = cmVal;
+          scheduleBossQueueSave({ immediate: true });
+        } else if (chk.checked) {
+          bossTargetsWorkingCopy.push({
+            bossId: b.id,
+            name: b.name,
+            mode: currentMode,
+            combo_mode: cmVal,
+            limit: winLimit,
+            enabled: true,
+          });
+          scheduleBossQueueSave({ immediate: true });
+        }
+      });
+    }
 
     const limitInput = item.querySelector(".boss-limit-input");
     if (limitInput) {
@@ -772,6 +810,7 @@ document.getElementById("boss-menu-search")?.addEventListener("input", (e) => {
 // ============================================================================
 let selectedSingleBossId = null;
 let selectedSingleBossMode = "pacansky";
+let selectedSingleBossComboMode = null;
 let singleBossSearchQuery = "";
 let singleBossCategoryFilter = "all";
 
@@ -926,6 +965,25 @@ function renderSingleBossAttackList() {
           <span>В одного</span>
         </button>
       </div>
+      ${(() => {
+        const cModes = b.combos || b.comboModes;
+        if (!cModes || typeof cModes !== "object" || Object.keys(cModes).length === 0) return "";
+        const activeCm = isSelected ? (selectedSingleBossComboMode || "") : "";
+        const cmReward = activeCm && cModes[activeCm] ? cModes[activeCm] : null;
+        const cmDesc = cmReward
+          ? `Награда комбо: +${cmReward.authority || 0} авт.${(cmReward.currencyChoice || []).map(c => `, +${c.amount} ${c.type}`).join("")}${cmReward.stash ? `, шмот x${cmReward.stash.count}` : ""}`
+          : "";
+        return `
+          <div class="single-combo-mode-selector" style="display:flex;gap:4px;margin-top:6px;flex-wrap:wrap;align-items:center;">
+            <span style="font-size:11px;color:var(--muted-foreground);margin-right:4px;">Комбо:</span>
+            <button type="button" class="boss-combo-pill boss-mode-pill ${!activeCm ? 'active' : ''}" data-cmode="">Без комбо</button>
+            ${cModes.pacansky ? `<button type="button" class="boss-combo-pill boss-mode-pill ${activeCm === 'pacansky' ? 'active' : ''}" data-cmode="pacansky">Пацанский</button>` : ""}
+            ${cModes.blotnoy ? `<button type="button" class="boss-combo-pill boss-mode-pill ${activeCm === 'blotnoy' ? 'active' : ''}" data-cmode="blotnoy">Блатной</button>` : ""}
+            ${cModes.avtoritetny ? `<button type="button" class="boss-combo-pill boss-mode-pill ${activeCm === 'avtoritetny' ? 'active' : ''}" data-cmode="avtoritetny">Авторитетный</button>` : ""}
+          </div>
+          ${cmDesc ? `<div style="font-size:11px;color:#fbbf24;margin-top:4px;">${escapeHtml(cmDesc)}</div>` : ""}
+        `;
+      })()}
 
       <!-- Loot Drop Section -->
       <div class="boss-drop-section" style="margin-top: 8px; border-top: 1px solid rgba(255,255,255,0.05); padding-top: 6px;">
@@ -963,6 +1021,17 @@ function renderSingleBossAttackList() {
       });
     });
 
+    item.querySelectorAll(".single-combo-mode-selector .boss-combo-pill").forEach(cBtn => {
+      cBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        if (isLocked) return;
+        const cm = cBtn.getAttribute("data-cmode") || null;
+        selectedSingleBossId = b.id;
+        selectedSingleBossComboMode = cm;
+        renderSingleBossAttackList();
+      });
+    });
+
     bindLootClickHandlers(item, b, currentMode);
     container.appendChild(item);
   });
@@ -981,7 +1050,11 @@ document.getElementById("btn-execute-single-boss-attack")?.addEventListener("cli
   try {
     const res = await apiFetch("/actions/boss/start", {
       method: "POST",
-      body: JSON.stringify({ bossId: selectedSingleBossId, mode: selectedSingleBossMode }),
+      body: JSON.stringify({
+        bossId: selectedSingleBossId,
+        mode: selectedSingleBossMode,
+        comboMode: selectedSingleBossComboMode || null,
+      }),
     });
     if (res.success) {
       showToast("Бой с боссом успешно запущен!", "success");

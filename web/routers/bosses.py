@@ -849,12 +849,19 @@ async def action_boss_start(payload: Dict[str, Any] = Body(...), account_id: int
     """Ручной призыв / запуск боя с боссом."""
     boss_id = payload.get("bossId")
     mode = str(payload.get("mode", "pacansky") or "pacansky").lower().strip()
+    raw_combo_mode = payload.get("comboMode") if payload.get("comboMode") is not None else payload.get("combo_mode")
+    combo_mode = str(raw_combo_mode).lower().strip() if raw_combo_mode else None
+    if combo_mode == "":
+        combo_mode = None
     if not boss_id:
         raise HTTPException(status_code=400, detail="bossId обязателен")
 
     from client.api.boss import VALID_BOSS_MODES
+    from client.api.combo import VALID_COMBO_MODES
     if mode not in VALID_BOSS_MODES:
         raise HTTPException(status_code=400, detail=f"Недопустимый режим боя '{mode}'")
+    if combo_mode is not None and combo_mode not in VALID_COMBO_MODES:
+        raise HTTPException(status_code=400, detail=f"Недопустимый режим комбо '{combo_mode}'")
 
     boss_api = get_runtime(account_id).boss_api
     if not boss_api:
@@ -869,9 +876,12 @@ async def action_boss_start(payload: Dict[str, Any] = Body(...), account_id: int
         raise HTTPException(status_code=400, detail=reason)
 
     try:
-        res = await boss_api.start_battle(int(boss_id), str(mode))
+        if combo_mode:
+            res = await boss_api.start_battle(int(boss_id), str(mode), combo_mode=combo_mode)
+        else:
+            res = await boss_api.start_battle(int(boss_id), str(mode))
         await _log_action(account_id, "manual_boss_start", "/api/boss/start-attack", 200, True, {
-            "bossId": boss_id, "mode": mode, "result": res
+            "bossId": boss_id, "mode": mode, "comboMode": combo_mode, "result": res
         })
         ctrl = getattr(get_runtime(account_id), "scheduler_controller", None)
         if ctrl is not None and hasattr(ctrl, "set_boss_fast_mode"):

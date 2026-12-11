@@ -852,6 +852,7 @@ function switchSection(secName) {
     else loadBoss();
     loadBossBuffs();
   }
+  if (secName === "combo" && typeof loadComboDaily === "function") loadComboDaily();
   if (secName === "prisons") {
     if (liveSlices.data.prisons) renderPrisonsData(liveSlices.data.prisons);
     else loadPrisons();

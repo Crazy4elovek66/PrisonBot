@@ -6843,3 +6843,145 @@ svg.ui-svg-icon {
   gap: 8px;
   margin-top: 8px;
 }
+
+/* ==========================================================================
+   COMBO MODULE SECTION
+   ========================================================================== */
+.combo-header-card {
+  margin-bottom: 12px;
+}
+.combo-header-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.combo-title {
+  margin: 0;
+  font-size: 16px;
+}
+.combo-tariffs-note {
+  font-size: 11px;
+  color: var(--muted-foreground);
+  margin-top: 4px;
+}
+.combo-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.combo-timer-pill {
+  font-size: 11px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--foreground);
+}
+.combo-filters-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+}
+.combo-search-input {
+  max-width: 220px;
+  flex: 1 1 160px;
+}
+.combo-mode-filters {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.combo-only-solved-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--muted-foreground);
+  cursor: pointer;
+}
+.combo-daily-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.combo-item-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.combo-item-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.combo-boss-info {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.combo-mode-badge {
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: rgba(217, 119, 54, 0.2);
+  color: #f3b37f;
+}
+.combo-item-body {
+  display: grid;
+  grid-template-columns: 1.5fr 1fr 0.9fr;
+  gap: 10px;
+}
+@media (max-width: 720px) {
+  .combo-item-body {
+    grid-template-columns: 1fr;
+  }
+}
+.combo-col-label {
+  font-size: 11px;
+  color: var(--muted-foreground);
+  margin-bottom: 4px;
+}
+.combo-steps-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.combo-step-pill {
+  font-size: 11px;
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.08);
+}
+.combo-pending-badge {
+  font-size: 12px;
+  color: var(--muted-foreground);
+  font-style: italic;
+}
+.combo-rewards-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  font-size: 12px;
+}
+.combo-reward-chip {
+  font-size: 11px;
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: rgba(52, 211, 153, 0.14);
+  color: #34d399;
+}
+.combo-cost-val {
+  font-weight: 700;
+  color: #fbbf24;
+  font-size: 13px;
+}
+.combo-cost-sub {
+  font-size: 11px;
+  color: var(--muted-foreground);
+  margin-top: 2px;
+}
