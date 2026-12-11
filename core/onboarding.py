@@ -595,8 +595,8 @@ class TelegramOnboardingManager:
             flow.bg_task.cancel()
         try:
             await flow.client.disconnect()
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("Ошибка при отключении Telethon-клиента онбординга (acc=%s): %s", flow.account_id, exc)
 
     async def _cleanup_expired(self) -> None:
         now = time.monotonic()

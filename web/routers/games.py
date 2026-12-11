@@ -8,6 +8,7 @@ import re
 import time
 from typing import Any, Dict, List, Optional
 
+import httpx
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, status
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel
@@ -358,33 +359,69 @@ async def get_zaruby_state(account_id: int = 1) -> Dict[str, Any]:
         raise HTTPException(status_code=500, detail=str(e))
 
 
+def _extract_http_error_detail(exc: httpx.HTTPStatusError) -> str:
+    resp = getattr(exc, "response", None)
+    if resp is not None:
+        try:
+            data = resp.json()
+            if isinstance(data, dict):
+                for key in ("message", "error", "detail"):
+                    val = data.get(key)
+                    if val is not None and str(val).strip():
+                        return str(val).strip()
+        except Exception:
+            pass
+        txt = str(getattr(resp, "text", "") or "").strip()
+        if txt:
+            return txt[:300]
+    return str(exc) or "Ошибка игрового сервера"
+
+
 @router.post("/zaruby/start")
 async def post_zaruby_start(payload: Dict[str, Any] = Body(default_factory=dict), account_id: int = 1) -> Dict[str, Any]:
     from client.api.zaruby import ZarubyAPI, parse_zaruby_state
     tier = str(payload.get("tier") or "pacan")
     z_api = getattr(get_runtime(account_id), "zaruby_api", None) or ZarubyAPI(_get_game_http_client(account_id))
-    res = await z_api.start_zarub(tier=tier)
-    cfg = await get_or_create_config(account_id, get_runtime(account_id).db_engine) if get_runtime(account_id).db_engine else None
-    hub = _get_hub(account_id)
-    p_snap = (hub.get_domain_state(account_id, "player").data or {}) if hasattr(hub, "get_domain_state") else {}
-    parsed = parse_zaruby_state(await z_api.get_state(), config=cfg, current_user_id=p_snap.get("userId") or p_snap.get("id"))
-    hub.set_domain_data(account_id, "zaruby", parsed)
-    hub.notify_mutation(account_id, "zarub_started", reason="manual_zaruby_start")
-    return {"success": True, "result": res, "state": parsed}
+    try:
+        res = await z_api.start_zarub(tier=tier)
+        cfg = await get_or_create_config(account_id, get_runtime(account_id).db_engine) if get_runtime(account_id).db_engine else None
+        hub = _get_hub(account_id)
+        p_snap = (hub.get_domain_state(account_id, "player").data or {}) if hasattr(hub, "get_domain_state") else {}
+        parsed = parse_zaruby_state(await z_api.get_state(), config=cfg, current_user_id=p_snap.get("userId") or p_snap.get("id"))
+        hub.set_domain_data(account_id, "zaruby", parsed)
+        hub.notify_mutation(account_id, "zarub_started", reason="manual_zaruby_start")
+        return {"success": True, "result": res, "state": parsed}
+    except httpx.HTTPStatusError as he:
+        sc = int(getattr(getattr(he, "response", None), "status_code", 400) or 400)
+        detail = _extract_http_error_detail(he)
+        if 400 <= sc < 500:
+            logger.info("Заруба не запущена (HTTP %s, account_id=%s, tier=%s): %s", sc, account_id, tier, detail)
+            raise HTTPException(status_code=sc, detail=detail)
+        logger.warning("Ошибка запуска зарубы (HTTP %s, account_id=%s): %s", sc, account_id, detail)
+        raise HTTPException(status_code=502, detail=detail)
 
 
 @router.post("/zaruby/claim")
 async def post_zaruby_claim(account_id: int = 1) -> Dict[str, Any]:
     from client.api.zaruby import ZarubyAPI, parse_zaruby_state
     z_api = getattr(get_runtime(account_id), "zaruby_api", None) or ZarubyAPI(_get_game_http_client(account_id))
-    res = await z_api.claim_reward()
-    cfg = await get_or_create_config(account_id, get_runtime(account_id).db_engine) if get_runtime(account_id).db_engine else None
-    hub = _get_hub(account_id)
-    p_snap = (hub.get_domain_state(account_id, "player").data or {}) if hasattr(hub, "get_domain_state") else {}
-    parsed = parse_zaruby_state(await z_api.get_state(), config=cfg, current_user_id=p_snap.get("userId") or p_snap.get("id"))
-    hub.set_domain_data(account_id, "zaruby", parsed)
-    hub.notify_mutation(account_id, "zarub_claimed", reason="manual_zaruby_claim")
-    return {"success": True, "result": res, "state": parsed}
+    try:
+        res = await z_api.claim_reward()
+        cfg = await get_or_create_config(account_id, get_runtime(account_id).db_engine) if get_runtime(account_id).db_engine else None
+        hub = _get_hub(account_id)
+        p_snap = (hub.get_domain_state(account_id, "player").data or {}) if hasattr(hub, "get_domain_state") else {}
+        parsed = parse_zaruby_state(await z_api.get_state(), config=cfg, current_user_id=p_snap.get("userId") or p_snap.get("id"))
+        hub.set_domain_data(account_id, "zaruby", parsed)
+        hub.notify_mutation(account_id, "zarub_claimed", reason="manual_zaruby_claim")
+        return {"success": True, "result": res, "state": parsed}
+    except httpx.HTTPStatusError as he:
+        sc = int(getattr(getattr(he, "response", None), "status_code", 400) or 400)
+        detail = _extract_http_error_detail(he)
+        if 400 <= sc < 500:
+            logger.info("Награда зарубы не получена (HTTP %s, account_id=%s): %s", sc, account_id, detail)
+            raise HTTPException(status_code=sc, detail=detail)
+        logger.warning("Ошибка получения награды зарубы (HTTP %s, account_id=%s): %s", sc, account_id, detail)
+        raise HTTPException(status_code=502, detail=detail)
 
 
 @router.get("/menyala/state")

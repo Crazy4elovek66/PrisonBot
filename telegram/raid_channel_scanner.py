@@ -5,7 +5,7 @@ from datetime import datetime, timedelta
 from typing import Dict, Any, List, Optional
 from sqlalchemy import select, delete
 
-from telegram.session_manager import get_telegram_client
+from telegram.session_manager import get_telegram_client, safe_disconnect_client
 from core.database import get_session
 from core.models import CachedRaidPost, TrackedCandidate
 
@@ -259,7 +259,4 @@ class RaidChannelScanner:
             }
 
         finally:
-            try:
-                await client.disconnect()
-            except Exception:
-                pass
+            await safe_disconnect_client(client)

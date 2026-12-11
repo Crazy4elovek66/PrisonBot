@@ -1,7 +1,8 @@
 import os
 import logging
+import sqlite3
 from pathlib import Path
-from typing import Optional, Callable
+from typing import Any, Callable, Optional
 from telethon import TelegramClient
 from core.config import settings
 from core.version import get_telethon_client_metadata
@@ -12,6 +13,55 @@ logger = logging.getLogger(__name__)
 class TelegramSessionNotAuthorizedError(Exception):
     """Выбрасывается, когда сессия Telethon не авторизована."""
     pass
+
+
+def _harden_telethon_sqlite_session(client: Any, session_path: Optional[str] = None) -> None:
+    """Защищает сохранение состояния Telethon (в т.ч. при отмене _keepalive_loop) от sqlite3.OperationalError."""
+    sess = getattr(client, "session", None)
+    path_label = str(session_path or getattr(sess, "filename", "") or "unknown")
+
+    for method_name in ("set_update_state", "save"):
+        orig_fn = getattr(sess, method_name, None) if sess is not None else None
+        if callable(orig_fn) and not getattr(orig_fn, "_safe_sqlite_wrapped", False):
+            def _make_sync_wrapper(fn: Callable[..., Any], m_name: str) -> Callable[..., Any]:
+                def _wrapped(*args: Any, **kwargs: Any) -> Any:
+                    try:
+                        return fn(*args, **kwargs)
+                    except sqlite3.OperationalError as exc:
+                        logger.warning("Ошибка записи SQLite-сессии (%s, %s): %s", m_name, path_label, exc)
+                        return None
+                setattr(_wrapped, "_safe_sqlite_wrapped", True)
+                return _wrapped
+            try:
+                setattr(sess, method_name, _make_sync_wrapper(orig_fn, method_name))
+            except Exception:
+                pass
+
+    orig_save_states = getattr(client, "_save_states_and_entities", None)
+    if callable(orig_save_states) and not getattr(orig_save_states, "_safe_sqlite_wrapped", False):
+        def _safe_save_states(*args: Any, **kwargs: Any) -> Any:
+            try:
+                return orig_save_states(*args, **kwargs)
+            except sqlite3.OperationalError as exc:
+                logger.warning("SQLite readonly/locked при сохранении состояния Telethon (%s): %s", path_label, exc)
+                return None
+        setattr(_safe_save_states, "_safe_sqlite_wrapped", True)
+        try:
+            setattr(client, "_save_states_and_entities", _safe_save_states)
+        except Exception:
+            pass
+
+
+async def safe_disconnect_client(client: Any, session_path: Optional[str] = None) -> None:
+    """Безопасно отключает Telethon-клиент, перехватывая sqlite3.OperationalError при закрытии."""
+    if client is None:
+        return
+    try:
+        await client.disconnect()
+    except sqlite3.OperationalError as exc:
+        logger.warning("Ошибка SQLite при отключении Telethon (%s): %s", session_path or "unknown", exc)
+    except Exception as exc:
+        logger.debug("Ошибка при отключении Telethon (%s): %s", session_path or "unknown", exc)
 
 
 def get_telegram_client(session_path: Optional[str] = None) -> TelegramClient:
@@ -28,6 +78,7 @@ def get_telegram_client(session_path: Optional[str] = None) -> TelegramClient:
         system_lang_code=settings.CLIENT_LANGUAGE,
         **meta,
     )
+    _harden_telethon_sqlite_session(client, path)
     return client
 
 
@@ -71,4 +122,4 @@ async def interactive_login(
         me = await client.get_me()
         logger.info(f"Успешная авторизация в Telegram! Пользователь: {me.first_name} (@{me.username}) [ID: {me.id}]")
     finally:
-        await client.disconnect()
+        await safe_disconnect_client(client, session_path)

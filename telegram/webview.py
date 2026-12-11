@@ -4,7 +4,11 @@ from typing import Optional
 from urllib.parse import urlparse, parse_qs, unquote
 from telethon import functions
 from core.config import settings
-from telegram.session_manager import get_telegram_client, TelegramSessionNotAuthorizedError
+from telegram.session_manager import (
+    get_telegram_client,
+    safe_disconnect_client,
+    TelegramSessionNotAuthorizedError,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -77,5 +81,5 @@ class WebViewExtractor:
             logger.info("Свежий initData успешно получен.")
             return init_data
         finally:
-            await client.disconnect()
+            await safe_disconnect_client(client, session_path)
             logger.info("MTProto-соединение Telethon безопасно закрыто.")
