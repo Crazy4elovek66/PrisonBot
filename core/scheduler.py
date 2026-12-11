@@ -754,13 +754,16 @@ def register_global_maintenance_job(scheduler: AsyncIOScheduler, db_engine: Any)
 
 
 def register_global_combo_sync_job(scheduler: AsyncIOScheduler, db_engine: Any) -> str:
-    """Регистрирует глобальное обновление комбо в 00:00:15 МСК и фоновый сбор разгаданных комбо раз в 20 мин."""
+    """Регистрирует глобальное обновление комбо в 00:00:15 МСК и фоновый скан темы Комбо каждые 4 мин."""
     from client.api.combo import sync_daily_combos_from_game
+    from core.config import settings
     from core.runtime_registry import get_lifecycle_manager
+    from telegram.combo_chat_scanner import scan_combo_chat_today
 
     cron_id = "global_daily_combo_sync_msk"
     poll_id = "global_daily_combo_poll"
     msk_tz = timezone(timedelta(hours=3))
+    scan_sec = max(60, int(getattr(settings, "COMBO_SCAN_INTERVAL_SEC", 240) or 240))
 
     async def _run_combo_sync() -> None:
         try:
@@ -768,6 +771,7 @@ def register_global_combo_sync_job(scheduler: AsyncIOScheduler, db_engine: Any) 
                 db_engine,
                 lifecycle_manager=get_lifecycle_manager(),
             )
+            await scan_combo_chat_today(db_engine)
         except Exception as exc:
             logger.debug("Ошибка плановой синхронизации комбо: %s", exc)
 
@@ -784,9 +788,9 @@ def register_global_combo_sync_job(scheduler: AsyncIOScheduler, db_engine: Any) 
     scheduler.add_job(
         _run_combo_sync,
         trigger="interval",
-        minutes=20,
+        seconds=scan_sec,
         id=poll_id,
-        name="Global Daily Combo Poll (20m)",
+        name=f"Global Daily Combo Chat & Game Poll ({scan_sec}s)",
         replace_existing=True,
         max_instances=1,
         coalesce=True,

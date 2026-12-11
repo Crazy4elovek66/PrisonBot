@@ -655,10 +655,33 @@ class DailyBossCombo(Base):
     cost_breakdown_json = Column(Text, nullable=False, default="{}")
     source = Column(String(32), nullable=False, default="pending")  # "game_api" | "solved_live" | "community" | "pending"
     solver_name = Column(String(128), nullable=True)
+    verification_status = Column(String(24), nullable=False, default="unverified")  # "solved_live" | "verified" | "unverified" | "conflict"
+    confirmations_count = Column(Integer, nullable=False, default=0)
+    conflict_variants_count = Column(Integer, nullable=False, default=0)
     updated_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False)
 
     __table_args__ = (
         UniqueConstraint("day_msk", "boss_id", "combo_mode", name="uq_daily_boss_combos_day_boss_mode"),
+    )
+
+
+class DailyComboReport(Base):
+    """Независимые суточные голоса/репорты игроков по комбо из чата для кворума достоверности."""
+    __tablename__ = "daily_combo_reports"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    day_msk = Column(String(10), nullable=False, index=True)
+    boss_id = Column(Integer, nullable=False, index=True)
+    combo_mode = Column(String(32), nullable=False)
+    sender_id = Column(BigInteger, nullable=False)
+    sender_name = Column(String(128), nullable=True)
+    message_id = Column(BigInteger, nullable=True)
+    sequence_hash = Column(String(64), nullable=False)
+    sequence_json = Column(Text, nullable=False, default="[]")
+    reported_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False)
+
+    __table_args__ = (
+        UniqueConstraint("day_msk", "boss_id", "combo_mode", "sender_id", name="uq_daily_combo_reports_day_boss_mode_sender"),
     )
 
 

@@ -135,6 +135,13 @@ class Settings(BaseSettings):
     STATUS_GUARD_INTERVAL_MINUTES: int = 3
     STATUS_GUARD_INTERVAL_SEC: int = 180
 
+    # Read-only Telethon-парсер комбо из темы «Комбо» группы «КАПТЕРКА»
+    COMBO_CHAT_ENABLED: bool = True
+    COMBO_CHAT_ID: int = -1002781727919
+    COMBO_TOPIC_ID: int = 29540
+    COMBO_SCAN_INTERVAL_SEC: int = 240
+    COMBO_SCAN_LIMIT: int = 120
+
     model_config = SettingsConfigDict(
         env_file=".env",
         env_file_encoding="utf-8",

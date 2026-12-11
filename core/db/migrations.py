@@ -403,7 +403,7 @@ def _migrate_performance_indexes(connection) -> None:
 
 
 def _migrate_daily_boss_combos(connection) -> None:
-    """Создает общую суточную таблицу daily_boss_combos и уникальный индекс (PostgreSQL 18 + legacy SQLite)."""
+    """Создает общую суточную таблицу daily_boss_combos, daily_combo_reports и индексы (PostgreSQL 18 + legacy SQLite)."""
     id_col = "SERIAL PRIMARY KEY" if _is_pg(connection) else "INTEGER PRIMARY KEY AUTOINCREMENT"
     ts_col = "TIMESTAMPTZ DEFAULT NOW() NOT NULL" if _is_pg(connection) else "DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL"
     connection.execute(
@@ -421,14 +421,53 @@ def _migrate_daily_boss_combos(connection) -> None:
                 cost_breakdown_json TEXT NOT NULL DEFAULT '{{}}',
                 source VARCHAR(32) NOT NULL DEFAULT 'pending',
                 solver_name VARCHAR(128) DEFAULT NULL,
+                verification_status VARCHAR(24) NOT NULL DEFAULT 'unverified',
+                confirmations_count INTEGER NOT NULL DEFAULT 0,
+                conflict_variants_count INTEGER NOT NULL DEFAULT 0,
                 updated_at {ts_col}
             )
             """
         )
     )
+    existing_combo_cols = _get_columns(connection, "daily_boss_combos")
+    for col_name, col_def in (
+        ("verification_status", "VARCHAR(24) NOT NULL DEFAULT 'unverified'"),
+        ("confirmations_count", "INTEGER NOT NULL DEFAULT 0"),
+        ("conflict_variants_count", "INTEGER NOT NULL DEFAULT 0"),
+    ):
+        if existing_combo_cols and col_name not in existing_combo_cols:
+            connection.execute(text(f"ALTER TABLE daily_boss_combos ADD COLUMN {col_name} {col_def}"))
+
     connection.execute(text("CREATE INDEX IF NOT EXISTS ix_daily_boss_combos_day_msk ON daily_boss_combos (day_msk);"))
     connection.execute(text("CREATE INDEX IF NOT EXISTS ix_daily_boss_combos_boss_id ON daily_boss_combos (boss_id);"))
     connection.execute(
         text("CREATE UNIQUE INDEX IF NOT EXISTS uq_daily_boss_combos_day_boss_mode ON daily_boss_combos (day_msk, boss_id, combo_mode);")
+    )
+
+    connection.execute(
+        text(
+            f"""
+            CREATE TABLE IF NOT EXISTS daily_combo_reports (
+                id {id_col},
+                day_msk VARCHAR(10) NOT NULL,
+                boss_id INTEGER NOT NULL,
+                combo_mode VARCHAR(32) NOT NULL,
+                sender_id BIGINT NOT NULL,
+                sender_name VARCHAR(128) DEFAULT NULL,
+                message_id BIGINT DEFAULT NULL,
+                sequence_hash VARCHAR(64) NOT NULL,
+                sequence_json TEXT NOT NULL DEFAULT '[]',
+                reported_at {ts_col}
+            )
+            """
+        )
+    )
+    connection.execute(text("CREATE INDEX IF NOT EXISTS ix_daily_combo_reports_day_msk ON daily_combo_reports (day_msk);"))
+    connection.execute(text("CREATE INDEX IF NOT EXISTS ix_daily_combo_reports_boss_id ON daily_combo_reports (boss_id);"))
+    connection.execute(
+        text(
+            "CREATE UNIQUE INDEX IF NOT EXISTS uq_daily_combo_reports_day_boss_mode_sender "
+            "ON daily_combo_reports (day_msk, boss_id, combo_mode, sender_id);"
+        )
     )
 

@@ -6985,3 +6985,21 @@ svg.ui-svg-icon {
   color: var(--muted-foreground);
   margin-top: 2px;
 }
+.combo-trust-badge {
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  font-weight: 600;
+}
+.combo-trust-verified {
+  background: rgba(16, 185, 129, 0.18);
+  color: #34d399;
+}
+.combo-trust-unverified {
+  background: rgba(251, 191, 36, 0.16);
+  color: #fbbf24;
+}
+.combo-trust-conflict {
+  background: rgba(249, 115, 22, 0.22);
+  color: #fb923c;
+}

@@ -77,6 +77,22 @@ function _renderComboCostHtml(item) {
   `;
 }
 
+function _renderComboTrustBadge(item) {
+  if (!item || !item.is_solved) return "";
+  const st = String(item.verification_status || "unverified");
+  const cnt = Number(item.confirmations_count || 0);
+  if (st === "solved_live" || item.source === "solved_live") {
+    return '<span class="combo-trust-badge combo-trust-verified">Проверено в бою</span>';
+  }
+  if (st === "verified") {
+    return `<span class="combo-trust-badge combo-trust-verified">Подтверждено (${cnt || 2})</span>`;
+  }
+  if (st === "conflict") {
+    return '<span class="combo-trust-badge combo-trust-conflict">Есть расхождение</span>';
+  }
+  return '<span class="combo-trust-badge combo-trust-unverified">Из чата (1 источник)</span>';
+}
+
 function renderComboDailyList() {
   const container = document.getElementById("combo-daily-list");
   if (!container) return;
@@ -113,6 +129,7 @@ function renderComboDailyList() {
             <div class="combo-boss-info">
               <strong>${escapeHtml(it.boss_name)}</strong>
               <span class="combo-mode-badge combo-mode-${escapeHtml(it.combo_mode)}">${escapeHtml(modeTitle)}</span>
+              ${_renderComboTrustBadge(it)}
             </div>
             <div class="combo-item-action">${execBtn}</div>
           </div>
@@ -142,12 +159,20 @@ function renderComboDailyList() {
       const cost = Number(btn.getAttribute("data-cost") || 0);
       const item = (_comboDailyItems || []).find((x) => Number(x.boss_id) === bossId && x.combo_mode === cmode);
       const resets = Number(item?.cost_breakdown?.melee_resets_count || 0);
+      const isConflict = String(item?.verification_status || "") === "conflict";
       let allowPaidResets = false;
-      if (resets > 0 || cost > 0) {
-        const msg = resets > 0
-          ? `Выполнить комбо? Расчетная стоимость: ${cost} руб. (включая ${resets} сбросов КД рукопашки по 3 руб.).`
-          : `Выполнить комбо? Расчетная стоимость оружия: ${cost} руб.`;
-        if (!window.confirm(msg)) return;
+      if (isConflict || resets > 0 || cost > 0) {
+        const parts = [];
+        if (isConflict) {
+          parts.push("Внимание: в чате есть расхождение по этой серии ударов.");
+        }
+        if (resets > 0) {
+          parts.push(`Расчетная стоимость: ${cost} руб. (включая ${resets} сбросов КД рукопашки по 3 руб.).`);
+        } else {
+          parts.push(`Расчетная стоимость оружия: ${cost} руб.`);
+        }
+        parts.push("Выполнить комбо?");
+        if (!window.confirm(parts.join(" "))) return;
         allowPaidResets = resets > 0;
       }
       btn.disabled = true;

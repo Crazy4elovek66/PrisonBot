@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import time
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Body, HTTPException, Query
@@ -22,6 +23,8 @@ from web.deps import TenantScopedAPIRoute, _flight_cache, _schedule_hub_refresh,
 
 logger = logging.getLogger(__name__)
 router = APIRouter(route_class=TenantScopedAPIRoute)
+_LAST_MANUAL_CHAT_SCAN_MONO: float = 0.0
+_CHAT_SCAN_COOLDOWN_SEC: float = 60.0
 
 
 def _enrich_combo_items(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -90,9 +93,21 @@ async def get_combo_daily(
 
 @router.post("/combo/refresh")
 async def post_combo_refresh(account_id: int = 1) -> Dict[str, Any]:
-    """Очищает устаревшие сутки и обновляет суточную базу комбо из игрового API."""
+    """Очищает устаревшие сутки и обновляет суточную базу комбо из игры и чата (кулдаун чата 60с)."""
+    global _LAST_MANUAL_CHAT_SCAN_MONO
     engine = get_engine()
     res = await sync_daily_combos_from_game(engine, lifecycle_manager=get_lifecycle_manager())
+
+    chat_res: Dict[str, Any] = {"skipped": True, "reason": "cooldown_60s"}
+    now_m = time.monotonic()
+    if (now_m - _LAST_MANUAL_CHAT_SCAN_MONO) >= _CHAT_SCAN_COOLDOWN_SEC:
+        _LAST_MANUAL_CHAT_SCAN_MONO = now_m
+        try:
+            from telegram.combo_chat_scanner import scan_combo_chat_today
+            chat_res = await scan_combo_chat_today(engine, force=True)
+        except Exception as exc:
+            chat_res = {"success": False, "skipped": True, "reason": str(exc)}
+
     today_msk = current_msk_date()
     rows = await get_daily_combos(engine, day_msk=today_msk)
     items = _enrich_combo_items(rows)
@@ -101,6 +116,7 @@ async def post_combo_refresh(account_id: int = 1) -> Dict[str, Any]:
         "day_msk": today_msk,
         "seconds_until_reset": seconds_until_msk_midnight(),
         "sync": res,
+        "chat_scan": chat_res,
         "total_count": len(items),
         "solved_count": sum(1 for it in items if it.get("is_solved")),
         "items": items,
