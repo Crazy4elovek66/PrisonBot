@@ -208,8 +208,8 @@ async def test_combo_api_endpoints_and_frontend_contract(monkeypatch):
     assert Path("web/static/js/combo.js").exists()
 
 
-def test_combo_section_navigation_in_app_js():
-    """Проверяет, что вкладка 'combo' зарегистрирована в sectionTitles и switchSection('combo') не редиректит на 'main'."""
+def test_combo_section_navigation_in_app_js(tmp_path: Path):
+    """Проверяет, что вкладка 'combo' зарегистрирована в sectionTitles и switchSection('combo') не редиректит на 'main' (LF и CRLF)."""
     import shutil
     import subprocess
 
@@ -225,41 +225,148 @@ def test_combo_section_navigation_in_app_js():
     js_probe = r'''
 const fs = require("fs");
 const vm = require("vm");
-const code = fs.readFileSync("web/static/app.js", "utf8");
-const titlesMatch = code.match(/const sectionTitles\s*=\s*\{[\s\S]*?\};/);
-if (!titlesMatch) throw new Error("sectionTitles not found");
-const fnMatch = code.match(/function switchSection\(sec\)\s*\{[\s\S]*?\n\}/);
-if (!fnMatch) throw new Error("switchSection not found");
 
-const state = { active: null, titleText: null };
-const sandbox = {
-  document: {
-    querySelectorAll: () => [],
-    getElementById: (id) => {
-      if (id === "sec-combo" || id === "sec-main") {
-        return { classList: { add: () => { state.active = id; }, remove: () => {} } };
+function extractBalancedBlock(src, headerRegex) {
+  const m = headerRegex.exec(src);
+  if (!m) return null;
+  const openIdx = src.indexOf("{", m.index);
+  if (openIdx === -1) return null;
+
+  let depth = 0;
+  let inSingle = false;
+  let inDouble = false;
+  let inTemplate = false;
+  let inLineComment = false;
+  let inBlockComment = false;
+  let escaped = false;
+
+  for (let i = openIdx; i < src.length; i++) {
+    const ch = src[i];
+    const next = src[i + 1];
+
+    if (inLineComment) {
+      if (ch === "\n") inLineComment = false;
+      continue;
+    }
+    if (inBlockComment) {
+      if (ch === "*" && next === "/") {
+        inBlockComment = false;
+        i++;
       }
-      if (id === "page-title") return { set textContent(v) { state.titleText = v; } };
-      return null;
-    },
-    querySelector: () => null,
+      continue;
+    }
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (inSingle) {
+      if (ch === "\\") escaped = true;
+      else if (ch === "'") inSingle = false;
+      continue;
+    }
+    if (inDouble) {
+      if (ch === "\\") escaped = true;
+      else if (ch === '"') inDouble = false;
+      continue;
+    }
+    if (inTemplate) {
+      if (ch === "\\") escaped = true;
+      else if (ch === "`") inTemplate = false;
+      continue;
+    }
+
+    if (ch === "/" && next === "/") {
+      inLineComment = true;
+      i++;
+      continue;
+    }
+    if (ch === "/" && next === "*") {
+      inBlockComment = true;
+      i++;
+      continue;
+    }
+    if (ch === "'") { inSingle = true; continue; }
+    if (ch === '"') { inDouble = true; continue; }
+    if (ch === "`") { inTemplate = true; continue; }
+
+    if (ch === "{") depth++;
+    else if (ch === "}") {
+      depth--;
+      if (depth === 0) {
+        let endIdx = i + 1;
+        if (src[endIdx] === ";") endIdx++;
+        return src.slice(m.index, endIdx);
+      }
+    }
+  }
+  return null;
+}
+
+const targetPath = process.argv[2] || "web/static/app.js";
+const code = fs.readFileSync(targetPath, "utf8").replace(/\r\n?/g, "\n");
+const titlesCode = extractBalancedBlock(code, /(?:const|let|var)\s+sectionTitles\s*=\s*\{/);
+if (!titlesCode) throw new Error("sectionTitles not found");
+const fnCode = extractBalancedBlock(code, /function\s+switchSection\s*\([^)]*\)\s*\{/);
+if (!fnCode) throw new Error("switchSection not found");
+
+const state = { activeAttr: null, activePanes: [], comboLoaded: false };
+const makePane = (id) => ({
+  id,
+  classList: {
+    add: (cls) => { if (cls === "active" && !state.activePanes.includes(id)) state.activePanes.push(id); },
+    remove: (cls) => { if (cls === "active") state.activePanes = state.activePanes.filter(x => x !== id); },
+  },
+});
+const panes = [makePane("sec-main"), makePane("sec-combo")];
+
+const sandbox = {
+  activeSection: null,
+  hudSectionTitle: { textContent: null },
+  document: {
+    documentElement: { setAttribute: (k, v) => { if (k === "data-active-sec") state.activeAttr = v; } },
+    querySelectorAll: (sel) => (sel === ".section-pane" ? panes : []),
   },
   localStorage: { setItem: () => {} },
   window: { location: { hash: "" } },
-  history: { replaceState: () => {} },
-  renderActiveSectionContent: () => {},
-  syncLiveConnectionScope: () => {},
+  closeDrawer: () => {},
+  loadComboDaily: () => { state.comboLoaded = true; },
 };
-vm.runInNewContext(titlesMatch[0] + "\n" + fnMatch[0] + "\nswitchSection('combo');", sandbox);
-if (sandbox.sectionTitles.combo !== "Комбо") {
-  throw new Error("sectionTitles.combo missing: " + JSON.stringify(sandbox.sectionTitles));
+
+const result = vm.runInNewContext(
+  titlesCode + "\n" + fnCode + "\nswitchSection('combo');\n({ sectionTitles, activeSection, hudSectionTitle });",
+  sandbox
+);
+if (!result || !result.sectionTitles || result.sectionTitles.combo !== "Комбо") {
+  throw new Error("sectionTitles.combo missing: " + JSON.stringify(result && result.sectionTitles));
 }
-if (state.active !== "sec-combo") {
-  throw new Error("Expected sec-combo to be activated, got: " + state.active);
+if (result.activeSection !== "combo" || state.activeAttr !== "combo") {
+  throw new Error("Expected activeSection 'combo', got: " + result.activeSection + " / " + state.activeAttr);
 }
-if (state.titleText !== "Комбо") {
-  throw new Error("Expected page-title 'Комбо', got: " + state.titleText);
+if (state.activePanes.length !== 1 || state.activePanes[0] !== "sec-combo") {
+  throw new Error("Expected only sec-combo active, got: " + JSON.stringify(state.activePanes));
+}
+if (result.hudSectionTitle.textContent !== "Комбо") {
+  throw new Error("Expected hudSectionTitle 'Комбо', got: " + result.hudSectionTitle.textContent);
+}
+if (!state.comboLoaded) {
+  throw new Error("Expected loadComboDaily() to be called for combo section");
 }
 '''
-    proc = subprocess.run([node_bin, "-e", js_probe], capture_output=True, text=True, encoding="utf-8")
-    assert proc.returncode == 0, f"Node probe failed: {proc.stderr}\n{proc.stdout}"
+
+    probe_file = tmp_path / "combo_nav_probe.js"
+    probe_file.write_text(js_probe, encoding="utf-8")
+
+    lf_copy = tmp_path / "app_lf.js"
+    crlf_copy = tmp_path / "app_crlf.js"
+    normalized = app_js.replace("\r\n", "\n").replace("\r", "\n")
+    lf_copy.write_bytes(normalized.encode("utf-8"))
+    crlf_copy.write_bytes(normalized.replace("\n", "\r\n").encode("utf-8"))
+
+    for target in (Path("web/static/app.js"), lf_copy, crlf_copy):
+        proc = subprocess.run(
+            [node_bin, str(probe_file), str(target)],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        )
+        assert proc.returncode == 0, f"Node probe failed for {target}: {proc.stderr}\n{proc.stdout}"
