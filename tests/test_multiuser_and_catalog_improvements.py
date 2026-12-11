@@ -191,3 +191,102 @@ async def test_admin_catalog_sync_endpoints_and_events_card_layout(monkeypatch):
     assert 'id="admin-events-card"' not in users_match.group(0)
     assert 'id="btn-admin-autorefresh-toggle"' in html
     assert 'id="btn-catalog-sync"' in html
+
+
+@pytest.mark.asyncio
+async def test_admin_catalog_sync_real_pipeline_no_typeerror_and_isolation(tmp_path, monkeypatch):
+    """Интеграционный тест POST /api/v1/admin/catalog/sync без мока sync_catalog."""
+    engine = await create_test_pg_engine()
+    await init_db(engine)
+    async with engine.begin() as conn:
+        from sqlalchemy import text
+        await conn.execute(text("DELETE FROM accounts"))
+    from core.database import get_session
+    async with get_session(engine) as session:
+        session.add(Account(id=1, phone="+79990000100", nickname="real_sync_admin"))
+
+    monkeypatch.setattr(settings, "WEB_ADMIN_TOKEN", "real_sync_token")
+    orig_engine = bot_context.db_engine
+    bot_context.db_engine = engine
+
+    boss_catalog_path = tmp_path / "bosses_catalog.json"
+    boss_catalog_path.write_text("[]", encoding="utf-8")
+    cosmetics_path = tmp_path / "cosmetics.json"
+
+    yava_raw = {
+        "id": 999,
+        "name": "Ява",
+        "baseHp": 100000,
+        "battleModes": {
+            "pacansky": {"hp": 100000, "rewards": [{"type": "cigarettes", "amount": 50}]},
+            "blotnoy": {"hp": 250000, "rewards": [{"type": "authority", "amount": 120}]},
+            "avtoritetny": {"hp": 500000, "rewards": [{"type": "rubles", "amount": 15}]},
+            "odin": {"hp": 150000, "isSolo": True},
+        },
+        "globalReward": {
+            "keys": 2,
+            "authority": 300,
+            "currencies": [{"type": "cigarettes", "amount": 100}],
+        },
+        "soloSetReward": {"tattooId": 77},
+    }
+
+    async def fake_http_get(path: str, **kwargs):
+        resp = MagicMock()
+        resp.raise_for_status = MagicMock()
+        if "/api/boss/list" in path:
+            if "categoryId=4" in path:
+                resp.json = MagicMock(return_value={"bosses": [yava_raw]})
+            else:
+                resp.json = MagicMock(return_value={"bosses": []})
+        elif "/api/tattoo/by-zone" in path:
+            resp.json = MagicMock(return_value={"tattoos": [{"id": 1001, "name": "Тестовая наколка"}]})
+        elif "/api/clothing/by-zone" in path:
+            resp.json = MagicMock(return_value={"clothing": []})
+        elif "/api/camera/all" in path:
+            resp.json = MagicMock(return_value={"cameras": []})
+        else:
+            resp.json = MagicMock(return_value={})
+        return resp
+
+    fake_http = MagicMock()
+    fake_http.get = AsyncMock(side_effect=fake_http_get)
+
+    svc = CatalogSyncService(cache_path=cosmetics_path)
+    monkeypatch.setattr(svc, "_resolve_active_http_client", lambda lifecycle_manager=None: fake_http)
+    orig_sync_bosses = svc.sync_bosses_and_rewards
+
+    async def _wrapped_sync(**kwargs):
+        kwargs.setdefault("bosses_catalog_path", boss_catalog_path)
+        return await orig_sync_bosses(**kwargs)
+
+    monkeypatch.setattr(svc, "sync_bosses_and_rewards", _wrapped_sync)
+    monkeypatch.setattr("core.catalog_sync.get_catalog_sync_service", lambda: svc)
+    monkeypatch.setattr(
+        "core.catalog_sync.fetch_itheprison_patchnotes",
+        AsyncMock(side_effect=RuntimeError("t.me timeout")),
+    )
+
+    try:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            login_resp = await client.post("/api/v1/admin/auth/login", json={"token": "real_sync_token"})
+            assert login_resp.status_code == 200
+
+            sync_resp = await client.post("/api/v1/admin/catalog/sync")
+            assert sync_resp.status_code == 200
+            body = sync_resp.json()
+            assert body["success"] is True
+            assert body["bosses_added"] >= 1
+            assert any("itheprison" in w for w in body.get("warnings", []))
+            assert body["added_tattoos"] >= 1
+
+        saved_bosses = json.loads(boss_catalog_path.read_text(encoding="utf-8"))
+        yava = next((b for b in saved_bosses if int(b["id"]) == 999), None)
+        assert yava is not None
+        assert set(["pacansky", "blotnoy", "avtoritetny", "odin"]).issubset(set(yava["modes"].keys()))
+        assert cosmetics_path.exists()
+    finally:
+        bot_context.db_engine = orig_engine
+        await dispose_test_pg_engine(engine)
+

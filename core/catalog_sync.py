@@ -110,6 +110,7 @@ class CatalogSyncService:
         self,
         *,
         fetcher: Optional[Callable[[str], Awaitable[Any]]] = None,
+        http_client: Optional[Any] = None,
         lifecycle_manager: Optional[Any] = None,
         force: bool = True,
     ) -> Dict[str, Any]:
@@ -132,13 +133,13 @@ class CatalogSyncService:
                 pass
 
             if fetcher is None:
-                http_client = self._resolve_active_http_client(lifecycle_manager)
-                if http_client is None:
+                active_client = http_client or self._resolve_active_http_client(lifecycle_manager)
+                if active_client is None:
                     self.last_status = "no_client"
                     return {"status": "skipped", "reason": "no_active_client"}
 
                 async def _http_fetch(path: str) -> Any:
-                    resp = await http_client.get(path)
+                    resp = await active_client.get(path)
                     resp.raise_for_status()
                     return resp.json()
 
@@ -272,6 +273,7 @@ class CatalogSyncService:
         """Синхронизирует боссов, режимы, награды и новости @itheprison с атомарной записью и сбросом кэшей."""
         boss_path = Path(bosses_catalog_path) if bosses_catalog_path else (_PROJECT_ROOT / "storage" / "bosses_catalog.json")
         sources: List[str] = []
+        warnings: List[str] = []
         bosses_added = 0
         bosses_updated = 0
         modes_updated = 0
@@ -283,12 +285,16 @@ class CatalogSyncService:
                 loaded = json.loads(boss_path.read_text(encoding="utf-8"))
                 if isinstance(loaded, list):
                     existing_list = [dict(b) for b in loaded if isinstance(b, dict) and b.get("id") is not None]
-            except Exception:
+            except Exception as exc:
+                warnings.append(f"bosses_catalog_read: {exc}")
+                logger.warning("[CATALOG_SYNC] Ошибка чтения каталога боссов: %s", exc)
                 existing_list = []
         by_id: Dict[int, Dict[str, Any]] = {int(b["id"]): b for b in existing_list}
 
         client = http_client or self._resolve_active_http_client(lifecycle_manager=lifecycle_manager)
-        if client is not None:
+        if client is None:
+            warnings.append("no_active_client: отсутствует активный аккаунт для опроса game_api")
+        else:
             try:
                 from client.api.boss import BossAPI
                 b_api = BossAPI(client)
@@ -334,6 +340,7 @@ class CatalogSyncService:
                         if changed:
                             bosses_updated += 1
             except Exception as exc:
+                warnings.append(f"game_api: {exc}")
                 logger.warning("[CATALOG_SYNC] Ошибка опроса игрового API боссов: %s", exc)
 
         if include_news:
@@ -343,7 +350,8 @@ class CatalogSyncService:
                     sources.append("telegram_news:@itheprison")
                     news_posts_count = len(news_notes)
             except Exception as exc:
-                logger.debug("[CATALOG_SYNC] Не удалось загрузить новости @itheprison: %s", exc)
+                warnings.append(f"itheprison: {exc}")
+                logger.warning("[CATALOG_SYNC] Не удалось загрузить новости @itheprison: %s", exc)
 
         if bosses_added > 0 or bosses_updated > 0 or modes_updated > 0:
             merged_out = sorted(by_id.values(), key=lambda x: (int(x.get("categoryId") or 1), int(x.get("sortOrder") or 999), int(x.get("id") or 0)))
@@ -352,7 +360,15 @@ class CatalogSyncService:
             tmp_b.write_text(json.dumps(merged_out, ensure_ascii=False, indent=2), encoding="utf-8")
             os.replace(str(tmp_b), str(boss_path))
 
-        cos_res = await self.sync_catalog(http_client=client, lifecycle_manager=lifecycle_manager, force=True)
+        cos_res: Dict[str, Any] = {}
+        try:
+            cos_res = await self.sync_catalog(http_client=client, lifecycle_manager=lifecycle_manager, force=True)
+            if isinstance(cos_res, dict) and cos_res.get("status") == "error":
+                warnings.append(f"sync_catalog: {cos_res.get('error') or 'error'}")
+        except Exception as exc:
+            warnings.append(f"sync_catalog: {exc}")
+            logger.warning("[CATALOG_SYNC] Ошибка синхронизации косметики: %s", exc)
+
         self.invalidate_runtime_caches()
         return {
             "success": True,
@@ -364,6 +380,7 @@ class CatalogSyncService:
             "added_clothing": int(cos_res.get("added_clothing") or 0),
             "added_cameras": int(cos_res.get("added_cameras") or 0),
             "sources": sources,
+            "warnings": warnings,
             "synced_at": datetime.now(timezone.utc).isoformat(),
         }
 

@@ -2505,10 +2505,18 @@ async def post_admin_catalog_sync(request: Request) -> Dict[str, Any]:
         raise HTTPException(status_code=409, detail="Синхронизация каталога уже выполняется")
 
     svc = get_catalog_sync_service()
-    async with lock:
-        result = await svc.sync_bosses_and_rewards(
-            lifecycle_manager=get_lifecycle_manager(),
-        )
+    try:
+        async with lock:
+            result = await svc.sync_bosses_and_rewards(
+                lifecycle_manager=get_lifecycle_manager(),
+            )
+    except Exception as exc:
+        logger.exception("[ADMIN] Ошибка при синхронизации каталога: %s", exc)
+        return {
+            "success": False,
+            "error": str(exc),
+            "warnings": [f"catalog_sync_error: {exc}"],
+        }
 
     engine = _get_engine()
     actor = await get_admin_actor(request=request) or "admin"
