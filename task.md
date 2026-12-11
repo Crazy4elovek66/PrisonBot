@@ -1,135 +1,88 @@
-# ТЕХНИЧЕСКОЕ ЗАДАНИЕ: ИСПРАВЛЕНИЕ ПЕРЕКЛЮЧЕНИЯ НА ВКЛАДКУ «КОМБО» И ВОССТАНОВЛЕНИЕ УМНОГО ОПОВЕЩЕНИЯ ОБ ОБНОВЛЕНИИ ФРОНТЕНДА WEBAPP
+# ТЕХНИЧЕСКОЕ ЗАДАНИЕ: ИСПРАВЛЕНИЕ ПАДЕНИЯ ТЕСТА TEST_COMBO_SECTION_NAVIGATION_IN_APP_JS В LINUX CI
 
-Ты выступаешь в роли Senior Principal Full-Stack & Frontend инженера (Python 3.11 / FastAPI / Vanilla JS / Service Worker / Pytest).
+Ты выступаешь в роли Senior Principal Full-Stack & QA инженера (Python 3.11 / Node.js / Vanilla JS / Pytest / GitHub Actions Linux).
 
-**Контекст текущего состояния (`ObwakBot`, PostgreSQL 18.7, `702 passed`, многопользовательский режим):**
-- После добавления модуля **«Комбо»** и деплоя на прод обнаружены 2 проблемы на фронтенде WebApp:
-  1. **Вкладка «Комбо» не открывается:** пункт «Комбо» появился в боковом меню, но при клике на него пользователь попадает на главную страницу, тогда как все остальные вкладки переключаются штатно.
-  2. **Перестало появляться оповещение об обновлении фронтенда в WebApp:** ранее работала система, которая при изменении фронтенд-файлов показывала пользователю уведомление с призывом обновить страницу (`Ctrl+Shift+R` / кнопка перезагрузки), а при чисто технических бэкенд-обновлениях ничего не выводила. Сейчас баннер/оповещение не появляется даже после деплоев с изменениями `index.html`, `app.js`, `styles.css` и `js/*.js`.
+**Контекст текущего состояния (`ObwakBot`, GitHub Actions CI на Ubuntu Linux):**
+- При деплое в GitHub Actions (`704 passed, 1 failed`) упал тест `tests/test_combo_module.py::test_combo_section_navigation_in_app_js`:
+  ```text
+  AssertionError: Node probe failed: [eval]:8
+    if (!fnMatch) throw new Error("switchSection not found");
+  Error: switchSection not found
+  ```
+- В тесте используется хрупкое регулярное выражение `code.match(/function switchSection\(sec\)\s*\{[\s\S]*?\n\}/)` для извлечения функции `switchSection` из `web/static/app.js`, которое зависит от формата переносов строк (CRLF vs LF), пробелов/сигнатуры и отступа закрывающей фигурной скобки.
 
 **Жесткие ограничения:**
-- Провести точный аудит кода (без догадок) по обеим проблемам и устранить именно первопричины.
-- Сохранить многопользовательскую работу, все существующие вкладки, модуль «Комбо», Service Worker и все `702` теста.
-- В админ-панели строго **0 эмодзи** (`test_release_notes_neutral_and_admin_zero_emoji`).
-- Проверить синтаксис всех измененных JS-файлов через `node --check`.
+- Не ослаблять суть проверки: тест должен реально выполнять `switchSection('combo')` в `vm` и проверять активацию `sec-combo`, установку заголовка `Комбо` и отсутствие редиректа на `sec-main`.
+- Проверить работоспособность теста как на LF (`\n`), так и на CRLF (`\r\n`) переносах строк, чтобы полностью исключить расхождения между Windows и Ubuntu Linux CI.
+- Не ломать существующие `705` тестов.
+- Проверить синтаксис `web/static/app.js` через `node --check`.
 - Файл `version.json` **НЕ изменять**.
 - **НЕ выполнять** `git commit`, `git push` и правки на VPS.
-- В `RELEASE_NOTES.md` (`<!-- bump: patch -->`) и рекомендованном commit-сообщении использовать нейтральные русскоязычные формулировки.
+- В `RELEASE_NOTES.md` (`<!-- bump: patch -->`) и рекомендованном commit-сообщении использовать нейтральные русскоязычные формулировки (проверить `test_release_notes_neutral_and_admin_zero_emoji`).
 - Во всех файлах, комментариях и текстах использовать обычный дефис `-` вместо длинного тире.
 
 ---
 
 ## 1. ЦЕЛЬ И БИЗНЕС-ТРЕБОВАНИЯ
 
-### 1.1. Исправление навигации и открытия вкладки «Комбо» (`web/static/index.html`, `web/static/app.js`, `web/static/js/combo.js`, `core/module_registry.py`)
-1. Найти точную причину, почему клик по пункту «Комбо» в боковом меню редиректит на главную страницу вместо открытия `#sec-combo`:
-   - Проверить список разрешенных вкладок/секций в `web/static/app.js` (например, `VALID_TABS` / `SECTION_IDS` / `switchTab()` / обработчик `hashchange` / `restoreActiveTab()`).
-   - Проверить связку с `core/module_registry.py` и `data-module` / `isModuleEnabled()` (если вкладка привязана к модулю `combo`, которого нет в реестре модулей или который считается отключенным, `switchTab` сбрасывает переход на главную).
-   - Проверить соответствие атрибутов в `web/static/index.html`: `data-tab` / `data-section` / `href` на кнопке в сайдбаре и `id="sec-combo"` у контейнера секции.
-   - Проверить подключение `<script src="/static/js/combo.js...">` в `web/static/index.html`, отсутствие runtime-ошибок при инициализации `combo.js` и корректность кэширования в `web/static/sw.js`.
-2. Устранить первопричину так, чтобы:
-   - Клик по «Комбо» в боковом меню (и на десктопе, и на мобильном экране) открывал секцию `#sec-combo`, подсвечивал активный пункт меню и вызывал загрузку актуальных комбо (`loadDailyCombos()` / `GET /api/v1/combo/daily`).
-   - Прямое открытие/перезагрузка страницы с хэшем/сохраненной вкладкой `combo` также открывало вкладку «Комбо», а не сбрасывало на главную.
-   - Если вкладка привязана к системе модулей (`core/module_registry.py`), зарегистрировать `combo` корректно и по умолчанию включенным для всех пользователей.
-
-### 1.2. Аудит и восстановление умного оповещения об обновлении фронтенда (`core/version.py`, `scripts/bump_version.py`, `web/routers/system.py`, `web/static/app.js`, `web/static/sw.js`, `web/static/js/live_sse.js`)
-1. Провести полный сквозной аудит цепочки определения и показа уведомления об обновлении фронтенда:
-   - **Серверная часть:** как вычисляется версия/хэш фронтенда (`frontend_hash` / `ui_hash` / `assets_version` / `version`) в `core/version.py`, `scripts/bump_version.py` (`storage/runtime_version.json`), `web/routers/system.py` (`GET /api/v1/version`) и `core/state_hub.py` (SSE).
-   - **Клиентская часть:** как `web/static/app.js`, `web/static/js/live_sse.js` и `web/static/sw.js` сравнивают текущую загруженную версию фронтенда с версией с сервера, где хранят базовый хэш и почему баннер перестал показываться.
-   - **Права доступа и многопользовательский режим:** проверить, доступен ли эндпоинт проверки версии/хэша обычным пользователям WebApp (а не только админу с `X-Admin-Token`), и не ломает ли `sw.js` доставку свежей версии.
-2. **Точное правило показа оповещения (строгий контракт):**
-   - **Меняется фронтенд** (`web/static/index.html`, `web/static/app.js`, `web/static/styles.css`, `web/static/theme_*.css`, `web/static/js/*.js`, `web/static/sw.js`) -> меняется `frontend_hash` (вычисляется детерминированно по содержимому пользовательских файлов WebApp, **исключая** админку `web/static/admin/*` и бэкенд-файлы) -> у всех открытых клиентов WebApp автоматически появляется заметный баннер/оповещение о доступном обновлении интерфейса с кнопкой «Обновить страницу» (с очисткой кэша / reload) и подсказкой `Ctrl+Shift+R`.
-   - **Меняется только бэкенд / техническая часть** (файлы `core/*`, `workers/*`, `client/*`, `web/routers/*`, `web/admin_routes.py`, `web/static/admin/*`, `tests/*`, `RELEASE_NOTES.md`) -> `frontend_hash` остается прежним -> **никакого оповещения пользователям WebApp не показывается**.
-3. Убедиться, что:
-   - При первом открытии страницы новым пользователем баннер обновления **не** выскакивает (фиксируется начальный `frontend_hash` текущей загруженной страницы, и баннер показывается только при его изменении относительно загруженного при старте страницы).
-   - После нажатия кнопки «Обновить» (или перезагрузки `Ctrl+Shift+R`) и загрузки свежего `index.html`/ассетов баннер исчезает и не зацикливается.
-   - Убедиться, что `web/static/sw.js` корректно обновляет кэш статических файлов при смене `frontend_hash` (включая новый `combo.js`).
+### 1.1. Диагностика и кроссплатформенное исправление `test_combo_section_navigation_in_app_js` (`tests/test_combo_module.py`)
+1. Проверить фактическое объявление и тело `switchSection` в `web/static/app.js` (включая переносы строк, отступы и закрывающую скобку) и выяснить точную причину несовпадения регулярного выражения `/function switchSection\(sec\)\s*\{[\s\S]*?\n\}/` в Linux CI.
+2. Заменить хрупкое регулярное выражение в `js_probe` (`tests/test_combo_module.py`) на надежное извлечение функции:
+   - Нормализовать переносы строк: `const code = fs.readFileSync("web/static/app.js", "utf8").replace(/\r\n?/g, "\n");`.
+   - Извлекать `sectionTitles` и `function switchSection(...)` надежным способом (поиск объявления `function switchSection` + вырезание тела функции по балансу фигурных скобок `{` / `}` с учетом строк/комментариев либо через устойчивый парсер), без привязки к `\n\}` на нулевом отступе.
+3. Убедиться, что тест корректно проверяет:
+   - наличие `data-sec="combo"` и `id="sec-combo"` в `web/static/index.html`;
+   - наличие `sectionTitles.combo === "Комбо"`;
+   - вызов `switchSection('combo')` активирует `sec-combo` (а не `sec-main`) и выставляет `page-title` в `"Комбо"`;
+   - тест одинаково стабильно проходит как при LF (`\n`), так и при CRLF (`\r\n`).
 
 ---
 
 ## 2. КОНФИГУРАЦИЯ
 
 ### Изменяемые файлы
-- `web/static/index.html`, `web/static/app.js`, `web/static/js/combo.js`, `web/static/sw.js` - исправление переключения на вкладку «Комбо» и восстановление клиентской логики баннера обновления по `frontend_hash`.
-- `core/module_registry.py` (если вкладка `combo` фильтруется через реестр модулей).
-- `core/version.py`, `scripts/bump_version.py`, `web/routers/system.py`, `core/state_hub.py` (где находится серверный расчет и раздача `frontend_hash` / версии фронтенда).
-- `tests/test_combo_module.py`, `tests/test_versioning.py` (и при необходимости `tests/test_phase2d_frontend_modules.py`) - регрессионные тесты на переключение вкладки `combo` и срабатывание `frontend_hash` строго на изменения фронтенда WebApp.
-- `RELEASE_NOTES.md` - нейтральная заметка (`<!-- bump: patch -->`).
+- `tests/test_combo_module.py` - кроссплатформенное извлечение `switchSection` и `sectionTitles` в `test_combo_section_navigation_in_app_js` (без зависимости от CRLF/LF и отступа `}`).
+- `RELEASE_NOTES.md` - нейтральная заметка (`<!-- bump: patch -->`), если требуется, без изменения `version.json`.
 - `version.json` - НЕ изменять.
 
 ---
 
 ## 3. ЛОГИКА / АРХИТЕКТУРА
 
-### 3.1. Диагностика и контракт вкладки «Комбо»
 ```text
-Клик по сайдбару (data-tab="combo") -> switchTab("combo"):
-  ├── "combo" присутствует в белом списке вкладок (и в module_registry, если используется)
-  ├── Секция #sec-combo становится active, остальные скрываются
-  ├── Пункт меню "Комбо" получает класс active
-  └── Запускается загрузка /api/v1/combo/daily без редиректа на главную
-```
-
-### 3.2. Контракт умного оповещения об обновлении фронтенда
-```text
-Сервер вычисляет frontend_hash = sha256(web/static/{index.html, app.js, styles.css, theme_*.css, sw.js, js/*.js}):
-  ├── Изменился только Python-бэкенд / воркеры / админка -> frontend_hash НЕ меняется -> баннер НЕ показывается
-  └── Изменился файл фронтенда WebApp -> frontend_hash меняется:
-        ├── Открытый клиент получает новый frontend_hash (из /api/v1/version или SSE/polling)
-        ├── Сравнивает с initialFrontendHash (полученным при загрузке страницы)
-        ├── initialFrontendHash !== serverFrontendHash -> показ баннера «Доступно обновление интерфейса (Ctrl+Shift+R)» + кнопка «Обновить»
-        └── После перезагрузки initialFrontendHash === serverFrontendHash -> баннер скрыт
-```
-
-### 3.3. Обновление `RELEASE_NOTES.md`
-```markdown
-<!-- bump: patch -->
-Исправлено открытие вкладки «Комбо» в боковом меню и восстановлено оповещение об обновлении интерфейса при изменениях на клиентской части.
+test_combo_section_navigation_in_app_js:
+  1. Читает web/static/app.js и нормализует \r\n -> \n
+  2. Извлекает const sectionTitles = {...}; и function switchSection(...) по балансу скобок {...}
+  3. Запускает vm.runInNewContext(..., sandbox) -> switchSection('combo')
+  4. Проверяет: sectionTitles.combo === "Комбо", active === "sec-combo", titleText === "Комбо"
 ```
 
 ---
 
 ## 4. ТЕСТИРОВАНИЕ
 
-1. **Регрессионные тесты навигации вкладки «Комбо» (`tests/test_combo_module.py` / `tests/test_phase2d_frontend_modules.py`):**
-   - Проверка, что `combo` корректно зарегистрирован в навигации `app.js` (и `module_registry.py`, если задействован), `data-tab`/`id="sec-combo"` согласованы, `combo.js` подключен в `index.html` и не редиректит на главную.
-2. **Регрессионные тесты умного оповещения об обновлении (`tests/test_versioning.py`):**
-   - Проверка, что `frontend_hash` детерминированно **меняется** при изменении файла из `web/static/js/*.js` / `app.js` / `index.html` / `styles.css`.
-   - Проверка, что `frontend_hash` **НЕ меняется** при изменении бэкенд-файла или файла админки `web/static/admin/*`.
-   - Проверка, что эндпоинт отдачи `frontend_hash` доступен авторизованному пользователю WebApp и возвращает непустой `frontend_hash`.
-3. **Проверка синтаксиса JS:**
-   - `node --check web/static/app.js`
-   - `node --check web/static/js/combo.js`
-   - `node --check web/static/sw.js`
-   - `node --check web/static/js/live_sse.js`
-4. **Полный прогон на PostgreSQL 18.7:**
-   - `test_release_notes_neutral_and_admin_zero_emoji` -> `passed`.
-   - `python -m pytest -q tests/` -> `0 failed`, `0 errors`.
+1. Прогнать `python -m pytest -v tests/test_combo_module.py tests/test_versioning.py tests/test_admin_observability.py`.
+2. Проверить, что `js_probe` проходит на копии `app.js` с принудительными LF (`\n`) и CRLF (`\r\n`).
+3. Прогнать полный `python -m pytest -q tests/` на PostgreSQL 18.7 -> `705 passed, 0 failed, 0 errors`.
+4. Проверить `node --check web/static/app.js`.
 
 ---
 
 ## 5. ПОРЯДОК РЕАЛИЗАЦИИ ДЛЯ АГЕНТА
 
-- [ ] **Шаг 1. Поиск и исправление причины редиректа вкладки «Комбо»**:
-  - Проверить `web/static/app.js`, `web/static/index.html`, `web/static/js/combo.js`, `web/static/sw.js` и `core/module_registry.py`.
-  - Устранить редирект на главную при клике на «Комбо», проверить корректную загрузку данных вкладки.
-- [ ] **Шаг 2. Аудит и восстановление системы оповещения об обновлении фронтенда**:
-  - Найти точную причину, почему перестало появляться уведомление об обновлении при правках фронтенда (`core/version.py`, `scripts/bump_version.py`, `web/routers/system.py`, `web/static/app.js`, `web/static/sw.js`, `web/static/js/live_sse.js`).
-  - Восстановить строго избирательную логику: оповещение появляется при изменении клиентского фронтенда WebApp и НЕ появляется при чисто бэкенд/технических изменениях.
-- [ ] **Шаг 3. Релиз-ноты, тесты и финальная верификация**:
-  - Обновить `RELEASE_NOTES.md` (`<!-- bump: patch -->`), не трогая `version.json`.
-  - Добавить регрессионные тесты на обе проблемы, прогнать `node --check`, целевые тесты и полный `python -m pytest -q tests/` на PostgreSQL 18.7.
+- [ ] **Шаг 1. Проверка `web/static/app.js` и фикс `tests/test_combo_module.py`**:
+  - Посмотреть точное объявление `switchSection` в `web/static/app.js`.
+  - Заменить хрупкий regex в `test_combo_section_navigation_in_app_js` на нормализацию переносов строк + извлечение функции по балансу фигурных скобок.
+- [ ] **Шаг 2. Верификация и очистка**:
+  - Проверить прохождение теста с LF и CRLF, прогнать `node --check web/static/app.js`, целевые тесты и полный `python -m pytest -q tests/` на PostgreSQL 18.7.
   - Очистить `__pycache__` и `.pytest_cache`, проверить `git status --short` (`git commit` и `git push` НЕ делать!).
-  - В отчете подробно указать: точную причину редиректа вкладки «Комбо», точную причину пропажи уведомления об обновлении фронтенда, список изменений, результаты тестов и рекомендованное **нейтральное русскоязычное commit-сообщение**.
+  - В отчете указать точную причину падения в Linux CI, внесенные изменения, результаты тестов и рекомендованное **нейтральное русскоязычное commit-сообщение**.
 
 ### Команды верификации
 
 ```bash
 node --check web/static/app.js
-node --check web/static/js/combo.js
-node --check web/static/sw.js
-node --check web/static/js/live_sse.js
-python -m pytest -v tests/test_combo_module.py tests/test_versioning.py tests/test_phase2d_frontend_modules.py
+python -m pytest -v tests/test_combo_module.py tests/test_versioning.py tests/test_admin_observability.py
 python -m pytest -q tests/
 git status --short
 ```
