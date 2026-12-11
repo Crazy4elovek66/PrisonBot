@@ -794,3 +794,40 @@ console.log('BACK_BEARD_ALIGN_OK');
 """
     res = subprocess.run(["node"], input=script, capture_output=True, text=True, check=True)
     assert "BACK_BEARD_ALIGN_OK" in res.stdout
+
+
+def test_new_boss_clothing_sets_in_cache_and_separated_from_legacy_mechanic():
+    """Проверяет наличие 606..614 в кэше и отсутствие коллизии между 'Механик' (Ява) и 'Механик' (Кусто)."""
+    from pathlib import Path
+    import json
+    from web.routers.wardrobe import _build_wardrobe_sets
+
+    cache_path = Path(__file__).resolve().parents[1] / "storage" / "tattoo_clothing_cache.json"
+    cache = json.loads(cache_path.read_text(encoding="utf-8"))
+    clothing = cache.get("clothing") or []
+    by_id = {int(c["id"]): c for c in clothing if c.get("id") is not None}
+
+    # Новые комплекты Явы (606..608), Бени (609..611), Кощея (612..614)
+    for cid, expected_zone in ((606, 4), (607, 5), (608, 7), (609, 4), (610, 5), (611, 7), (612, 4), (613, 5), (614, 7)):
+        assert cid in by_id, f"Clothing id={cid} missing from tattoo_clothing_cache.json"
+        assert int(by_id[cid]["zone"]) == expected_zone
+        assert by_id[cid].get("imageUrl")
+        assert by_id[cid].get("imageBackUrl")
+
+    # Старый комплект Механик (Кусто, 286..290) сохранен
+    for legacy_id in (286, 287, 288, 289, 290):
+        assert legacy_id in by_id
+
+    sets = _build_wardrobe_sets(clothing, set(), {}, {})
+    mechanic_sets = [s for s in sets if "механик" in (s.get("setName") or "").lower()]
+    assert len(mechanic_sets) == 2, f"Ожидалось 2 раздельных сета 'Механик', получено: {len(mechanic_sets)}"
+    part_id_sets = [sorted(p["id"] for p in ms["parts"]) for ms in mechanic_sets]
+    assert [286, 287, 288, 289, 290] in part_id_sets
+    assert [606, 607, 608] in part_id_sets
+
+    # Контроль старых комплектов одежды и наколок (Хищник, Шаман, Одержимость, Гладиатор)
+    tattoo_sets = _build_wardrobe_sets(cache.get("tattoos") or [], set(), {}, {})
+    all_set_names = {str(s.get("setName") or "").lower() for s in (sets + tattoo_sets)}
+    for old_name in ("хищник", "шаман", "одержимость", "гладиатор"):
+        assert any(old_name in sn for sn in all_set_names), f"Старый сет {old_name} пропал из _build_wardrobe_sets"
+

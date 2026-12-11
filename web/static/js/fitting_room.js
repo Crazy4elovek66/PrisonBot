@@ -852,6 +852,95 @@ function normalizeSetName(name) {
   return s.replace(/["'«»]/g, "").trim().toLowerCase();
 }
 
+function resolveSpriteFromWardrobe(partId, partKind) {
+  const wData = (typeof wardrobeData !== "undefined" && wardrobeData) || (typeof window !== "undefined" && window.wardrobeData) || null;
+  if (!wData || !wData.sets) return null;
+  const pools = partKind === "tattoo"
+    ? [...(wData.sets.regular?.tattoos || []), ...(wData.sets.blind_kolsik?.tattoos || [])]
+    : [...(wData.sets.regular?.clothing || []), ...(wData.sets.blind_kolsik?.clothing || [])];
+  for (const s of pools) {
+    const found = (s.parts || []).find(sp => Number(sp.id || sp.clothingId || sp.tattooId) === Number(partId));
+    if (found) return found;
+  }
+  return null;
+}
+
+function resolveLootClothingParts(itm, bossObj = null) {
+  if (!itm) return [];
+  const partsOut = [];
+  const seenZone = new Set();
+  const pushPart = (zone, imageUrl, imageBackUrl) => {
+    const zk = String(zone ?? "").replace(/\D+/g, "");
+    if (!zk || (!imageUrl && !imageBackUrl)) return;
+    if (seenZone.has(zk)) return;
+    seenZone.add(zk);
+    partsOut.push({ zone: zk, imageUrl: imageUrl || "", imageBackUrl: imageBackUrl || "" });
+  };
+
+  // Шаг 1: Приоритетный резолв по точным itemIds / modeItemIds / previewParts
+  const rawPreviewParts = Array.isArray(itm.previewParts) ? itm.previewParts : [];
+  for (const p of rawPreviewParts) {
+    const pKind = p.kind || (itm.kind === "clothing_set" || itm.kind === "clothing" ? "clothing" : "");
+    if (pKind !== "clothing") continue;
+    let z = p.zone;
+    let imgU = p.imageUrl || "";
+    let backU = p.imageBackUrl || p.backImageUrl || "";
+    const wb = resolveSpriteFromWardrobe(p.id || p.clothingId, "clothing");
+    if (wb) {
+      z = z || wb.zone;
+      if (!imgU || /\/P\/|prev_brash|ClothesPreview_/i.test(imgU)) {
+        if (wb.imageUrl) imgU = wb.imageUrl;
+      }
+      if (!backU && (wb.imageBackUrl || wb.backImageUrl)) {
+        backU = wb.imageBackUrl || wb.backImageUrl;
+      }
+    }
+    if (!imgU && p.previewUrl && !/\/P\/|prev_brash|ClothesPreview_/i.test(p.previewUrl)) {
+      imgU = p.previewUrl;
+    }
+    pushPart(z, imgU, backU);
+  }
+
+  const explicitIds = Array.isArray(itm.modeItemIds) && itm.modeItemIds.length
+    ? itm.modeItemIds
+    : (Array.isArray(itm.itemIds) ? itm.itemIds : []);
+  if (partsOut.length === 0 && explicitIds.length > 0 && (itm.kind === "clothing_set" || itm.kind === "clothing")) {
+    for (const pid of explicitIds) {
+      const wb = resolveSpriteFromWardrobe(pid, "clothing");
+      if (wb) {
+        pushPart(wb.zone, wb.imageUrl || "", wb.imageBackUrl || wb.backImageUrl || "");
+      }
+    }
+  }
+
+  // Шаг 2: Fallback по точному нормализованному setName (только если по ID ничего не найдено)
+  if (partsOut.length === 0 && itm.kind === "clothing_set") {
+    const norm = normalizeSetName(itm.setName || itm.name);
+    const wData = (typeof wardrobeData !== "undefined" && wardrobeData) || (typeof window !== "undefined" && window.wardrobeData) || null;
+    if (norm && wData && wData.sets) {
+      const allClothingSets = [
+        ...(wData.sets.regular?.clothing || []),
+        ...(wData.sets.blind_kolsik?.clothing || []),
+      ];
+      const candidates = allClothingSets.filter(s => normalizeSetName(s.setName || s.name) === norm);
+      let matchedSet = candidates[0] || null;
+      if (candidates.length > 1 && bossObj && bossObj.name) {
+        const bLow = String(bossObj.name).trim().toLowerCase();
+        const byBoss = candidates.find(s => String(s.sourceText || s.description || "").toLowerCase().includes(bLow));
+        if (byBoss) matchedSet = byBoss;
+      }
+      if (matchedSet && Array.isArray(matchedSet.parts)) {
+        for (const p of matchedSet.parts) {
+          pushPart(p.zone, p.imageUrl || p.cardPreviewUrl || "", p.imageBackUrl || p.backImageUrl || "");
+        }
+      }
+    }
+  } else if (partsOut.length === 0 && itm.kind === "clothing") {
+    pushPart(itm.zone, itm.imageUrl || itm.previewUrl || "", itm.imageBackUrl || itm.backImageUrl || "");
+  }
+  return partsOut;
+}
+
 let fittingRenderToken = 0;
 let fittingViewSide = "front"; // "front" | "back"
 
@@ -1108,13 +1197,11 @@ async function prepareFittingRoomLayers(currentToken = null) {
           }
         });
       } else if (fittingRoomPreview.type === "loot") {
-        const itm = fittingRoomPreview.item;
-        if (itm.previewParts && Array.isArray(itm.previewParts)) {
-          itm.previewParts.forEach(p => {
-            if (p.kind === "clothing" && (p.imageBackUrl || p.backImageUrl)) {
-              clothingBackZones[String(p.zone || 1)] = p.imageBackUrl || p.backImageUrl;
-            }
-          });
+        const parts = resolveLootClothingParts(fittingRoomPreview.item, fittingRoomPreview.boss);
+        for (const p of parts) {
+          if (p.imageBackUrl) {
+            clothingBackZones[String(p.zone)] = p.imageBackUrl;
+          }
         }
       }
     }
@@ -1214,61 +1301,13 @@ async function prepareFittingRoomLayers(currentToken = null) {
           previewedClothingZones.add(zk);
         });
       } else if (fittingRoomPreview.type === "loot") {
-        const itm = fittingRoomPreview.item;
-        const resolveSpriteFromWardrobe = (partId, partKind) => {
-          if (!wardrobeData || !wardrobeData.sets) return null;
-          const pools = partKind === "tattoo"
-            ? [...(wardrobeData.sets.regular?.tattoos || []), ...(wardrobeData.sets.blind_kolsik?.tattoos || [])]
-            : [...(wardrobeData.sets.regular?.clothing || []), ...(wardrobeData.sets.blind_kolsik?.clothing || [])];
-          for (const s of pools) {
-            const found = (s.parts || []).find(sp => Number(sp.id || sp.clothingId || sp.tattooId) === Number(partId));
-            if (found) return found;
+        const parts = resolveLootClothingParts(fittingRoomPreview.item, fittingRoomPreview.boss);
+        for (const p of parts) {
+          if (p.imageUrl) {
+            const zk = _normZoneKey(p.zone);
+            clothingZones[zk] = p.imageUrl;
+            previewedClothingZones.add(zk);
           }
-          return null;
-        };
-        let appliedParts = 0;
-        if (itm.previewParts && Array.isArray(itm.previewParts) && itm.previewParts.length > 0) {
-          itm.previewParts.forEach(p => {
-            const pKind = p.kind || (itm.kind === "clothing_set" || itm.kind === "clothing" ? "clothing" : (itm.kind === "tattoo_set" || itm.kind === "tattoo" || itm.kind === "tattoo_pool" ? "tattoo" : ""));
-            if (pKind === "clothing") {
-              let z = p.zone;
-              let imgU = p.imageUrl || p.previewUrl || "";
-              if (!z || /\/P\/|prev_brash/i.test(imgU)) {
-                const wb = resolveSpriteFromWardrobe(p.id || p.clothingId, "clothing");
-                if (wb) {
-                  z = z || wb.zone;
-                  if (wb.imageUrl) imgU = wb.imageUrl;
-                }
-              }
-              if (z && imgU) {
-                const zk = _normZoneKey(z);
-                clothingZones[zk] = imgU;
-                previewedClothingZones.add(zk);
-                appliedParts += 1;
-              }
-            }
-          });
-        }
-        if (appliedParts === 0 && itm.kind === "clothing_set") {
-          const norm = normalizeSetName(itm.name);
-          if (wardrobeData && wardrobeData.sets) {
-            const allClothingSets = [
-              ...(wardrobeData.sets.regular?.clothing || []),
-              ...(wardrobeData.sets.blind_kolsik?.clothing || []),
-            ];
-            const matchedSet = allClothingSets.find(s => normalizeSetName(s.setName) === norm);
-            if (matchedSet && Array.isArray(matchedSet.parts)) {
-              matchedSet.parts.forEach(p => {
-                const zk = _normZoneKey(p.zone);
-                clothingZones[zk] = p.imageUrl || p.cardPreviewUrl;
-                previewedClothingZones.add(zk);
-              });
-            }
-          }
-        } else if (itm.kind === "clothing") {
-          const zk = _normZoneKey(itm.zone);
-          clothingZones[zk] = itm.imageUrl || itm.previewUrl;
-          previewedClothingZones.add(zk);
         }
       }
     }

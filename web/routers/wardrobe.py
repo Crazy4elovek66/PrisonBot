@@ -230,8 +230,17 @@ def _build_wardrobe_sets(
     front_ids_map = clothing_front_ids if isinstance(clothing_front_ids, dict) else {}
     for itm in items:
         sname = itm.get("setName") or itm.get("name") or "Без сета"
-        if sname not in sets_map:
-            sets_map[sname] = {
+        src_boss_match = re.search(r'за\s+убийство\s+"([^"]+)"', str(itm.get("description") or ""), re.IGNORECASE)
+        src_tag = src_boss_match.group(1).strip().lower() if src_boss_match else ""
+        set_key = sname
+        if set_key in sets_map:
+            existing_desc = str(sets_map[set_key].get("description") or "")
+            existing_match = re.search(r'за\s+убийство\s+"([^"]+)"', existing_desc, re.IGNORECASE)
+            existing_tag = existing_match.group(1).strip().lower() if existing_match else ""
+            if src_tag and existing_tag and src_tag != existing_tag:
+                set_key = f"{sname}::{src_tag}"
+        if set_key not in sets_map:
+            sets_map[set_key] = {
                 "name": sname,
                 "setName": sname,
                 "setDescription": itm.get("setDescription") or "",
@@ -243,10 +252,10 @@ def _build_wardrobe_sets(
             }
 
         part_source = _classify_wardrobe_source(itm.get("description") or "", itm.get("sourceDescription") or "", sname)
-        if sets_map[sname]["sourceCategory"] == "other" and part_source != "other":
-            sets_map[sname]["sourceCategory"] = part_source
-            if not sets_map[sname]["sourceText"]:
-                sets_map[sname]["sourceText"] = itm.get("description") or itm.get("sourceDescription") or ""
+        if sets_map[set_key]["sourceCategory"] == "other" and part_source != "other":
+            sets_map[set_key]["sourceCategory"] = part_source
+            if not sets_map[set_key]["sourceText"]:
+                sets_map[set_key]["sourceText"] = itm.get("description") or itm.get("sourceDescription") or ""
 
         iid = itm.get("id")
         is_owned = iid in owned_ids
@@ -282,7 +291,7 @@ def _build_wardrobe_sets(
         back_url = itm.get("imageBackUrl") or itm.get("backImageUrl") or ""
 
         part_bonuses = _extract_item_bonuses(itm)
-        sets_map[sname]["parts"].append({
+        sets_map[set_key]["parts"].append({
             "id": iid,
             "name": itm.get("name") or "",
             "zone": z_int,

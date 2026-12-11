@@ -259,3 +259,79 @@ console.log("ZINDEX_ORDER_OK");
     res = subprocess.run(["node"], input=script, capture_output=True, text=True, check=True)
     assert "ZINDEX_ORDER_OK" in res.stdout
 
+
+def test_fitting_room_resolves_new_boss_clothing_sets_without_legacy_collision():
+    """Проверяет резолв Механика (Ява), Трёхочкового (Беня) и Этапированного (Кощей) по itemIds без подмены."""
+    script = """
+const fs = require("fs");
+const code = fs.readFileSync("web/static/js/fitting_room.js", "utf-8");
+const start = code.indexOf("function normalizeSetName(");
+const end = code.indexOf("let fittingRenderToken = 0;");
+if (start < 0 || end < 0) throw new Error("Helpers not found in fitting_room.js");
+const helpers = code.slice(start, end);
+
+// Имитация wardrobeData с коллизией 'Механик' (старый Кусто 286..290 vs новый Ява 606..608)
+const wardrobeData = {
+  sets: {
+    regular: {
+      tattoos: [],
+      clothing: [
+        {
+          setName: 'Комплект "Механик"',
+          sourceText: 'Можно получить за убийство "Кусто" в авторитетном режиме',
+          parts: [
+            { id: 286, zone: 1, imageUrl: 'assets/PrisonV3/Clotch/newClothMain/4/C/_Zone1.png', imageBackUrl: '' },
+            { id: 287, zone: 4, imageUrl: 'assets/PrisonV3/Clotch/newClothMain/4/C/_Zone4.png', imageBackUrl: '' },
+          ],
+        },
+        {
+          setName: 'Комплект "Механик"',
+          sourceText: 'Можно получить за убийство "Ява" в пацанском режиме',
+          parts: [
+            { id: 606, zone: 4, imageUrl: 'assets/PrisonV3/Clotch/avtoservis/C/avtoservis_zone4.png', imageBackUrl: 'assets/PrisonV3/Clotch/avtoservis/C/avtoservis_zone4_back.png' },
+            { id: 607, zone: 5, imageUrl: 'assets/PrisonV3/Clotch/avtoservis/C/avtoservis_zone5.png', imageBackUrl: 'assets/PrisonV3/Clotch/avtoservis/C/avtoservis_zone5_back.png' },
+            { id: 608, zone: 7, imageUrl: 'assets/PrisonV3/Clotch/avtoservis/C/avtoservis_zone7.png', imageBackUrl: 'assets/PrisonV3/Clotch/avtoservis/C/avtoservis_zone7_back.png' },
+          ],
+        },
+        {
+          setName: 'Комплект "Трёхочковый"',
+          sourceText: 'Можно получить за убийство "Беня" в пацанском режиме',
+          parts: [
+            { id: 609, zone: 4, imageUrl: 'assets/PrisonV3/Clotch/turyaga_67/C/turyaga_67_zone4.png', imageBackUrl: 'assets/PrisonV3/Clotch/turyaga_67/C/turyaga_67_zone4_back.png' },
+            { id: 610, zone: 5, imageUrl: 'assets/PrisonV3/Clotch/turyaga_67/C/turyaga_67_zone5.png', imageBackUrl: 'assets/PrisonV3/Clotch/turyaga_67/C/turyaga_67_zone5_back.png' },
+            { id: 611, zone: 7, imageUrl: 'assets/PrisonV3/Clotch/turyaga_67/C/turyaga_67_zone7.png', imageBackUrl: 'assets/PrisonV3/Clotch/turyaga_67/C/turyaga_67_zone7_back.png' },
+          ],
+        },
+        {
+          setName: 'Комплект "Этапированный"',
+          sourceText: 'Можно получить за убийство "Кощей" в пацанском режиме',
+          parts: [
+            { id: 612, zone: 4, imageUrl: 'assets/PrisonV3/Clotch/berdyansk_98/C/berdyansk_98_zone4.png', imageBackUrl: 'assets/PrisonV3/Clotch/berdyansk_98/C/berdyansk_98_zone4_back.png' },
+            { id: 613, zone: 5, imageUrl: 'assets/PrisonV3/Clotch/berdyansk_98/C/berdyansk_98_zone5.png', imageBackUrl: 'assets/PrisonV3/Clotch/berdyansk_98/C/berdyansk_98_zone5_back.png' },
+            { id: 614, zone: 7, imageUrl: 'assets/PrisonV3/Clotch/berdyansk_98/C/berdyansk_98_zone7.png', imageBackUrl: 'assets/PrisonV3/Clotch/berdyansk_98/C/berdyansk_98_zone7_back.png' },
+          ],
+        },
+      ],
+    },
+  },
+};
+eval(helpers);
+
+const mechParts = resolveLootClothingParts({ kind: 'clothing_set', name: 'Комплект "Механик"', modeItemIds: [606, 607, 608] }, { name: 'Ява' });
+if (mechParts.length !== 3 || !mechParts[0].imageUrl.includes('avtoservis')) {
+  throw new Error('Yava Mechanic collided with legacy Mechanic: ' + JSON.stringify(mechParts));
+}
+const trehParts = resolveLootClothingParts({ kind: 'clothing_set', name: 'Комплект "Трёхочковый"', modeItemIds: [609, 610, 611] }, { name: 'Беня' });
+if (trehParts.length !== 3 || !trehParts.every(p => p.imageUrl.includes('turyaga_67') && p.imageBackUrl.includes('turyaga_67'))) {
+  throw new Error('Trehochkovy resolve failed: ' + JSON.stringify(trehParts));
+}
+const etapParts = resolveLootClothingParts({ kind: 'clothing_set', name: 'Комплект "Этапированный"', modeItemIds: [612, 613, 614] }, { name: 'Кощей' });
+if (etapParts.length !== 3 || !etapParts.every(p => p.imageUrl.includes('berdyansk_98') && p.imageBackUrl.includes('berdyansk_98'))) {
+  throw new Error('Etapirovanny resolve failed: ' + JSON.stringify(etapParts));
+}
+console.log("NEW_SETS_RESOLVE_OK");
+"""
+    res = subprocess.run(["node"], input=script, capture_output=True, text=True, check=True)
+    assert "NEW_SETS_RESOLVE_OK" in res.stdout
+
+
