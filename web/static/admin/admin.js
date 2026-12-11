@@ -498,6 +498,8 @@ async function loadOverview() {
     const withAuth = Number(gc.with_authority || 0);
     const accTot = Number(data.accounts_total || 0);
     const accAct = Number(data.active_accounts || 0);
+    const accPaused = Number(data.paused_accounts || 0);
+    const accPend = Number(data.pending_auth_accounts || 0);
     ovKpis.innerHTML = `
       <div class="admin-kpi-card">
         <div class="admin-kpi-label">База игроков (общая)</div>
@@ -507,7 +509,7 @@ async function loadOverview() {
       <div class="admin-kpi-card">
         <div class="admin-kpi-label">Аккаунты платформы</div>
         <div class="admin-kpi-val">${accAct} / ${accTot}</div>
-        <div class="admin-kpi-sub">Активных из всех зарегистрированных</div>
+        <div class="admin-kpi-sub">Активных из всех (на паузе: ${accPaused}, ожидание входа: ${accPend})</div>
       </div>
     `;
   }

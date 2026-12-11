@@ -172,3 +172,80 @@ async def test_diagnostic_snapshot_shows_paused_status_for_subscription_paused(d
 
     md = await build_admin_diagnostic_snapshot_md(engine=db_engine)
     assert "paused (нет подписки)" in md
+
+
+@pytest.mark.asyncio
+async def test_active_accounts_counter_matches_db_despite_paused_runtime(db_engine):
+    """Счетчик active_accounts учитывает реальные активные аккаунты из БД, даже если в registry один paused runtime."""
+    from core.db.accounts_repo import get_account_classification_stats
+    from core.models import SessionData
+
+    async with get_session(db_engine) as session:
+        for aid, st, sub_at in (
+            (1, "active", None),
+            (2, "active", None),
+            (3, "paused", datetime.now(timezone.utc)),
+            (4, "pending_auth", None),
+        ):
+            session.add(Account(id=aid, phone=f"+7999000000{aid}", role="user", status=st, is_active=True, subscription_paused_at=sub_at))
+            if aid in (1, 2, 3):
+                session.add(SessionData(account_id=aid, access_token=f"tok_{aid}", access_exp=9999999999))
+        await session.commit()
+
+    # Пауза в BotConfig только у #1, в fake_registry только запаузенный #1
+    cfg1 = await get_or_create_config(1, engine=db_engine)
+    async with get_session(db_engine) as session:
+        c1 = await session.get(type(cfg1), cfg1.id)
+        c1.is_paused = True
+        await session.commit()
+
+    fake_reg = SimpleNamespace(all_runtimes=lambda: [SimpleNamespace(account_id=1, is_paused=lambda: True)])
+    stats = await get_account_classification_stats(engine=db_engine, registry=fake_reg)
+    assert stats["registered_accounts"] == 4
+    assert stats["active_accounts"] == 1  # #2 активен
+    assert stats["paused_accounts"] == 2  # #1 и #3 на паузе
+    assert stats["pending_auth_accounts"] == 1  # #4 без сессии
+
+
+@pytest.mark.asyncio
+async def test_guild_buffs_not_in_guild_cached_45m():
+    """При not_in_guild для /api/guild/buff повторный вызов в окне кулдауна не делает HTTP-запрос."""
+    from client.api.boss import BossAPI, _NOT_IN_GUILD_BUFF_UNTIL
+
+    _NOT_IN_GUILD_BUFF_UNTIL.clear()
+    mock_http = MagicMock()
+    mock_http.auth_provider = SimpleNamespace(account_id=77)
+    mock_http.get = AsyncMock(
+        return_value=SimpleNamespace(status_code=400, text='{"error":"not_in_guild"}', json=lambda: {"error": "not_in_guild"})
+    )
+    api = BossAPI(mock_http)
+
+    res1 = await api.get_guild_buffs()
+    res2 = await api.get_guild_buffs()
+    assert res1["not_in_guild"] is True
+    assert res2["not_in_guild"] is True
+    assert res2.get("cached") is True
+    assert mock_http.get.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_sse_hub_unsubscribe_and_actionlog_error_filtering(db_engine):
+    """StateHub корректно очищает подписчиков; штатные отказы не попадают в Последние ошибки слепка."""
+    from core.state_hub import LiveStateHub
+
+    hub = LiveStateHub()
+    q = hub.subscribe(1)
+    assert hub.get_subscriber_count(1) == 1
+    hub.unsubscribe(1, q)
+    assert hub.get_subscriber_count(1) == 0
+
+    async with get_session(db_engine) as session:
+        session.add(Account(id=1, phone="+79990000001", role="superadmin", status="active"))
+        session.add(ActionLog(account_id=1, action_type="boss_attack", endpoint="/api/boss", status_code=400, success=False, details={"error": "Reward not claimed"}))
+        session.add(ActionLog(account_id=1, action_type="buy_baul", endpoint="/api/bauls/buy", status_code=400, success=False, details={"error": "Not enough"}))
+        session.add(ActionLog(account_id=1, action_type="boss_attack", endpoint="/api/boss", status_code=500, success=False, details={"error": "Real server crash"}))
+        await session.commit()
+
+    md = await build_admin_diagnostic_snapshot_md(engine=db_engine)
+    assert "Real server crash" in md
+    assert "Reward not claimed" not in md

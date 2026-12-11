@@ -1273,7 +1273,7 @@ async def stream_live_state(
                 if await request.is_disconnected():
                     break
                 try:
-                    evt = await asyncio.wait_for(q.get(), timeout=5.0)
+                    evt = await asyncio.wait_for(q.get(), timeout=2.0)
                     if evt is None or hub.is_shutting_down:
                         break
                     idle_ticks = 0
@@ -1281,7 +1281,7 @@ async def stream_live_state(
                     yield f"event: {evt_type}\ndata: {json.dumps(evt, ensure_ascii=False, default=str)}\n\n"
                 except asyncio.TimeoutError:
                     idle_ticks += 1
-                    if idle_ticks >= 5:
+                    if idle_ticks >= 12:
                         idle_ticks = 0
                         yield ": ping\n\n"
         except (asyncio.CancelledError, GeneratorExit):

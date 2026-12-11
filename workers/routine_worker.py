@@ -1174,6 +1174,14 @@ class RoutineWorker:
                                     },
                                 )
                                 await self._jitter()
+                        except httpx.HTTPStatusError as ie:
+                            sc = getattr(getattr(ie, "response", None), "status_code", 0)
+                            err_low = (ie.response.text or "").lower() if getattr(ie, "response", None) is not None else str(ie).lower()
+                            if sc == 400 and not any(m in err_low for m in ("уже", "already", "использовано", "негатив", "этому игроку")):
+                                logger.info("Месячный квест %s прерван по HTTP 400: %s", action_key, err_low[:160])
+                                break
+                            logger.debug("Не удалось применить %s к %s: %s", inter_type, to_uid, ie)
+                            continue
                         except Exception as ie:
                             # На дневном откате / ошибке у конкретного друга просто переходим к следующему слабому другу
                             logger.debug("Не удалось применить %s к %s: %s", inter_type, to_uid, ie)

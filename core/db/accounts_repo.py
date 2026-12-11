@@ -102,28 +102,35 @@ async def get_account_classification_stats(
             ).scalars().all()
             if aid is not None
         }
+        sub_paused_ids = {
+            int(aid)
+            for aid in (
+                await session.execute(
+                    select(Account.id).where(
+                        Account.status != "deleted",
+                        or_(Account.status == "paused", Account.subscription_paused_at.is_not(None)),
+                    )
+                )
+            ).scalars().all()
+            if aid is not None
+        }
         active_db_ids = {
             int(aid)
             for aid in (
                 await session.execute(
                     select(Account.id).where(
                         Account.is_active.is_(True),
-                        Account.status != "deleted",
-                        or_(Account.status.in_(ACTIVE_SLOT_STATUSES), Account.role == "superadmin"),
+                        Account.status == "active",
+                        Account.subscription_paused_at.is_(None),
                     )
                 )
             ).scalars().all()
             if aid is not None
         }
 
-        if runtimes:
-            active_rt_ids = [
-                aid for aid in active_rt_ids
-                if aid in authorized_ids and aid in active_db_ids and aid not in paused_cfg_ids
-            ]
-            active_accounts = len(active_rt_ids)
-        else:
-            active_accounts = len(authorized_ids & active_db_ids - paused_cfg_ids)
+        eff_active_ids = (active_db_ids & authorized_ids) - paused_cfg_ids
+        active_accounts = len(eff_active_ids)
+        paused_accounts = len((paused_cfg_ids | sub_paused_ids) & reg_ids)
 
     authorized_accounts = len(authorized_ids)
     pending_auth_accounts = max(0, registered_accounts - authorized_accounts)
@@ -131,6 +138,7 @@ async def get_account_classification_stats(
         "registered_accounts": registered_accounts,
         "authorized_accounts": authorized_accounts,
         "pending_auth_accounts": pending_auth_accounts,
+        "paused_accounts": paused_accounts,
         "active_accounts": active_accounts,
         "authorized_ids": authorized_ids,
     }

@@ -796,6 +796,13 @@ async def action_upgrade_business(payload: Dict[str, Any] = Body(...), account_i
         res = await player_api.upgrade_business(int(business_id), int(prison_id))
         await _log_action(account_id, "upgrade_business", f"/api/player/business/upgrade?businessId={business_id}&prisonId={prison_id}", 200, True, res)
         return {"success": True, "result": res}
+    except httpx.HTTPStatusError as he:
+        sc = int(getattr(getattr(he, "response", None), "status_code", 400) or 400)
+        if 400 <= sc < 500:
+            await _log_action(account_id, "upgrade_business", f"/api/player/business/upgrade?businessId={business_id}&prisonId={prison_id}", sc, True, {"skipped": True, "reason": str(he)})
+            raise HTTPException(status_code=sc, detail=str(he))
+        await _log_action(account_id, "upgrade_business", f"/api/player/business/upgrade?businessId={business_id}&prisonId={prison_id}", 500, False, {"error": str(he)})
+        raise HTTPException(status_code=500, detail=str(he))
     except Exception as e:
         await _log_action(account_id, "upgrade_business", f"/api/player/business/upgrade?businessId={business_id}&prisonId={prison_id}", 500, False, {"error": str(e)})
         raise HTTPException(status_code=500, detail=str(e))
@@ -1644,6 +1651,13 @@ async def action_buy_baul(payload: Dict[str, Any] = Body(...), account_id: int =
         res = await player_api.buy_baul(int(baul_id))
         await _log_action(account_id, "buy_baul", "/api/bauls/buy", 200, True, res)
         return {"success": True, "result": res}
+    except httpx.HTTPStatusError as he:
+        sc = int(getattr(getattr(he, "response", None), "status_code", 400) or 400)
+        if 400 <= sc < 500:
+            await _log_action(account_id, "buy_baul", "/api/bauls/buy", sc, True, {"skipped": True, "reason": str(he)})
+            raise HTTPException(status_code=sc, detail=str(he))
+        await _log_action(account_id, "buy_baul", "/api/bauls/buy", 500, False, {"error": str(he)})
+        raise HTTPException(status_code=500, detail=str(he))
     except Exception as e:
         await _log_action(account_id, "buy_baul", "/api/bauls/buy", 500, False, {"error": str(e)})
         raise HTTPException(status_code=500, detail=str(e))

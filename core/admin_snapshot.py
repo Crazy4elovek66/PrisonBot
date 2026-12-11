@@ -472,18 +472,39 @@ async def build_admin_diagnostic_snapshot_md(
             acc_stats = await get_account_classification_stats(engine=engine)
             auth_acc_ids = set(acc_stats.get("authorized_ids") or set())
 
-            error_logs = list(
+            raw_error_logs = list(
                 (
                     await session.execute(
                         select(ActionLog)
                         .where(ActionLog.success.is_(False))
                         .order_by(ActionLog.created_at.desc(), ActionLog.id.desc())
-                        .limit(max(1, min(100, int(errors_limit))))
+                        .limit(max(20, min(250, int(errors_limit) * 3)))
                     )
                 )
                 .scalars()
                 .all()
             )
+            error_logs = []
+            _skip_err_markers = (
+                "reward not claimed",
+                "сессия не найдена или завершена",
+                "session not found",
+                "не хватает ключей",
+                "daily_limit_reached",
+            )
+            for el in raw_error_logs:
+                act_low = str(getattr(el, "action_type", "") or "").lower()
+                if act_low == "boss_preset_step_skip":
+                    continue
+                det = el.details if isinstance(el.details, dict) else {}
+                msg_low = str(det.get("error") or det.get("reason") or det.get("message") or "").lower()
+                if any(m in msg_low for m in _skip_err_markers):
+                    continue
+                if act_low in ("buy_baul", "upgrade_business") and int(getattr(el, "status_code", 0) or 0) == 400:
+                    continue
+                error_logs.append(el)
+                if len(error_logs) >= max(1, min(100, int(errors_limit))):
+                    break
             user_notifs = list(
                 (
                     await session.execute(

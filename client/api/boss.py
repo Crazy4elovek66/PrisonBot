@@ -20,6 +20,8 @@ CATEGORY_NAMES = {
 }
 
 _LIVE_BOSS_OVERLAY: Dict[int, Dict[str, Any]] = {}
+_NOT_IN_GUILD_BUFF_UNTIL: Dict[int, float] = {}
+_NOT_IN_GUILD_COOLDOWN_SEC = 2700.0
 
 BOSS_MODE_LABELS = {
     "pacansky": "Пацанский",
@@ -654,8 +656,19 @@ class BossAPI:
         return resp.json()
 
     async def get_guild_buffs(self) -> Dict[str, Any]:
-        """Получение баффов гильдии / бригады."""
-        resp = await self.http.get("/api/guild/buff")
+        """Получение баффов гильдии / бригады с per-account кулдауном при not_in_guild."""
+        acc_key = int(getattr(getattr(self.http, "auth_provider", None), "account_id", None) or id(self))
+        now_m = time.monotonic()
+        if _NOT_IN_GUILD_BUFF_UNTIL.get(acc_key, 0.0) > now_m:
+            return {"buffs": [], "not_in_guild": True, "cached": True}
+
+        resp = await self.http.get("/api/guild/buff", quiet_statuses=(400, 403))
+        if getattr(resp, "status_code", 200) in (400, 403):
+            low_txt = str(getattr(resp, "text", "") or "").lower()
+            if "not_in_guild" in low_txt or "не состоите" in low_txt or resp.status_code == 403:
+                _NOT_IN_GUILD_BUFF_UNTIL[acc_key] = now_m + _NOT_IN_GUILD_COOLDOWN_SEC
+                logger.info("Аккаунт #%s не состоит в бригаде (not_in_guild) - /api/guild/buff кэширован на 45 мин.", acc_key)
+                return {"buffs": [], "not_in_guild": True}
         resp.raise_for_status()
         return resp.json()
 

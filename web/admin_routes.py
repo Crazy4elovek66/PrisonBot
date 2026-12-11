@@ -502,6 +502,7 @@ async def get_admin_overview(account_id: int = 1) -> Dict[str, Any]:
     accounts_total = 0
     authorized_accounts = 0
     pending_auth_accounts = 0
+    paused_accounts = 0
     active_accounts = 0
     try:
         from core.db.accounts_repo import get_account_classification_stats
@@ -509,6 +510,7 @@ async def get_admin_overview(account_id: int = 1) -> Dict[str, Any]:
         accounts_total = int(acc_stats.get("registered_accounts") or 0)
         authorized_accounts = int(acc_stats.get("authorized_accounts") or 0)
         pending_auth_accounts = int(acc_stats.get("pending_auth_accounts") or 0)
+        paused_accounts = int(acc_stats.get("paused_accounts") or 0)
         active_accounts = int(acc_stats.get("active_accounts") or 0)
     except Exception:
         pass
@@ -529,6 +531,7 @@ async def get_admin_overview(account_id: int = 1) -> Dict[str, Any]:
         "accounts_total": accounts_total,
         "authorized_accounts": authorized_accounts,
         "pending_auth_accounts": pending_auth_accounts,
+        "paused_accounts": paused_accounts,
         "active_accounts": active_accounts,
         "global_candidates": global_candidates,
         "module_counts": counts,
