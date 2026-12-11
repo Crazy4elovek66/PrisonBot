@@ -235,3 +235,78 @@ async def test_http_client_local_protocol_error_resets_client_and_retries_withou
     assert calls["closed"] is True
     assert monitor.is_maintenance is False
     assert monitor.to_dict()["consecutive_failures"] == 0
+
+
+@pytest.mark.asyncio
+async def test_anti_flapping_single_failure_and_false_alarm_suppressed():
+    """Одиночный сбой или ложная тревога, опровергнутая probe_fn, не вызывают MAINTENANCE и 00:00:00 спам."""
+    starts = []
+    ends = []
+    mon = ServerHealthMonitor(
+        failure_threshold=2,
+        failure_window_sec=30.0,
+        confirm_delay_sec=0.0,
+    )
+    mon.on_maintenance_start = lambda snap: asyncio.sleep(0, result=starts.append(snap))
+    mon.on_maintenance_end = lambda snap: asyncio.sleep(0, result=ends.append(snap))
+
+    # 1) Одиночный сбой - остаёмся ONLINE
+    await mon.record_failure(exc=httpx.ReadError("read timeout"))
+    assert mon.is_maintenance is False
+    assert starts == []
+    assert ends == []
+
+    # 2) Второе падение, но probe_fn возвращает 200 OK -> ложная тревога подавлена
+    probe_calls = 0
+
+    async def healthy_probe():
+        nonlocal probe_calls
+        probe_calls += 1
+        return True, 200, "ok"
+
+    mon.probe_fn = healthy_probe
+    await mon.record_failure(exc=httpx.ReadError("read timeout"))
+    assert probe_calls >= 1
+    assert mon.is_maintenance is False
+    assert mon.to_dict()["consecutive_failures"] == 0
+    assert starts == []
+    assert ends == []
+
+    # Если потом пришёл record_success, уведомления о восстановлении тоже не должно быть
+    await mon.record_success()
+    assert ends == []
+
+
+@pytest.mark.asyncio
+async def test_anti_flapping_real_outage_confirmed_and_recovered():
+    """Реальный сбой подтверждается 2 пробами и даёт ровно 1 старт и 1 восстановление."""
+    starts = []
+    ends = []
+    mon = ServerHealthMonitor(
+        failure_threshold=2,
+        failure_window_sec=30.0,
+        confirm_delay_sec=0.0,
+    )
+    mon.on_maintenance_start = lambda snap: asyncio.sleep(0, result=starts.append(snap))
+    mon.on_maintenance_end = lambda snap: asyncio.sleep(0, result=ends.append(snap))
+
+    probe_calls = 0
+
+    async def failing_probe():
+        nonlocal probe_calls
+        probe_calls += 1
+        return False, 503, "HTTP 503"
+
+    mon.probe_fn = failing_probe
+    await mon.record_failure(status_code=503)
+    await mon.record_failure(status_code=503)
+
+    assert probe_calls == 2
+    assert mon.is_maintenance is True
+    assert len(starts) == 1
+    assert len(ends) == 0
+
+    await mon.record_success()
+    assert mon.is_maintenance is False
+    assert len(ends) == 1
+

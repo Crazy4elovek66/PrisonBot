@@ -10,10 +10,13 @@ import asyncio
 import json
 import logging
 import os
+import re
 import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, List, Optional
+
+import httpx
 
 logger = logging.getLogger(__name__)
 
@@ -77,6 +80,11 @@ class CatalogSyncService:
             DropParser.invalidate_cosmetic_catalog()
         except Exception as exc:
             logger.debug("DropParser.invalidate_cosmetic_catalog error: %s", exc)
+        try:
+            from client.api.boss import invalidate_boss_live_overlay
+            invalidate_boss_live_overlay()
+        except Exception as exc:
+            logger.debug("invalidate_boss_live_overlay error: %s", exc)
 
     @staticmethod
     def _resolve_active_http_client(lifecycle_manager: Optional[Any] = None) -> Optional[Any]:
@@ -252,6 +260,142 @@ class CatalogSyncService:
                 "errors": errors,
                 "cachedAt": now_iso,
             }
+
+    async def sync_bosses_and_rewards(
+        self,
+        http_client: Optional[Any] = None,
+        lifecycle_manager: Optional[Any] = None,
+        *,
+        include_news: bool = True,
+        bosses_catalog_path: Optional[Path] = None,
+    ) -> Dict[str, Any]:
+        """Синхронизирует боссов, режимы, награды и новости @itheprison с атомарной записью и сбросом кэшей."""
+        boss_path = Path(bosses_catalog_path) if bosses_catalog_path else (_PROJECT_ROOT / "storage" / "bosses_catalog.json")
+        sources: List[str] = []
+        bosses_added = 0
+        bosses_updated = 0
+        modes_updated = 0
+        news_posts_count = 0
+
+        existing_list: List[Dict[str, Any]] = []
+        if boss_path.exists():
+            try:
+                loaded = json.loads(boss_path.read_text(encoding="utf-8"))
+                if isinstance(loaded, list):
+                    existing_list = [dict(b) for b in loaded if isinstance(b, dict) and b.get("id") is not None]
+            except Exception:
+                existing_list = []
+        by_id: Dict[int, Dict[str, Any]] = {int(b["id"]): b for b in existing_list}
+
+        client = http_client or self._resolve_active_http_client(lifecycle_manager=lifecycle_manager)
+        if client is not None:
+            try:
+                from client.api.boss import BossAPI
+                b_api = BossAPI(client)
+                live_bosses = await b_api.get_all_bosses()
+                sources.append("game_api")
+                for lb in live_bosses:
+                    bid = lb.get("id")
+                    if bid is None:
+                        continue
+                    bid_int = int(bid)
+                    if bid_int not in by_id:
+                        by_id[bid_int] = dict(lb)
+                        bosses_added += 1
+                    else:
+                        cur = by_id[bid_int]
+                        changed = False
+                        for fk in ("baseHp", "hp", "keyLabel", "requiredKeyBossId", "requiredKeyBossName", "requiredKeysCount"):
+                            if lb.get(fk) and lb.get(fk) != cur.get(fk):
+                                cur[fk] = lb[fk]
+                                changed = True
+                        cur_modes = dict(cur.get("modes") or {})
+                        for mk, mv in (lb.get("modes") or {}).items():
+                            if not isinstance(mv, dict):
+                                continue
+                            if mk not in cur_modes:
+                                cur_modes[mk] = dict(mv)
+                                modes_updated += 1
+                                changed = True
+                            else:
+                                cm = dict(cur_modes[mk] or {})
+                                if int(mv.get("hp") or 0) > 0 and int(cm.get("hp") or 0) <= 0:
+                                    cm["hp"] = mv["hp"]
+                                    modes_updated += 1
+                                    changed = True
+                                if mv.get("currencies") and not cm.get("currencies"):
+                                    cm["currencies"] = mv["currencies"]
+                                    changed = True
+                                if mv.get("items") and not cm.get("items"):
+                                    cm["items"] = mv["items"]
+                                    changed = True
+                                cur_modes[mk] = cm
+                        cur["modes"] = cur_modes
+                        if changed:
+                            bosses_updated += 1
+            except Exception as exc:
+                logger.warning("[CATALOG_SYNC] Ошибка опроса игрового API боссов: %s", exc)
+
+        if include_news:
+            try:
+                news_notes = await fetch_itheprison_patchnotes()
+                if news_notes:
+                    sources.append("telegram_news:@itheprison")
+                    news_posts_count = len(news_notes)
+            except Exception as exc:
+                logger.debug("[CATALOG_SYNC] Не удалось загрузить новости @itheprison: %s", exc)
+
+        if bosses_added > 0 or bosses_updated > 0 or modes_updated > 0:
+            merged_out = sorted(by_id.values(), key=lambda x: (int(x.get("categoryId") or 1), int(x.get("sortOrder") or 999), int(x.get("id") or 0)))
+            boss_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp_b = boss_path.with_suffix(".json.tmp")
+            tmp_b.write_text(json.dumps(merged_out, ensure_ascii=False, indent=2), encoding="utf-8")
+            os.replace(str(tmp_b), str(boss_path))
+
+        cos_res = await self.sync_catalog(http_client=client, lifecycle_manager=lifecycle_manager, force=True)
+        self.invalidate_runtime_caches()
+        return {
+            "success": True,
+            "bosses_added": bosses_added,
+            "bosses_updated": bosses_updated,
+            "modes_updated": modes_updated,
+            "news_posts_parsed": news_posts_count,
+            "added_tattoos": int(cos_res.get("added_tattoos") or 0),
+            "added_clothing": int(cos_res.get("added_clothing") or 0),
+            "added_cameras": int(cos_res.get("added_cameras") or 0),
+            "sources": sources,
+            "synced_at": datetime.now(timezone.utc).isoformat(),
+        }
+
+
+def parse_itheprison_posts_html(html_text: str) -> List[Dict[str, Any]]:
+    """Извлекает структурированную информацию об обновлениях (боссы, режимы, HP, сеты) из постов @itheprison."""
+    if not html_text:
+        return []
+    blocks = re.findall(r'<div class="tgme_widget_message_text[^"]*"[^>]*>(.*?)</div>', html_text, re.S)
+    parsed: List[Dict[str, Any]] = []
+    hp_re = re.compile(r"(Пацанск\w*|Блатн\w*|Авторитетн\w*|В одного)[^0-9]{0,20}([\d\s.,]+[кkКKмМmM]?)", re.IGNORECASE)
+    for raw_b in blocks:
+        clean = re.sub(r"<[^>]+>", " ", raw_b)
+        clean = re.sub(r"\s+", " ", clean).strip()
+        if not clean:
+            continue
+        hp_matches = [{"mode": m.group(1), "hp_raw": m.group(2).strip()} for m in hp_re.finditer(clean)]
+        parsed.append({
+            "text": clean,
+            "has_boss_mention": any(w in clean.lower() for w in ("босс", "режим", "сет", "накол", "одежд", "явы", "бени", "коще")),
+            "hp_mentions": hp_matches,
+        })
+    return parsed
+
+
+async def fetch_itheprison_patchnotes(url: str = "https://t.me/s/itheprison") -> List[Dict[str, Any]]:
+    """Загружает свежие посты из публичного веб-просмотра https://t.me/s/itheprison."""
+    async with httpx.AsyncClient(timeout=10.0) as client:
+        resp = await client.get(url)
+        if resp.status_code != 200:
+            return []
+        return parse_itheprison_posts_html(resp.text)
 
 
 _catalog_sync_service: Optional[CatalogSyncService] = None

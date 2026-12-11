@@ -2445,3 +2445,81 @@ async def post_admin_channel_subscription_check_now(request: Request) -> Dict[st
         ip_address=get_client_ip(request),
     )
     return {"success": True, **stats}
+
+
+_CATALOG_SYNC_ENDPOINT_LOCK: Optional[asyncio.Lock] = None
+
+
+def _get_catalog_sync_lock() -> asyncio.Lock:
+    global _CATALOG_SYNC_ENDPOINT_LOCK
+    if _CATALOG_SYNC_ENDPOINT_LOCK is None:
+        _CATALOG_SYNC_ENDPOINT_LOCK = asyncio.Lock()
+    return _CATALOG_SYNC_ENDPOINT_LOCK
+
+
+@admin_router.get("/catalog/status")
+async def get_admin_catalog_status() -> Dict[str, Any]:
+    """Возвращает текущее состояние каталога боссов и статус последней синхронизации."""
+    import json
+    from pathlib import Path
+    from core.catalog_sync import get_catalog_sync_service
+
+    svc = get_catalog_sync_service()
+    bosses_path = Path(__file__).resolve().parent.parent / "storage" / "bosses_catalog.json"
+    bosses_count = 0
+    catalog_mtime = None
+    if bosses_path.exists():
+        try:
+            loaded = json.loads(bosses_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, list):
+                bosses_count = len(loaded)
+        except Exception:
+            bosses_count = 0
+        try:
+            from datetime import datetime, timezone
+            catalog_mtime = datetime.fromtimestamp(
+                bosses_path.stat().st_mtime, tz=timezone.utc
+            ).isoformat()
+        except OSError:
+            catalog_mtime = None
+
+    return {
+        "success": True,
+        "bosses_count": bosses_count,
+        "catalog_updated_at": catalog_mtime,
+        "last_sync_at": svc.last_sync_at,
+        "last_status": svc.last_status,
+        "last_error": svc.last_error,
+        "in_progress": _get_catalog_sync_lock().locked(),
+    }
+
+
+@admin_router.post("/catalog/sync")
+async def post_admin_catalog_sync(request: Request) -> Dict[str, Any]:
+    """Запускает синхронизацию боссов, режимов и наград из game_api и @itheprison."""
+    from core.catalog_sync import get_catalog_sync_service
+    from core.runtime_registry import get_lifecycle_manager
+
+    lock = _get_catalog_sync_lock()
+    if lock.locked():
+        raise HTTPException(status_code=409, detail="Синхронизация каталога уже выполняется")
+
+    svc = get_catalog_sync_service()
+    async with lock:
+        result = await svc.sync_bosses_and_rewards(
+            lifecycle_manager=get_lifecycle_manager(),
+        )
+
+    engine = _get_engine()
+    actor = await get_admin_actor(request=request) or "admin"
+    await log_admin_action(
+        engine,
+        1,
+        actor,
+        "catalog_sync",
+        target="catalog:bosses_and_rewards",
+        after=result,
+        ip_address=get_client_ip(request),
+    )
+    return {"success": True, **result}
+

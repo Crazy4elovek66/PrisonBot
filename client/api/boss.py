@@ -64,6 +64,144 @@ def decline_ru(count: int, forms: List[str]) -> str:
     return forms[2]
 
 
+def invalidate_boss_live_overlay() -> None:
+    """Сбрасывает in-memory оверлей живых данных боссов при обновлении каталога."""
+    _LIVE_BOSS_OVERLAY.clear()
+
+
+_CURRENCY_LABELS_RU = {
+    "cigarettes": "Папиросы",
+    "sugar": "Сахар",
+    "rubles": "Рубли",
+    "paper": "Туалетка",
+    "soap": "Мыло",
+    "authority": "Авторитет",
+    "keys": "Ключи",
+    "sprats": "Шпроты",
+    "gold": "Золото",
+}
+
+
+def _extract_global_reward_currencies(boss_data: Dict[str, Any], item: Dict[str, Any]) -> List[Dict[str, Any]]:
+    gr = boss_data.get("globalReward") or item.get("globalReward")
+    if not isinstance(gr, dict):
+        return []
+    out: List[Dict[str, Any]] = []
+    if int(gr.get("authority") or 0) > 0:
+        out.append({"currency": "authority", "label": "Авторитет", "amount": int(gr["authority"])})
+    if int(gr.get("keys") or 0) > 0:
+        out.append({"currency": "keys", "label": "Ключи", "amount": int(gr["keys"])})
+    for c in gr.get("currencies") or []:
+        if not isinstance(c, dict):
+            continue
+        c_type = str(c.get("type") or c.get("currency") or "").strip().lower()
+        amt = int(c.get("amount") or 0)
+        if c_type and amt > 0:
+            out.append({
+                "currency": c_type,
+                "label": c.get("label") or _CURRENCY_LABELS_RU.get(c_type, c_type),
+                "amount": amt,
+            })
+    return out
+
+
+def _normalize_live_boss_modes(
+    boss_data: Dict[str, Any],
+    item: Dict[str, Any],
+    base_hp: int,
+    existing_modes: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    merged_modes: Dict[str, Any] = dict(existing_modes or {})
+    global_cur = _extract_global_reward_currencies(boss_data, item)
+    solo_set = boss_data.get("soloSetReward") or item.get("soloSetReward")
+
+    raw_modes = (
+        boss_data.get("modes")
+        or boss_data.get("battleModes")
+        or item.get("modes")
+        or item.get("battleModes")
+    )
+    if isinstance(raw_modes, list):
+        modes_dict: Dict[str, Any] = {}
+        for m_key in raw_modes:
+            mk = str(m_key or "").strip().lower()
+            if mk:
+                modes_dict[mk] = {"hp": int(base_hp * BOSS_MODE_MULTIPLIERS.get(mk, 1)) if base_hp > 0 else 0}
+        raw_modes = modes_dict
+
+    if isinstance(raw_modes, dict) and raw_modes:
+        for mk, mv in raw_modes.items():
+            mk_low = str(mk or "").strip().lower()
+            if not mk_low or not isinstance(mv, dict):
+                continue
+            cur_m = dict(merged_modes.get(mk_low) or {})
+            m_hp = int(mv.get("hp") or mv.get("maxHp") or 0)
+            if m_hp > 0:
+                cur_m["hp"] = m_hp
+            elif base_hp > 0 and int(cur_m.get("hp") or 0) <= 0:
+                cur_m["hp"] = int(base_hp * BOSS_MODE_MULTIPLIERS.get(mk_low, 1))
+            if "isSolo" in mv:
+                cur_m["isSolo"] = bool(mv["isSolo"])
+            elif mk_low == "odin":
+                cur_m["isSolo"] = True
+            for fk in ("currencies", "items", "rewards", "access"):
+                if fk in mv and mv[fk]:
+                    cur_m[fk] = mv[fk]
+            if isinstance(mv.get("rewards"), list) and mv["rewards"] and not cur_m.get("items"):
+                norm_items = []
+                norm_cur = list(cur_m.get("currencies") or [])
+                for rw in mv["rewards"]:
+                    if not isinstance(rw, dict):
+                        continue
+                    r_type = str(rw.get("type") or rw.get("kind") or "").lower()
+                    if r_type in ("currency", "cigarettes", "sugar", "rubles", "paper", "soap", "authority", "sprats", "keys"):
+                        c_code = str(rw.get("currency") or r_type).lower()
+                        norm_cur.append({
+                            "currency": c_code,
+                            "label": rw.get("label") or rw.get("name") or _CURRENCY_LABELS_RU.get(c_code, c_code),
+                            "amount": int(rw.get("amount") or 0),
+                        })
+                    else:
+                        norm_items.append({
+                            "kind": r_type or "item",
+                            "id": rw.get("tattooId") or rw.get("clothingId") or rw.get("cameraId") or rw.get("id"),
+                            "name": rw.get("name") or rw.get("title") or "Награда",
+                            "previewUrl": rw.get("previewUrl") or rw.get("imageUrl") or "",
+                        })
+                if norm_items:
+                    cur_m["items"] = norm_items
+                if norm_cur:
+                    cur_m["currencies"] = norm_cur
+            if global_cur and not cur_m.get("currencies"):
+                cur_m["currencies"] = list(global_cur)
+            if mk_low == "odin" and isinstance(solo_set, dict) and solo_set.get("tattooId") and not cur_m.get("items"):
+                cur_m["items"] = [{
+                    "kind": "tattoo_pool",
+                    "id": solo_set["tattooId"],
+                    "name": solo_set.get("name") or f"Сет наколок #{solo_set['tattooId']}",
+                    "isSoloReward": True,
+                }]
+            merged_modes[mk_low] = cur_m
+    elif not merged_modes:
+        for mk in ("pacansky", "blotnoy", "avtoritetny", "odin"):
+            merged_modes[mk] = {
+                "hp": int(base_hp * BOSS_MODE_MULTIPLIERS.get(mk, 1)) if base_hp > 0 else 0,
+                "isSolo": mk == "odin",
+                "currencies": list(global_cur),
+                "items": (
+                    [{
+                        "kind": "tattoo_pool",
+                        "id": solo_set["tattooId"],
+                        "name": solo_set.get("name") or f"Сет наколок #{solo_set['tattooId']}",
+                        "isSoloReward": True,
+                    }]
+                    if (mk == "odin" and isinstance(solo_set, dict) and solo_set.get("tattooId"))
+                    else []
+                ),
+            }
+    return merged_modes
+
+
 def _load_bosses_catalog() -> List[Dict[str, Any]]:
     """Загружает полный эталонный каталог 58 боссов игры из storage/bosses_catalog.json (через единый RAM-кэш)."""
     from core.catalog_cache import get_bosses_catalog
@@ -187,51 +325,12 @@ class BossAPI:
                     if live_base_hp > 0:
                         target["baseHp"] = live_base_hp
                         target["hp"] = live_base_hp
-                    live_modes = boss_data.get("modes") or boss_data.get("battleModes") or item.get("modes") or item.get("battleModes")
-                    if isinstance(live_modes, dict) and live_modes:
-                        merged_modes = dict(target.get("modes") or {})
-                        for mk, mv in live_modes.items():
-                            if isinstance(mv, dict):
-                                cur_m = dict(merged_modes.get(mk) or {})
-                                m_hp = int(mv.get("hp") or mv.get("maxHp") or 0)
-                                if m_hp > 0:
-                                    cur_m["hp"] = m_hp
-                                elif live_base_hp > 0 and int(cur_m.get("hp") or 0) <= 0:
-                                    cur_m["hp"] = int(live_base_hp * BOSS_MODE_MULTIPLIERS.get(mk, 1))
-                                for fk in ("isSolo", "currencies", "items", "rewards"):
-                                    if fk in mv and mv[fk]:
-                                        cur_m[fk] = mv[fk]
-                                # Нормализуем rewards -> items/currencies если items/currencies пустые
-                                if isinstance(mv.get("rewards"), list) and mv["rewards"] and not cur_m.get("items"):
-                                    norm_items = []
-                                    norm_cur = list(cur_m.get("currencies") or [])
-                                    for rw in mv["rewards"]:
-                                        if not isinstance(rw, dict):
-                                            continue
-                                        r_type = str(rw.get("type") or rw.get("kind") or "").lower()
-                                        if r_type in ("currency", "cigarettes", "sugar", "rubles", "paper", "soap", "authority", "sprats"):
-                                            norm_cur.append({
-                                                "currency": rw.get("currency") or r_type,
-                                                "label": rw.get("label") or rw.get("name") or r_type,
-                                                "amount": int(rw.get("amount") or 0),
-                                            })
-                                        else:
-                                            norm_items.append({
-                                                "kind": r_type or "item",
-                                                "id": rw.get("tattooId") or rw.get("clothingId") or rw.get("cameraId") or rw.get("id"),
-                                                "name": rw.get("name") or rw.get("title") or "Награда",
-                                                "previewUrl": rw.get("previewUrl") or rw.get("imageUrl") or "",
-                                            })
-                                    if norm_items:
-                                        cur_m["items"] = norm_items
-                                    if norm_cur:
-                                        cur_m["currencies"] = norm_cur
-                                merged_modes[mk] = cur_m
-                        target["modes"] = merged_modes
-                    elif live_base_hp > 0 and isinstance(target.get("modes"), dict):
-                        for mk, mv in target["modes"].items():
-                            if isinstance(mv, dict) and int(mv.get("hp") or 0) <= 0:
-                                mv["hp"] = int(live_base_hp * BOSS_MODE_MULTIPLIERS.get(mk, 1))
+                    target["modes"] = _normalize_live_boss_modes(
+                        boss_data,
+                        item,
+                        live_base_hp or int(target.get("baseHp") or 0),
+                        existing_modes=target.get("modes"),
+                    )
                     if cid == 4 and int(target.get("baseHp") or 0) > 0:
                         _LIVE_BOSS_OVERLAY[int(b_id)] = {
                             "baseHp": int(target.get("baseHp") or 0),
@@ -272,6 +371,7 @@ class BossAPI:
                     base_hp = int(boss_data.get("hp") or boss_data.get("baseHp") or 0)
                     kr = boss_data.get("keysRequired") or {}
                     acc_obj = item.get("access") or boss_data.get("access")
+                    parsed_modes = _normalize_live_boss_modes(boss_data, item, base_hp)
                     bosses_by_id[b_id] = {
                         "id": b_id,
                         "name": boss_data.get("name") or boss_data.get("title") or f"Босс #{b_id}",
@@ -280,7 +380,7 @@ class BossAPI:
                         "categoryName": CATEGORY_NAMES.get(cid, "Прочие"),
                         "baseHp": base_hp,
                         "hp": base_hp,
-                        "modes": {"pacansky": {"hp": base_hp}, "odin": {"hp": base_hp}},
+                        "modes": parsed_modes,
                         "requiredKeyBossId": kr.get("bossId"),
                         "requiredKeyBossName": kr.get("bossName"),
                         "requiredKeysCount": kr.get("count", 0),

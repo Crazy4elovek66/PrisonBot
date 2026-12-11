@@ -240,12 +240,14 @@ class ServerHealthMonitor:
         self.confirm_delay_sec = float(confirm_delay_sec)
 
         self._lock = asyncio.Lock()
+        self._confirm_lock = asyncio.Lock()
         self._state = HealthSnapshot()
         self._failure_timestamps: List[float] = []
         self._watchdog_task: Optional[asyncio.Task] = None
         self._wake_event = asyncio.Event()
         self._last_probe_mono: float = 0.0
         self._last_skip_log_mono: float = 0.0
+        self._notified_outage: bool = False
 
         self.probe_fn: Optional[Callable[[], Awaitable[Tuple[bool, Optional[int], str]]]] = None
         self.refresh_token_fn: Optional[Callable[[], Awaitable[Any]]] = None
@@ -351,6 +353,21 @@ class ServerHealthMonitor:
                 pass
         self._watchdog_task = None
 
+    async def _confirm_outage_via_probes(self) -> Tuple[bool, str]:
+        """Подтверждает недоступность сервера двумя последовательными пробами с паузой."""
+        async with self._confirm_lock:
+            if self._state.is_maintenance:
+                return True, self._state.last_error
+            ok1, rsn1 = await self._run_single_probe()
+            if ok1:
+                return False, ""
+            if self.confirm_delay_sec > 0:
+                await asyncio.sleep(self.confirm_delay_sec)
+            ok2, rsn2 = await self._run_single_probe()
+            if ok2:
+                return False, ""
+            return True, (rsn2 or rsn1)
+
     async def record_failure(
         self,
         exc: Optional[BaseException] = None,
@@ -370,6 +387,7 @@ class ServerHealthMonitor:
         if not is_outage:
             return self._state.is_maintenance
 
+        need_probe_confirm = False
         entered_now = False
         snap: Optional[Dict[str, Any]] = None
         async with self._lock:
@@ -383,9 +401,27 @@ class ServerHealthMonitor:
             if reason:
                 self._state.last_error = reason
 
-            if immediate or len(self._failure_timestamps) >= self.failure_threshold:
-                entered_now = await self._enter_maintenance_locked(reason)
+            if not self._state.is_maintenance and (immediate or len(self._failure_timestamps) >= self.failure_threshold):
+                if self.probe_fn is not None:
+                    need_probe_confirm = True
+                else:
+                    entered_now = await self._enter_maintenance_locked(reason)
+                    if entered_now:
+                        self._notified_outage = True
+                        snap = self.to_dict()
+
+        if need_probe_confirm:
+            confirmed, probe_reason = await self._confirm_outage_via_probes()
+            if not confirmed:
+                async with self._lock:
+                    self._state.consecutive_failures = 0
+                    self._failure_timestamps.clear()
+                logger.info("ServerHealthMonitor: кратковременный сбой опровергнут контрольной пробой (%s) - остаемся ONLINE", reason)
+                return False
+            async with self._lock:
+                entered_now = await self._enter_maintenance_locked(probe_reason or reason)
                 if entered_now:
+                    self._notified_outage = True
                     snap = self.to_dict()
 
         if entered_now and snap is not None and self.on_maintenance_start is not None:
@@ -399,16 +435,20 @@ class ServerHealthMonitor:
     async def record_success(self) -> bool:
         """Регистрирует успешный ответ игрового сервера. Возвращает True при выходе из MAINTENANCE."""
         exited_now = False
+        should_notify = False
         snap: Dict[str, Any] = {}
         async with self._lock:
             self._state.last_check_at = datetime.now(timezone.utc)
             if self._state.is_maintenance:
                 exited_now, snap = await self._exit_maintenance_locked()
+                if exited_now:
+                    should_notify = self._notified_outage
+                    self._notified_outage = False
             else:
                 self._state.consecutive_failures = 0
                 self._failure_timestamps.clear()
 
-        if exited_now and self.on_maintenance_end is not None:
+        if exited_now and should_notify and self.on_maintenance_end is not None:
             try:
                 await self.on_maintenance_end(snap)
             except Exception as cb_err:

@@ -14,6 +14,100 @@ let _lastStatsData = null;
 let _telemetryTimerId = null;
 let _logEventSource = null;
 let _logEntries = [];
+let _activeAdminTab = "modules";
+let _autoRefreshTimerId = null;
+let _autoRefreshInFlight = false;
+const ADMIN_AUTOREFRESH_MS = 12000;
+const ADMIN_AUTOREFRESH_STORAGE_KEY = "prisonbot_admin_autorefresh_enabled";
+let _autoRefreshEnabled = (() => {
+  try {
+    const saved = window.localStorage?.getItem(ADMIN_AUTOREFRESH_STORAGE_KEY);
+    return saved === null ? true : saved === "1";
+  } catch (e) {
+    return true;
+  }
+})();
+
+function isAdminUserEditing() {
+  if (typeof document === "undefined") return false;
+  const active = document.activeElement;
+  if (active && ["INPUT", "TEXTAREA", "SELECT"].includes(active.tagName)) {
+    return true;
+  }
+  const modals = document.querySelectorAll(".admin-modal-backdrop");
+  for (const m of modals) {
+    if (m && m.style && m.style.display && m.style.display !== "none") {
+      return true;
+    }
+  }
+  return false;
+}
+
+function updateAdminAutoRefreshUi(updatedDate = null) {
+  const toggleBtn = document.getElementById("btn-admin-autorefresh-toggle");
+  if (toggleBtn) {
+    toggleBtn.textContent = _autoRefreshEnabled ? "Автообновление: ВКЛ" : "Автообновление: ВЫКЛ";
+    toggleBtn.classList.toggle("admin-btn-primary", _autoRefreshEnabled);
+    toggleBtn.classList.toggle("admin-btn-secondary", !_autoRefreshEnabled);
+  }
+  const timeEl = document.getElementById("admin-autorefresh-time");
+  if (timeEl && updatedDate instanceof Date) {
+    const hh = String(updatedDate.getHours()).padStart(2, "0");
+    const mm = String(updatedDate.getMinutes()).padStart(2, "0");
+    const ss = String(updatedDate.getSeconds()).padStart(2, "0");
+    timeEl.textContent = `Обновлено: ${hh}:${mm}:${ss}`;
+  }
+}
+
+async function refreshActiveAdminTab({ silent = true } = {}) {
+  if (_autoRefreshInFlight) return;
+  const appView = document.getElementById("admin-app-view");
+  if (appView && appView.style.display === "none") return;
+  if (silent) {
+    if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+    if (isAdminUserEditing()) return;
+  }
+  _autoRefreshInFlight = true;
+  try {
+    await loadOverview();
+    const tasks = [];
+    if (_activeAdminTab === "modules") {
+      tasks.push(loadAdminEvents(), loadAdminCatalogStatus());
+    } else if (_activeAdminTab === "stats") {
+      tasks.push(loadAdminStats());
+    } else if (_activeAdminTab === "users") {
+      tasks.push(loadAdminAccounts());
+    } else if (_activeAdminTab === "status-guard") {
+      tasks.push(loadStatusGuardSummary());
+    } else if (_activeAdminTab === "system") {
+      tasks.push(loadAdminTelemetry());
+    } else if (_activeAdminTab === "audit") {
+      tasks.push(_activeAuditSubtab === "users" ? loadUserActionsAudit() : loadAuditLogs());
+    }
+    if (tasks.length) {
+      await Promise.allSettled(tasks);
+    }
+    updateAdminAutoRefreshUi(new Date());
+  } finally {
+    _autoRefreshInFlight = false;
+  }
+}
+
+function stopAdminAutoRefresh() {
+  if (_autoRefreshTimerId) {
+    clearInterval(_autoRefreshTimerId);
+    _autoRefreshTimerId = null;
+  }
+}
+
+function startAdminAutoRefresh() {
+  stopAdminAutoRefresh();
+  updateAdminAutoRefreshUi();
+  if (!_autoRefreshEnabled) return;
+  _autoRefreshTimerId = setInterval(() => {
+    refreshActiveAdminTab({ silent: true }).catch(() => {});
+  }, ADMIN_AUTOREFRESH_MS);
+}
 
 function escapeHtml(value) {
   return String(value ?? "")
@@ -94,6 +188,7 @@ async function adminFetch(endpoint, opts = {}) {
 }
 
 function showLoginView() {
+  stopAdminAutoRefresh();
   const loginView = document.getElementById("admin-login-view");
   const appView = document.getElementById("admin-app-view");
   if (loginView) loginView.style.display = "flex";
@@ -105,6 +200,7 @@ function showAppView() {
   const appView = document.getElementById("admin-app-view");
   if (loginView) loginView.style.display = "none";
   if (appView) appView.style.display = "block";
+  startAdminAutoRefresh();
 }
 
 function askConfirm(title, text) {
@@ -488,6 +584,11 @@ async function loadOverview() {
   renderGuards(data.guards || []);
   renderStatusGuard(data.status_guard || {});
   loadAdminAppearance().catch(() => {});
+  if (_activeAdminTab === "modules") {
+    loadAdminEvents().catch(() => {});
+    loadAdminCatalogStatus().catch(() => {});
+  }
+  updateAdminAutoRefreshUi(new Date());
 
   const ovKpis = document.getElementById("admin-overview-kpis");
   if (ovKpis) {
@@ -536,9 +637,14 @@ function initAdminUi() {
   document.querySelectorAll(".admin-tab").forEach((tab) => {
     tab.addEventListener("click", () => {
       const target = tab.getAttribute("data-tab");
+      _activeAdminTab = target || "modules";
       document.querySelectorAll(".admin-tab").forEach((t) => t.classList.toggle("active", t === tab));
       document.querySelectorAll(".admin-pane").forEach((p) => p.classList.toggle("active", p.id === `tab-${target}`));
 
+      if (target === "modules") {
+        loadAdminEvents();
+        loadAdminCatalogStatus();
+      }
       if (target === "audit") {
         if (_activeAuditSubtab === "users") loadUserActionsAudit();
         else loadAuditLogs();
@@ -614,12 +720,30 @@ function initAdminUi() {
 
   document.getElementById("btn-admin-refresh")?.addEventListener("click", async () => {
     try {
-      await loadOverview();
+      await refreshActiveAdminTab({ silent: false });
       showAdminToast("Данные обновлены");
     } catch (err) {
       showAdminToast(err.message, "err");
     }
   });
+
+  document.getElementById("btn-admin-autorefresh-toggle")?.addEventListener("click", () => {
+    _autoRefreshEnabled = !_autoRefreshEnabled;
+    try {
+      window.localStorage?.setItem(ADMIN_AUTOREFRESH_STORAGE_KEY, _autoRefreshEnabled ? "1" : "0");
+    } catch (e) {}
+    startAdminAutoRefresh();
+    showAdminToast(_autoRefreshEnabled ? "Автообновление включено" : "Автообновление выключено");
+  });
+
+  if (typeof document !== "undefined" && !document._adminVisibilityBound) {
+    document._adminVisibilityBound = true;
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible" && _autoRefreshEnabled) {
+        refreshActiveAdminTab({ silent: true }).catch(() => {});
+      }
+    });
+  }
 
   document.getElementById("btn-admin-export-snapshot")?.addEventListener("click", async () => {
     const btn = document.getElementById("btn-admin-export-snapshot");
@@ -1365,8 +1489,40 @@ async function checkNowAdminChannelSub() {
   }
 }
 
+async function loadAdminCatalogStatus() {
+  const statusEl = document.getElementById("admin-catalog-sync-status");
+  if (!statusEl) return;
+  try {
+    const st = await adminFetch("/catalog/status");
+    const count = Number(st.bosses_count || 0);
+    const updatedRaw = st.last_sync_at || st.catalog_updated_at || "";
+    const updatedStr = updatedRaw ? String(updatedRaw).slice(0, 19).replace("T", " ") : "нет данных";
+    const statusLabel = st.in_progress ? "выполняется..." : (st.last_status || "idle");
+    statusEl.textContent = `Боссов в каталоге: ${count} | Последнее обновление: ${updatedStr} | Статус: ${statusLabel}`;
+  } catch (e) {
+    statusEl.textContent = `Не удалось получить статус каталога: ${e.message || "ошибка"}`;
+  }
+}
+
+async function runAdminCatalogSync() {
+  const btn = document.getElementById("btn-catalog-sync");
+  const statusEl = document.getElementById("admin-catalog-sync-status");
+  if (btn) btn.disabled = true;
+  if (statusEl) statusEl.textContent = "Синхронизация с game_api и @itheprison...";
+  try {
+    const res = await adminFetch("/catalog/sync", { method: "POST" });
+    const msg = `Каталог обновлен: добавлено боссов ${res.bosses_added || 0}, обновлено ${res.bosses_updated || 0}, режимов ${res.modes_updated || 0}, постов @itheprison ${res.news_posts_parsed || 0}`;
+    if (typeof showAdminToast === "function") showAdminToast(msg, "ok");
+    await loadAdminCatalogStatus();
+  } catch (e) {
+    if (typeof showAdminToast === "function") showAdminToast(e.message || "Ошибка синхронизации каталога", "err");
+    await loadAdminCatalogStatus();
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
 async function loadAdminAccounts() {
-  loadAdminEvents();
   loadAdminChannelSub();
   try {
     const data = await adminFetch("/accounts");
@@ -1583,6 +1739,11 @@ function _bindAdminUsersControls() {
   if (btnSubCheck && !btnSubCheck._bound) {
     btnSubCheck._bound = true;
     btnSubCheck.addEventListener("click", checkNowAdminChannelSub);
+  }
+  const btnCatSync = document.getElementById("btn-catalog-sync");
+  if (btnCatSync && !btnCatSync._bound) {
+    btnCatSync._bound = true;
+    btnCatSync.addEventListener("click", runAdminCatalogSync);
   }
 }
 
