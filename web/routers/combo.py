@@ -19,6 +19,7 @@ from client.api.combo import (
 from core.database import get_engine
 from core.db.combo_repo import current_msk_date, get_daily_combos, seconds_until_msk_midnight
 from core.runtime_registry import get_lifecycle_manager
+from telegram.combo_chat_scanner import get_last_scan_status
 from web.deps import TenantScopedAPIRoute, _flight_cache, _schedule_hub_refresh, get_runtime, invalidate_subcaches
 
 logger = logging.getLogger(__name__)
@@ -87,6 +88,7 @@ async def get_combo_daily(
         },
         "total_count": len(items),
         "solved_count": sum(1 for it in items if it.get("is_solved")),
+        "chat_scan_status": get_last_scan_status(),
         "items": items,
     }
 
@@ -98,7 +100,7 @@ async def post_combo_refresh(account_id: int = 1) -> Dict[str, Any]:
     engine = get_engine()
     res = await sync_daily_combos_from_game(engine, lifecycle_manager=get_lifecycle_manager())
 
-    chat_res: Dict[str, Any] = {"skipped": True, "reason": "cooldown_60s"}
+    chat_res: Dict[str, Any] = {"skipped": True, "chat_status": "cooldown_60s", "reason": "cooldown_60s"}
     now_m = time.monotonic()
     if (now_m - _LAST_MANUAL_CHAT_SCAN_MONO) >= _CHAT_SCAN_COOLDOWN_SEC:
         _LAST_MANUAL_CHAT_SCAN_MONO = now_m
@@ -106,7 +108,7 @@ async def post_combo_refresh(account_id: int = 1) -> Dict[str, Any]:
             from telegram.combo_chat_scanner import scan_combo_chat_today
             chat_res = await scan_combo_chat_today(engine, force=True)
         except Exception as exc:
-            chat_res = {"success": False, "skipped": True, "reason": str(exc)}
+            chat_res = {"success": False, "skipped": True, "chat_status": "error", "reason": str(exc)}
 
     today_msk = current_msk_date()
     rows = await get_daily_combos(engine, day_msk=today_msk)

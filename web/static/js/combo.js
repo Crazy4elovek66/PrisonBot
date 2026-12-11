@@ -200,10 +200,33 @@ function renderComboDailyList() {
   });
 }
 
+function _renderComboError(message) {
+  const container = document.getElementById("combo-daily-list");
+  if (!container) return;
+  const msg = escapeHtml(message || "Не удалось загрузить комбо");
+  container.innerHTML = `
+    <div class="card" style="text-align:center;">
+      <div style="color:var(--danger, #f87171);margin-bottom:8px;">Ошибка загрузки комбо: ${msg}</div>
+      <button type="button" id="btn-combo-retry" class="btn btn-secondary btn-sm">Повторить</button>
+    </div>
+  `;
+  const retryBtn = document.getElementById("btn-combo-retry");
+  if (retryBtn) {
+    retryBtn.addEventListener("click", () => loadComboDaily());
+  }
+}
+
 async function loadComboDaily() {
+  const container = document.getElementById("combo-daily-list");
+  if (container && !_comboDailyItems.length) {
+    container.innerHTML = '<div class="card" style="text-align:center;color:var(--muted-foreground);">Загрузка комбо...</div>';
+  }
   try {
     const res = await apiFetch("/combo/daily");
-    _comboDailyItems = Array.isArray(res.items) ? res.items : [];
+    if (!res || res.success === false || !Array.isArray(res.items)) {
+      throw new Error((res && (res.error || res.detail)) || "Некорректный ответ сервера");
+    }
+    _comboDailyItems = res.items;
     _comboDayMsk = res.day_msk || "";
     _comboResetSeconds = Number(res.seconds_until_reset || 0);
     const titleEl = document.getElementById("combo-day-title");
@@ -211,28 +234,52 @@ async function loadComboDaily() {
     _startComboResetCountdown();
     renderComboDailyList();
   } catch (e) {
-    const container = document.getElementById("combo-daily-list");
-    if (container) container.innerHTML = `<div class="card">Ошибка загрузки: ${escapeHtml(e.message || "unknown")}</div>`;
+    _renderComboError(e && e.message ? e.message : "unknown");
   }
+}
+
+function _formatComboScanNote(chatScan) {
+  if (!chatScan || typeof chatScan !== "object") return "";
+  const st = String(chatScan.chat_status || chatScan.reason || "");
+  if (st === "ok") {
+    return ` (чат: прочитано ${Number(chatScan.scanned_messages || 0)}, отчетов ${Number(chatScan.parsed_reports || 0)})`;
+  }
+  if (st === "cooldown_60s" || chatScan.reason === "cooldown_60s") {
+    return " (чат: пауза 60с)";
+  }
+  if (st) {
+    return ` (чат: ${st})`;
+  }
+  return "";
 }
 
 async function refreshComboDaily() {
   const btn = document.getElementById("btn-combo-refresh");
-  if (btn) btn.disabled = true;
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "Обновление...";
+  }
   try {
     const res = await apiFetch("/combo/refresh", { method: "POST" });
-    _comboDailyItems = Array.isArray(res.items) ? res.items : [];
+    if (!res || res.success === false || !Array.isArray(res.items)) {
+      throw new Error((res && (res.error || res.detail)) || "Некорректный ответ сервера");
+    }
+    _comboDailyItems = res.items;
     _comboDayMsk = res.day_msk || "";
     _comboResetSeconds = Number(res.seconds_until_reset || 0);
     const titleEl = document.getElementById("combo-day-title");
     if (titleEl) titleEl.textContent = _formatComboDayTitle(_comboDayMsk);
     _startComboResetCountdown();
     renderComboDailyList();
-    showToast(`Комбо обновлены: известно ${res.solved_count || 0} из ${res.total_count || 0}`, "success");
+    const scanNote = _formatComboScanNote(res.chat_scan);
+    showToast(`Комбо обновлены: известно ${res.solved_count || 0} из ${res.total_count || 0}${scanNote}`, "success");
   } catch (e) {
-    showToast(e.message || "Ошибка обновления комбо", "error");
+    showToast((e && e.message) || "Ошибка обновления комбо", "error");
   } finally {
-    if (btn) btn.disabled = false;
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = "Обновить";
+    }
   }
 }
 

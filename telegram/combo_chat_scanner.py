@@ -35,6 +35,23 @@ MSK_TZ = timezone(timedelta(hours=3))
 
 _COMBO_TELETHON_LOCK: Optional[asyncio.Lock] = None
 _LAST_SEEN_STATE: Dict[str, Any] = {"day_msk": "", "last_msg_id": 0}
+_LAST_SCAN_STATUS: Dict[str, Any] = {
+    "chat_status": "idle",
+    "scanned_messages": 0,
+    "parsed_reports": 0,
+    "updated_combos": 0,
+}
+
+
+def get_last_scan_status() -> Dict[str, Any]:
+    """Возвращает последний диагностический статус сканирования чата комбо."""
+    return dict(_LAST_SCAN_STATUS)
+
+
+def _set_last_scan_status(payload: Dict[str, Any]) -> Dict[str, Any]:
+    global _LAST_SCAN_STATUS
+    _LAST_SCAN_STATUS = dict(payload)
+    return payload
 
 
 def _get_telethon_lock() -> asyncio.Lock:
@@ -332,6 +349,29 @@ def _msg_msk_dt(msg_date: Optional[datetime]) -> Optional[datetime]:
     return msg_date.astimezone(MSK_TZ)
 
 
+async def _resolve_chat_entity(client: Any, chat_id: int) -> Any:
+    """Надежно резолвит сущность приватного чата/супергруппы с прогревом get_dialogs() при промахе кэша."""
+    try:
+        return await client.get_entity(chat_id)
+    except (ValueError, LookupError) as exc:
+        logger.info(
+            "[COMBO_CHAT] Сущность chat_id=%s отсутствует в кэше (%s), прогреваем get_dialogs(limit=300)",
+            chat_id,
+            exc,
+        )
+
+    dialogs = await client.get_dialogs(limit=300)
+    for dlg in dialogs or []:
+        dlg_id = getattr(dlg, "id", None)
+        if dlg_id is not None and int(dlg_id) == int(chat_id):
+            return getattr(dlg, "entity", None) or dlg
+
+    try:
+        return await client.get_entity(chat_id)
+    except (ValueError, LookupError):
+        return None
+
+
 async def scan_combo_chat_today(
     engine: Optional[AsyncEngine],
     *,
@@ -342,9 +382,25 @@ async def scan_combo_chat_today(
     за текущие сутки по МСК (>= 00:00:00 МСК) и обновляет кворум в daily_boss_combos.
     """
     if engine is None:
-        return {"success": False, "skipped": True, "reason": "db_engine_unavailable"}
+        return _set_last_scan_status({
+            "success": False,
+            "skipped": True,
+            "chat_status": "error",
+            "reason": "db_engine_unavailable",
+            "scanned_messages": 0,
+            "parsed_reports": 0,
+            "updated_combos": 0,
+        })
     if not getattr(settings, "COMBO_CHAT_ENABLED", True):
-        return {"success": True, "skipped": True, "reason": "disabled"}
+        return _set_last_scan_status({
+            "success": True,
+            "skipped": True,
+            "chat_status": "disabled",
+            "reason": "disabled",
+            "scanned_messages": 0,
+            "parsed_reports": 0,
+            "updated_combos": 0,
+        })
 
     now_msk = datetime.now(MSK_TZ)
     today_msk = now_msk.strftime("%Y-%m-%d")
@@ -359,14 +415,30 @@ async def scan_combo_chat_today(
     session_path = await _resolve_account1_session_path(engine)
     if not Path(session_path).exists():
         logger.warning("[COMBO_CHAT] Файл сессии аккаунта #1 не найден: %s", session_path)
-        return {"success": False, "skipped": True, "reason": "session_file_missing"}
+        return _set_last_scan_status({
+            "success": False,
+            "skipped": True,
+            "chat_status": "no_session",
+            "reason": "session_file_missing",
+            "scanned_messages": 0,
+            "parsed_reports": 0,
+            "updated_combos": 0,
+        })
 
     catalog = _load_bosses_catalog()
     boss_by_id = {int(b.get("id") or 0): b for b in catalog if b.get("id") is not None}
 
     lock = _get_telethon_lock()
     if lock.locked() and not force:
-        return {"success": True, "skipped": True, "reason": "scan_in_progress"}
+        return {
+            "success": True,
+            "skipped": True,
+            "chat_status": "scan_in_progress",
+            "reason": "scan_in_progress",
+            "scanned_messages": 0,
+            "parsed_reports": 0,
+            "updated_combos": 0,
+        }
 
     scanned_count = 0
     parsed_count = 0
@@ -379,13 +451,32 @@ async def scan_combo_chat_today(
             await client.connect()
             if not await client.is_user_authorized():
                 logger.warning("[COMBO_CHAT] Telethon-сессия аккаунта #1 не авторизована")
-                return {"success": False, "skipped": True, "reason": "not_authorized"}
+                return _set_last_scan_status({
+                    "success": False,
+                    "skipped": True,
+                    "chat_status": "no_session",
+                    "reason": "not_authorized",
+                    "scanned_messages": 0,
+                    "parsed_reports": 0,
+                    "updated_combos": 0,
+                })
 
             chat_id = int(getattr(settings, "COMBO_CHAT_ID", -1002781727919))
             topic_id = int(getattr(settings, "COMBO_TOPIC_ID", 29540))
             limit = int(getattr(settings, "COMBO_SCAN_LIMIT", 120))
 
-            entity = await client.get_entity(chat_id)
+            entity = await _resolve_chat_entity(client, chat_id)
+            if entity is None:
+                logger.warning("[COMBO_CHAT] Чат chat_id=%s не найден даже после get_dialogs()", chat_id)
+                return _set_last_scan_status({
+                    "success": False,
+                    "skipped": True,
+                    "chat_status": "entity_not_found",
+                    "reason": "entity_not_found",
+                    "scanned_messages": 0,
+                    "parsed_reports": 0,
+                    "updated_combos": 0,
+                })
             raw_msgs: List[Any] = []
             async for msg in client.iter_messages(entity, reply_to=topic_id, limit=limit):
                 m_dt = _msg_msk_dt(getattr(msg, "date", None))
@@ -468,21 +559,54 @@ async def scan_combo_chat_today(
 
         except sqlite3.OperationalError as exc:
             logger.warning("[COMBO_CHAT] SQLite ошибка Telethon (%s): %s", session_path, exc)
-            return {"success": False, "skipped": True, "reason": f"sqlite_error: {exc}"}
+            return _set_last_scan_status({
+                "success": False,
+                "skipped": True,
+                "chat_status": "error",
+                "reason": f"sqlite_error: {exc}",
+                "scanned_messages": scanned_count,
+                "parsed_reports": parsed_count,
+                "updated_combos": updated_combos,
+            })
         except Exception as exc:
             exc_name = type(exc).__name__
             if "FloodWait" in exc_name:
                 logger.warning("[COMBO_CHAT] Telethon FloodWait: %s", exc)
-                return {"success": False, "skipped": True, "reason": f"flood_wait: {exc}"}
+                return _set_last_scan_status({
+                    "success": False,
+                    "skipped": True,
+                    "chat_status": "flood_wait",
+                    "reason": f"flood_wait: {exc}",
+                    "scanned_messages": scanned_count,
+                    "parsed_reports": parsed_count,
+                    "updated_combos": updated_combos,
+                })
             logger.warning("[COMBO_CHAT] Ошибка сканирования темы Комбо: %s", exc)
-            return {"success": False, "skipped": True, "reason": str(exc)}
+            return _set_last_scan_status({
+                "success": False,
+                "skipped": True,
+                "chat_status": "error",
+                "reason": str(exc),
+                "scanned_messages": scanned_count,
+                "parsed_reports": parsed_count,
+                "updated_combos": updated_combos,
+            })
         finally:
             await safe_disconnect_client(client, session_path)
 
-    return {
+    logger.info(
+        "[COMBO_CHAT] Сканирование КАПТЕРКИ (chat_id=%s, topic_id=%s): status=ok, scanned_messages=%s, parsed_reports=%s, updated_combos=%s",
+        chat_id,
+        topic_id,
+        scanned_count,
+        parsed_count,
+        updated_combos,
+    )
+    return _set_last_scan_status({
         "success": True,
+        "chat_status": "ok",
         "day_msk": today_msk,
         "scanned_messages": scanned_count,
         "parsed_reports": parsed_count,
         "updated_combos": updated_combos,
-    }
+    })

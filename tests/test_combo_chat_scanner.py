@@ -232,3 +232,54 @@ async def test_scan_combo_chat_today_filters_yesterday_msk_and_parses_today(tmp_
         assert buryat is None
     finally:
         await dispose_test_pg_engine(engine)
+
+
+@pytest.mark.asyncio
+async def test_scan_combo_chat_today_resolves_entity_via_get_dialogs_fallback(tmp_path, monkeypatch):
+    """Если get_entity(-1002781727919) падает с ValueError, сканер прогревает get_dialogs() и находит чат."""
+    engine = await create_test_pg_engine()
+    await init_db(engine)
+    sess_file = tmp_path / "user_session.session"
+    sess_file.write_bytes(b"sqlite_placeholder")
+
+    _LAST_SEEN_STATE["day_msk"] = ""
+    _LAST_SEEN_STATE["last_msg_id"] = 0
+
+    now_msk = datetime.now(MSK_TZ)
+    today_msg_dt = now_msk.replace(hour=2, minute=0, second=0, microsecond=0).astimezone(timezone.utc)
+    msg_today = SimpleNamespace(
+        id=600,
+        date=today_msg_dt,
+        sender_id=999,
+        reply_to_msg_id=29540,
+        message="Шайба Пацанский\n1.яд\n2.яд\n3.самопал\n4.финка\n5.пах\n6.глаз\n7.ухо\n8.грудь\n9.яд\n10.финка",
+        get_sender=AsyncMock(return_value=SimpleNamespace(username="kapterka_helper")),
+    )
+
+    async def fake_iter_messages(entity, reply_to=None, limit=120):
+        assert entity == "kapterka_dlg_entity"
+        yield msg_today
+
+    fake_client = MagicMock()
+    fake_client.connect = AsyncMock()
+    fake_client.is_user_authorized = AsyncMock(return_value=True)
+    fake_client.get_entity = AsyncMock(side_effect=ValueError("Could not find the input entity"))
+    fake_client.get_dialogs = AsyncMock(
+        return_value=[SimpleNamespace(id=-1002781727919, entity="kapterka_dlg_entity")]
+    )
+    fake_client.iter_messages = fake_iter_messages
+    fake_client.disconnect = AsyncMock()
+
+    monkeypatch.setattr("telegram.combo_chat_scanner._resolve_account1_session_path", AsyncMock(return_value=str(sess_file)))
+    monkeypatch.setattr("telegram.combo_chat_scanner.get_telegram_client", lambda p: fake_client)
+    monkeypatch.setattr("telegram.combo_chat_scanner.safe_disconnect_client", AsyncMock())
+
+    try:
+        res = await scan_combo_chat_today(engine, force=True)
+        assert res["success"] is True
+        assert res["chat_status"] == "ok"
+        assert res["scanned_messages"] == 1
+        assert res["parsed_reports"] == 1
+        fake_client.get_dialogs.assert_awaited_once()
+    finally:
+        await dispose_test_pg_engine(engine)

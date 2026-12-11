@@ -639,7 +639,7 @@
         </div>
 
         <div class="combo-filters-row">
-          <input id="combo-search-input" type="search" class="input combo-search-input" placeholder="Поиск босса..." autocomplete="off">
+          <input id="combo-search-input" type="search" name="combo_boss_search" class="input combo-search-input" placeholder="Поиск босса..." autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false">
           <div id="combo-mode-filters" class="combo-mode-filters">
             <button type="button" class="filter-pill active" data-cmode="all">Все</button>
             <button type="button" class="filter-pill" data-cmode="pacansky">Пацанский</button>
@@ -996,45 +996,6 @@
     </section>
 
     <!-- ----------------------------------------------------------------------
-         SECTION: КОМБО БОССОВ (ЕЖЕДНЕВНАЯ ТАБЛИЦА 00:00 МСК)
-         ---------------------------------------------------------------------- -->
-    <section id="sec-combo" class="section-pane">
-      <div class="card combo-header-card">
-        <div class="combo-header-top">
-          <div>
-            <h2 class="combo-title" id="combo-day-title">Комбо на сегодня (МСК)</h2>
-            <div class="combo-tariffs-note">Яд 18р | Самопал 5р | Финка 4р | Сброс рукопашки 3р</div>
-          </div>
-          <div class="combo-header-actions">
-            <span id="combo-reset-timer" class="combo-timer-pill" title="До суточного сброса в 00:00 МСК">Сброс: --:--:--</span>
-            <button id="btn-combo-refresh" type="button" class="btn btn-secondary btn-sm">Обновить</button>
-          </div>
-        </div>
-
-        <div class="combo-filters-row">
-          <input id="combo-search-input" type="search" class="input combo-search-input" placeholder="Поиск босса..." autocomplete="off">
-          <div id="combo-mode-filters" class="combo-mode-filters">
-            <button type="button" class="filter-pill active" data-cmode="all">Все</button>
-            <button type="button" class="filter-pill" data-cmode="pacansky">Пацанский</button>
-            <button type="button" class="filter-pill" data-cmode="blotnoy">Блатной</button>
-            <button type="button" class="filter-pill" data-cmode="avtoritetny">Авторитетный</button>
-          </div>
-          <label class="combo-only-solved-label">
-            <input type="checkbox" id="combo-only-solved">
-            <span>Только с известной комбинацией</span>
-          </label>
-        </div>
-      </div>
-
-      <div id="combo-daily-list" class="combo-daily-list">
-        <div class="card" style="text-align:center;color:var(--muted-foreground);">Загрузка комбо...</div>
-      </div>
-    </section>
-
-    <!-- ----------------------------------------------------------------------
-         SECTION: РЕЙДЫ И НОВОСТИ
-         ---------------------------------------------------------------------- -->
-    <!-- ----------------------------------------------------------------------
          SECTION 3: ХОДКИ И МАСТЕРА
          ---------------------------------------------------------------------- -->
     <section id="sec-prisons" class="section-pane">
@@ -1155,45 +1116,6 @@
       </div>
     </section>
 
-    <!-- ----------------------------------------------------------------------
-         SECTION: КОМБО БОССОВ (ЕЖЕДНЕВНАЯ ТАБЛИЦА 00:00 МСК)
-         ---------------------------------------------------------------------- -->
-    <section id="sec-combo" class="section-pane">
-      <div class="card combo-header-card">
-        <div class="combo-header-top">
-          <div>
-            <h2 class="combo-title" id="combo-day-title">Комбо на сегодня (МСК)</h2>
-            <div class="combo-tariffs-note">Яд 18р | Самопал 5р | Финка 4р | Сброс рукопашки 3р</div>
-          </div>
-          <div class="combo-header-actions">
-            <span id="combo-reset-timer" class="combo-timer-pill" title="До суточного сброса в 00:00 МСК">Сброс: --:--:--</span>
-            <button id="btn-combo-refresh" type="button" class="btn btn-secondary btn-sm">Обновить</button>
-          </div>
-        </div>
-
-        <div class="combo-filters-row">
-          <input id="combo-search-input" type="search" class="input combo-search-input" placeholder="Поиск босса..." autocomplete="off">
-          <div id="combo-mode-filters" class="combo-mode-filters">
-            <button type="button" class="filter-pill active" data-cmode="all">Все</button>
-            <button type="button" class="filter-pill" data-cmode="pacansky">Пацанский</button>
-            <button type="button" class="filter-pill" data-cmode="blotnoy">Блатной</button>
-            <button type="button" class="filter-pill" data-cmode="avtoritetny">Авторитетный</button>
-          </div>
-          <label class="combo-only-solved-label">
-            <input type="checkbox" id="combo-only-solved">
-            <span>Только с известной комбинацией</span>
-          </label>
-        </div>
-      </div>
-
-      <div id="combo-daily-list" class="combo-daily-list">
-        <div class="card" style="text-align:center;color:var(--muted-foreground);">Загрузка комбо...</div>
-      </div>
-    </section>
-
-    <!-- ----------------------------------------------------------------------
-         SECTION: РЕЙДЫ И НОВОСТИ
-         ---------------------------------------------------------------------- -->
     <!-- ----------------------------------------------------------------------
          SECTION 4: ТАТУ И ШМОТ (СЕТЫ, СЛЕПОЙ КОЛЬЩИК, ХАТЫ, ПРИМЕРОЧНАЯ)
          ---------------------------------------------------------------------- -->
@@ -1404,45 +1326,6 @@
       </div>
     </section>
 
-    <!-- ----------------------------------------------------------------------
-         SECTION: КОМБО БОССОВ (ЕЖЕДНЕВНАЯ ТАБЛИЦА 00:00 МСК)
-         ---------------------------------------------------------------------- -->
-    <section id="sec-combo" class="section-pane">
-      <div class="card combo-header-card">
-        <div class="combo-header-top">
-          <div>
-            <h2 class="combo-title" id="combo-day-title">Комбо на сегодня (МСК)</h2>
-            <div class="combo-tariffs-note">Яд 18р | Самопал 5р | Финка 4р | Сброс рукопашки 3р</div>
-          </div>
-          <div class="combo-header-actions">
-            <span id="combo-reset-timer" class="combo-timer-pill" title="До суточного сброса в 00:00 МСК">Сброс: --:--:--</span>
-            <button id="btn-combo-refresh" type="button" class="btn btn-secondary btn-sm">Обновить</button>
-          </div>
-        </div>
-
-        <div class="combo-filters-row">
-          <input id="combo-search-input" type="search" class="input combo-search-input" placeholder="Поиск босса..." autocomplete="off">
-          <div id="combo-mode-filters" class="combo-mode-filters">
-            <button type="button" class="filter-pill active" data-cmode="all">Все</button>
-            <button type="button" class="filter-pill" data-cmode="pacansky">Пацанский</button>
-            <button type="button" class="filter-pill" data-cmode="blotnoy">Блатной</button>
-            <button type="button" class="filter-pill" data-cmode="avtoritetny">Авторитетный</button>
-          </div>
-          <label class="combo-only-solved-label">
-            <input type="checkbox" id="combo-only-solved">
-            <span>Только с известной комбинацией</span>
-          </label>
-        </div>
-      </div>
-
-      <div id="combo-daily-list" class="combo-daily-list">
-        <div class="card" style="text-align:center;color:var(--muted-foreground);">Загрузка комбо...</div>
-      </div>
-    </section>
-
-    <!-- ----------------------------------------------------------------------
-         SECTION: РЕЙДЫ И НОВОСТИ
-         ---------------------------------------------------------------------- -->
     <!-- ----------------------------------------------------------------------
          SECTION 5: ДЕЛЮГИ
          ---------------------------------------------------------------------- -->
@@ -1852,45 +1735,6 @@
       </div>
     </section>
 
-    <!-- ----------------------------------------------------------------------
-         SECTION: КОМБО БОССОВ (ЕЖЕДНЕВНАЯ ТАБЛИЦА 00:00 МСК)
-         ---------------------------------------------------------------------- -->
-    <section id="sec-combo" class="section-pane">
-      <div class="card combo-header-card">
-        <div class="combo-header-top">
-          <div>
-            <h2 class="combo-title" id="combo-day-title">Комбо на сегодня (МСК)</h2>
-            <div class="combo-tariffs-note">Яд 18р | Самопал 5р | Финка 4р | Сброс рукопашки 3р</div>
-          </div>
-          <div class="combo-header-actions">
-            <span id="combo-reset-timer" class="combo-timer-pill" title="До суточного сброса в 00:00 МСК">Сброс: --:--:--</span>
-            <button id="btn-combo-refresh" type="button" class="btn btn-secondary btn-sm">Обновить</button>
-          </div>
-        </div>
-
-        <div class="combo-filters-row">
-          <input id="combo-search-input" type="search" class="input combo-search-input" placeholder="Поиск босса..." autocomplete="off">
-          <div id="combo-mode-filters" class="combo-mode-filters">
-            <button type="button" class="filter-pill active" data-cmode="all">Все</button>
-            <button type="button" class="filter-pill" data-cmode="pacansky">Пацанский</button>
-            <button type="button" class="filter-pill" data-cmode="blotnoy">Блатной</button>
-            <button type="button" class="filter-pill" data-cmode="avtoritetny">Авторитетный</button>
-          </div>
-          <label class="combo-only-solved-label">
-            <input type="checkbox" id="combo-only-solved">
-            <span>Только с известной комбинацией</span>
-          </label>
-        </div>
-      </div>
-
-      <div id="combo-daily-list" class="combo-daily-list">
-        <div class="card" style="text-align:center;color:var(--muted-foreground);">Загрузка комбо...</div>
-      </div>
-    </section>
-
-    <!-- ----------------------------------------------------------------------
-         SECTION: РЕЙДЫ И НОВОСТИ
-         ---------------------------------------------------------------------- -->
     <!-- ----------------------------------------------------------------------
          SECTION 5: КОРЕША (ЗАЯВКИ В ДРУЗЬЯ И ФИЛЬТРЫ)
          ---------------------------------------------------------------------- -->

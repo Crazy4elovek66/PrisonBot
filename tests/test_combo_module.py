@@ -190,7 +190,11 @@ async def test_combo_api_endpoints_and_frontend_contract(monkeypatch):
             d_json = r_daily.json()
             assert d_json["success"] is True
             assert d_json["day_msk"] == current_msk_date()
+            assert isinstance(d_json.get("seconds_until_reset"), int) and d_json["seconds_until_reset"] > 0
+            assert isinstance(d_json.get("chat_scan_status"), dict)
             assert d_json["total_count"] >= 33  # 11 боссов x 3 режима комбо
+            assert len(d_json["items"]) == d_json["total_count"]
+            assert any(it.get("rewards") for it in d_json["items"])
 
             r_ref = await client.post("/api/v1/combo/refresh", headers=headers)
             assert r_ref.status_code == 200
@@ -370,3 +374,124 @@ if (!state.comboLoaded) {
             encoding="utf-8",
         )
         assert proc.returncode == 0, f"Node probe failed for {target}: {proc.stderr}\n{proc.stdout}"
+
+
+def test_combo_dom_uniqueness_and_search_autocomplete():
+    """В web/static/index.html ровно один блок #sec-combo, уникальные ID и autocomplete='off' у поиска."""
+    import re
+
+    html = Path("web/static/index.html").read_text(encoding="utf-8")
+    for elem_id in (
+        "sec-combo",
+        "combo-day-title",
+        "combo-reset-timer",
+        "btn-combo-refresh",
+        "combo-search-input",
+        "combo-mode-filters",
+        "combo-only-solved",
+        "combo-daily-list",
+    ):
+        assert html.count(f'id="{elem_id}"') == 1, f"Expected exactly 1 id=\"{elem_id}\" in index.html"
+
+    m = re.search(r'<input[^>]*id="combo-search-input"[^>]*>', html)
+    assert m is not None
+    tag = m.group(0)
+    assert 'type="search"' in tag
+    assert 'autocomplete="off"' in tag
+
+
+def test_combo_js_idempotent_render_and_timer(tmp_path: Path):
+    """Проверяет combo.js в Node vm: loadComboDaily() обновляет таймер, рендерит строки и не дублирует DOM."""
+    import shutil
+    import subprocess
+
+    node_bin = shutil.which("node")
+    assert node_bin, "Node.js is required for combo.js check"
+
+    probe_code = r'''
+const fs = require("fs");
+const vm = require("vm");
+
+const comboCode = fs.readFileSync("web/static/js/combo.js", "utf8").replace(/\r\n?/g, "\n");
+const dom = {
+  "combo-day-title": { textContent: "" },
+  "combo-reset-timer": { textContent: "" },
+  "combo-daily-list": { innerHTML: "", querySelectorAll: () => [] },
+  "btn-combo-refresh": { disabled: false, textContent: "Обновить", addEventListener: () => {} },
+  "combo-search-input": { addEventListener: () => {} },
+  "combo-only-solved": { addEventListener: () => {} },
+};
+
+const intervals = [];
+const cleared = [];
+let nextId = 1;
+
+const sandbox = {
+  document: {
+    readyState: "complete",
+    getElementById: (id) => dom[id] || null,
+    querySelectorAll: () => [],
+  },
+  window: { confirm: () => true },
+  setInterval: (fn) => { const id = nextId++; intervals.push(id); return id; },
+  clearInterval: (id) => { cleared.push(id); },
+  escapeHtml: (s) => String(s ?? ""),
+  showToast: () => {},
+  apiFetch: async (url) => {
+    if (url === "/combo/daily") {
+      return {
+        success: true,
+        day_msk: "2026-12-11",
+        seconds_until_reset: 3661,
+        items: [
+          {
+            boss_id: 5,
+            boss_name: "Шайба",
+            combo_mode: "pacansky",
+            is_solved: true,
+            cost_rubles: 27,
+            cost_breakdown: { melee_resets_count: 1, items: [] },
+            rewards: { authority: 50, length: 10 },
+            steps_labeled: [{ step: "poison", label: "Яд" }],
+            verification_status: "verified",
+            confirmations_count: 2,
+          },
+        ],
+      };
+    }
+    throw new Error("Unexpected url: " + url);
+  },
+  console,
+};
+
+(async () => {
+  vm.runInNewContext(comboCode, sandbox);
+  await sandbox.loadComboDaily();
+  const firstHtml = dom["combo-daily-list"].innerHTML;
+  await sandbox.loadComboDaily();
+  const secondHtml = dom["combo-daily-list"].innerHTML;
+
+  if (!firstHtml.includes("Шайба") || firstHtml !== secondHtml) {
+    throw new Error("Expected idempotent render of combo-daily-list");
+  }
+  if ((firstHtml.match(/combo-item-card/g) || []).length !== 1) {
+    throw new Error("Expected exactly 1 combo-item-card, got: " + firstHtml);
+  }
+  if (dom["combo-reset-timer"].textContent !== "Сброс: 01:01:01") {
+    throw new Error("Unexpected timer text: " + dom["combo-reset-timer"].textContent);
+  }
+  if (!dom["combo-day-title"].textContent.includes("11.12.2026")) {
+    throw new Error("Unexpected day title: " + dom["combo-day-title"].textContent);
+  }
+  if (cleared.length < 1) {
+    throw new Error("Expected previous interval to be cleared on reload");
+  }
+})().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
+'''
+    probe_file = tmp_path / "combo_ui_probe.js"
+    probe_file.write_text(probe_code, encoding="utf-8")
+    proc = subprocess.run([node_bin, str(probe_file)], capture_output=True, text=True, encoding="utf-8")
+    assert proc.returncode == 0, f"combo.js probe failed: {proc.stderr}\n{proc.stdout}"
