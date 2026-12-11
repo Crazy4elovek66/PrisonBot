@@ -2483,8 +2483,17 @@ async def get_admin_catalog_status() -> Dict[str, Any]:
         except OSError:
             catalog_mtime = None
 
+    from core.runtime_registry import get_lifecycle_manager
+
+    acc_used, active_client, _ = svc._resolve_active_http_client_with_meta(
+        lifecycle_manager=get_lifecycle_manager(),
+    )
     return {
         "success": True,
+        "status": svc.last_status,
+        "client_found": active_client is not None,
+        "account_id_used": acc_used,
+        "warnings": [svc.last_error] if svc.last_error else [],
         "bosses_count": bosses_count,
         "catalog_updated_at": catalog_mtime,
         "last_sync_at": svc.last_sync_at,
@@ -2514,6 +2523,10 @@ async def post_admin_catalog_sync(request: Request) -> Dict[str, Any]:
         logger.exception("[ADMIN] Ошибка при синхронизации каталога: %s", exc)
         return {
             "success": False,
+            "ok": False,
+            "status": "error",
+            "client_found": False,
+            "account_id_used": None,
             "error": str(exc),
             "warnings": [f"catalog_sync_error: {exc}"],
         }
@@ -2529,5 +2542,6 @@ async def post_admin_catalog_sync(request: Request) -> Dict[str, Any]:
         after=result,
         ip_address=get_client_ip(request),
     )
-    return {"success": True, **result}
+    is_ok = bool(result.get("status") not in ("no_client", "error"))
+    return {"success": is_ok, **result}
 

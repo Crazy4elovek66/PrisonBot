@@ -1071,7 +1071,7 @@ async def test_catalogs_boss_keys_mapping(web_setup):
     assert res.status_code == 200
     data = res.json()
     assert data["success"] is True
-    assert len(data["bosses"]) == 58
+    assert len(data["bosses"]) == 61
 
     sizy = next(b for b in data["bosses"] if b["id"] == 2)
     assert sizy["requiredKeyBossId"] is None
@@ -1357,7 +1357,7 @@ async def test_catalogs_boss_order_and_loot_enrichment(web_setup):
     data = res.json()
     assert data["success"] is True
     bosses = data["bosses"]
-    assert len(bosses) == 58
+    assert len(bosses) == 61
 
     # Проверка первого босса (Сизый)
     b0 = bosses[0]

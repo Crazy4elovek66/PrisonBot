@@ -126,10 +126,16 @@ function showAdminToast(message, type = "ok") {
   const container = document.getElementById("admin-toast-container");
   if (!container) return;
   const el = document.createElement("div");
-  el.className = `admin-toast ${type === "err" ? "admin-toast-err" : "admin-toast-ok"}`;
+  const isErr = type === "err" || type === "error";
+  const isWarn = type === "warning" || type === "warn";
+  el.className = `admin-toast ${isErr ? "admin-toast-err" : "admin-toast-ok"}`;
+  if (isWarn) {
+    el.style.borderColor = "#d97706";
+    el.style.color = "#fef3c7";
+  }
   el.textContent = String(message || "");
   container.appendChild(el);
-  setTimeout(() => el.remove(), 3200);
+  setTimeout(() => el.remove(), 3600);
 }
 
 function setOfflineState(offline) {
@@ -1511,8 +1517,26 @@ async function runAdminCatalogSync() {
   if (statusEl) statusEl.textContent = "Синхронизация с game_api и @itheprison...";
   try {
     const res = await adminFetch("/catalog/sync", { method: "POST" });
-    const msg = `Каталог обновлен: добавлено боссов ${res.bosses_added || 0}, обновлено ${res.bosses_updated || 0}, режимов ${res.modes_updated || 0}, постов @itheprison ${res.news_posts_parsed || 0}`;
-    if (typeof showAdminToast === "function") showAdminToast(msg, "ok");
+    const warnings = Array.isArray(res.warnings) ? res.warnings : [];
+    const summary = `добавлено боссов ${res.bosses_added || 0}, обновлено ${res.bosses_updated || 0}, режимов ${res.modes_updated || 0}, постов @itheprison ${res.news_posts_parsed || 0}`;
+    if (res.status === "no_client" || res.client_found === false || res.ok === false || res.success === false) {
+      const reason = warnings[0] || res.error || res.status || "no_client";
+      if (typeof showAdminToast === "function") {
+        showAdminToast(`Синхронизация не выполнена: нет активного игрового клиента (${reason})`, "err");
+      }
+    } else if (warnings.length > 0 || res.status === "partial") {
+      if (typeof showAdminToast === "function") {
+        showAdminToast(`Синхронизация завершена с предупреждениями: ${summary}. (${warnings[0] || "partial"})`, "warning");
+      }
+    } else if (res.status === "ok" && res.client_found === true) {
+      if (typeof showAdminToast === "function") {
+        showAdminToast(`Каталог обновлен: ${summary}`, "ok");
+      }
+    } else {
+      if (typeof showAdminToast === "function") {
+        showAdminToast(`Статус синхронизации: ${res.status || "unknown"} (${summary})`, "warning");
+      }
+    }
     await loadAdminCatalogStatus();
   } catch (e) {
     if (typeof showAdminToast === "function") showAdminToast(e.message || "Ошибка синхронизации каталога", "err");

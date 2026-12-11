@@ -894,8 +894,8 @@ async def test_boss_api_get_all_bosses():
     all_bosses = await boss_api.get_all_bosses()
 
     assert set(requested_cats) == {"1", "2", "3", "4"}
-    # Полный каталог игры насчитывает ровно 58 боссов
-    assert len(all_bosses) == 58
+    # Полный каталог игры насчитывает 61 босса
+    assert len(all_bosses) == 61
 
     brick = next(b for b in all_bosses if b["id"] == 59)
     assert brick["name"] == "Кирпич"
@@ -1063,11 +1063,11 @@ def test_boss_catalog_58_order_and_modes():
     from client.api.boss import _load_bosses_catalog
 
     catalog = _load_bosses_catalog()
-    assert len(catalog) == 58, f"Expected 58 bosses, got {len(catalog)}"
+    assert len(catalog) == 61, f"Expected 61 bosses, got {len(catalog)}"
 
-    # Проверка непрерывности sortOrder 0..57
+    # Проверка непрерывности sortOrder 0..60
     sort_orders = [b.get("sortOrder") for b in catalog]
-    assert sort_orders == list(range(58)), "Bosses must be strictly sorted by sortOrder 0..57"
+    assert sort_orders == list(range(61)), "Bosses must be strictly sorted by sortOrder 0..60"
 
     # Разделение по категориям
     cat1 = [b for b in catalog if b["categoryId"] == 1]
@@ -1075,7 +1075,7 @@ def test_boss_catalog_58_order_and_modes():
     cat3 = [b for b in catalog if b["categoryId"] == 3]
     cat4 = [b for b in catalog if b["categoryId"] == 4]
 
-    assert len(cat1) == 24, f"Expected 24 Беспредельщиков, got {len(cat1)}"
+    assert len(cat1) == 27, f"Expected 27 Беспредельщиков, got {len(cat1)}"
     assert len(cat2) == 20, f"Expected 20 Надзирателей, got {len(cat2)}"
     assert len(cat3) == 13, f"Expected 13 Рецидивистов, got {len(cat3)}"
     assert len(cat4) == 1, f"Expected 1 Засекречено, got {len(cat4)}"
@@ -1085,7 +1085,7 @@ def test_boss_catalog_58_order_and_modes():
     expected_cat1 = [
         "Сизый", "Махно", "Лютый", "Гастролёр", "Шайба", "Бурят", "Дядя Миша",
         "Бандяк", "Абу", "Гризли", "Феня", "Север", "Мазай", "Хирург", "Пресс",
-        "Немой", "Бидон", "Воркута", "Старшой", "Полтос", "Бугор", "Змей", "Гвоздь", "Тротил"
+        "Немой", "Бидон", "Воркута", "Старшой", "Полтос", "Бугор", "Ява", "Беня", "Кощей", "Змей", "Гвоздь", "Тротил"
     ]
     actual_cat1 = [b["name"] for b in cat1]
     assert actual_cat1 == expected_cat1, f"Cat 1 names mismatch:\nExpected: {expected_cat1}\nActual: {actual_cat1}"
@@ -3521,7 +3521,7 @@ async def test_shayba_mode_split_and_all_58_bosses_invariant():
 
     clear_catalog_cache()
     catalog = _load_bosses_catalog()
-    assert len(catalog) == 58
+    assert len(catalog) == 61
 
     shayba = next(dict(b) for b in catalog if b["id"] == 5)
     assert "odin" in shayba["modes"]

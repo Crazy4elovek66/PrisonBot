@@ -23473,6 +23473,1278 @@
   },
   {
     "sortOrder": 21,
+    "id": 60,
+    "name": "Ява",
+    "title": "Ява",
+    "categoryId": 1,
+    "categoryName": "Беспредельщики",
+    "baseHp": 6000000000,
+    "hp": 6000000000,
+    "requiredKeyBossId": 53,
+    "requiredKeyBossName": "Полтос",
+    "requiredKeysCount": 3,
+    "keyLabel": "от Полтос",
+    "dailyLimit": 7,
+    "battleModes": [
+      "pacansky",
+      "blotnoy",
+      "avtoritetny",
+      "odin"
+    ],
+    "modes": {
+      "pacansky": {
+        "hp": 6000000000,
+        "isSolo": false,
+        "currencies": [
+          {
+            "currency": "authority",
+            "label": "Авторитет",
+            "amount": 10000
+          }
+        ],
+        "items": [
+          {
+            "kind": "tattoo_set",
+            "id": 15770,
+            "name": "Комплект \"Гиперион\"",
+            "setName": "Комплект \"Гиперион\"",
+            "bonusText": "+300 Самопал, +1150 Яд",
+            "modeItemIds": [
+              15770,
+              15771,
+              15772,
+              15773,
+              15774,
+              15775,
+              15776,
+              15777,
+              15778,
+              15779,
+              15780,
+              15781,
+              15782,
+              15783,
+              15784,
+              15785,
+              15786,
+              15787,
+              15788,
+              15789,
+              15790,
+              15791,
+              15792,
+              15793,
+              15794,
+              15795,
+              15796,
+              15797,
+              15798,
+              15799,
+              15800,
+              15801,
+              15802,
+              15803,
+              15804,
+              15805,
+              15806,
+              15807,
+              15808,
+              15809,
+              15810,
+              15811
+            ],
+            "itemIds": [
+              15770,
+              15771,
+              15772,
+              15773,
+              15774,
+              15775,
+              15776,
+              15777,
+              15778,
+              15779,
+              15780,
+              15781,
+              15782,
+              15783,
+              15784,
+              15785,
+              15786,
+              15787,
+              15788,
+              15789,
+              15790,
+              15791,
+              15792,
+              15793,
+              15794,
+              15795,
+              15796,
+              15797,
+              15798,
+              15799,
+              15800,
+              15801,
+              15802,
+              15803,
+              15804,
+              15805,
+              15806,
+              15807,
+              15808,
+              15809,
+              15810,
+              15811
+            ],
+            "modeTotalCount": 42,
+            "totalCount": 42,
+            "setTotalCount": 42,
+            "previewUrl": "assets/PrisonV3/Tattoos/giperion/P/prev_giperion_Zone1.png",
+            "previewParts": [
+              {
+                "id": 15770,
+                "name": "Комплект \"Гиперион\"",
+                "previewUrl": "assets/PrisonV3/Tattoos/giperion/P/prev_giperion_Zone1.png",
+                "imageUrl": "assets/PrisonV3/Tattoos/giperion/P/prev_giperion_Zone1.png"
+              }
+            ]
+          },
+          {
+            "kind": "clothing_set",
+            "id": 606,
+            "name": "Комплект \"Механик\"",
+            "setName": "Комплект \"Механик\"",
+            "bonusText": "+100 Самопал, +450 Яд",
+            "modeItemIds": [
+              606,
+              607,
+              608
+            ],
+            "itemIds": [
+              606,
+              607,
+              608
+            ],
+            "modeTotalCount": 3,
+            "totalCount": 3,
+            "setTotalCount": 3,
+            "previewUrl": "assets/PrisonV3/Clotch/avtoservis/P/ClothesPreview_avtoservis_Zone4.png",
+            "previewParts": [
+              {
+                "id": 606,
+                "name": "Комплект \"Механик\"",
+                "previewUrl": "assets/PrisonV3/Clotch/avtoservis/P/ClothesPreview_avtoservis_Zone4.png",
+                "imageUrl": "assets/PrisonV3/Clotch/avtoservis/P/ClothesPreview_avtoservis_Zone4.png"
+              }
+            ]
+          }
+        ]
+      },
+      "blotnoy": {
+        "hp": 18000000000,
+        "isSolo": false,
+        "currencies": [
+          {
+            "currency": "authority",
+            "label": "Авторитет",
+            "amount": 10000
+          }
+        ],
+        "items": [
+          {
+            "kind": "tattoo_set",
+            "id": 15812,
+            "name": "Комплект \"Ужасный сон\"",
+            "setName": "Комплект \"Ужасный сон\"",
+            "bonusText": "+450 Самопал, +1750 Яд",
+            "modeItemIds": [
+              15812,
+              15813,
+              15814,
+              15815,
+              15816,
+              15817,
+              15818,
+              15819,
+              15820,
+              15821,
+              15822,
+              15823,
+              15824,
+              15825,
+              15826,
+              15827,
+              15828,
+              15829,
+              15830,
+              15831,
+              15832,
+              15833,
+              15834,
+              15835,
+              15836,
+              15837,
+              15838,
+              15839,
+              15840,
+              15841,
+              15842,
+              15843,
+              15844,
+              15845,
+              15846,
+              15847,
+              15848,
+              15849,
+              15850,
+              15851,
+              15852,
+              15853
+            ],
+            "itemIds": [
+              15812,
+              15813,
+              15814,
+              15815,
+              15816,
+              15817,
+              15818,
+              15819,
+              15820,
+              15821,
+              15822,
+              15823,
+              15824,
+              15825,
+              15826,
+              15827,
+              15828,
+              15829,
+              15830,
+              15831,
+              15832,
+              15833,
+              15834,
+              15835,
+              15836,
+              15837,
+              15838,
+              15839,
+              15840,
+              15841,
+              15842,
+              15843,
+              15844,
+              15845,
+              15846,
+              15847,
+              15848,
+              15849,
+              15850,
+              15851,
+              15852,
+              15853
+            ],
+            "modeTotalCount": 42,
+            "totalCount": 42,
+            "setTotalCount": 42,
+            "previewUrl": "assets/PrisonV3/Tattoos/uzhasny_son/P/prev_uzhasny_son_Zone1.png",
+            "previewParts": [
+              {
+                "id": 15812,
+                "name": "Комплект \"Ужасный сон\"",
+                "previewUrl": "assets/PrisonV3/Tattoos/uzhasny_son/P/prev_uzhasny_son_Zone1.png",
+                "imageUrl": "assets/PrisonV3/Tattoos/uzhasny_son/P/prev_uzhasny_son_Zone1.png"
+              }
+            ]
+          }
+        ]
+      },
+      "avtoritetny": {
+        "hp": 36000000000,
+        "isSolo": false,
+        "currencies": [
+          {
+            "currency": "authority",
+            "label": "Авторитет",
+            "amount": 10000
+          }
+        ],
+        "items": [
+          {
+            "kind": "tattoo_set",
+            "id": 15854,
+            "name": "Комплект \"Игры престолов\"",
+            "setName": "Комплект \"Игры престолов\"",
+            "bonusText": "+600 Самопал, +2350 Яд",
+            "modeItemIds": [
+              15854,
+              15855,
+              15856,
+              15857,
+              15858,
+              15859,
+              15860,
+              15861,
+              15862,
+              15863,
+              15864,
+              15865,
+              15866,
+              15867,
+              15868,
+              15869,
+              15870,
+              15871,
+              15872,
+              15873,
+              15874,
+              15875,
+              15876,
+              15877,
+              15878,
+              15879,
+              15880,
+              15881,
+              15882,
+              15883,
+              15884,
+              15885,
+              15886,
+              15887,
+              15888,
+              15889,
+              15890,
+              15891,
+              15892,
+              15893,
+              15894,
+              15895
+            ],
+            "itemIds": [
+              15854,
+              15855,
+              15856,
+              15857,
+              15858,
+              15859,
+              15860,
+              15861,
+              15862,
+              15863,
+              15864,
+              15865,
+              15866,
+              15867,
+              15868,
+              15869,
+              15870,
+              15871,
+              15872,
+              15873,
+              15874,
+              15875,
+              15876,
+              15877,
+              15878,
+              15879,
+              15880,
+              15881,
+              15882,
+              15883,
+              15884,
+              15885,
+              15886,
+              15887,
+              15888,
+              15889,
+              15890,
+              15891,
+              15892,
+              15893,
+              15894,
+              15895
+            ],
+            "modeTotalCount": 42,
+            "totalCount": 42,
+            "setTotalCount": 42,
+            "previewUrl": "assets/PrisonV3/Tattoos/igry_prestoley/P/prev_igry_prestoley_Zone1.png",
+            "previewParts": [
+              {
+                "id": 15854,
+                "name": "Комплект \"Игры престолов\"",
+                "previewUrl": "assets/PrisonV3/Tattoos/igry_prestoley/P/prev_igry_prestoley_Zone1.png",
+                "imageUrl": "assets/PrisonV3/Tattoos/igry_prestoley/P/prev_igry_prestoley_Zone1.png"
+              }
+            ]
+          }
+        ]
+      },
+      "odin": {
+        "hp": 9000000000,
+        "isSolo": true,
+        "currencies": [
+          {
+            "currency": "authority",
+            "label": "Авторитет",
+            "amount": 15000
+          }
+        ],
+        "items": []
+      }
+    }
+  },
+  {
+    "sortOrder": 22,
+    "id": 61,
+    "name": "Беня",
+    "title": "Беня",
+    "categoryId": 1,
+    "categoryName": "Беспредельщики",
+    "baseHp": 9000000000,
+    "hp": 9000000000,
+    "requiredKeyBossId": 60,
+    "requiredKeyBossName": "Ява",
+    "requiredKeysCount": 2,
+    "keyLabel": "от Ява",
+    "dailyLimit": 7,
+    "battleModes": [
+      "pacansky",
+      "blotnoy",
+      "avtoritetny",
+      "odin"
+    ],
+    "modes": {
+      "pacansky": {
+        "hp": 9000000000,
+        "isSolo": false,
+        "currencies": [
+          {
+            "currency": "authority",
+            "label": "Авторитет",
+            "amount": 12000
+          }
+        ],
+        "items": [
+          {
+            "kind": "tattoo_set",
+            "id": 15896,
+            "name": "Комплект \"Из бездны\"",
+            "setName": "Комплект \"Из бездны\"",
+            "bonusText": "+350 Самопал, +1350 Яд",
+            "modeItemIds": [
+              15896,
+              15897,
+              15898,
+              15899,
+              15900,
+              15901,
+              15902,
+              15903,
+              15904,
+              15905,
+              15906,
+              15907,
+              15908,
+              15909,
+              15910,
+              15911,
+              15912,
+              15913,
+              15914,
+              15915,
+              15916,
+              15917,
+              15918,
+              15919,
+              15920,
+              15921,
+              15922,
+              15923,
+              15924,
+              15925,
+              15926,
+              15927,
+              15928,
+              15929,
+              15930,
+              15931,
+              15932,
+              15933,
+              15934,
+              15935,
+              15936,
+              15937
+            ],
+            "itemIds": [
+              15896,
+              15897,
+              15898,
+              15899,
+              15900,
+              15901,
+              15902,
+              15903,
+              15904,
+              15905,
+              15906,
+              15907,
+              15908,
+              15909,
+              15910,
+              15911,
+              15912,
+              15913,
+              15914,
+              15915,
+              15916,
+              15917,
+              15918,
+              15919,
+              15920,
+              15921,
+              15922,
+              15923,
+              15924,
+              15925,
+              15926,
+              15927,
+              15928,
+              15929,
+              15930,
+              15931,
+              15932,
+              15933,
+              15934,
+              15935,
+              15936,
+              15937
+            ],
+            "modeTotalCount": 42,
+            "totalCount": 42,
+            "setTotalCount": 42,
+            "previewUrl": "assets/PrisonV3/Tattoos/iz_bezdny/P/prev_iz_bezdny_Zone1.png",
+            "previewParts": [
+              {
+                "id": 15896,
+                "name": "Комплект \"Из бездны\"",
+                "previewUrl": "assets/PrisonV3/Tattoos/iz_bezdny/P/prev_iz_bezdny_Zone1.png",
+                "imageUrl": "assets/PrisonV3/Tattoos/iz_bezdny/P/prev_iz_bezdny_Zone1.png"
+              }
+            ]
+          },
+          {
+            "kind": "clothing_set",
+            "id": 609,
+            "name": "Комплект \"Трёхочковый\"",
+            "setName": "Комплект \"Трёхочковый\"",
+            "bonusText": "+150 Самопал, +500 Яд",
+            "modeItemIds": [
+              609,
+              610,
+              611
+            ],
+            "itemIds": [
+              609,
+              610,
+              611
+            ],
+            "modeTotalCount": 3,
+            "totalCount": 3,
+            "setTotalCount": 3,
+            "previewUrl": "assets/PrisonV3/Clotch/turyaga_67/P/ClothesPreview_turyaga_67_Zone4.png",
+            "previewParts": [
+              {
+                "id": 609,
+                "name": "Комплект \"Трёхочковый\"",
+                "previewUrl": "assets/PrisonV3/Clotch/turyaga_67/P/ClothesPreview_turyaga_67_Zone4.png",
+                "imageUrl": "assets/PrisonV3/Clotch/turyaga_67/P/ClothesPreview_turyaga_67_Zone4.png"
+              }
+            ]
+          }
+        ]
+      },
+      "blotnoy": {
+        "hp": 27000000000,
+        "isSolo": false,
+        "currencies": [
+          {
+            "currency": "authority",
+            "label": "Авторитет",
+            "amount": 12000
+          }
+        ],
+        "items": [
+          {
+            "kind": "tattoo_set",
+            "id": 15938,
+            "name": "Комплект \"Ящеры\"",
+            "setName": "Комплект \"Ящеры\"",
+            "bonusText": "+500 Самопал, +2100 Яд",
+            "modeItemIds": [
+              15938,
+              15939,
+              15940,
+              15941,
+              15942,
+              15943,
+              15944,
+              15945,
+              15946,
+              15947,
+              15948,
+              15949,
+              15950,
+              15951,
+              15952,
+              15953,
+              15954,
+              15955,
+              15956,
+              15957,
+              15958,
+              15959,
+              15960,
+              15961,
+              15962,
+              15963,
+              15964,
+              15965,
+              15966,
+              15967,
+              15968,
+              15969,
+              15970,
+              15971,
+              15972,
+              15973,
+              15974,
+              15975,
+              15976,
+              15977,
+              15978,
+              15979
+            ],
+            "itemIds": [
+              15938,
+              15939,
+              15940,
+              15941,
+              15942,
+              15943,
+              15944,
+              15945,
+              15946,
+              15947,
+              15948,
+              15949,
+              15950,
+              15951,
+              15952,
+              15953,
+              15954,
+              15955,
+              15956,
+              15957,
+              15958,
+              15959,
+              15960,
+              15961,
+              15962,
+              15963,
+              15964,
+              15965,
+              15966,
+              15967,
+              15968,
+              15969,
+              15970,
+              15971,
+              15972,
+              15973,
+              15974,
+              15975,
+              15976,
+              15977,
+              15978,
+              15979
+            ],
+            "modeTotalCount": 42,
+            "totalCount": 42,
+            "setTotalCount": 42,
+            "previewUrl": "assets/PrisonV3/Tattoos/yaschery/P/prev_yaschery_Zone1.png",
+            "previewParts": [
+              {
+                "id": 15938,
+                "name": "Комплект \"Ящеры\"",
+                "previewUrl": "assets/PrisonV3/Tattoos/yaschery/P/prev_yaschery_Zone1.png",
+                "imageUrl": "assets/PrisonV3/Tattoos/yaschery/P/prev_yaschery_Zone1.png"
+              }
+            ]
+          }
+        ]
+      },
+      "avtoritetny": {
+        "hp": 54000000000,
+        "isSolo": false,
+        "currencies": [
+          {
+            "currency": "authority",
+            "label": "Авторитет",
+            "amount": 12000
+          }
+        ],
+        "items": [
+          {
+            "kind": "tattoo_set",
+            "id": 15980,
+            "name": "Комплект \"Бледные кошмары\"",
+            "setName": "Комплект \"Бледные кошмары\"",
+            "bonusText": "+700 Самопал, +2750 Яд",
+            "modeItemIds": [
+              15980,
+              15981,
+              15982,
+              15983,
+              15984,
+              15985,
+              15986,
+              15987,
+              15988,
+              15989,
+              15990,
+              15991,
+              15992,
+              15993,
+              15994,
+              15995,
+              15996,
+              15997,
+              15998,
+              15999,
+              16000,
+              16001,
+              16002,
+              16003,
+              16004,
+              16005,
+              16006,
+              16007,
+              16008,
+              16009,
+              16010,
+              16011,
+              16012,
+              16013,
+              16014,
+              16015,
+              16016,
+              16017,
+              16018,
+              16019,
+              16020,
+              16021
+            ],
+            "itemIds": [
+              15980,
+              15981,
+              15982,
+              15983,
+              15984,
+              15985,
+              15986,
+              15987,
+              15988,
+              15989,
+              15990,
+              15991,
+              15992,
+              15993,
+              15994,
+              15995,
+              15996,
+              15997,
+              15998,
+              15999,
+              16000,
+              16001,
+              16002,
+              16003,
+              16004,
+              16005,
+              16006,
+              16007,
+              16008,
+              16009,
+              16010,
+              16011,
+              16012,
+              16013,
+              16014,
+              16015,
+              16016,
+              16017,
+              16018,
+              16019,
+              16020,
+              16021
+            ],
+            "modeTotalCount": 42,
+            "totalCount": 42,
+            "setTotalCount": 42,
+            "previewUrl": "assets/PrisonV3/Tattoos/blednye_koshmary/P/prev_blednye_koshmary_Zone1.png",
+            "previewParts": [
+              {
+                "id": 15980,
+                "name": "Комплект \"Бледные кошмары\"",
+                "previewUrl": "assets/PrisonV3/Tattoos/blednye_koshmary/P/prev_blednye_koshmary_Zone1.png",
+                "imageUrl": "assets/PrisonV3/Tattoos/blednye_koshmary/P/prev_blednye_koshmary_Zone1.png"
+              }
+            ]
+          }
+        ]
+      },
+      "odin": {
+        "hp": 13500000000,
+        "isSolo": true,
+        "currencies": [
+          {
+            "currency": "authority",
+            "label": "Авторитет",
+            "amount": 18000
+          }
+        ],
+        "items": []
+      }
+    }
+  },
+  {
+    "sortOrder": 23,
+    "id": 62,
+    "name": "Кощей",
+    "title": "Кощей",
+    "categoryId": 1,
+    "categoryName": "Беспредельщики",
+    "baseHp": 12000000000,
+    "hp": 12000000000,
+    "requiredKeyBossId": 61,
+    "requiredKeyBossName": "Беня",
+    "requiredKeysCount": 3,
+    "keyLabel": "от Беня",
+    "dailyLimit": 7,
+    "battleModes": [
+      "pacansky",
+      "blotnoy",
+      "avtoritetny",
+      "odin"
+    ],
+    "modes": {
+      "pacansky": {
+        "hp": 12000000000,
+        "isSolo": false,
+        "currencies": [
+          {
+            "currency": "authority",
+            "label": "Авторитет",
+            "amount": 15000
+          }
+        ],
+        "items": [
+          {
+            "kind": "tattoo_set",
+            "id": 16022,
+            "name": "Комплект \"Охотники\"",
+            "setName": "Комплект \"Охотники\"",
+            "bonusText": "+400 Самопал, +1500 Яд",
+            "modeItemIds": [
+              16022,
+              16023,
+              16024,
+              16025,
+              16026,
+              16027,
+              16028,
+              16029,
+              16030,
+              16031,
+              16032,
+              16033,
+              16034,
+              16035,
+              16036,
+              16037,
+              16038,
+              16039,
+              16040,
+              16041,
+              16042,
+              16043,
+              16044,
+              16045,
+              16046,
+              16047,
+              16048,
+              16049,
+              16050,
+              16051,
+              16052,
+              16053,
+              16054,
+              16055,
+              16056,
+              16057,
+              16058,
+              16059,
+              16060,
+              16061,
+              16062,
+              16063
+            ],
+            "itemIds": [
+              16022,
+              16023,
+              16024,
+              16025,
+              16026,
+              16027,
+              16028,
+              16029,
+              16030,
+              16031,
+              16032,
+              16033,
+              16034,
+              16035,
+              16036,
+              16037,
+              16038,
+              16039,
+              16040,
+              16041,
+              16042,
+              16043,
+              16044,
+              16045,
+              16046,
+              16047,
+              16048,
+              16049,
+              16050,
+              16051,
+              16052,
+              16053,
+              16054,
+              16055,
+              16056,
+              16057,
+              16058,
+              16059,
+              16060,
+              16061,
+              16062,
+              16063
+            ],
+            "modeTotalCount": 42,
+            "totalCount": 42,
+            "setTotalCount": 42,
+            "previewUrl": "assets/PrisonV3/Tattoos/ohotniki/P/prev_ohotniki_Zone1.png",
+            "previewParts": [
+              {
+                "id": 16022,
+                "name": "Комплект \"Охотники\"",
+                "previewUrl": "assets/PrisonV3/Tattoos/ohotniki/P/prev_ohotniki_Zone1.png",
+                "imageUrl": "assets/PrisonV3/Tattoos/ohotniki/P/prev_ohotniki_Zone1.png"
+              }
+            ]
+          },
+          {
+            "kind": "clothing_set",
+            "id": 612,
+            "name": "Комплект \"Этапированный\"",
+            "setName": "Комплект \"Этапированный\"",
+            "bonusText": "+150 Самопал, +550 Яд",
+            "modeItemIds": [
+              612,
+              613,
+              614
+            ],
+            "itemIds": [
+              612,
+              613,
+              614
+            ],
+            "modeTotalCount": 3,
+            "totalCount": 3,
+            "setTotalCount": 3,
+            "previewUrl": "assets/PrisonV3/Clotch/berdyansk_98/P/ClothesPreview_berdyansk_98_Zone4.png",
+            "previewParts": [
+              {
+                "id": 612,
+                "name": "Комплект \"Этапированный\"",
+                "previewUrl": "assets/PrisonV3/Clotch/berdyansk_98/P/ClothesPreview_berdyansk_98_Zone4.png",
+                "imageUrl": "assets/PrisonV3/Clotch/berdyansk_98/P/ClothesPreview_berdyansk_98_Zone4.png"
+              }
+            ]
+          }
+        ]
+      },
+      "blotnoy": {
+        "hp": 36000000000,
+        "isSolo": false,
+        "currencies": [
+          {
+            "currency": "authority",
+            "label": "Авторитет",
+            "amount": 15000
+          }
+        ],
+        "items": [
+          {
+            "kind": "tattoo_set",
+            "id": 16064,
+            "name": "Комплект \"Призраки\"",
+            "setName": "Комплект \"Призраки\"",
+            "bonusText": "+600 Самопал, +2350 Яд",
+            "modeItemIds": [
+              16064,
+              16065,
+              16066,
+              16067,
+              16068,
+              16069,
+              16070,
+              16071,
+              16072,
+              16073,
+              16074,
+              16075,
+              16076,
+              16077,
+              16078,
+              16079,
+              16080,
+              16081,
+              16082,
+              16083,
+              16084,
+              16085,
+              16086,
+              16087,
+              16088,
+              16089,
+              16090,
+              16091,
+              16092,
+              16093,
+              16094,
+              16095,
+              16096,
+              16097,
+              16098,
+              16099,
+              16100,
+              16101,
+              16102,
+              16103,
+              16104,
+              16105
+            ],
+            "itemIds": [
+              16064,
+              16065,
+              16066,
+              16067,
+              16068,
+              16069,
+              16070,
+              16071,
+              16072,
+              16073,
+              16074,
+              16075,
+              16076,
+              16077,
+              16078,
+              16079,
+              16080,
+              16081,
+              16082,
+              16083,
+              16084,
+              16085,
+              16086,
+              16087,
+              16088,
+              16089,
+              16090,
+              16091,
+              16092,
+              16093,
+              16094,
+              16095,
+              16096,
+              16097,
+              16098,
+              16099,
+              16100,
+              16101,
+              16102,
+              16103,
+              16104,
+              16105
+            ],
+            "modeTotalCount": 42,
+            "totalCount": 42,
+            "setTotalCount": 42,
+            "previewUrl": "assets/PrisonV3/Tattoos/prizraki/P/prev_prizraki_Zone1.png",
+            "previewParts": [
+              {
+                "id": 16064,
+                "name": "Комплект \"Призраки\"",
+                "previewUrl": "assets/PrisonV3/Tattoos/prizraki/P/prev_prizraki_Zone1.png",
+                "imageUrl": "assets/PrisonV3/Tattoos/prizraki/P/prev_prizraki_Zone1.png"
+              }
+            ]
+          }
+        ]
+      },
+      "avtoritetny": {
+        "hp": 72000000000,
+        "isSolo": false,
+        "currencies": [
+          {
+            "currency": "authority",
+            "label": "Авторитет",
+            "amount": 15000
+          }
+        ],
+        "items": [
+          {
+            "kind": "tattoo_set",
+            "id": 16106,
+            "name": "Комплект \"Коматоз\"",
+            "setName": "Комплект \"Коматоз\"",
+            "bonusText": "+750 Самопал, +3050 Яд",
+            "modeItemIds": [
+              16106,
+              16107,
+              16108,
+              16109,
+              16110,
+              16111,
+              16112,
+              16113,
+              16114,
+              16115,
+              16116,
+              16117,
+              16118,
+              16119,
+              16120,
+              16121,
+              16122,
+              16123,
+              16124,
+              16125,
+              16126,
+              16127,
+              16128,
+              16129,
+              16130,
+              16131,
+              16132,
+              16133,
+              16134,
+              16135,
+              16136,
+              16137,
+              16138,
+              16139,
+              16140,
+              16141,
+              16142,
+              16143,
+              16144,
+              16145,
+              16146,
+              16147
+            ],
+            "itemIds": [
+              16106,
+              16107,
+              16108,
+              16109,
+              16110,
+              16111,
+              16112,
+              16113,
+              16114,
+              16115,
+              16116,
+              16117,
+              16118,
+              16119,
+              16120,
+              16121,
+              16122,
+              16123,
+              16124,
+              16125,
+              16126,
+              16127,
+              16128,
+              16129,
+              16130,
+              16131,
+              16132,
+              16133,
+              16134,
+              16135,
+              16136,
+              16137,
+              16138,
+              16139,
+              16140,
+              16141,
+              16142,
+              16143,
+              16144,
+              16145,
+              16146,
+              16147
+            ],
+            "modeTotalCount": 42,
+            "totalCount": 42,
+            "setTotalCount": 42,
+            "previewUrl": "assets/PrisonV3/Tattoos/komatoz/P/prev_komatoz_Zone1.png",
+            "previewParts": [
+              {
+                "id": 16106,
+                "name": "Комплект \"Коматоз\"",
+                "previewUrl": "assets/PrisonV3/Tattoos/komatoz/P/prev_komatoz_Zone1.png",
+                "imageUrl": "assets/PrisonV3/Tattoos/komatoz/P/prev_komatoz_Zone1.png"
+              }
+            ]
+          }
+        ]
+      },
+      "odin": {
+        "hp": 18000000000,
+        "isSolo": true,
+        "currencies": [
+          {
+            "currency": "authority",
+            "label": "Авторитет",
+            "amount": 22000
+          }
+        ],
+        "items": []
+      }
+    }
+  },
+  {
+    "sortOrder": 24,
     "id": 31,
     "name": "Змей",
     "title": "Змей",
@@ -25178,7 +26450,7 @@
     ]
   },
   {
-    "sortOrder": 22,
+    "sortOrder": 25,
     "id": 45,
     "name": "Гвоздь",
     "title": "Гвоздь",
@@ -26685,7 +27957,7 @@
     ]
   },
   {
-    "sortOrder": 23,
+    "sortOrder": 26,
     "id": 56,
     "name": "Тротил",
     "title": "Тротил",
@@ -27240,7 +28512,7 @@
     ]
   },
   {
-    "sortOrder": 24,
+    "sortOrder": 27,
     "id": 9,
     "name": "Палыч",
     "title": "Палыч",
@@ -27365,7 +28637,7 @@
     ]
   },
   {
-    "sortOrder": 25,
+    "sortOrder": 28,
     "id": 10,
     "name": "Циклоп",
     "title": "Циклоп",
@@ -27588,7 +28860,7 @@
     ]
   },
   {
-    "sortOrder": 26,
+    "sortOrder": 29,
     "id": 11,
     "name": "Раиса",
     "title": "Раиса",
@@ -28505,7 +29777,7 @@
     ]
   },
   {
-    "sortOrder": 27,
+    "sortOrder": 30,
     "id": 12,
     "name": "Бес",
     "title": "Бес",
@@ -28762,7 +30034,7 @@
     ]
   },
   {
-    "sortOrder": 28,
+    "sortOrder": 31,
     "id": 13,
     "name": "Паленый",
     "title": "Паленый",
@@ -29035,7 +30307,7 @@
     ]
   },
   {
-    "sortOrder": 29,
+    "sortOrder": 32,
     "id": 14,
     "name": "Близнецы",
     "title": "Близнецы",
@@ -29782,7 +31054,7 @@
     ]
   },
   {
-    "sortOrder": 30,
+    "sortOrder": 33,
     "id": 15,
     "name": "Борзов",
     "title": "Борзов",
@@ -30347,7 +31619,7 @@
     ]
   },
   {
-    "sortOrder": 31,
+    "sortOrder": 34,
     "id": 28,
     "name": "Цербер",
     "title": "Цербер",
@@ -31273,7 +32545,7 @@
     ]
   },
   {
-    "sortOrder": 32,
+    "sortOrder": 35,
     "id": 47,
     "name": "Ёхан",
     "title": "Ёхан",
@@ -32006,7 +33278,7 @@
     ]
   },
   {
-    "sortOrder": 33,
+    "sortOrder": 36,
     "id": 20,
     "name": "Конвой",
     "title": "Конвой",
@@ -33345,7 +34617,7 @@
     ]
   },
   {
-    "sortOrder": 34,
+    "sortOrder": 37,
     "id": 22,
     "name": "Бульдозер",
     "title": "Бульдозер",
@@ -34267,7 +35539,7 @@
     ]
   },
   {
-    "sortOrder": 35,
+    "sortOrder": 38,
     "id": 24,
     "name": "Кусто",
     "title": "Кусто",
@@ -35220,7 +36492,7 @@
     ]
   },
   {
-    "sortOrder": 36,
+    "sortOrder": 39,
     "id": 38,
     "name": "Фин",
     "title": "Фин",
@@ -36177,7 +37449,7 @@
     ]
   },
   {
-    "sortOrder": 37,
+    "sortOrder": 40,
     "id": 16,
     "name": "Дюбель",
     "title": "Дюбель",
@@ -36733,7 +38005,7 @@
     ]
   },
   {
-    "sortOrder": 38,
+    "sortOrder": 41,
     "id": 48,
     "name": "Дантист",
     "title": "Дантист",
@@ -37418,7 +38690,7 @@
     ]
   },
   {
-    "sortOrder": 39,
+    "sortOrder": 42,
     "id": 30,
     "name": "Чугун",
     "title": "Чугун",
@@ -39404,7 +40676,7 @@
     ]
   },
   {
-    "sortOrder": 40,
+    "sortOrder": 43,
     "id": 44,
     "name": "Кнут",
     "title": "Кнут",
@@ -41186,7 +42458,7 @@
     ]
   },
   {
-    "sortOrder": 41,
+    "sortOrder": 44,
     "id": 54,
     "name": "Сыч",
     "title": "Сыч",
@@ -43657,7 +44929,7 @@
     ]
   },
   {
-    "sortOrder": 42,
+    "sortOrder": 45,
     "id": 18,
     "name": "Крест",
     "title": "Крест",
@@ -45255,7 +46527,7 @@
     ]
   },
   {
-    "sortOrder": 43,
+    "sortOrder": 46,
     "id": 55,
     "name": "Гром",
     "title": "Гром",
@@ -47291,7 +48563,7 @@
     ]
   },
   {
-    "sortOrder": 44,
+    "sortOrder": 47,
     "id": 32,
     "name": "Жестянщики",
     "title": "Жестянщики",
@@ -47843,7 +49115,7 @@
     ]
   },
   {
-    "sortOrder": 45,
+    "sortOrder": 48,
     "id": 33,
     "name": "Отбой",
     "title": "Отбой",
@@ -48420,7 +49692,7 @@
     ]
   },
   {
-    "sortOrder": 46,
+    "sortOrder": 49,
     "id": 34,
     "name": "Боцман",
     "title": "Боцман",
@@ -49590,7 +50862,7 @@
     ]
   },
   {
-    "sortOrder": 47,
+    "sortOrder": 50,
     "id": 35,
     "name": "Жульбаны",
     "title": "Жульбаны",
@@ -50929,7 +52201,7 @@
     ]
   },
   {
-    "sortOrder": 48,
+    "sortOrder": 51,
     "id": 46,
     "name": "Чебот",
     "title": "Чебот",
@@ -51662,7 +52934,7 @@
     ]
   },
   {
-    "sortOrder": 49,
+    "sortOrder": 52,
     "id": 51,
     "name": "Крюгер",
     "title": "Крюгер",
@@ -52402,7 +53674,7 @@
     ]
   },
   {
-    "sortOrder": 50,
+    "sortOrder": 53,
     "id": 50,
     "name": "Ташкент",
     "title": "Ташкент",
@@ -53672,7 +54944,7 @@
     ]
   },
   {
-    "sortOrder": 51,
+    "sortOrder": 54,
     "id": 36,
     "name": "Шнифер",
     "title": "Шнифер",
@@ -54515,7 +55787,7 @@
     ]
   },
   {
-    "sortOrder": 52,
+    "sortOrder": 55,
     "id": 52,
     "name": "Бельмондо",
     "title": "Бельмондо",
@@ -55268,7 +56540,7 @@
     ]
   },
   {
-    "sortOrder": 53,
+    "sortOrder": 56,
     "id": 43,
     "name": "Бивень",
     "title": "Бивень",
@@ -55922,7 +57194,7 @@
     ]
   },
   {
-    "sortOrder": 54,
+    "sortOrder": 57,
     "id": 49,
     "name": "Контрабас",
     "title": "Контрабас",
@@ -56653,7 +57925,7 @@
     ]
   },
   {
-    "sortOrder": 55,
+    "sortOrder": 58,
     "id": 57,
     "name": "Шизо",
     "title": "Шизо",
@@ -57549,7 +58821,7 @@
     ]
   },
   {
-    "sortOrder": 56,
+    "sortOrder": 59,
     "id": 58,
     "name": "Лукум",
     "title": "Лукум",
@@ -58848,7 +60120,7 @@
     ]
   },
   {
-    "sortOrder": 57,
+    "sortOrder": 60,
     "id": 59,
     "name": "Кирпич",
     "title": "Кирпич",

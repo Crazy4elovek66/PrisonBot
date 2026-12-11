@@ -87,24 +87,96 @@ class CatalogSyncService:
             logger.debug("invalidate_boss_live_overlay error: %s", exc)
 
     @staticmethod
-    def _resolve_active_http_client(lifecycle_manager: Optional[Any] = None) -> Optional[Any]:
-        if lifecycle_manager is not None:
-            runtimes = getattr(lifecycle_manager, "runtimes", None) or {}
-            for rt in runtimes.values():
-                http_client = getattr(rt, "http_client", None)
-                if http_client is not None:
-                    return http_client
+    def _is_http_client_alive(http_client: Optional[Any]) -> bool:
+        if http_client is None:
+            return False
+        if getattr(http_client, "is_closed", False) is True:
+            return False
+        inner = getattr(http_client, "_client", None)
+        if inner is not None and getattr(inner, "is_closed", False) is True:
+            return False
+        return True
+
+    @classmethod
+    def _iter_active_http_clients(
+        cls,
+        lifecycle_manager: Optional[Any] = None,
+        explicit_client: Optional[Any] = None,
+    ) -> Tuple[List[Tuple[Optional[int], Any]], int]:
+        """
+        Многоуровневый поиск живых HTTP-клиентов:
+        1) явно переданный http_client;
+        2) runtime_registry (приоритет account_id == 1, затем остальные);
+        3) lifecycle_manager (_runtimes / runtimes, включая fallback через get_lifecycle_manager).
+        Возвращает (список (account_id, client), количество проверенных рантаймов).
+        """
+        found: List[Tuple[Optional[int], Any]] = []
+        seen_ids: set[int] = set()
+        checked_runtimes = 0
+
+        if cls._is_http_client_alive(explicit_client):
+            seen_ids.add(id(explicit_client))
+            found.append((None, explicit_client))
+
+        def _collect_from_runtime(rt: Any, fallback_acc_id: Optional[int] = None) -> None:
+            nonlocal checked_runtimes
+            if rt is None:
+                return
+            checked_runtimes += 1
+            acc_id = getattr(rt, "account_id", fallback_acc_id)
+            acc_int = int(acc_id) if acc_id is not None else None
+            for attr in ("http_client", "client"):
+                hc = getattr(rt, attr, None)
+                if cls._is_http_client_alive(hc) and id(hc) not in seen_ids:
+                    seen_ids.add(id(hc))
+                    found.append((acc_int, hc))
+                    break
+
         try:
-            from core.lifecycle_manager import get_lifecycle_manager
-            lm = get_lifecycle_manager()
-            if lm is not None:
-                for rt in (getattr(lm, "runtimes", None) or {}).values():
-                    http_client = getattr(rt, "http_client", None)
-                    if http_client is not None:
-                        return http_client
-        except Exception:
-            pass
-        return None
+            from core.runtime_registry import runtime_registry, get_lifecycle_manager
+            all_rts = runtime_registry.all_runtimes()
+            all_rts_sorted = sorted(
+                all_rts,
+                key=lambda r: (0 if getattr(r, "account_id", None) == 1 else 1, int(getattr(r, "account_id", 999999) or 999999)),
+            )
+            for rt in all_rts_sorted:
+                _collect_from_runtime(rt)
+            if lifecycle_manager is None:
+                lifecycle_manager = get_lifecycle_manager()
+        except Exception as exc:
+            logger.debug("[CATALOG_SYNC] Ошибка обхода runtime_registry: %s", exc)
+
+        if lifecycle_manager is not None:
+            for map_attr in ("_runtimes", "runtimes"):
+                rt_map = getattr(lifecycle_manager, map_attr, None)
+                if isinstance(rt_map, dict):
+                    for k in sorted(rt_map.keys(), key=lambda x: (0 if x == 1 else 1, str(x))):
+                        fallback_id = int(k) if isinstance(k, int) or (isinstance(k, str) and k.isdigit()) else None
+                        _collect_from_runtime(rt_map[k], fallback_acc_id=fallback_id)
+
+        return found, checked_runtimes
+
+    @classmethod
+    def _resolve_active_http_client_with_meta(
+        cls,
+        lifecycle_manager: Optional[Any] = None,
+        explicit_client: Optional[Any] = None,
+    ) -> Tuple[Optional[int], Optional[Any], int]:
+        clients, checked = cls._iter_active_http_clients(
+            lifecycle_manager=lifecycle_manager,
+            explicit_client=explicit_client,
+        )
+        if clients:
+            acc_id, client = clients[0]
+            logger.info("[CATALOG_SYNC] Выбран активный HTTP-клиент (account_id=%s, проверено рантаймов=%d)", acc_id, checked)
+            return acc_id, client, checked
+        logger.warning("[CATALOG_SYNC] Активный HTTP-клиент не найден (no_client, проверено рантаймов=%d)", checked)
+        return None, None, checked
+
+    @classmethod
+    def _resolve_active_http_client(cls, lifecycle_manager: Optional[Any] = None) -> Optional[Any]:
+        _, client, _ = cls._resolve_active_http_client_with_meta(lifecycle_manager=lifecycle_manager)
+        return client
 
     async def sync_catalog(
         self,
@@ -133,10 +205,13 @@ class CatalogSyncService:
                 pass
 
             if fetcher is None:
-                active_client = http_client or self._resolve_active_http_client(lifecycle_manager)
+                _, active_client, _ = self._resolve_active_http_client_with_meta(
+                    lifecycle_manager=lifecycle_manager,
+                    explicit_client=http_client,
+                )
                 if active_client is None:
                     self.last_status = "no_client"
-                    return {"status": "skipped", "reason": "no_active_client"}
+                    return {"status": "no_client", "reason": "no_active_client"}
 
                 async def _http_fetch(path: str) -> Any:
                     resp = await active_client.get(path)
@@ -290,28 +365,60 @@ class CatalogSyncService:
                 logger.warning("[CATALOG_SYNC] Ошибка чтения каталога боссов: %s", exc)
                 existing_list = []
         by_id: Dict[int, Dict[str, Any]] = {int(b["id"]): b for b in existing_list}
+        by_name: Dict[str, int] = {
+            str(b.get("name") or "").strip().lower(): int(b["id"])
+            for b in existing_list
+            if str(b.get("name") or "").strip()
+        }
 
-        client = http_client or self._resolve_active_http_client(lifecycle_manager=lifecycle_manager)
-        if client is None:
-            warnings.append("no_active_client: отсутствует активный аккаунт для опроса game_api")
+        clients_list, checked_runtimes = self._iter_active_http_clients(
+            lifecycle_manager=lifecycle_manager,
+            explicit_client=http_client,
+        )
+        client_found = len(clients_list) > 0
+        account_id_used: Optional[int] = clients_list[0][0] if clients_list else None
+        client: Optional[Any] = clients_list[0][1] if clients_list else None
+
+        if not client_found:
+            warnings.append(f"no_client: не найден активный HTTP-клиент (проверено рантаймов: {checked_runtimes})")
+            logger.warning("[CATALOG_SYNC] Синхронизация без активного клиента (no_client, проверено рантаймов=%d)", checked_runtimes)
         else:
             try:
                 from client.api.boss import BossAPI
-                b_api = BossAPI(client)
-                live_bosses = await b_api.get_all_bosses()
+                live_bosses: List[Dict[str, Any]] = []
+                for cand_acc_id, cand_client in clients_list:
+                    b_api = BossAPI(cand_client)
+                    cand_bosses = await b_api.get_all_bosses()
+                    # Если клиент вернул только локальный каталог (например из-за Session in progress),
+                    # пробуем следующий активный клиент, если он есть
+                    if cand_bosses:
+                        live_bosses = cand_bosses
+                        account_id_used = cand_acc_id
+                        client = cand_client
+                        break
                 sources.append("game_api")
                 for lb in live_bosses:
                     bid = lb.get("id")
                     if bid is None:
                         continue
                     bid_int = int(bid)
+                    lb_name_low = str(lb.get("name") or "").strip().lower()
+                    if bid_int not in by_id and lb_name_low in by_name:
+                        old_id = by_name[lb_name_low]
+                        if old_id in by_id and old_id != bid_int:
+                            migrated = dict(by_id.pop(old_id))
+                            migrated["id"] = bid_int
+                            by_id[bid_int] = migrated
+                            by_name[lb_name_low] = bid_int
                     if bid_int not in by_id:
                         by_id[bid_int] = dict(lb)
+                        if lb_name_low:
+                            by_name[lb_name_low] = bid_int
                         bosses_added += 1
                     else:
                         cur = by_id[bid_int]
                         changed = False
-                        for fk in ("baseHp", "hp", "keyLabel", "requiredKeyBossId", "requiredKeyBossName", "requiredKeysCount"):
+                        for fk in ("baseHp", "hp", "keyLabel", "requiredKeyBossId", "requiredKeyBossName", "requiredKeysCount", "categoryId"):
                             if lb.get(fk) and lb.get(fk) != cur.get(fk):
                                 cur[fk] = lb[fk]
                                 changed = True
@@ -349,29 +456,50 @@ class CatalogSyncService:
                 if news_notes:
                     sources.append("telegram_news:@itheprison")
                     news_posts_count = len(news_notes)
+                    enriched = apply_patchnotes_to_bosses(by_id, news_notes)
+                    if enriched > 0:
+                        bosses_updated += enriched
+                        modes_updated += enriched
             except Exception as exc:
                 warnings.append(f"itheprison: {exc}")
                 logger.warning("[CATALOG_SYNC] Не удалось загрузить новости @itheprison: %s", exc)
 
         if bosses_added > 0 or bosses_updated > 0 or modes_updated > 0:
-            merged_out = sorted(by_id.values(), key=lambda x: (int(x.get("categoryId") or 1), int(x.get("sortOrder") or 999), int(x.get("id") or 0)))
+            merged_out = sorted(by_id.values(), key=lambda x: (int(x.get("categoryId") or 1), int(x["sortOrder"]) if x.get("sortOrder") is not None else 999, int(x.get("id") or 0)))
             boss_path.parent.mkdir(parents=True, exist_ok=True)
             tmp_b = boss_path.with_suffix(".json.tmp")
             tmp_b.write_text(json.dumps(merged_out, ensure_ascii=False, indent=2), encoding="utf-8")
             os.replace(str(tmp_b), str(boss_path))
 
         cos_res: Dict[str, Any] = {}
-        try:
-            cos_res = await self.sync_catalog(http_client=client, lifecycle_manager=lifecycle_manager, force=True)
-            if isinstance(cos_res, dict) and cos_res.get("status") == "error":
-                warnings.append(f"sync_catalog: {cos_res.get('error') or 'error'}")
-        except Exception as exc:
-            warnings.append(f"sync_catalog: {exc}")
-            logger.warning("[CATALOG_SYNC] Ошибка синхронизации косметики: %s", exc)
+        if client_found:
+            try:
+                cos_res = await self.sync_catalog(http_client=client, lifecycle_manager=lifecycle_manager, force=True)
+                if isinstance(cos_res, dict) and cos_res.get("status") in ("error", "no_client"):
+                    warnings.append(f"sync_catalog: {cos_res.get('error') or cos_res.get('reason') or cos_res.get('status')}")
+            except Exception as exc:
+                warnings.append(f"sync_catalog: {exc}")
+                logger.warning("[CATALOG_SYNC] Ошибка синхронизации косметики: %s", exc)
 
         self.invalidate_runtime_caches()
+        if not client_found:
+            status = "no_client"
+        elif warnings:
+            status = "partial"
+        else:
+            status = "ok"
+
+        synced_at = datetime.now(timezone.utc).isoformat()
+        self.last_status = status
+        self.last_sync_at = synced_at
+        self.last_error = "; ".join(warnings[:5]) if warnings else None
+
         return {
-            "success": True,
+            "success": status != "no_client" and status != "error",
+            "ok": status != "no_client" and status != "error",
+            "status": status,
+            "client_found": client_found,
+            "account_id_used": account_id_used,
             "bosses_added": bosses_added,
             "bosses_updated": bosses_updated,
             "modes_updated": modes_updated,
@@ -381,38 +509,130 @@ class CatalogSyncService:
             "added_cameras": int(cos_res.get("added_cameras") or 0),
             "sources": sources,
             "warnings": warnings,
-            "synced_at": datetime.now(timezone.utc).isoformat(),
+            "synced_at": synced_at,
         }
 
 
+def _parse_hp_number(raw_val: str) -> int:
+    s = str(raw_val or "").strip().lower().replace(" ", "").replace(",", ".")
+    mult = 1
+    if s.endswith(("млрд", "b")):
+        mult = 1_000_000_000
+        s = re.sub(r"(млрд|b)$", "", s)
+    elif s.endswith(("млн", "м", "m")):
+        mult = 1_000_000
+        s = re.sub(r"(млн|м|m)$", "", s)
+    elif s.endswith(("тыс", "к", "k")):
+        mult = 1_000
+        s = re.sub(r"(тыс|к|k)$", "", s)
+    try:
+        return int(float(s) * mult)
+    except ValueError:
+        return 0
+
+
 def parse_itheprison_posts_html(html_text: str) -> List[Dict[str, Any]]:
-    """Извлекает структурированную информацию об обновлениях (боссы, режимы, HP, сеты) из постов @itheprison."""
+    """Извлекает структурированную информацию об обновлениях (боссы, режимы, HP, ссылки telegra.ph) из постов @itheprison."""
     if not html_text:
         return []
     blocks = re.findall(r'<div class="tgme_widget_message_text[^"]*"[^>]*>(.*?)</div>', html_text, re.S)
     parsed: List[Dict[str, Any]] = []
-    hp_re = re.compile(r"(Пацанск\w*|Блатн\w*|Авторитетн\w*|В одного)[^0-9]{0,20}([\d\s.,]+[кkКKмМmM]?)", re.IGNORECASE)
+    hp_re = re.compile(
+        r"(Пацанск\w*|Блатн\w*|Авторитетн\w*|В одного)[^0-9]{0,20}([\d\s.,]+(?:\s*(?:млрд|млн|тыс|[кkКKмМmMbB]))?)",
+        re.IGNORECASE,
+    )
+    link_re = re.compile(r'https?://(?:telegra\.ph|graph\.org)/[^\s"\'<>]+')
     for raw_b in blocks:
+        links = list(dict.fromkeys(link_re.findall(raw_b)))
         clean = re.sub(r"<[^>]+>", " ", raw_b)
         clean = re.sub(r"\s+", " ", clean).strip()
         if not clean:
             continue
-        hp_matches = [{"mode": m.group(1), "hp_raw": m.group(2).strip()} for m in hp_re.finditer(clean)]
+        hp_matches = [
+            {"mode": m.group(1), "hp_raw": m.group(2).strip(), "hp": _parse_hp_number(m.group(2))}
+            for m in hp_re.finditer(clean)
+        ]
         parsed.append({
             "text": clean,
-            "has_boss_mention": any(w in clean.lower() for w in ("босс", "режим", "сет", "накол", "одежд", "явы", "бени", "коще")),
+            "links": links,
+            "has_boss_mention": any(w in clean.lower() for w in ("босс", "режим", "сет", "накол", "одежд", "явы", "ява", "бени", "беня", "коще")),
             "hp_mentions": hp_matches,
         })
     return parsed
 
 
+def apply_patchnotes_to_bosses(by_id: Dict[int, Dict[str, Any]], notes: List[Dict[str, Any]]) -> int:
+    """Обогащает существующие записи боссов по упоминаниям HP/режимов в патчноутах @itheprison."""
+    if not by_id or not notes:
+        return 0
+    mode_map = {
+        "пацан": "pacansky",
+        "блатн": "blotnoy",
+        "авторитет": "avtoritetny",
+        "одного": "odin",
+    }
+    updated = 0
+    for post in notes:
+        text_low = str(post.get("text") or "").lower()
+        hps = post.get("hp_mentions") or []
+        if not hps:
+            continue
+        for boss in by_id.values():
+            b_name = str(boss.get("name") or "").strip()
+            if not b_name or len(b_name) < 3:
+                continue
+            stem = b_name.lower()[:-1] if len(b_name) >= 4 else b_name.lower()
+            if stem not in text_low:
+                continue
+            modes = dict(boss.get("modes") or {})
+            boss_changed = False
+            for m_info in hps:
+                m_raw = str(m_info.get("mode") or "").lower()
+                hp_val = int(m_info.get("hp") or 0)
+                if hp_val <= 0:
+                    continue
+                target_mode = next((mk for pref, mk in mode_map.items() if pref in m_raw), None)
+                if not target_mode:
+                    continue
+                cur_m = dict(modes.get(target_mode) or {})
+                if int(cur_m.get("hp") or 0) <= 0:
+                    cur_m["hp"] = hp_val
+                    cur_m.setdefault("isSolo", target_mode == "odin")
+                    modes[target_mode] = cur_m
+                    boss_changed = True
+            if boss_changed:
+                boss["modes"] = modes
+                updated += 1
+    return updated
+
+
 async def fetch_itheprison_patchnotes(url: str = "https://t.me/s/itheprison") -> List[Dict[str, Any]]:
-    """Загружает свежие посты из публичного веб-просмотра https://t.me/s/itheprison."""
+    """Загружает свежие посты https://t.me/s/itheprison и связанные статьи telegra.ph / graph.org."""
     async with httpx.AsyncClient(timeout=10.0) as client:
         resp = await client.get(url)
         if resp.status_code != 200:
             return []
-        return parse_itheprison_posts_html(resp.text)
+        posts = parse_itheprison_posts_html(resp.text)
+        article_links: List[str] = []
+        for p in posts:
+            for lnk in p.get("links") or []:
+                if lnk not in article_links:
+                    article_links.append(lnk)
+        for lnk in article_links[:3]:
+            try:
+                art_resp = await client.get(lnk)
+                if art_resp.status_code == 200:
+                    art_text = re.sub(r"<[^>]+>", " ", art_resp.text)
+                    art_text = re.sub(r"\s+", " ", art_text).strip()
+                    if art_text:
+                        posts.extend(
+                            parse_itheprison_posts_html(
+                                f'<div class="tgme_widget_message_text">{art_text[:8000]}</div>'
+                            )
+                        )
+            except Exception as exc:
+                logger.debug("[CATALOG_SYNC] Не удалось загрузить статью %s: %s", lnk, exc)
+        return posts
 
 
 _catalog_sync_service: Optional[CatalogSyncService] = None

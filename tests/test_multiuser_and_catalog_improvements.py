@@ -253,7 +253,13 @@ async def test_admin_catalog_sync_real_pipeline_no_typeerror_and_isolation(tmp_p
     fake_http.get = AsyncMock(side_effect=fake_http_get)
 
     svc = CatalogSyncService(cache_path=cosmetics_path)
-    monkeypatch.setattr(svc, "_resolve_active_http_client", lambda lifecycle_manager=None: fake_http)
+    from core.runtime_registry import AccountRuntime, runtime_registry
+    with runtime_registry._lock:
+        saved_runtimes = dict(runtime_registry._runtimes)
+        saved_default = runtime_registry._default_account_id
+    rt = AccountRuntime(account_id=1)
+    rt.http_client = fake_http
+    runtime_registry.register(1, rt, make_default=True)
     orig_sync_bosses = svc.sync_bosses_and_rewards
 
     async def _wrapped_sync(**kwargs):
@@ -287,6 +293,123 @@ async def test_admin_catalog_sync_real_pipeline_no_typeerror_and_isolation(tmp_p
         assert set(["pacansky", "blotnoy", "avtoritetny", "odin"]).issubset(set(yava["modes"].keys()))
         assert cosmetics_path.exists()
     finally:
+        with runtime_registry._lock:
+            runtime_registry._runtimes.clear()
+            runtime_registry._runtimes.update(saved_runtimes)
+            runtime_registry._default_account_id = saved_default
         bot_context.db_engine = orig_engine
         await dispose_test_pg_engine(engine)
+
+
+@pytest.mark.asyncio
+async def test_catalog_sync_resolves_client_from_runtime_registry_and_honest_no_client(tmp_path, monkeypatch):
+    """Проверка резолва http_client из runtime_registry и честного статуса no_client без активных клиентов."""
+    from core.runtime_registry import AccountRuntime, runtime_registry
+
+    boss_catalog_path = tmp_path / "bosses_catalog.json"
+    boss_catalog_path.write_text("[]", encoding="utf-8")
+    cosmetics_path = tmp_path / "cosmetics.json"
+
+    async def fake_get(path: str, **kwargs):
+        resp = MagicMock()
+        resp.raise_for_status = MagicMock()
+        if "/api/tattoo/by-zone" in path:
+            resp.json = MagicMock(return_value={"tattoos": [{"id": 5001, "name": "Тест"}]})
+        elif "/api/clothing/by-zone" in path:
+            resp.json = MagicMock(return_value={"clothing": []})
+        elif "/api/camera/all" in path:
+            resp.json = MagicMock(return_value={"cameras": []})
+        else:
+            resp.json = MagicMock(return_value={"bosses": []})
+        return resp
+
+    fake_http = MagicMock()
+    fake_http.is_closed = False
+    fake_http.get = AsyncMock(side_effect=fake_get)
+
+    svc = CatalogSyncService(cache_path=cosmetics_path)
+    monkeypatch.setattr("core.catalog_sync.fetch_itheprison_patchnotes", AsyncMock(return_value=[{"text": "Пост", "links": [], "hp_mentions": []}]))
+
+    # 1) Без клиентов -> честный no_client
+    with runtime_registry._lock:
+        saved_runtimes = dict(runtime_registry._runtimes)
+        saved_default = runtime_registry._default_account_id
+        runtime_registry._runtimes.clear()
+    monkeypatch.setattr("core.runtime_registry.get_lifecycle_manager", lambda: None)
+    try:
+        no_cli_res = await svc.sync_bosses_and_rewards(lifecycle_manager=None, bosses_catalog_path=boss_catalog_path)
+        assert no_cli_res["status"] == "no_client"
+        assert no_cli_res["client_found"] is False
+        assert len(no_cli_res["warnings"]) >= 1
+
+        # 2) Аккаунт в runtime_registry с живым http_client при lifecycle_manager=None -> status == "ok"
+        rt = AccountRuntime(account_id=1)
+        rt.http_client = fake_http
+        runtime_registry.register(1, rt, make_default=True)
+        ok_res = await svc.sync_bosses_and_rewards(lifecycle_manager=None, bosses_catalog_path=boss_catalog_path)
+        assert ok_res["status"] == "ok"
+        assert ok_res["client_found"] is True
+        assert ok_res["account_id_used"] == 1
+    finally:
+        with runtime_registry._lock:
+            runtime_registry._runtimes.clear()
+            runtime_registry._runtimes.update(saved_runtimes)
+            runtime_registry._default_account_id = saved_default
+
+
+@pytest.mark.asyncio
+async def test_yava_benya_koschey_in_catalog_and_get_all_bosses():
+    """Ява, Беня и Кощей присутствуют в каталоге и возвращаются get_all_bosses() со всеми 4 режимами и наградами."""
+    from core.catalog_cache import clear_catalog_cache
+    clear_catalog_cache()
+
+    fake_http = MagicMock()
+    api = BossAPI(fake_http)
+    api.get_boss_list = AsyncMock(return_value={"bosses": []})
+
+    bosses = await api.get_all_bosses()
+    by_name = {b["name"]: b for b in bosses}
+
+    expected = {
+        "Ява": (6_000_000_000, 18_000_000_000, 36_000_000_000, 9_000_000_000, "Полтос", 3),
+        "Беня": (9_000_000_000, 27_000_000_000, 54_000_000_000, 13_500_000_000, "Ява", 2),
+        "Кощей": (12_000_000_000, 36_000_000_000, 72_000_000_000, 18_000_000_000, "Беня", 3),
+    }
+    for name, (hp_p, hp_b, hp_a, hp_o, key_boss, key_cnt) in expected.items():
+        b = by_name.get(name)
+        assert b is not None, f"Босс {name} отсутствует в get_all_bosses()"
+        assert b["requiredKeyBossName"] == key_boss
+        assert b["requiredKeysCount"] == key_cnt
+        modes = b["modes"]
+        assert set(["pacansky", "blotnoy", "avtoritetny", "odin"]).issubset(set(modes.keys()))
+        assert modes["pacansky"]["hp"] == hp_p
+        assert modes["blotnoy"]["hp"] == hp_b
+        assert modes["avtoritetny"]["hp"] == hp_a
+        assert modes["odin"]["hp"] == hp_o
+        assert len(modes["pacansky"].get("items") or []) >= 1
+        assert len(modes["blotnoy"].get("items") or []) >= 1
+        assert len(modes["avtoritetny"].get("items") or []) >= 1
+
+
+def test_parse_itheprison_links_and_apply_patchnotes_to_bosses():
+    from core.catalog_sync import apply_patchnotes_to_bosses
+
+    html = """
+    <div class="tgme_widget_message_wrap">
+      <div class="tgme_widget_message_text">
+        Ява: Пацанский 6 млрд, Блатной 18 млрд, Авторитетный 36 млрд, В одного 9 млрд.
+        Подробности: <a href="https://telegra.ph/Update-12-01">https://telegra.ph/Update-12-01</a>
+      </div>
+    </div>
+    """
+    posts = parse_itheprison_posts_html(html)
+    assert len(posts) == 1
+    assert "https://telegra.ph/Update-12-01" in posts[0]["links"]
+    assert any(m["hp"] == 18_000_000_000 for m in posts[0]["hp_mentions"])
+
+    by_id = {60: {"id": 60, "name": "Ява", "modes": {}}}
+    enriched = apply_patchnotes_to_bosses(by_id, posts)
+    assert enriched >= 1
+    assert by_id[60]["modes"]["blotnoy"]["hp"] == 18_000_000_000
+
 
