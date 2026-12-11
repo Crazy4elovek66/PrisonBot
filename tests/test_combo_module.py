@@ -206,3 +206,60 @@ async def test_combo_api_endpoints_and_frontend_contract(monkeypatch):
     assert "<svg" in html.split('data-sec="combo"')[1].split("</div>")[0]
     assert "js/combo.js" in html
     assert Path("web/static/js/combo.js").exists()
+
+
+def test_combo_section_navigation_in_app_js():
+    """Проверяет, что вкладка 'combo' зарегистрирована в sectionTitles и switchSection('combo') не редиректит на 'main'."""
+    import shutil
+    import subprocess
+
+    app_js = Path("web/static/app.js").read_text(encoding="utf-8")
+    html = Path("web/static/index.html").read_text(encoding="utf-8")
+    assert 'data-sec="combo"' in html
+    assert 'id="sec-combo"' in html
+    assert 'combo:' in app_js or '"combo":' in app_js
+
+    node_bin = shutil.which("node")
+    assert node_bin, "Node.js is required for frontend syntax/navigation checks"
+
+    js_probe = r'''
+const fs = require("fs");
+const vm = require("vm");
+const code = fs.readFileSync("web/static/app.js", "utf8");
+const titlesMatch = code.match(/const sectionTitles\s*=\s*\{[\s\S]*?\};/);
+if (!titlesMatch) throw new Error("sectionTitles not found");
+const fnMatch = code.match(/function switchSection\(sec\)\s*\{[\s\S]*?\n\}/);
+if (!fnMatch) throw new Error("switchSection not found");
+
+const state = { active: null, titleText: null };
+const sandbox = {
+  document: {
+    querySelectorAll: () => [],
+    getElementById: (id) => {
+      if (id === "sec-combo" || id === "sec-main") {
+        return { classList: { add: () => { state.active = id; }, remove: () => {} } };
+      }
+      if (id === "page-title") return { set textContent(v) { state.titleText = v; } };
+      return null;
+    },
+    querySelector: () => null,
+  },
+  localStorage: { setItem: () => {} },
+  window: { location: { hash: "" } },
+  history: { replaceState: () => {} },
+  renderActiveSectionContent: () => {},
+  syncLiveConnectionScope: () => {},
+};
+vm.runInNewContext(titlesMatch[0] + "\n" + fnMatch[0] + "\nswitchSection('combo');", sandbox);
+if (sandbox.sectionTitles.combo !== "Комбо") {
+  throw new Error("sectionTitles.combo missing: " + JSON.stringify(sandbox.sectionTitles));
+}
+if (state.active !== "sec-combo") {
+  throw new Error("Expected sec-combo to be activated, got: " + state.active);
+}
+if (state.titleText !== "Комбо") {
+  throw new Error("Expected page-title 'Комбо', got: " + state.titleText);
+}
+'''
+    proc = subprocess.run([node_bin, "-e", js_probe], capture_output=True, text=True, encoding="utf-8")
+    assert proc.returncode == 0, f"Node probe failed: {proc.stderr}\n{proc.stdout}"

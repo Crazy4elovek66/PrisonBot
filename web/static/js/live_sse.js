@@ -237,8 +237,8 @@ const liveSyncClient = (() => {
     } else if (eventType === "social_updated") {
       if (typeof applySocialUpdatedEvent === "function") applySocialUpdatedEvent(payload);
     } else if (eventType === "domain_sync") {
-      if (payload?.asset_version && typeof checkUiAssetVersion === "function") {
-        checkUiAssetVersion(payload.asset_version);
+      if ((payload?.asset_version || payload?.frontend_hash) && typeof checkUiAssetVersion === "function") {
+        checkUiAssetVersion(payload?.asset_version, payload?.frontend_hash);
       }
       applyDomainSyncEvent(payload);
     } else if (eventType === "snapshot" && payload) {

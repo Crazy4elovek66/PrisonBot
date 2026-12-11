@@ -543,6 +543,61 @@ def _init_running_app_version() -> str:
 
 
 RUNNING_APP_VERSION: str = _init_running_app_version()
+_FRONTEND_HASH_CACHE: Optional[str] = None
+
+
+def compute_frontend_hash(project_root: Optional[Path] = None) -> str:
+    """
+    Детерминированно вычисляет SHA-256 хэш (16 hex) пользовательского фронтенда WebApp:
+    web/static/{index.html, app.js, styles.css, theme_*.css, sw.js, spine_room_player.js, js/*.js}.
+    Строго исключает админ-панель (web/static/admin/*) и бэкенд-файлы.
+    """
+    import hashlib
+
+    root = Path(project_root) if project_root is not None else PROJECT_ROOT
+    static_dir = root / "web" / "static"
+    if not static_dir.is_dir():
+        return ""
+
+    candidates: List[Path] = []
+    for name in ("index.html", "app.js", "styles.css", "sw.js", "spine_room_player.js"):
+        p = static_dir / name
+        if p.is_file():
+            candidates.append(p)
+    for p in static_dir.glob("theme_*.css"):
+        if p.is_file():
+            candidates.append(p)
+    js_dir = static_dir / "js"
+    if js_dir.is_dir():
+        for p in js_dir.glob("*.js"):
+            if p.is_file():
+                candidates.append(p)
+
+    unique_sorted = sorted(
+        {p.resolve(): p.relative_to(static_dir).as_posix() for p in candidates}.items(),
+        key=lambda kv: kv[1],
+    )
+    if not unique_sorted:
+        return ""
+
+    h = hashlib.sha256()
+    for path_obj, rel_posix in unique_sorted:
+        h.update(rel_posix.encode("utf-8"))
+        h.update(b"\n")
+        try:
+            h.update(path_obj.read_bytes())
+        except OSError:
+            pass
+        h.update(b"\n")
+    return h.hexdigest()[:16]
+
+
+def get_frontend_hash(force: bool = False) -> str:
+    """Возвращает закэшированный в RAM хэш пользовательского фронтенда (или пересчитывает при force=True)."""
+    global _FRONTEND_HASH_CACHE
+    if force or not _FRONTEND_HASH_CACHE:
+        _FRONTEND_HASH_CACHE = compute_frontend_hash()
+    return _FRONTEND_HASH_CACHE
 
 
 def get_running_app_version() -> str:

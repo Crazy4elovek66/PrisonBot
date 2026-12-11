@@ -323,8 +323,8 @@ function applyStateData(data) {
 
   const notifRev = data && data.domain_revisions ? data.domain_revisions.notifications : undefined;
   updateNotificationCounts(data.counts || {}, { revision: notifRev });
-  if (data.asset_version) {
-    checkUiAssetVersion(data.asset_version);
+  if (data.asset_version || data.frontend_hash) {
+    checkUiAssetVersion(data.asset_version, data.frontend_hash);
   }
   syncAllVisibleCounters(data);
   if (typeof window !== "undefined" && typeof CustomEvent === "function") {
@@ -335,10 +335,29 @@ function applyStateData(data) {
 }
 
 let _dismissedAssetVersion = null;
-function checkUiAssetVersion(serverAssetVersion) {
+let _initialFrontendHash = (typeof window !== "undefined" && window.__INITIAL_FRONTEND_HASH__) || null;
+let _dismissedFrontendHash = null;
+
+function checkUiAssetVersion(serverAssetVersion, serverFrontendHash) {
   const srv = String(serverAssetVersion || "").trim();
+  const srvHash = String(serverFrontendHash || "").trim();
   const banner = typeof document !== "undefined" ? document.getElementById("ui-update-banner") : null;
   if (!banner) return;
+
+  if (srvHash) {
+    if (!_initialFrontendHash) {
+      _initialFrontendHash = srvHash;
+    }
+    if (srvHash === _initialFrontendHash || _dismissedFrontendHash === srvHash) {
+      banner.style.display = "none";
+      return;
+    }
+    banner.dataset.serverFrontendHash = srvHash;
+    if (srv) banner.dataset.serverAssetVersion = srv;
+    banner.style.display = "flex";
+    return;
+  }
+
   if (!srv || srv === ASSET_VERSION || _dismissedAssetVersion === srv) {
     banner.style.display = "none";
     return;

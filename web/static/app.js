@@ -709,6 +709,7 @@ drawerOverlay?.addEventListener("click", closeDrawer);
 const sectionTitles = {
   main: "Главная (Профиль)",
   bosses: "Боссы и Рейды",
+  combo: "Комбо",
   prisons: "Ходки и Мастера",
   wardrobe: "Тату и Шмот",
   routine: "Делюги",

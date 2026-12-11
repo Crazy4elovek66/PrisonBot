@@ -1,5 +1,6 @@
 from contextlib import asynccontextmanager
 import asyncio
+import json
 import logging
 import os
 import re
@@ -690,6 +691,12 @@ def create_app() -> FastAPI:
             mtimes.append(theme_cc_file.stat().st_mtime)
         if app_file.exists():
             mtimes.append(app_file.stat().st_mtime)
+        for extra_name in ("sw.js", "spine_room_player.js"):
+            extra_f = static_dir / extra_name
+            if extra_f.exists():
+                mtimes.append(extra_f.stat().st_mtime)
+        for th_file in static_dir.glob("theme_*.css"):
+            mtimes.append(th_file.stat().st_mtime)
         js_dir = static_dir / "js"
         if js_dir.is_dir():
             for js_file in js_dir.glob("*.js"):
@@ -698,12 +705,17 @@ def create_app() -> FastAPI:
         if _index_html_cache.get("mtime") == max_mtime and _index_html_cache.get("content"):
             return HTMLResponse(content=_index_html_cache["content"], headers={"Cache-Control": "no-cache, must-revalidate"})
 
+        from core.version import get_frontend_hash
         content = index_file.read_text(encoding="utf-8")
         v_tag = str(int(max_mtime))
         content = re.sub(r'styles\.css(?:\?v=[^"\'\s>]+)?', f'styles.css?v={v_tag}', content)
         content = re.sub(r'theme_concrete_copper\.css(?:\?v=[^"\'\s>]+)?', f'theme_concrete_copper.css?v={v_tag}', content)
         content = re.sub(r'app\.js(?:\?v=[^"\'\s>]+)?', f'app.js?v={v_tag}', content)
         content = re.sub(r'(js/[A-Za-z0-9_]+\.js)(?:\?v=[^"\'\s>]+)?', rf'\1?v={v_tag}', content)
+        fe_hash = get_frontend_hash()
+        hash_script = f'<script>window.__INITIAL_FRONTEND_HASH__={json.dumps(fe_hash)};</script>'
+        if "</head>" in content:
+            content = content.replace("</head>", f"  {hash_script}\n</head>", 1)
         _index_html_cache["mtime"] = max_mtime
         _index_html_cache["content"] = content
         return HTMLResponse(content=content, headers={"Cache-Control": "no-cache, must-revalidate"})

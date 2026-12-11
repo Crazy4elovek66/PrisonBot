@@ -417,3 +417,72 @@ def test_ci_release_russian_commits_and_release_notes_tag(tmp_path: Path):
     assert r3["version"] == "4.0.1"
     assert r3["bump_type"] == "patch"
 
+
+def test_compute_frontend_hash_scope(tmp_path: Path):
+    """frontend_hash реагирует только на клиентские файлы WebApp и игнорирует бэкенд/админку/тесты."""
+    from core.version import compute_frontend_hash
+
+    static_dir = tmp_path / "web" / "static"
+    (static_dir / "js").mkdir(parents=True)
+    (static_dir / "admin").mkdir(parents=True)
+    (tmp_path / "core").mkdir(parents=True)
+    (tmp_path / "tests").mkdir(parents=True)
+
+    (static_dir / "index.html").write_text("<html></html>\n", encoding="utf-8")
+    (static_dir / "app.js").write_text("console.log('app');\n", encoding="utf-8")
+    (static_dir / "styles.css").write_text("body{}\n", encoding="utf-8")
+    (static_dir / "theme_dark.css").write_text(":root{}\n", encoding="utf-8")
+    (static_dir / "sw.js").write_text("// sw\n", encoding="utf-8")
+    (static_dir / "spine_room_player.js").write_text("// spine\n", encoding="utf-8")
+    (static_dir / "js" / "combo.js").write_text("// combo\n", encoding="utf-8")
+    (static_dir / "admin" / "admin.js").write_text("// admin\n", encoding="utf-8")
+    (tmp_path / "core" / "backend.py").write_text("X = 1\n", encoding="utf-8")
+    (tmp_path / "tests" / "test_dummy.py").write_text("def test_x(): pass\n", encoding="utf-8")
+    (tmp_path / "RELEASE_NOTES.md").write_text("<!-- bump: patch -->\nTest\n", encoding="utf-8")
+
+    h0 = compute_frontend_hash(tmp_path)
+    assert isinstance(h0, str) and len(h0) >= 8
+
+    # Изменения бэкенда, админки, тестов и RELEASE_NOTES не меняют frontend_hash
+    (tmp_path / "core" / "backend.py").write_text("X = 2\n", encoding="utf-8")
+    (static_dir / "admin" / "admin.js").write_text("// admin v2\n", encoding="utf-8")
+    (tmp_path / "tests" / "test_dummy.py").write_text("def test_x(): assert True\n", encoding="utf-8")
+    (tmp_path / "RELEASE_NOTES.md").write_text("<!-- bump: minor -->\nTest 2\n", encoding="utf-8")
+    assert compute_frontend_hash(tmp_path) == h0
+
+    # Изменение js/*.js меняет frontend_hash
+    (static_dir / "js" / "combo.js").write_text("// combo v2\n", encoding="utf-8")
+    h1 = compute_frontend_hash(tmp_path)
+    assert h1 != h0
+
+    # Изменение app.js, index.html, styles.css меняет frontend_hash
+    (static_dir / "app.js").write_text("console.log('app v2');\n", encoding="utf-8")
+    h2 = compute_frontend_hash(tmp_path)
+    assert h2 != h1
+
+    (static_dir / "index.html").write_text("<html><body>hi</body></html>\n", encoding="utf-8")
+    h3 = compute_frontend_hash(tmp_path)
+    assert h3 != h2
+
+    (static_dir / "styles.css").write_text("body{color:#fff}\n", encoding="utf-8")
+    h4 = compute_frontend_hash(tmp_path)
+    assert h4 != h3
+
+
+@pytest.mark.asyncio
+async def test_api_v1_version_returns_frontend_hash(monkeypatch):
+    """GET /api/v1/version возвращает непустой frontend_hash."""
+    import httpx
+    from core.config import settings
+    from core.version import get_frontend_hash
+    from web.app import app
+
+    monkeypatch.setattr(settings, "WEB_ADMIN_TOKEN", "test_ver_admin")
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        resp = await client.get("/api/v1/version", headers={"X-Admin-Token": "test_ver_admin"})
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data.get("frontend_hash") == get_frontend_hash()
+    assert isinstance(data.get("frontend_hash"), str) and len(data["frontend_hash"]) >= 8
+

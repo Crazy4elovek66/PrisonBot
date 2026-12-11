@@ -363,10 +363,11 @@ async def get_state(
         cfg_data["tg_notify_modules"] = normalize_tg_notify_modules(cfg_data.get("tg_notify_modules"))
 
     from core.server_health import server_health_monitor
-    from core.version import get_version_info, get_client_asset_version
+    from core.version import get_version_info, get_client_asset_version, get_frontend_hash
     from client.http_client import get_game_now_ts
     ver_info = get_version_info()
     asset_ver = get_client_asset_version()
+    frontend_hash = get_frontend_hash()
     sync_meta = hub.get_domains_telemetry(account_id)
     from core.config import settings as _cfg_settings
     from core.status_guard_settings import get_global_status_guard_enabled
@@ -404,6 +405,7 @@ async def get_state(
         "terms_accepted_at": acc_terms_at.isoformat() if acc_terms_at else None,
         "thoughts": thoughts_data,
         "asset_version": asset_ver,
+        "frontend_hash": frontend_hash,
         "app_version": {
             "version": ver_info.get("version", "3.0.0"),
             "git_sha": ver_info.get("git_sha", ""),
@@ -411,6 +413,7 @@ async def get_state(
             "last_bump_type": ver_info.get("last_bump_type", "patch"),
             "summary": ver_info.get("summary", ""),
             "asset_version": asset_ver,
+            "frontend_hash": frontend_hash,
         },
         "snapshot": snap_data,
         "daily_friends_damage": int(daily_fd.get("daily_friends_damage", 0)),
@@ -495,7 +498,7 @@ async def accept_terms(
 @router.get("/version")
 async def get_app_version(request: Request) -> JSONResponse:
     """Текущая версия SemVer, метаданные сборки и история релизов из version.json."""
-    from core.version import get_version_info, get_client_asset_version
+    from core.version import get_version_info, get_client_asset_version, get_frontend_hash
     info = dict(get_version_info() or {})
     principal = await resolve_auth_principal(request)
     is_sup = bool(principal and principal.is_superadmin)
@@ -508,7 +511,7 @@ async def get_app_version(request: Request) -> JSONResponse:
     info["history_truncated"] = history_truncated
     info["history_total"] = history_total
     return JSONResponse(
-        content={"success": True, "asset_version": get_client_asset_version(), **info},
+        content={"success": True, "asset_version": get_client_asset_version(), "frontend_hash": get_frontend_hash(), **info},
         headers={"Cache-Control": "no-store"},
     )
 

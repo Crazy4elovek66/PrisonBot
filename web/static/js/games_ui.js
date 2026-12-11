@@ -908,6 +908,9 @@ function initConcreteCopperUi() {
       const banner = document.getElementById("ui-update-banner");
       if (banner) {
         _dismissedAssetVersion = banner.dataset?.serverAssetVersion || null;
+        if (typeof _dismissedFrontendHash !== "undefined") {
+          _dismissedFrontendHash = banner.dataset?.serverFrontendHash || null;
+        }
         banner.style.display = "none";
       }
     });
