@@ -1564,8 +1564,8 @@ async def export_admin_snapshot(
             actor=await get_admin_actor(request),
             action="export_snapshot",
             target="diagnostic_snapshot",
-            before_json=None,
-            after_json={"log_limit": int(log_limit), "bytes": len(md_text.encode("utf-8"))},
+            before=None,
+            after={"log_limit": int(log_limit), "bytes": len(md_text.encode("utf-8"))},
             ip_address=get_client_ip(request),
             account_id=account_id,
             engine=engine,
@@ -1962,6 +1962,7 @@ async def post_admin_promote_next(request: Request) -> Dict[str, Any]:
     notified = False
     if promoted.owner_tg_id:
         try:
+            from core.runtime_registry import runtime_registry
             bot = None
             for cand_id in (1, promoted.id):
                 rt = runtime_registry.get(cand_id)

@@ -305,6 +305,10 @@ const FITTING_CONFIG = {
   playerSpriteBack: "/static/assets/icons/PlayerSpriteBack.png",
   rotateButton: "/static/assets/icons/back_poworot.webp",
   shiftRooms: new Set(["30", "31", "32", "33", "34", "35", "37"]),
+  // Канонический порядок слоев одежды (bundle.js -> Zr._sortOrderForZone + _wireClothingZone3BelowBeard):
+  // Зона 7 (обувь) всегда ниже зоны 5 (штаны) как спереди, так и со спины.
+  clothingZoneOrder: ["7", "5", "4", "8", "2", "1", "6", "3"],
+  clothingZoneZIndex: { 7: 10, 5: 20, 4: 30, 8: 35, 2: 40, 1: 50, 6: 60, 3: 70 },
   density: {
     body: { legacyWidth: 489, density: 2 },
     bodyBack: { legacyWidth: 410, density: 880 / 410 },
@@ -831,6 +835,17 @@ function startFittingRoomLoop() {
   renderFrame(performance.now());
 }
 
+function getClothingZoneZIndex(zone) {
+  const k = Number(String(zone ?? "").replace(/\D+/g, ""));
+  return (FITTING_CONFIG.clothingZoneZIndex && FITTING_CONFIG.clothingZoneZIndex[k]) ?? 0;
+}
+
+function sortClothingZoneEntries(zonesMap) {
+  return Object.entries(zonesMap || {}).sort(
+    ([za], [zb]) => getClothingZoneZIndex(za) - getClothingZoneZIndex(zb)
+  );
+}
+
 function normalizeSetName(name) {
   if (!name) return "";
   let s = String(name).replace(/^(?:Комплект|Сет|Сборка)\s+/i, "");
@@ -1104,7 +1119,7 @@ async function prepareFittingRoomLayers(currentToken = null) {
       }
     }
     applyClothingSuppressionRules(clothingBackZones);
-    for (const [z, cVal] of Object.entries(clothingBackZones)) {
+    for (const [z, cVal] of sortClothingZoneEntries(clothingBackZones)) {
       if (!cVal) continue;
       const cUrl = typeof cVal === "object" ? cVal.imageUrl || cVal.url : String(cVal);
       if (!cUrl) continue;
@@ -1117,6 +1132,7 @@ async function prepareFittingRoomLayers(currentToken = null) {
           scale: 1.192,
           origin: [1, 1],
           img: cImg,
+          zIndex: getClothingZoneZIndex(z),
           resolution: { legacyWidth: 410, density: 1 },
         });
       }
@@ -1308,7 +1324,7 @@ async function prepareFittingRoomLayers(currentToken = null) {
           const cImg = await getCanvasImage(cUrl);
           if (cImg) {
             const offset = FITTING_CONFIG.staticClothingOffsets[Number(z)] || { x: 0, y: 0, scale: 1 };
-            layers.push({ ...offset, img: cImg });
+            layers.push({ ...offset, img: cImg, zIndex: getClothingZoneZIndex(z) });
           }
         }
       }
@@ -1333,7 +1349,7 @@ async function prepareFittingRoomLayers(currentToken = null) {
           const cImg = await getCanvasImage(cUrl);
           if (cImg) {
             const offset = FITTING_CONFIG.staticClothingOffsets[Number(z)] || { x: 0, y: 0, scale: 1 };
-            layers.push({ ...offset, img: cImg, overEyes: (z === "1" || z === "2") });
+            layers.push({ ...offset, img: cImg, zIndex: getClothingZoneZIndex(z), overEyes: (z === "1" || z === "2") });
           }
         }
       }

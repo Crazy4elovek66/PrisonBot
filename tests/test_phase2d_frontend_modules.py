@@ -221,3 +221,41 @@ console.log('AUDIT_SORT_OK');
 """
     res = subprocess.run(["node"], input=script, capture_output=True, text=True, check=True)
     assert "AUDIT_SORT_OK" in res.stdout
+
+
+def test_fitting_room_clothing_zone_zindex_shoes_under_pants():
+    """Проверяет, что z-index зоны 7 (обувь) строго меньше зоны 5 (штаны) спереди и со спины."""
+    src = Path("web/static/js/fitting_room.js").read_text(encoding="utf-8")
+    assert "sortClothingZoneEntries(clothingBackZones)" in src
+    assert "getClothingZoneZIndex" in src
+
+    script = """
+const fs = require("fs");
+const code = fs.readFileSync("web/static/js/fitting_room.js", "utf-8");
+const mOrder = code.match(/clothingZoneZIndex:\\s*\\{[^}]+\\}/);
+if (!mOrder) throw new Error("clothingZoneZIndex not found");
+const FITTING_CONFIG = eval("({" + mOrder[0] + "})");
+function getClothingZoneZIndex(zone) {
+  const k = Number(String(zone ?? "").replace(/\\D+/g, ""));
+  return (FITTING_CONFIG.clothingZoneZIndex && FITTING_CONFIG.clothingZoneZIndex[k]) ?? 0;
+}
+function sortClothingZoneEntries(zonesMap) {
+  return Object.entries(zonesMap || {}).sort(
+    ([za], [zb]) => getClothingZoneZIndex(za) - getClothingZoneZIndex(zb)
+  );
+}
+if (!(getClothingZoneZIndex(7) < getClothingZoneZIndex(5))) {
+  throw new Error("Zone 7 (shoes) must be strictly below Zone 5 (pants)");
+}
+if (!(getClothingZoneZIndex(5) < getClothingZoneZIndex(4))) {
+  throw new Error("Zone 5 (pants) must be strictly below Zone 4 (jacket)");
+}
+const sorted = sortClothingZoneEntries({ "1": "hat", "4": "jacket", "5": "pants", "7": "shoes" }).map(([k]) => k);
+if (sorted.join(",") !== "7,5,4,1") {
+  throw new Error("Unexpected sorted order: " + sorted.join(","));
+}
+console.log("ZINDEX_ORDER_OK");
+"""
+    res = subprocess.run(["node"], input=script, capture_output=True, text=True, check=True)
+    assert "ZINDEX_ORDER_OK" in res.stdout
+
