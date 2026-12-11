@@ -181,17 +181,19 @@ def _resolve_hit_token(raw_step: str) -> Optional[str]:
     return None
 
 
-def _parse_steps_from_lines(lines: List[str]) -> Optional[List[str]]:
+def _parse_steps_from_lines(lines: List[str]) -> Tuple[Optional[List[str]], Optional[str], int]:
     """
     Парсит список шагов из строк сообщения со строгой проверкой нумерации и целостности.
-    Возвращает None при дырке в нумерации или нераспознанном шаге внутри списка.
+    Возвращает (steps_or_none, reject_reason, first_list_idx).
+    При встрече подписи/подвала после >= 5 валидных шагов завершает чтение списка.
     """
     steps: List[str] = []
     expected_num: Optional[int] = None
     in_list = False
+    first_list_idx = len(lines)
 
-    for line in lines:
-        s = line.strip()
+    for idx, line in enumerate(lines):
+        s = line.replace("\u00a0", " ").replace("\t", " ").strip()
         if not s:
             continue
         m_num = _NUMBERED_LINE_RE.match(s)
@@ -200,43 +202,49 @@ def _parse_steps_from_lines(lines: List[str]) -> Optional[List[str]]:
             body = m_num.group(2)
             if expected_num is None:
                 if num != 1:
-                    return None
+                    return None, "broken_numbering", first_list_idx
                 expected_num = 2
+                first_list_idx = idx
             else:
                 if num != expected_num:
-                    return None
+                    return None, "broken_numbering", first_list_idx
                 expected_num += 1
             in_list = True
             code = _resolve_hit_token(body)
             if not code:
-                return None
+                return None, "unknown_step", first_list_idx
             steps.append(code)
             continue
 
         m_bul = _BULLET_LINE_RE.match(s)
         if m_bul:
+            if not in_list:
+                first_list_idx = idx
             in_list = True
             code = _resolve_hit_token(m_bul.group(1))
             if not code:
-                return None
+                return None, "unknown_step", first_list_idx
             steps.append(code)
             continue
 
         code = _resolve_hit_token(s)
         if code:
+            if not in_list:
+                first_list_idx = idx
             in_list = True
             steps.append(code)
             continue
 
-        # Если уже начался список шагов и встретилась непонятная строка,
-        # которая не похожа на короткий заголовок/подпись ("готово", "проверено"), отбрасываем!
+        # После начала списка встретилась ненумерованная строка (подвал/подпись автора):
+        # если уже собрано >= 5 шагов, завершаем чтение списка и игнорируем подвал.
         if in_list:
-            low = _norm_ru(s)
-            if len(steps) >= 5 and any(w in low for w in ("проверен", "рабоч", "готов", "спасиб")):
-                continue
-            return None
+            if len(steps) >= 5:
+                break
+            return None, "too_short", first_list_idx
 
-    return steps if len(steps) >= 5 else None
+    if len(steps) < 5:
+        return None, "too_short", first_list_idx
+    return steps, None, first_list_idx
 
 
 def _parse_inline_steps(text: str) -> Optional[List[str]]:
@@ -266,6 +274,70 @@ def _parse_inline_steps(text: str) -> Optional[List[str]]:
     return None
 
 
+def parse_combo_message_with_reason(
+    text: Optional[str],
+    *,
+    reply_text: Optional[str] = None,
+) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+    """
+    Парсит текстовое сообщение с комбо и возвращает (результат_или_None, причина_отклонения_или_None).
+    """
+    if not text or not isinstance(text, str):
+        return None, "empty"
+    raw = text.replace("\u00a0", " ").replace("\t", " ").strip()
+    if not raw:
+        return None, "empty"
+
+    lines = [ln.strip() for ln in raw.splitlines() if ln.strip()]
+    if "?" in raw and len(lines) <= 2:
+        return None, "question"
+
+    steps, reject_reason, first_list_idx = _parse_steps_from_lines(lines)
+    if not steps and reject_reason not in ("broken_numbering", "unknown_step"):
+        inline_steps = _parse_inline_steps(raw)
+        if inline_steps:
+            steps = inline_steps
+            reject_reason = None
+    if not steps or len(steps) < 5:
+        return None, reject_reason or "too_short"
+
+    header_text = "\n".join(lines[:first_list_idx]) if first_list_idx > 0 else raw
+    boss_info, mode = _extract_boss_and_mode(header_text)
+    if not boss_info or not mode:
+        f_boss, f_mode = _extract_boss_and_mode(raw)
+        if not boss_info:
+            boss_info = f_boss
+        if not mode:
+            mode = f_mode
+    if (not boss_info or not mode) and reply_text:
+        r_boss, r_mode = _extract_boss_and_mode(reply_text)
+        if not boss_info:
+            boss_info = r_boss
+        if not mode:
+            mode = r_mode
+
+    if not boss_info or not mode:
+        return None, "no_boss_or_mode"
+
+    boss_id, boss_name = boss_info
+    catalog = _load_bosses_catalog()
+    b_meta = next((b for b in catalog if int(b.get("id") or 0) == int(boss_id)), None)
+    if b_meta:
+        expected_len = int((((b_meta.get("combos") or {}).get(mode) or {}).get("length")) or 0)
+        if expected_len > 0:
+            min_len = max(5, expected_len - 2)
+            max_len = expected_len + 2
+            if not (min_len <= len(steps) <= max_len):
+                return None, "length_mismatch"
+
+    return {
+        "boss_id": int(boss_id),
+        "boss_name": boss_name,
+        "combo_mode": mode,
+        "sequence": steps,
+    }, None
+
+
 def parse_combo_message_text(
     text: Optional[str],
     *,
@@ -275,52 +347,8 @@ def parse_combo_message_text(
     Парсит текстовое сообщение с комбо.
     Возвращает {"boss_id", "boss_name", "combo_mode", "sequence"} или None.
     """
-    if not text or not isinstance(text, str):
-        return None
-    raw = text.strip()
-    if not raw:
-        return None
-
-    # Отсекаем явные вопросы без длинного списка
-    lines = [ln.strip() for ln in raw.splitlines() if ln.strip()]
-    if "?" in raw and len(lines) <= 2:
-        return None
-
-    steps = _parse_steps_from_lines(lines)
-    if not steps:
-        steps = _parse_inline_steps(raw)
-    if not steps or len(steps) < 5:
-        return None
-
-    boss_info, mode = _extract_boss_and_mode(raw)
-    if (not boss_info or not mode) and reply_text:
-        r_boss, r_mode = _extract_boss_and_mode(reply_text)
-        if not boss_info:
-            boss_info = r_boss
-        if not mode:
-            mode = r_mode
-
-    if not boss_info or not mode:
-        return None
-
-    boss_id, boss_name = boss_info
-    # Проверяем ожидаемую длину из каталога боссов (если задана)
-    catalog = _load_bosses_catalog()
-    b_meta = next((b for b in catalog if int(b.get("id") or 0) == int(boss_id)), None)
-    if b_meta:
-        expected_len = int((((b_meta.get("combos") or {}).get(mode) or {}).get("length")) or 0)
-        if expected_len > 0:
-            min_len = max(5, expected_len - 2)
-            max_len = expected_len + 2
-            if not (min_len <= len(steps) <= max_len):
-                return None
-
-    return {
-        "boss_id": int(boss_id),
-        "boss_name": boss_name,
-        "combo_mode": mode,
-        "sequence": steps,
-    }
+    parsed, _ = parse_combo_message_with_reason(text, reply_text=reply_text)
+    return parsed
 
 
 _PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -561,8 +589,14 @@ async def scan_combo_chat_today(
                         except Exception:
                             reply_text = None
 
-                parsed = parse_combo_message_text(text, reply_text=reply_text)
+                parsed, reject_reason = parse_combo_message_with_reason(text, reply_text=reply_text)
                 if not parsed:
+                    if any(ch.isdigit() for ch in text) or "\n" in text:
+                        logger.info(
+                            "[COMBO_CHAT] Сообщение msg_id=%s отклонено парсером: reason=%s",
+                            getattr(msg, "id", None),
+                            reject_reason,
+                        )
                     continue
 
                 sender_id = int(getattr(msg, "sender_id", None) or 0)

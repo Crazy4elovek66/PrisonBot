@@ -361,3 +361,75 @@ async def test_scan_combo_chat_today_supports_string_session(monkeypatch):
         assert captured["session_string"] == "1BVtsOHoBuTestStringSession"
     finally:
         await dispose_test_pg_engine(engine)
+
+
+def test_parse_real_kapterka_shayba_with_indents_and_footer():
+    """Реальное сообщение 'Шайба - Пацанский' с отступами и подвалом 'Разгадано участником' успешно парсится (18 руб.)."""
+    from client.api.combo import calculate_combo_cost_rubles
+
+    msg_text = (
+        "Шайба - Пацанский\n\n"
+        "  1.  Пах\n"
+        "  2.  Грудь\n"
+        "  3.  Глаз\n"
+        "  4.  Колено\n"
+        "  5.  Грудь\n"
+        "  6.  Глаз\n"
+        "  7.  Колено\n"
+        "  8.  Пах\n"
+        "  9.  Глаз\n"
+        "  10.  Колено\n\n"
+        "Разгадано участником:\n"
+        "9000000000087115\n"
+        "БП|SUETA"
+    )
+    parsed = parse_combo_message_text(msg_text)
+    assert parsed is not None
+    assert parsed["boss_id"] == 5
+    assert parsed["combo_mode"] == "pacansky"
+    assert parsed["sequence"] == [
+        "kickBalls",
+        "punchChest",
+        "pokeEyes",
+        "kneeEar",
+        "punchChest",
+        "pokeEyes",
+        "kneeEar",
+        "kickBalls",
+        "pokeEyes",
+        "kneeEar",
+    ]
+    cost = calculate_combo_cost_rubles(parsed["sequence"])
+    assert cost["total_rubles"] == 18
+
+
+def test_parse_combo_footer_variations_headers_and_strict_rejects():
+    """Поддерживаются вариации подписей/разделителей заголовка, но битые шаги и дырки в нумерации отклоняются."""
+    for header in ("Шайба — Пацанский", "Шайба: Пацанский", "Шайба / Пац"):
+        for footer in ("Проверено, работает", "Спасибо @helper_user\nБригада TOP", "🔥 рабочее"):
+            txt = (
+                f"{header}\n\n"
+                "1. Яд\n2. Пах\n3. Грудь\n4. Глаз\n5. Колено\n"
+                "6. Пах\n7. Грудь\n8. Глаз\n9. Колено\n10. Финка\n\n"
+                f"{footer}"
+            )
+            res = parse_combo_message_text(txt)
+            assert res is not None and res["boss_id"] == 5 and len(res["sequence"]) == 10
+
+    # Неизвестное слово внутри нумерованной строки -> None
+    bad_step = (
+        "Шайба - Пацанский\n"
+        "1. Пах\n2. Грудь\n3. Глаз\n4. непонятноеслово\n5. Грудь\n"
+        "6. Глаз\n7. Колено\n8. Пах\n9. Глаз\n10. Колено"
+    )
+    assert parse_combo_message_text(bad_step) is None
+
+    # Дырка в нумерации (1, 2, 3, 5, 6) -> None
+    broken_nums = (
+        "Шайба - Пацанский\n"
+        "1. Пах\n2. Грудь\n3. Глаз\n5. Колено\n6. Грудь"
+    )
+    assert parse_combo_message_text(broken_nums) is None
+
+    # Вопрос -> None
+    assert parse_combo_message_text("Шайба пацанский есть?") is None
