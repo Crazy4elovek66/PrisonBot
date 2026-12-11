@@ -300,6 +300,9 @@ function renderFriendsAuditData(data) {
   }
 
   updateAuditSelectionButtons();
+  if (typeof activeSection !== "undefined" && activeSection !== "friends") {
+    return;
+  }
   const _sortDirSafe = (typeof currentAuditSortDir !== "undefined") ? currentAuditSortDir : "desc";
   const friends = filterAndSortAuditFriends(auditAllFriends, currentAuditFilter, currentAuditSearch, currentAuditSort, _sortDirSafe);
 
@@ -372,8 +375,10 @@ function renderFriendsAuditData(data) {
     f => `${f.userId}|${f.nickname}|${f.level}|${f.authority}|${f.totalDamageToMyBosses}|${f.avgDamage}|${f.bossHitsCount}|${f.daysInactive}|${f.status}|${Boolean(f.isWhitelisted)}|${auditSelectedIds.has(Number(f.userId))}`,
     f => {
       const initial = escapeHtml((f.nickname || "К")[0].toUpperCase());
-      const avatarHtml = f.photoUrl
-        ? `<span class="fa-avatar-wrap"><img src="${escapeHtml(f.photoUrl)}" alt="" style="width: 28px; height: 28px; border-radius: 50%; object-fit: cover;" onerror="this.onerror=null;this.parentElement.textContent='${initial}'"></span>`
+      const rawPhoto = String(f.photoUrl || f.avatarUrl || "").trim();
+      const safeAvatarUrl = typeof resolvePlayerAvatarUrl === "function" ? resolvePlayerAvatarUrl(rawPhoto) : "";
+      const avatarHtml = safeAvatarUrl
+        ? `<span class="fa-avatar-wrap"><img src="${escapeHtml(safeAvatarUrl)}" data-avatar-src="${escapeHtml(rawPhoto)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" style="width: 28px; height: 28px; border-radius: 50%; object-fit: cover;" onerror="if(typeof handlePlayerAvatarError==='function'){handlePlayerAvatarError(this,this.dataset.avatarSrc,'${initial}');}else{this.onerror=null;this.parentElement.textContent='${initial}';}"><span class="avatar-fallback-initial" style="display:none;">${initial}</span></span>`
         : `<span class="fa-avatar-wrap">${initial}</span>`;
       const isWl = Boolean(f.isWhitelisted);
       const card = document.createElement("div");

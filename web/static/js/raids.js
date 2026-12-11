@@ -1735,9 +1735,10 @@ function renderRadarPlayers(players, container) {
 
     const d = _buildRadarRowData(p, idx);
     const initial = (p.nickname || "А")[0].toUpperCase();
-    const rawAvatar = p.photoUrl || p.avatarUrl || "";
-    const avatarHtml = rawAvatar
-      ? `<img src="${escapeHtml(rawAvatar)}" alt="Аватар" loading="lazy" decoding="async" onerror="this.style.display='none';if(this.nextElementSibling)this.nextElementSibling.style.display='inline';"><span style="display:none;">${escapeHtml(initial)}</span>`
+    const rawAvatar = String(p.photoUrl || p.avatarUrl || "").trim();
+    const safeAvatarUrl = typeof resolvePlayerAvatarUrl === "function" ? resolvePlayerAvatarUrl(rawAvatar) : "";
+    const avatarHtml = safeAvatarUrl
+      ? `<img src="${escapeHtml(safeAvatarUrl)}" data-avatar-src="${escapeHtml(rawAvatar)}" alt="Аватар" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="if(typeof handlePlayerAvatarError==='function'){handlePlayerAvatarError(this,this.dataset.avatarSrc,'${escapeHtml(initial)}');}else{this.onerror=null;this.style.display='none';if(this.nextElementSibling)this.nextElementSibling.style.display='inline';}"><span class="avatar-fallback-initial" style="display:none;">${escapeHtml(initial)}</span>`
       : escapeHtml(initial);
 
     row.innerHTML = `

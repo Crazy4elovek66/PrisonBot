@@ -283,3 +283,81 @@ async def test_scan_combo_chat_today_resolves_entity_via_get_dialogs_fallback(tm
         fake_client.get_dialogs.assert_awaited_once()
     finally:
         await dispose_test_pg_engine(engine)
+
+
+@pytest.mark.asyncio
+async def test_resolve_session_file_path_without_extension_and_storage_sessions(tmp_path, monkeypatch):
+    """Резолвер находит storage/user_session.session по пути storage/user_session, storage/sessions/ и возвращает no_session при отсутствии."""
+    from pathlib import Path
+    import telegram.combo_chat_scanner as scanner_mod
+
+    storage_dir = tmp_path / "storage"
+    sessions_dir = storage_dir / "sessions"
+    sessions_dir.mkdir(parents=True)
+    user_sess = storage_dir / "user_session.session"
+    user_sess.write_bytes(b"sqlite_placeholder")
+
+    monkeypatch.setattr(scanner_mod, "_PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(scanner_mod.settings, "TG_SESSION_PATH", "storage/user_session")
+
+    engine = await create_test_pg_engine()
+    await init_db(engine)
+    try:
+        resolved = await scanner_mod._resolve_account1_session_path(engine)
+        assert Path(resolved).resolve() == user_sess.resolve()
+
+        # Удаляем storage/user_session.session, создаем storage/sessions/acc_1.session
+        user_sess.unlink()
+        acc1_sess = sessions_dir / "acc_1.session"
+        acc1_sess.write_bytes(b"sqlite_placeholder")
+        resolved_acc1 = await scanner_mod._resolve_account1_session_path(engine)
+        assert Path(resolved_acc1).resolve() == acc1_sess.resolve()
+
+        # Удаляем оба файла -> scan_combo_chat_today возвращает chat_status == "no_session"
+        acc1_sess.unlink()
+        res_missing = await scan_combo_chat_today(engine, force=True)
+        assert res_missing["success"] is False
+        assert res_missing["chat_status"] == "no_session"
+    finally:
+        await dispose_test_pg_engine(engine)
+
+
+@pytest.mark.asyncio
+async def test_scan_combo_chat_today_supports_string_session(monkeypatch):
+    """При наличии StringSession у аккаунта #1 сканер подключается через session_string без файла на диске."""
+    engine = await create_test_pg_engine()
+    await init_db(engine)
+    _LAST_SEEN_STATE["day_msk"] = ""
+    _LAST_SEEN_STATE["last_msg_id"] = 0
+
+    async def fake_iter_messages(entity, reply_to=None, limit=120):
+        if False:
+            yield None
+
+    fake_client = MagicMock()
+    fake_client.connect = AsyncMock()
+    fake_client.is_user_authorized = AsyncMock(return_value=True)
+    fake_client.get_entity = AsyncMock(return_value="kapterka_entity")
+    fake_client.iter_messages = fake_iter_messages
+
+    captured = {}
+
+    def fake_get_client(session_path=None, session_string=None):
+        captured["session_path"] = session_path
+        captured["session_string"] = session_string
+        return fake_client
+
+    monkeypatch.setattr(
+        "telegram.combo_chat_scanner._get_account1_session_record",
+        AsyncMock(return_value=(None, "1BVtsOHoBuTestStringSession")),
+    )
+    monkeypatch.setattr("telegram.combo_chat_scanner.get_telegram_client", fake_get_client)
+    monkeypatch.setattr("telegram.combo_chat_scanner.safe_disconnect_client", AsyncMock())
+
+    try:
+        res = await scan_combo_chat_today(engine, force=True)
+        assert res["success"] is True
+        assert res["chat_status"] == "ok"
+        assert captured["session_string"] == "1BVtsOHoBuTestStringSession"
+    finally:
+        await dispose_test_pg_engine(engine)

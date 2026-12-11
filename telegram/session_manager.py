@@ -2,8 +2,9 @@ import os
 import logging
 import sqlite3
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Callable, List, Optional
 from telethon import TelegramClient
+from telethon.sessions import StringSession
 from core.config import settings
 from core.version import get_telethon_client_metadata
 
@@ -64,12 +65,76 @@ async def safe_disconnect_client(client: Any, session_path: Optional[str] = None
         logger.debug("Ошибка при отключении Telethon (%s): %s", session_path or "unknown", exc)
 
 
-def get_telegram_client(session_path: Optional[str] = None) -> TelegramClient:
-    """Создает и настраивает экземпляр TelegramClient."""
+def resolve_session_file_path(
+    raw_path: Optional[str],
+    base_dir: Optional[Path] = None,
+    checked_paths: Optional[List[str]] = None,
+) -> Optional[Path]:
+    """
+    Нормализует путь к файлу Telethon-сессии (.session) относительно корня проекта
+    и стандартных директорий storage/ и storage/sessions/.
+    """
+    raw = str(raw_path or "").strip()
+    if not raw:
+        return None
+
+    root = base_dir or Path(__file__).resolve().parents[1]
+    p = Path(raw)
+
+    base_candidates: List[Path] = []
+    if p.is_absolute():
+        base_candidates.append(p)
+    else:
+        base_candidates.append(root / p)
+        if base_dir is None:
+            base_candidates.append(p)
+        if p.parent == Path("."):
+            base_candidates.append(root / "storage" / p.name)
+            base_candidates.append(root / "storage" / "sessions" / p.name)
+
+    expanded: List[Path] = []
+    seen = set()
+    for cand in base_candidates:
+        variants = [cand]
+        if cand.suffix != ".session":
+            variants.append(Path(f"{cand}.session"))
+        else:
+            variants.insert(0, Path(f"{cand}"))
+        for v in variants:
+            key = str(v)
+            if key not in seen:
+                seen.add(key)
+                expanded.append(v)
+
+    for v in expanded:
+        if checked_paths is not None:
+            s_v = str(v)
+            if s_v not in checked_paths:
+                checked_paths.append(s_v)
+        if v.exists() and v.is_file():
+            return v
+    return None
+
+
+def get_telegram_client(
+    session_path: Optional[str] = None,
+    session_string: Optional[str] = None,
+) -> TelegramClient:
+    """Создает и настраивает экземпляр TelegramClient (файловая сессия или StringSession)."""
+    meta = get_telethon_client_metadata()
+    if session_string and str(session_string).strip():
+        return TelegramClient(
+            StringSession(str(session_string).strip()),
+            api_id=settings.TG_API_ID,
+            api_hash=settings.TG_API_HASH,
+            lang_code=settings.CLIENT_LANGUAGE,
+            system_lang_code=settings.CLIENT_LANGUAGE,
+            **meta,
+        )
+
     path = session_path or settings.TG_SESSION_PATH
     Path(path).parent.mkdir(parents=True, exist_ok=True)
 
-    meta = get_telethon_client_metadata()
     client = TelegramClient(
         path,
         api_id=settings.TG_API_ID,

@@ -28,7 +28,7 @@ from core.db.combo_repo import (
 )
 from core.db.engine import get_session
 from core.models import Account
-from telegram.session_manager import get_telegram_client, safe_disconnect_client
+from telegram.session_manager import get_telegram_client, resolve_session_file_path, safe_disconnect_client
 
 logger = logging.getLogger(__name__)
 MSK_TZ = timezone(timedelta(hours=3))
@@ -323,22 +323,53 @@ def parse_combo_message_text(
     }
 
 
-async def _resolve_account1_session_path(engine: AsyncEngine) -> str:
-    default_path = settings.TG_SESSION_PATH
+_PROJECT_ROOT = Path(__file__).resolve().parents[1]
+
+
+async def _get_account1_session_record(engine: AsyncEngine) -> Tuple[Optional[str], Optional[str]]:
+    """Читает (session_name, tg_session_string) для аккаунта #1 из БД."""
     try:
         async with get_session(engine) as session:
             acc = (await session.execute(select(Account).where(Account.id == 1))).scalar_one_or_none()
-            if acc and getattr(acc, "session_name", None):
-                sname = str(acc.session_name).strip()
-                if sname:
-                    p = Path(sname)
-                    if not p.is_absolute():
-                        p = Path(default_path).parent / sname
-                    if p.exists():
-                        return str(p)
+            if acc is not None:
+                sname = str(getattr(acc, "session_name", "") or "").strip() or None
+                sstr = str(getattr(acc, "tg_session_string", "") or "").strip() or None
+                return sname, sstr
     except Exception as exc:
-        logger.debug("[COMBO_CHAT] Не удалось получить session_name аккаунта #1: %s", exc)
-    return default_path
+        logger.debug("[COMBO_CHAT] Не удалось получить данные сессии аккаунта #1: %s", exc)
+    return None, None
+
+
+async def _resolve_account1_session_path(
+    engine: AsyncEngine,
+    checked_paths: Optional[List[str]] = None,
+) -> str:
+    """Ищет реальный файл Telethon-сессии аккаунта #1 с учетом .session, BASE_DIR и storage/sessions/."""
+    db_session_name, _ = await _get_account1_session_record(engine)
+    candidates: List[str] = []
+    if db_session_name:
+        candidates.append(db_session_name)
+
+    for attr_name in ("TG_SESSION_PATH", "TELEGRAM_SESSION_NAME"):
+        val = str(getattr(settings, attr_name, "") or "").strip()
+        if val and val not in candidates:
+            candidates.append(val)
+
+    for fallback in (
+        "storage/sessions/acc_1",
+        "storage/sessions/user_1",
+        "storage/user_session",
+        "storage/session",
+    ):
+        if fallback not in candidates:
+            candidates.append(fallback)
+
+    for cand in candidates:
+        resolved = resolve_session_file_path(cand, base_dir=_PROJECT_ROOT, checked_paths=checked_paths)
+        if resolved is not None:
+            return str(resolved)
+
+    return str(getattr(settings, "TG_SESSION_PATH", "storage/user_session") or "storage/user_session")
 
 
 def _msg_msk_dt(msg_date: Optional[datetime]) -> Optional[datetime]:
@@ -412,18 +443,31 @@ async def scan_combo_chat_today(
 
     await purge_old_daily_combos(engine, today_msk=today_msk)
 
-    session_path = await _resolve_account1_session_path(engine)
-    if not Path(session_path).exists():
-        logger.warning("[COMBO_CHAT] Файл сессии аккаунта #1 не найден: %s", session_path)
-        return _set_last_scan_status({
-            "success": False,
-            "skipped": True,
-            "chat_status": "no_session",
-            "reason": "session_file_missing",
-            "scanned_messages": 0,
-            "parsed_reports": 0,
-            "updated_combos": 0,
-        })
+    checked_paths: List[str] = []
+    _, session_string = await _get_account1_session_record(engine)
+    session_path = ""
+    if not session_string:
+        try:
+            raw_session_path = await _resolve_account1_session_path(engine, checked_paths=checked_paths)
+        except TypeError:
+            raw_session_path = await _resolve_account1_session_path(engine)
+        resolved_file = resolve_session_file_path(raw_session_path, base_dir=_PROJECT_ROOT, checked_paths=checked_paths)
+        if resolved_file is None:
+            logger.warning(
+                "[COMBO_CHAT] Файл сессии аккаунта #1 не найден (raw=%s). Проверенные пути: %s",
+                raw_session_path,
+                ", ".join(checked_paths) if checked_paths else raw_session_path,
+            )
+            return _set_last_scan_status({
+                "success": False,
+                "skipped": True,
+                "chat_status": "no_session",
+                "reason": "session_file_missing",
+                "scanned_messages": 0,
+                "parsed_reports": 0,
+                "updated_combos": 0,
+            })
+        session_path = str(resolved_file)
 
     catalog = _load_bosses_catalog()
     boss_by_id = {int(b.get("id") or 0): b for b in catalog if b.get("id") is not None}
@@ -447,7 +491,11 @@ async def scan_combo_chat_today(
 
     async with lock:
         try:
-            client = get_telegram_client(session_path)
+            client = (
+                get_telegram_client(session_string=session_string)
+                if session_string
+                else get_telegram_client(session_path)
+            )
             await client.connect()
             if not await client.is_user_authorized():
                 logger.warning("[COMBO_CHAT] Telethon-сессия аккаунта #1 не авторизована")

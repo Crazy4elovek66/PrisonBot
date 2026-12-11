@@ -240,6 +240,63 @@ function resolveAssetUrl(rawUrl) {
   return resolveAppAssetUrl(rawUrl);
 }
 
+const _failedAvatarUrls = new Set();
+
+function buildAvatarFallbackSvg(initial = "?") {
+  const ch = String(initial || "?").trim().charAt(0).toUpperCase() || "?";
+  const safeCh = ch.replace(/[<>&"']/g, "");
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40" viewBox="0 0 40 40"><rect width="40" height="40" rx="20" fill="#27272a"/><text x="50%" y="54%" dominant-baseline="middle" text-anchor="middle" fill="#a1a1aa" font-family="system-ui,sans-serif" font-size="16" font-weight="700">${safeCh}</text></svg>`;
+  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+}
+
+function resolvePlayerAvatarUrl(rawUrl) {
+  if (!rawUrl || typeof rawUrl !== "string") return "";
+  const u = rawUrl.trim();
+  if (!u || _failedAvatarUrls.has(u)) return "";
+  if (/^data:image\//i.test(u)) return u;
+
+  // Голые имена файлов вроде "8668683578.png" или "9000000000521527_1796665945511.png" не запрашиваем
+  if (!u.includes("/") && /\.(png|jpe?g|webp|gif|svg)$/i.test(u)) {
+    return "";
+  }
+  // Относительные пути без ведущего "/" (например "prison/avatars/...") бьют 404 на корень домена
+  if (/^prison\/avatars\//i.test(u)) {
+    return "";
+  }
+
+  let resolved = "";
+  if (/^https?:\/\//i.test(u)) {
+    resolved = u;
+  } else if (u.startsWith("/static/") || u.startsWith("/prison/") || u.startsWith("/api/v1/assets/proxy")) {
+    resolved = resolveAppAssetUrl(u);
+  } else {
+    return "";
+  }
+
+  if (!resolved || _failedAvatarUrls.has(resolved)) return "";
+  return resolved;
+}
+
+function handlePlayerAvatarError(imgEl, rawUrl = "", initial = "?") {
+  if (!imgEl) return;
+  imgEl.onerror = null;
+  if (rawUrl) _failedAvatarUrls.add(String(rawUrl).trim());
+  if (imgEl.dataset && imgEl.dataset.avatarSrc) {
+    _failedAvatarUrls.add(imgEl.dataset.avatarSrc);
+  }
+  const srcAttr = imgEl.getAttribute ? imgEl.getAttribute("src") : imgEl.src;
+  if (srcAttr && !String(srcAttr).startsWith("data:")) {
+    _failedAvatarUrls.add(String(srcAttr));
+  }
+  const fallbackSpan = imgEl.nextElementSibling;
+  if (fallbackSpan && fallbackSpan.classList && fallbackSpan.classList.contains("avatar-fallback-initial")) {
+    imgEl.style.display = "none";
+    fallbackSpan.style.display = "inline";
+  } else {
+    imgEl.src = buildAvatarFallbackSvg(initial);
+  }
+}
+
 function gameIcon(key, alt = "", cls = "game-icon") {
   const src = GAME_ICONS[key];
   if (!src) return alt ? `<span>${alt}</span>` : "";

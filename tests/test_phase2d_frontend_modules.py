@@ -335,3 +335,71 @@ console.log("NEW_SETS_RESOLVE_OK");
     assert "NEW_SETS_RESOLVE_OK" in res.stdout
 
 
+def test_resolve_player_avatar_url_blocks_relative_404_and_caches_failures(tmp_path):
+    """Проверяет нормализацию URL аватарок, блокировку голых <id>.png и prison/avatars/..., кэш битых URL и loading='lazy'."""
+    import shutil
+    import subprocess
+    from pathlib import Path
+
+    node_bin = shutil.which("node")
+    assert node_bin, "Node.js is required"
+
+    friends_js = Path("web/static/js/friends.js").read_text(encoding="utf-8")
+    raids_js = Path("web/static/js/raids.js").read_text(encoding="utf-8")
+    assert 'loading="lazy"' in friends_js
+    assert 'decoding="async"' in friends_js
+    assert "resolvePlayerAvatarUrl" in friends_js
+    assert "handlePlayerAvatarError" in friends_js
+    assert "resolvePlayerAvatarUrl" in raids_js
+    assert "handlePlayerAvatarError" in raids_js
+
+    probe_code = r'''
+const fs = require("fs");
+const vm = require("vm");
+
+const appCode = fs.readFileSync("web/static/app.js", "utf8").replace(/\r\n?/g, "\n");
+const startIdx = appCode.indexOf("const _failedAvatarUrls = new Set();");
+const endIdx = appCode.indexOf("function gameIcon(");
+if (startIdx === -1 || endIdx === -1 || endIdx <= startIdx) {
+  throw new Error("Avatar helpers block not found in app.js");
+}
+const snippets = appCode.slice(startIdx, endIdx);
+
+const sandbox = {
+  Set,
+  encodeURIComponent,
+  resolveAppAssetUrl: (u) => (u.startsWith("/") ? u : "/" + u),
+};
+
+vm.runInNewContext(snippets, sandbox);
+
+for (const bad of ["", null, undefined, "8668683578.png", "9000000000521527_1796665945511.png", "prison/avatars/866010160.png", "avatars/123.png"]) {
+  const out = sandbox.resolvePlayerAvatarUrl(bad);
+  if (out !== "") throw new Error("Expected empty fallback for " + JSON.stringify(bad) + ", got: " + out);
+}
+
+const okHttps = sandbox.resolvePlayerAvatarUrl("https://cdn.example.com/avatar.png");
+if (okHttps !== "https://cdn.example.com/avatar.png") throw new Error("Unexpected https url: " + okHttps);
+
+const okProxy = sandbox.resolvePlayerAvatarUrl("/api/v1/assets/proxy?path=avatars/1.png");
+if (okProxy !== "/api/v1/assets/proxy?path=avatars/1.png") throw new Error("Unexpected proxy url: " + okProxy);
+
+const fakeImg = {
+  dataset: { avatarSrc: okHttps },
+  src: okHttps,
+  style: {},
+  onerror: () => {},
+  getAttribute: () => okHttps,
+  nextElementSibling: null,
+};
+sandbox.handlePlayerAvatarError(fakeImg, okHttps, "И");
+if (!fakeImg.src.startsWith("data:image/svg+xml")) throw new Error("Expected svg fallback after error");
+if (fakeImg.onerror !== null) throw new Error("Expected onerror cleared");
+if (sandbox.resolvePlayerAvatarUrl(okHttps) !== "") throw new Error("Expected failed url cached and suppressed");
+'''
+    probe_file = tmp_path / "avatar_probe.js"
+    probe_file.write_text(probe_code, encoding="utf-8")
+    proc = subprocess.run([node_bin, str(probe_file)], capture_output=True, text=True, encoding="utf-8")
+    assert proc.returncode == 0, f"Avatar probe failed: {proc.stderr}\n{proc.stdout}"
+
+
