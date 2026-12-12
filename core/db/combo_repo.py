@@ -131,6 +131,7 @@ async def upsert_daily_combo(
     confirmations_count: Optional[int] = None,
     conflict_variants_count: Optional[int] = None,
     allow_overwrite_by_consensus: bool = False,
+    first_added_at: Optional[datetime] = None,
 ) -> Dict[str, Any]:
     """Идемпотентный upsert записи суточного комбо (solved_live заблокирован от перезаписи чатом)."""
     mode_norm = str(combo_mode or "").strip().lower()
@@ -168,6 +169,7 @@ async def upsert_daily_combo(
                 verification_status=v_status,
                 confirmations_count=int(confirmations_count if confirmations_count is not None else (1 if seq_clean else 0)),
                 conflict_variants_count=int(conflict_variants_count or 0),
+                created_at=(first_added_at or now_utc) if seq_clean else None,
                 updated_at=now_utc,
             )
             session.add(row)
@@ -189,6 +191,8 @@ async def upsert_daily_combo(
             return _row_to_dict(existing)
 
         if seq_clean and (not is_locked_live or source == "solved_live" or allow_overwrite_by_consensus):
+            if getattr(existing, "created_at", None) is None:
+                existing.created_at = first_added_at or now_utc
             existing.sequence_json = json.dumps(seq_clean, ensure_ascii=False)
             existing.cost_rubles = int(cost_rubles or 0)
             existing.cost_breakdown_json = json.dumps(cost_breakdown or {}, ensure_ascii=False)
@@ -354,6 +358,8 @@ async def recompute_combo_consensus(
 
     from client.api.combo import calculate_combo_cost_rubles
     cost_info = calculate_combo_cost_rubles(top["sequence"])
+    rep_dates = [r.reported_at for r in reports if getattr(r, "reported_at", None) is not None]
+    earliest_reported_at = min(rep_dates) if rep_dates else None
 
     return await upsert_daily_combo(
         engine,
@@ -371,4 +377,5 @@ async def recompute_combo_consensus(
         confirmations_count=top_count,
         conflict_variants_count=conflict_cnt,
         allow_overwrite_by_consensus=True,
+        first_added_at=earliest_reported_at,
     )

@@ -105,6 +105,10 @@ function _renderComboRewardsHtml(rewards) {
   return parts.length ? parts.join(" ") : "<span>-</span>";
 }
 
+function _comboMeleeResetSvg() {
+  return '<svg class="combo-icon-inline combo-fist-svg" viewBox="0 0 24 24" width="16" height="16" fill="none" aria-label="Сброс перезарядки рукопашки (3 руб. за удар)"><defs><linearGradient id="comboFistGrad" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#fbbf24"/><stop offset="100%" stop-color="#d97706"/></linearGradient></defs><path d="M6 10.5V7.8a1.8 1.8 0 0 1 3.6 0v1.9m0-3.2V5.8a1.8 1.8 0 0 1 3.6 0v3.9m0-2.8V5.5a1.8 1.8 0 0 1 3.6 0v4.4m0-1.6a1.7 1.7 0 0 1 3.2.8v4.2c0 3.7-2.6 6.7-6.8 6.7H11c-3.4 0-6-2.4-6-5.8v-2.7a1.8 1.8 0 0 1 3.3-1" fill="url(#comboFistGrad)" stroke="#78350f" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M8.5 14.5h6.5" stroke="#fef3c7" stroke-width="1.4" stroke-linecap="round"/></svg>';
+}
+
 function _renderComboCostHtml(item) {
   if (!item.is_solved) {
     return '<span class="combo-cost-pending">-</span>';
@@ -115,7 +119,7 @@ function _renderComboCostHtml(item) {
   if (bd.poison_count) chips.push(`<span class="combo-cost-chip" title="Яд">${_comboIconHtml("poison", "Яд")}<span>x${Number(bd.poison_count)}</span></span>`);
   if (bd.gunshot_count) chips.push(`<span class="combo-cost-chip" title="Самопал">${_comboIconHtml("gunshot", "Самопал")}<span>x${Number(bd.gunshot_count)}</span></span>`);
   if (bd.knife_count) chips.push(`<span class="combo-cost-chip" title="Финка">${_comboIconHtml("knife", "Финка")}<span>x${Number(bd.knife_count)}</span></span>`);
-  if (bd.melee_resets_count) chips.push(`<span class="combo-cost-chip" title="Сброс рукопашки">${_comboIconHtml("melee_reset", "Сброс рукопашки")}<span>x${Number(bd.melee_resets_count)}</span></span>`);
+  if (bd.melee_resets_count) chips.push(`<span class="combo-cost-chip" title="Сброс перезарядки рукопашки (3 руб. за удар)" aria-label="Сброс перезарядки рукопашки">${_comboMeleeResetSvg()}<span>x${Number(bd.melee_resets_count)}</span></span>`);
   return `
     <div class="combo-cost-val" title="Итого затрат в рублях">${total} ${_comboIconHtml("rubles", "руб.")}</div>
     ${chips.length ? `<div class="combo-cost-sub">${chips.join("")}</div>` : ""}
@@ -165,8 +169,11 @@ function renderComboDailyList() {
       const hitsBadge = hitsCount > 0
         ? `<span class="combo-hits-badge">${hitsCount} ${_pluralRu(hitsCount, "удар", "удара", "ударов")}</span>`
         : "";
+      const timeTooltip = it.updated_at_msk && it.updated_at_msk !== it.added_at_msk
+        ? `Добавлено в ${escapeHtml(it.added_at_msk)} МСК, обновлено в ${escapeHtml(it.updated_at_msk)} МСК`
+        : `Добавлено в таблицу в ${escapeHtml(it.added_at_msk)} МСК`;
       const timeMsk = it.is_solved && it.added_at_msk
-        ? `<span class="combo-time-badge" title="Добавлено в таблицу в ${escapeHtml(it.added_at_msk)} МСК">${escapeHtml(it.added_at_msk)} МСК</span>`
+        ? `<span class="combo-time-badge" title="${timeTooltip}">${escapeHtml(it.added_at_msk)} МСК</span>`
         : "";
 
       const stepsColHtml = it.is_solved && Array.isArray(it.steps_labeled) && it.steps_labeled.length
@@ -178,6 +185,7 @@ function renderComboDailyList() {
 
       const ec = (it.execution_check && typeof it.execution_check === "object") ? it.execution_check : {};
       const missingRes = ec.has_enough_resources === false;
+      const missingKeys = ec.has_enough_keys === false;
       let actionHtml = '<button type="button" class="btn btn-secondary btn-sm" disabled>Неизвестно</button>';
       if (it.is_solved) {
         if (missingRes) {
@@ -185,6 +193,13 @@ function renderComboDailyList() {
           actionHtml = `
             <button type="button" class="btn btn-secondary btn-sm" disabled title="${missMsg}">Не хватает ресурсов</button>
             <div class="combo-missing-note">${missMsg}</div>
+          `;
+        } else if (missingKeys) {
+          const keyHint = `Ключи: нужно ${Number(ec.keys_required || 0)} (есть ${Number(ec.keys_owned || 0)})`;
+          const keyTitle = escapeHtml(ec.blocking_message || keyHint);
+          actionHtml = `
+            <button type="button" class="btn btn-secondary btn-sm" disabled title="${keyTitle}">Не хватает ключей</button>
+            <div class="combo-missing-note">${escapeHtml(keyHint)}</div>
           `;
         } else {
           actionHtml = `<button type="button" class="btn btn-primary btn-sm btn-combo-execute" data-boss-id="${it.boss_id}" data-cmode="${escapeHtml(it.combo_mode)}" data-cost="${Number(it.cost_rubles || 0)}">Выполнить комбо</button>`;

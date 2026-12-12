@@ -658,6 +658,7 @@ class DailyBossCombo(Base):
     verification_status = Column(String(24), nullable=False, default="unverified")  # "solved_live" | "verified" | "unverified" | "conflict"
     confirmations_count = Column(Integer, nullable=False, default=0)
     conflict_variants_count = Column(Integer, nullable=False, default=0)
+    created_at = Column(DateTime(timezone=True), nullable=True)
     updated_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False)
 
     __table_args__ = (

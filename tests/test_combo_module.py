@@ -712,3 +712,186 @@ const sandbox = {
     probe_file.write_text(probe_code, encoding="utf-8")
     proc = subprocess.run([node_bin, str(probe_file)], capture_output=True, text=True, encoding="utf-8")
     assert proc.returncode == 0, f"combo UI v2 probe failed: {proc.stderr}\n{proc.stdout}"
+
+
+@pytest.mark.asyncio
+async def test_combo_created_at_immutable_on_recheck_and_consensus():
+    """created_at (added_at_msk) фиксируется при первом добавлении и не перезаписывается при повторных сканах/подтверждениях."""
+    from core.db.combo_repo import recompute_combo_consensus, record_combo_report
+
+    engine = await create_test_pg_engine()
+    await init_db(engine)
+    msk_tz = timezone(timedelta(hours=3))
+    t1_utc = datetime(2026, 12, 12, 8, 10, tzinfo=msk_tz).astimezone(timezone.utc)
+    t2_utc = datetime(2026, 12, 12, 12, 0, tzinfo=msk_tz).astimezone(timezone.utc)
+    day = "2026-12-12"
+    seq = ["poison", "gunshot", "knife", "punchChest", "kickBalls"]
+
+    try:
+        # 1-й репорт в 08:10 МСК
+        await record_combo_report(
+            engine,
+            day_msk=day,
+            boss_id=5,
+            combo_mode="pacansky",
+            sender_id=1001,
+            sender_name="u1",
+            message_id=1,
+            sequence=seq,
+            reported_at=t1_utc,
+        )
+        r1 = await recompute_combo_consensus(engine, day_msk=day, boss_id=5, combo_mode="pacansky", boss_name="Шайба")
+        assert r1 is not None
+        assert r1["added_at_msk"] == "08:10"
+
+        # 2-й репорт в 12:00 МСК -> created_at / added_at_msk остается 08:10, updated_at обновляется
+        await record_combo_report(
+            engine,
+            day_msk=day,
+            boss_id=5,
+            combo_mode="pacansky",
+            sender_id=1002,
+            sender_name="u2",
+            message_id=2,
+            sequence=seq,
+            reported_at=t2_utc,
+        )
+        r2 = await recompute_combo_consensus(engine, day_msk=day, boss_id=5, combo_mode="pacansky", boss_name="Шайба")
+        assert r2 is not None
+        assert r2["confirmations_count"] == 2
+        assert r2["added_at_msk"] == "08:10"
+    finally:
+        await dispose_test_pg_engine(engine)
+
+
+def test_combo_execution_check_keys_and_resources_matrix():
+    """Проверяет раздельную и совместную блокировку по ключам и ресурсам, а также пропуск ключей в активном бою."""
+    from client.api.combo import compute_combo_execution_check
+
+    base_item = {
+        "boss_id": 5,
+        "boss_name": "Шайба",
+        "combo_mode": "pacansky",
+        "sequence": ["poison", "kickBalls", "kickBalls"],
+        "cost_breakdown": {"poison_count": 1, "gunshot_count": 0, "knife_count": 0, "melee_resets_count": 1},
+    }
+
+    # 1. Хватает ресурсов, не хватает ключей -> has_enough_resources=True, has_enough_keys=False
+    ec_no_keys = compute_combo_execution_check(
+        base_item,
+        {
+            "rubles": 10,
+            "weapons": {"poison": 2, "gunshot": 0, "knife": 0},
+            "active_battle": {"boss_id": 0},
+            "bosses": {"5": {"owned_keys": 1, "required_keys": 3, "required_combo_keys": {"pacansky": 0}, "daily_wins": 0, "daily_limit": 7}},
+        },
+    )
+    assert ec_no_keys["has_enough_resources"] is True
+    assert ec_no_keys["has_enough_keys"] is False
+    assert ec_no_keys["keys_required"] == 3
+    assert ec_no_keys["keys_owned"] == 1
+    assert ec_no_keys["blocking_reason"] == "insufficient_keys"
+
+    # 2. Не хватает ресурсов, хватает ключей -> has_enough_resources=False, has_enough_keys=True
+    ec_no_res = compute_combo_execution_check(
+        base_item,
+        {
+            "rubles": 10,
+            "weapons": {"poison": 0, "gunshot": 0, "knife": 0},
+            "active_battle": {"boss_id": 0},
+            "bosses": {"5": {"owned_keys": 5, "required_keys": 3, "required_combo_keys": {"pacansky": 0}, "daily_wins": 0, "daily_limit": 7}},
+        },
+    )
+    assert ec_no_res["has_enough_resources"] is False
+    assert ec_no_res["has_enough_keys"] is True
+    assert ec_no_res["blocking_reason"] == "insufficient_resources"
+
+    # 3. Активный бой с тем же боссом и режимом комбо при owned_keys=0 -> has_enough_keys=True
+    ec_same_battle = compute_combo_execution_check(
+        base_item,
+        {
+            "rubles": 10,
+            "weapons": {"poison": 2, "gunshot": 0, "knife": 0},
+            "active_battle": {"boss_id": 5, "combo_mode": "pacansky"},
+            "bosses": {"5": {"owned_keys": 0, "required_keys": 3, "required_combo_keys": {"pacansky": 0}, "daily_wins": 0, "daily_limit": 7}},
+        },
+    )
+    assert ec_same_battle["is_same_battle"] is True
+    assert ec_same_battle["has_enough_keys"] is True
+    assert ec_same_battle["blocking_reason"] is None
+
+
+def test_combo_ui_v3_fist_svg_keys_lock_and_added_at_msk(tmp_path: Path):
+    """Проверяет inline SVG кулака в затратах, disabled 'Не хватает ключей' и приоритет added_at_msk."""
+    import shutil
+    import subprocess
+
+    node_bin = shutil.which("node")
+    assert node_bin
+
+    probe_code = r'''
+const fs = require("fs");
+const vm = require("vm");
+const comboCode = fs.readFileSync("web/static/js/combo.js", "utf8").replace(/\r\n?/g, "\n");
+const dom = {
+  "combo-day-title": { textContent: "" },
+  "combo-reset-timer": { textContent: "" },
+  "combo-daily-list": { innerHTML: "", querySelectorAll: () => [] },
+  "btn-combo-refresh": { disabled: false, textContent: "Обновить", addEventListener: () => {} },
+  "combo-search-input": { addEventListener: () => {} },
+  "combo-only-solved": { addEventListener: () => {} },
+};
+const sandbox = {
+  document: { readyState: "complete", getElementById: (id) => dom[id] || null, querySelectorAll: () => [] },
+  window: { confirm: () => true },
+  setInterval: () => 1,
+  clearInterval: () => {},
+  escapeHtml: (s) => String(s ?? ""),
+  resolveAppAssetUrl: (u) => u,
+  showToast: () => {},
+  apiFetch: async () => ({
+    success: true,
+    day_msk: "2026-12-12",
+    seconds_until_reset: 1200,
+    items: [
+      {
+        boss_id: 5,
+        boss_name: "Шайба",
+        combo_mode: "pacansky",
+        is_solved: true,
+        confirmations_count: 2,
+        verification_status: "verified",
+        added_at_msk: "08:10",
+        updated_at_msk: "12:00",
+        cost_rubles: 21,
+        cost_breakdown: { poison_count: 1, gunshot_count: 0, knife_count: 0, melee_resets_count: 2 },
+        rewards: { authority: 4000, length: 10 },
+        steps_labeled: Array.from({ length: 10 }, () => ({ step: "poison", label: "Яд" })),
+        execution_check: {
+          has_enough_resources: true,
+          has_enough_keys: false,
+          keys_required: 3,
+          keys_owned: 1,
+          blocking_reason: "insufficient_keys",
+          blocking_message: "Не хватает ключей",
+        },
+      },
+    ],
+  }),
+  console,
+};
+
+(async () => {
+  vm.runInNewContext(comboCode, sandbox);
+  await sandbox.loadComboDaily();
+  const out = dom["combo-daily-list"].innerHTML;
+  if (!out.includes("<svg ") || !out.includes("combo-fist-svg")) throw new Error("Expected inline fist SVG in cost breakdown");
+  if (!out.includes("disabled") || !out.includes("Не хватает ключей")) throw new Error("Expected disabled 'Не хватает ключей' button");
+  if (!out.includes("08:10 МСК")) throw new Error("Expected added_at_msk '08:10 МСК' badge");
+  if (out.includes(">12:00 МСК<")) throw new Error("Must display added_at_msk, not updated_at_msk as badge text");
+})().catch((e) => { console.error(e); process.exit(1); });
+'''
+    probe_file = tmp_path / "combo_ui_v3_probe.js"
+    probe_file.write_text(probe_code, encoding="utf-8")
+    proc = subprocess.run([node_bin, str(probe_file)], capture_output=True, text=True, encoding="utf-8")
+    assert proc.returncode == 0, f"combo UI v3 probe failed: {proc.stderr}\n{proc.stdout}"

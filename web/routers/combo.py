@@ -115,6 +115,7 @@ async def _build_combo_user_context(account_id: int) -> Dict[str, Any]:
                             owned_k = int(keys_map.get(str(req_k_bid), 0)) if req_k_bid is not None else None
                             ctx["bosses"][str(bid)] = {
                                 "owned_keys": owned_k,
+                                "keys_boss_name": str(b_meta.get("requiredKeyBossName") or b_meta.get("keyBoss") or ""),
                                 "required_keys": int(b_meta.get("requiredKeysCount") or 0),
                                 "required_keys_by_mode": {
                                     mk: int((mv or {}).get("keys") or b_meta.get("requiredKeysCount") or 0)
@@ -151,6 +152,7 @@ async def _build_combo_user_context(account_id: int) -> Dict[str, Any]:
                     continue
                 ctx["bosses"][str(bid)] = {
                     "owned_keys": b_item.get("availableKeys"),
+                    "keys_boss_name": str(b_item.get("requiredKeyBossName") or b_item.get("keyBoss") or ""),
                     "required_keys": int(b_item.get("requiredKeysCount") or 0),
                     "required_keys_by_mode": {
                         mk: int((mv or {}).get("keys") or b_item.get("requiredKeysCount") or 0)

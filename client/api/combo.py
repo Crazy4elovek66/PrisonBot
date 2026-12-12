@@ -415,14 +415,22 @@ def compute_combo_execution_check(
 
     bosses_meta = ctx.get("bosses") if isinstance(ctx.get("bosses"), dict) else {}
     b_ctx = bosses_meta.get(str(boss_id)) if isinstance(bosses_meta.get(str(boss_id)), dict) else {}
-    owned_keys = int(b_ctx.get("owned_keys") or 0) if "owned_keys" in b_ctx else None
+    owned_keys_raw = b_ctx.get("owned_keys") if "owned_keys" in b_ctx else None
     req_combo_keys = int(((b_ctx.get("required_combo_keys") or {}).get(combo_mode)) or 0)
     req_fight_keys = int(((b_ctx.get("required_keys_by_mode") or {}).get("pacansky")) or b_ctx.get("required_keys") or 0)
     total_keys_need = req_combo_keys + req_fight_keys
     daily_wins = int(b_ctx.get("daily_wins") or 0)
     daily_limit = int(b_ctx.get("daily_limit") or 0)
+    keys_boss_name = str(b_ctx.get("keys_boss_name") or "")
 
     is_same_battle = bool(active_bid and active_bid == boss_id and (not active_cm or active_cm == combo_mode))
+    keys_required = 0 if is_same_battle else total_keys_need
+    keys_owned = int(owned_keys_raw or 0) if owned_keys_raw is not None else 0
+    has_enough_keys = (
+        True
+        if (is_same_battle or owned_keys_raw is None or total_keys_need <= 0)
+        else (keys_owned >= total_keys_need)
+    )
 
     blocking_reason: Optional[str] = None
     blocking_message = ""
@@ -438,15 +446,17 @@ def compute_combo_execution_check(
     elif not has_enough_resources:
         blocking_reason = "insufficient_resources"
         parts = [f"{m['label']} {m['need']} (есть {m['have']})" for m in missing_resources]
+        if not has_enough_keys:
+            parts.append(f"Ключи: {keys_owned}/{keys_required}")
         blocking_message = f"Нужно: {', '.join(parts)}"
     elif not is_same_battle and daily_limit > 0 and daily_wins >= daily_limit:
         blocking_reason = "daily_limit_reached"
         blocking_message = f"Достигнут суточный лимит побед над боссом «{boss_name}» ({daily_wins}/{daily_limit})."
-    elif not is_same_battle and owned_keys is not None and total_keys_need > 0 and owned_keys < total_keys_need:
+    elif not has_enough_keys:
         blocking_reason = "insufficient_keys"
         blocking_message = (
-            f"Не хватает ключей для босса «{boss_name}» ({mode_ru}): "
-            f"нужно {total_keys_need}, у вас {owned_keys}."
+            f"Не хватает ключей для атаки босса «{boss_name}»: "
+            f"нужно {keys_required}, у вас {keys_owned}."
         )
     elif str(item.get("verification_status") or "") == "conflict":
         blocking_reason = "conflict_warning"
@@ -456,6 +466,10 @@ def compute_combo_execution_check(
         "required": required,
         "missing_resources": missing_resources,
         "has_enough_resources": has_enough_resources,
+        "has_enough_keys": has_enough_keys,
+        "keys_required": keys_required,
+        "keys_owned": keys_owned,
+        "keys_boss_name": keys_boss_name,
         "is_same_battle": is_same_battle,
         "blocking_reason": blocking_reason,
         "blocking_message": blocking_message,

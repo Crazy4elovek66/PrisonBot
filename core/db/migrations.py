@@ -424,19 +424,38 @@ def _migrate_daily_boss_combos(connection) -> None:
                 verification_status VARCHAR(24) NOT NULL DEFAULT 'unverified',
                 confirmations_count INTEGER NOT NULL DEFAULT 0,
                 conflict_variants_count INTEGER NOT NULL DEFAULT 0,
+                created_at {"TIMESTAMPTZ DEFAULT NULL" if _is_pg(connection) else "DATETIME DEFAULT NULL"},
                 updated_at {ts_col}
             )
             """
         )
     )
     existing_combo_cols = _get_columns(connection, "daily_boss_combos")
+    created_col_def = "TIMESTAMPTZ DEFAULT NULL" if _is_pg(connection) else "DATETIME DEFAULT NULL"
     for col_name, col_def in (
         ("verification_status", "VARCHAR(24) NOT NULL DEFAULT 'unverified'"),
         ("confirmations_count", "INTEGER NOT NULL DEFAULT 0"),
         ("conflict_variants_count", "INTEGER NOT NULL DEFAULT 0"),
+        ("created_at", created_col_def),
     ):
         if existing_combo_cols and col_name not in existing_combo_cols:
             connection.execute(text(f"ALTER TABLE daily_boss_combos ADD COLUMN {col_name} {col_def}"))
+
+    # Backfill created_at для уже сохраненных комбинаций из самого раннего репорта или updated_at
+    connection.execute(
+        text(
+            """
+            UPDATE daily_boss_combos AS c
+            SET created_at = COALESCE(
+                (SELECT MIN(r.reported_at)
+                 FROM daily_combo_reports AS r
+                 WHERE r.day_msk = c.day_msk AND r.boss_id = c.boss_id AND r.combo_mode = c.combo_mode),
+                c.updated_at
+            )
+            WHERE c.created_at IS NULL AND c.sequence_json IS NOT NULL AND c.sequence_json <> '[]'
+            """
+        )
+    )
 
     connection.execute(text("CREATE INDEX IF NOT EXISTS ix_daily_boss_combos_day_msk ON daily_boss_combos (day_msk);"))
     connection.execute(text("CREATE INDEX IF NOT EXISTS ix_daily_boss_combos_boss_id ON daily_boss_combos (boss_id);"))

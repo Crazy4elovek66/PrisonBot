@@ -7002,6 +7002,10 @@ svg.ui-svg-icon {
   vertical-align: middle;
   flex-shrink: 0;
 }
+.combo-fist-svg {
+  display: inline-block;
+  filter: drop-shadow(0 1px 1px rgba(0, 0, 0, 0.45));
+}
 .combo-missing-note {
   font-size: 11px;
   color: #f87171;
