@@ -757,7 +757,7 @@ async def test_pending_auth_onboarding_status_guard_exclusion_snapshot_and_start
 
 
 @pytest.mark.asyncio
-async def test_webapp_open_tracking_admin_format_and_inline_inputs():
+async def test_webapp_open_tracking_admin_format_and_inline_inputs(monkeypatch):
     """Проверяет трекинг last_webapp_open_at (изоляция + throttle), формат админки и CSS инлайн-полей."""
     from datetime import datetime, timezone
     from pathlib import Path
@@ -789,7 +789,8 @@ async def test_webapp_open_tracking_admin_format_and_inline_inputs():
         # Другой аккаунт изолирован и не заблокирован throttle первого
         assert await touch_webapp_open(2, opened_at=t1, throttle_sec=60.0, engine=engine) is True
 
-        headers = {"X-Admin-Token": settings.WEB_ADMIN_TOKEN}
+        monkeypatch.setattr(settings, "WEB_ADMIN_TOKEN", "ci-test-admin-token")
+        headers = {"X-Admin-Token": "ci-test-admin-token"}
         transport = ASGITransport(app=app)
         async with AsyncClient(transport=transport, base_url="http://test") as client:
             # Сбросим #2 в None для проверки формата '-' в админке
