@@ -590,6 +590,7 @@ async function loadOverview() {
   renderGuards(data.guards || []);
   renderStatusGuard(data.status_guard || {});
   loadAdminAppearance().catch(() => {});
+  loadAdminFeatureFlags().catch(() => {});
   if (_activeAdminTab === "modules") {
     loadAdminEvents().catch(() => {});
     loadAdminCatalogStatus().catch(() => {});
@@ -639,6 +640,122 @@ async function loadAdminAppearance() {
   return appCfg;
 }
 
+const _FF_STAGE_LABELS = {
+  off: "Выкл",
+  beta: "Бета",
+  public: "Всем",
+};
+
+function renderAdminFeatureFlags(data) {
+  const testersEl = document.getElementById("admin-beta-testers-list");
+  const flagsEl = document.getElementById("admin-feature-flags-list");
+  const testers = Array.isArray(data?.beta_testers) ? data.beta_testers : [];
+  const flags = Array.isArray(data?.flags) ? data.flags : [];
+
+  if (testersEl) {
+    testersEl.innerHTML = testers.length
+      ? testers
+          .map(
+            (t) =>
+              `<span class="admin-beta-chip"><span>${escapeHtml(t)}</span><button type="button" class="admin-beta-chip-remove" data-remove-tester="${escapeHtml(t)}" title="Удалить тестера">x</button></span>`
+          )
+          .join("")
+      : '<span class="admin-muted">Список бета-тестеров пуст</span>';
+
+    testersEl.querySelectorAll("[data-remove-tester]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const target = btn.getAttribute("data-remove-tester");
+        if (!target) return;
+        try {
+          const updated = await adminFetch("/beta-testers", {
+            method: "POST",
+            body: JSON.stringify({ remove: target }),
+          });
+          renderAdminFeatureFlags(updated);
+          showAdminToast(`Тестер ${target} удален`);
+        } catch (err) {
+          showAdminToast(err.message || "Ошибка обновления тестеров", "err");
+        }
+      });
+    });
+  }
+
+  if (flagsEl) {
+    flagsEl.innerHTML = flags.length
+      ? flags
+          .map((f) => {
+            const eff = String(f.effective_stage || "off");
+            const isOverridden = Boolean(f.override_stage);
+            const resetBtn = isOverridden
+              ? `<button type="button" class="admin-btn admin-btn-ghost admin-btn-sm" data-ff-reset="${escapeHtml(f.key)}">Сбросить</button>`
+              : "";
+            return `
+              <div class="admin-ff-row">
+                <div class="admin-ff-info">
+                  <div class="admin-ff-title-row">
+                    <span class="admin-ff-label">${escapeHtml(f.label || f.key)}</span>
+                    <span class="admin-ff-key">${escapeHtml(f.key)}</span>
+                    <span class="admin-pill">${escapeHtml(_FF_STAGE_LABELS[eff] || eff)}</span>
+                  </div>
+                  <div class="admin-ff-desc">${escapeHtml(f.description || "")}</div>
+                </div>
+                <div class="admin-ff-controls">
+                  <div class="admin-ff-seg" role="group" aria-label="Стадия ${escapeHtml(f.key)}">
+                    <button type="button" class="admin-ff-seg-btn ${eff === "off" ? "active" : ""}" data-ff-key="${escapeHtml(f.key)}" data-stage="off">Выкл</button>
+                    <button type="button" class="admin-ff-seg-btn ${eff === "beta" ? "active" : ""}" data-ff-key="${escapeHtml(f.key)}" data-stage="beta">Бета</button>
+                    <button type="button" class="admin-ff-seg-btn ${eff === "public" ? "active" : ""}" data-ff-key="${escapeHtml(f.key)}" data-stage="public">Всем</button>
+                  </div>
+                  ${resetBtn}
+                </div>
+              </div>
+            `;
+          })
+          .join("")
+      : '<div class="admin-muted">Нет зарегистрированных флагов</div>';
+
+    flagsEl.querySelectorAll("[data-ff-key]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const key = btn.getAttribute("data-ff-key");
+        const stage = btn.getAttribute("data-stage");
+        if (!key || !stage) return;
+        try {
+          const updated = await adminFetch(`/feature-flags/${encodeURIComponent(key)}`, {
+            method: "POST",
+            body: JSON.stringify({ stage }),
+          });
+          renderAdminFeatureFlags(updated);
+          showAdminToast(`Флаг ${key}: ${_FF_STAGE_LABELS[stage] || stage}`);
+        } catch (err) {
+          showAdminToast(err.message || "Ошибка обновления флага", "err");
+        }
+      });
+    });
+
+    flagsEl.querySelectorAll("[data-ff-reset]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const key = btn.getAttribute("data-ff-reset");
+        if (!key) return;
+        try {
+          const updated = await adminFetch(`/feature-flags/${encodeURIComponent(key)}`, {
+            method: "POST",
+            body: JSON.stringify({ stage: "reset" }),
+          });
+          renderAdminFeatureFlags(updated);
+          showAdminToast(`Флаг ${key} сброшен к значению по умолчанию`);
+        } catch (err) {
+          showAdminToast(err.message || "Ошибка сброса флага", "err");
+        }
+      });
+    });
+  }
+}
+
+async function loadAdminFeatureFlags() {
+  const data = await adminFetch("/feature-flags");
+  renderAdminFeatureFlags(data);
+  return data;
+}
+
 function initAdminUi() {
   document.querySelectorAll(".admin-tab").forEach((tab) => {
     tab.addEventListener("click", () => {
@@ -650,6 +767,7 @@ function initAdminUi() {
       if (target === "modules") {
         loadAdminEvents();
         loadAdminCatalogStatus();
+        loadAdminFeatureFlags().catch(() => {});
       }
       if (target === "audit") {
         if (_activeAuditSubtab === "users") loadUserActionsAudit();
@@ -721,6 +839,23 @@ function initAdminUi() {
       cb.checked = !cb.checked;
       renderAdminAppearanceState({ season: cb.checked ? "winter" : "none" });
       showAdminToast(err.message || "Ошибка переключения темы", "err");
+    }
+  });
+
+  document.getElementById("btn-add-beta-tester")?.addEventListener("click", async () => {
+    const inp = document.getElementById("admin-beta-tester-input");
+    const val = String(inp?.value || "").trim();
+    if (!val) return;
+    try {
+      const updated = await adminFetch("/beta-testers", {
+        method: "POST",
+        body: JSON.stringify({ add: val }),
+      });
+      if (inp) inp.value = "";
+      renderAdminFeatureFlags(updated);
+      showAdminToast(`Бета-тестер ${val} добавлен`);
+    } catch (err) {
+      showAdminToast(err.message || "Ошибка добавления тестера", "err");
     }
   });
 

@@ -643,3 +643,150 @@ svg.ui-svg-icon {
   color: #94a3b8;
 }
 
+.admin-beta-testers-box {
+  margin-bottom: 14px;
+  padding: 12px;
+  border-radius: 10px;
+  background: rgba(15, 23, 42, 0.45);
+  border: 1px solid rgba(148, 163, 184, 0.16);
+}
+
+.admin-beta-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: #cbd5e1;
+  margin-bottom: 8px;
+}
+
+.admin-beta-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.admin-beta-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 9999px;
+  font-size: 12px;
+  font-weight: 600;
+  background: rgba(245, 158, 11, 0.14);
+  border: 1px solid rgba(245, 158, 11, 0.35);
+  color: #fde68a;
+}
+
+.admin-beta-chip-remove {
+  background: transparent;
+  border: none;
+  color: inherit;
+  cursor: pointer;
+  font-size: 14px;
+  line-height: 1;
+  padding: 0 2px;
+  opacity: 0.75;
+}
+
+.admin-beta-chip-remove:hover {
+  opacity: 1;
+}
+
+.admin-beta-add-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.admin-beta-add-row .admin-input {
+  max-width: 280px;
+}
+
+.admin-feature-flags-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.admin-ff-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px;
+  border-radius: 10px;
+  background: rgba(15, 23, 42, 0.45);
+  border: 1px solid rgba(148, 163, 184, 0.16);
+}
+
+.admin-ff-info {
+  flex: 1 1 260px;
+  min-width: 0;
+}
+
+.admin-ff-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.admin-ff-label {
+  font-weight: 600;
+  font-size: 13px;
+  color: #f8fafc;
+}
+
+.admin-ff-key {
+  font-family: monospace;
+  font-size: 11px;
+  color: #94a3b8;
+}
+
+.admin-ff-desc {
+  font-size: 12px;
+  color: #94a3b8;
+  margin-top: 4px;
+}
+
+.admin-ff-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.admin-ff-seg {
+  display: inline-flex;
+  border-radius: 8px;
+  overflow: hidden;
+  border: 1px solid rgba(148, 163, 184, 0.28);
+}
+
+.admin-ff-seg-btn {
+  background: transparent;
+  color: #94a3b8;
+  border: none;
+  padding: 5px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.admin-ff-seg-btn.active[data-stage="off"] {
+  background: rgba(239, 68, 68, 0.2);
+  color: #fca5a5;
+}
+
+.admin-ff-seg-btn.active[data-stage="beta"] {
+  background: rgba(245, 158, 11, 0.22);
+  color: #fde68a;
+}
+
+.admin-ff-seg-btn.active[data-stage="public"] {
+  background: rgba(34, 197, 94, 0.22);
+  color: #86efac;
+}
+

@@ -92,6 +92,16 @@ class UiAppearanceUpdatePayload(BaseModel):
     winter_garland: Optional[bool] = None
 
 
+class FeatureFlagStagePayload(BaseModel):
+    stage: Optional[str] = None
+
+
+class BetaTestersUpdatePayload(BaseModel):
+    testers: Optional[List[str]] = None
+    add: Optional[str] = None
+    remove: Optional[str] = None
+
+
 def _get_engine():
     return getattr(bot_context, "db_engine", None) or get_engine()
 
@@ -1616,6 +1626,118 @@ async def update_admin_ui_appearance(payload: UiAppearanceUpdatePayload, request
         engine=engine,
     )
     return after
+
+
+@admin_router.get("/feature-flags")
+async def get_admin_feature_flags():
+    """Возвращает список фича-флагов и список бета-тестеров."""
+    from core.feature_flags import (
+        DEFAULT_BETA_TESTERS,
+        get_beta_testers,
+        list_feature_flags_admin_view,
+        load_feature_flags_config,
+    )
+
+    await load_feature_flags_config(engine=_get_engine(), force=True)
+    return {
+        "flags": list_feature_flags_admin_view(),
+        "beta_testers": get_beta_testers(),
+        "default_beta_testers": list(DEFAULT_BETA_TESTERS),
+    }
+
+
+@admin_router.post("/feature-flags/{feature_key}")
+async def update_admin_feature_flag(
+    feature_key: str,
+    payload: FeatureFlagStagePayload,
+    request: Request,
+):
+    """Устанавливает или сбрасывает стадию фича-флага (off, beta, public или сброс)."""
+    from core.feature_flags import (
+        FEATURE_REGISTRY,
+        VALID_STAGES,
+        get_beta_testers,
+        list_feature_flags_admin_view,
+        load_feature_flags_config,
+        set_feature_override,
+    )
+
+    if feature_key not in FEATURE_REGISTRY:
+        raise HTTPException(status_code=404, detail=f"Unknown feature flag: {feature_key}")
+
+    raw_stage = str(payload.stage or "").strip().lower()
+    next_stage: Optional[str] = None if raw_stage in ("", "default", "reset", "none") else raw_stage
+    if next_stage is not None and next_stage not in VALID_STAGES:
+        raise HTTPException(status_code=400, detail=f"Invalid stage: {payload.stage}")
+
+    engine = _get_engine()
+    before_cfg = await load_feature_flags_config(engine=engine, force=True)
+    before_stage = (before_cfg.get("feature_overrides") or {}).get(feature_key)
+    after_cfg = await set_feature_override(feature_key, next_stage, engine=engine)
+
+    await log_admin_action(
+        actor=await get_admin_actor(request),
+        action="set_feature_flag",
+        target=feature_key,
+        before={"stage": before_stage},
+        after={"stage": (after_cfg.get("feature_overrides") or {}).get(feature_key)},
+        ip_address=get_client_ip(request),
+        account_id=1,
+        engine=engine,
+    )
+    return {
+        "success": True,
+        "flags": list_feature_flags_admin_view(),
+        "beta_testers": get_beta_testers(),
+    }
+
+
+@admin_router.post("/beta-testers")
+async def update_admin_beta_testers(
+    payload: BetaTestersUpdatePayload,
+    request: Request,
+):
+    """Обновляет список бета-тестеров (полная замена, добавление или удаление)."""
+    from core.feature_flags import (
+        get_beta_testers,
+        list_feature_flags_admin_view,
+        load_feature_flags_config,
+        normalize_tester_identifier,
+        set_beta_testers,
+    )
+
+    engine = _get_engine()
+    await load_feature_flags_config(engine=engine, force=True)
+    before_list = get_beta_testers()
+
+    if payload.testers is not None:
+        next_list = list(payload.testers)
+    else:
+        next_list = list(before_list)
+        if payload.add:
+            norm_add = normalize_tester_identifier(payload.add)
+            if norm_add and norm_add not in next_list:
+                next_list.append(norm_add)
+        if payload.remove:
+            norm_rem = normalize_tester_identifier(payload.remove)
+            next_list = [t for t in next_list if t != norm_rem]
+
+    after_cfg = await set_beta_testers(next_list, engine=engine)
+    await log_admin_action(
+        actor=await get_admin_actor(request),
+        action="set_beta_testers",
+        target="beta_testers",
+        before={"beta_testers": before_list},
+        after={"beta_testers": after_cfg.get("beta_testers", [])},
+        ip_address=get_client_ip(request),
+        account_id=1,
+        engine=engine,
+    )
+    return {
+        "success": True,
+        "beta_testers": get_beta_testers(),
+        "flags": list_feature_flags_admin_view(),
+    }
 
 
 @admin_router.get("/stats")

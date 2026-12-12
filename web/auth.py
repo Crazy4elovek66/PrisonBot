@@ -21,6 +21,7 @@ class AuthPrincipal:
     actor_type: str
     is_superadmin: bool
     tg_id: Optional[int] = None
+    tg_username: Optional[str] = None
     account_id: Optional[int] = None
     account_status: str = "active"
     role: str = "user"
@@ -430,12 +431,14 @@ async def resolve_auth_principal(
         if parsed is None:
             return None
         user_id = int(parsed["user_id"])
+        tg_username = str((parsed.get("user") or {}).get("username") or "").strip() or None
         admin_tg_id = int(getattr(settings, "ADMIN_TG_ID", 0) or 0)
         if admin_tg_id > 0 and user_id == admin_tg_id:
             return AuthPrincipal(
                 actor_type="tg_superadmin",
                 is_superadmin=True,
                 tg_id=user_id,
+                tg_username=tg_username,
                 account_id=1,
                 account_status="active",
                 role="superadmin",
@@ -447,6 +450,7 @@ async def resolve_auth_principal(
                 actor_type="tg_user",
                 is_superadmin=(acc.role == "superadmin"),
                 tg_id=user_id,
+                tg_username=tg_username or getattr(acc, "owner_username", None),
                 account_id=int(acc.id),
                 account_status=str(acc.status or "active"),
                 role=str(acc.role or "user"),
@@ -456,6 +460,7 @@ async def resolve_auth_principal(
             actor_type="tg_unregistered",
             is_superadmin=False,
             tg_id=user_id,
+            tg_username=tg_username,
             account_id=None,
             account_status="unregistered",
             role="guest",

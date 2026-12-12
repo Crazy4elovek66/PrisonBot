@@ -486,3 +486,84 @@ async def test_api_v1_version_returns_frontend_hash(monkeypatch):
     assert data.get("frontend_hash") == get_frontend_hash()
     assert isinstance(data.get("frontend_hash"), str) and len(data["frontend_hash"]) >= 8
 
+
+def test_beta_bump_and_subsequent_minor_release_lifecycle(tmp_path):
+    """Проверяет <!-- bump: beta -->: публичная версия/история не меняются, beta_build растет, а minor сбрасывает beta_build."""
+    import json
+    import subprocess
+    from scripts.bump_version import ci_release
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+
+    def git(*args):
+        subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, text=True)
+
+    git("init")
+    git("config", "user.email", "test@example.com")
+    git("config", "user.name", "Test")
+
+    (repo / "version.json").write_text(
+        json.dumps(
+            {
+                "version": "3.2.0",
+                "major": 3,
+                "minor": 2,
+                "patch": 0,
+                "last_bump_type": "minor",
+                "summary": "Базовый релиз",
+                "history": [{"version": "3.2.0", "type": "minor", "date": "2026-12-01T10:00:00Z", "summary": "Базовый релиз"}],
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    (repo / "RELEASE_NOTES.md").write_text("<!-- bump: minor -->\nБазовый релиз\n", encoding="utf-8")
+    git("add", ".")
+    git("commit", "-m", "init")
+    git("tag", "-a", "v3.2.0", "-m", "Release v3.2.0 (minor): Базовый релиз")
+
+    out_file = repo / "storage" / "runtime_version.json"
+
+    # 1. Первый beta-деплой
+    (repo / "RELEASE_NOTES.md").write_text("<!-- bump: beta -->\nПервая бета-проверка новой механики.\n", encoding="utf-8")
+    (repo / "feature.py").write_text("x = 1\n", encoding="utf-8")
+    git("add", ".")
+    git("commit", "-m", "beta 1")
+
+    res1 = ci_release(output_path=out_file, repo_dir=repo)
+    assert res1["version"] == "3.2.0"
+    assert res1["bump_type"] == "beta"
+    assert res1["tag_needed"] is False
+    assert res1["beta_build"] == 1
+    assert "Первая бета-проверка" in res1["beta_note"]
+    assert len(res1["history"]) == 1
+    assert res1["history"][0]["version"] == "3.2.0"
+
+    # 2. Второй beta-деплой
+    (repo / "RELEASE_NOTES.md").write_text("<!-- bump: beta -->\nВторая бета-проверка.\n", encoding="utf-8")
+    (repo / "feature.py").write_text("x = 2\n", encoding="utf-8")
+    git("add", ".")
+    git("commit", "-m", "beta 2")
+
+    res2 = ci_release(output_path=out_file, repo_dir=repo)
+    assert res2["version"] == "3.2.0"
+    assert res2["bump_type"] == "beta"
+    assert res2["tag_needed"] is False
+    assert res2["beta_build"] == 2
+    assert "Вторая бета-проверка" in res2["beta_note"]
+
+    # 3. Публичный minor-релиз -> версия 3.3.0, tag_needed=True, beta_build=0
+    (repo / "RELEASE_NOTES.md").write_text("<!-- bump: minor -->\nПубличный запуск новой механики.\n", encoding="utf-8")
+    git("add", ".")
+    git("commit", "-m", "public minor")
+
+    res3 = ci_release(output_path=out_file, repo_dir=repo)
+    assert res3["version"] == "3.3.0"
+    assert res3["bump_type"] == "minor"
+    assert res3["tag_needed"] is True
+    assert res3["beta_build"] == 0
+    assert res3["beta_note"] == ""
+    assert res3["history"][0]["version"] == "3.3.0"
+
+

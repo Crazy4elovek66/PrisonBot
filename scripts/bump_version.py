@@ -175,6 +175,19 @@ def ci_release(
     total_commits_raw = _run_git(["rev-list", "--count", "HEAD"], repo_dir=repo)
     build_number = int(total_commits_raw) if total_commits_raw.isdigit() else max(1, len(parsed_tags) + 1)
 
+    out_target = output_path or (repo / "storage" / "runtime_version.json")
+    existing_out: Optional[Dict[str, Any]] = None
+    if out_target.exists():
+        try:
+            existing_out = get_version_info(version_file=out_target)
+        except Exception:
+            existing_out = None
+
+    beta_build = 0
+    beta_updated_at = ""
+    beta_note = ""
+    deployed_at = now_iso
+
     bump_reason = "seed"
     if not parsed_tags:
         # Сценарий A: тегов v*.*.* ещё нет — берём seed из version.json
@@ -184,6 +197,10 @@ def ci_release(
         tag_needed = True
         summary = str(seed.get("summary") or head_subject).strip()
         history = list(seed.get("history") or [])
+        deployed_at = str(seed.get("deployed_at") or now_iso)
+        beta_build = int(seed.get("beta_build") or 0)
+        beta_updated_at = str(seed.get("beta_updated_at") or "")
+        beta_note = str(seed.get("beta_note") or "")
     else:
         latest_tuple, latest_tag = parsed_tags[0]
         tag_commit = _run_git(["rev-parse", f"{latest_tag}^{{commit}}"], repo_dir=repo)
@@ -195,6 +212,7 @@ def ci_release(
             tag_needed = False
             matching_hist = next((h for h in tag_history if h["version"] == f"{major}.{minor}.{patch}"), None)
             summary = (matching_hist or {}).get("summary") or head_subject
+            deployed_at = (matching_hist or {}).get("date") or str(seed.get("deployed_at") or now_iso)
             history = tag_history
         else:
             # Сценарий C: новые коммиты после latest_tag
@@ -238,23 +256,49 @@ def ci_release(
                 bump_type = "patch"
                 bump_reason = "patch_default"
 
-            if seed_tuple > latest_tuple:
-                major, minor, patch = seed_tuple
+            if bump_type == "beta":
+                major, minor, patch = seed_tuple if seed_tuple > latest_tuple else latest_tuple
+                matching_hist = next((h for h in tag_history if h["version"] == f"{major}.{minor}.{patch}"), None)
+                summary = (matching_hist or {}).get("summary") or str(seed.get("summary") or head_subject)
+                deployed_at = (matching_hist or {}).get("date") or str(seed.get("deployed_at") or now_iso)
+                prev_public_bump = (matching_hist or {}).get("type") or str(seed.get("last_bump_type") or "patch")
+                prev_beta = int(
+                    (existing_out or {}).get("beta_build")
+                    if existing_out and existing_out.get("version") == f"{major}.{minor}.{patch}"
+                    else seed.get("beta_build") or 0
+                )
+                commits_since_tag_raw = _run_git(["rev-list", "--count", f"{latest_tag}..HEAD"], repo_dir=repo)
+                commits_since_tag = int(commits_since_tag_raw) if commits_since_tag_raw.isdigit() else 0
+                beta_build = max(prev_beta + 1, commits_since_tag, 1)
+                beta_updated_at = now_iso
+                _, clean_rn = parse_release_notes_meta(raw_release_notes) if raw_release_notes else (None, "")
+                beta_note = clean_rn or humanize_release_summary(head_subject, changed_files=changed_files)
+                tag_needed = False
+                history = tag_history
+                last_bump_type_out = prev_public_bump
             else:
-                base_dict = {"major": latest_tuple[0], "minor": latest_tuple[1], "patch": latest_tuple[2]}
-                major, minor, patch = compute_next_version(base_dict, bump_type)
+                if seed_tuple > latest_tuple:
+                    major, minor, patch = seed_tuple
+                else:
+                    base_dict = {"major": latest_tuple[0], "minor": latest_tuple[1], "patch": latest_tuple[2]}
+                    major, minor, patch = compute_next_version(base_dict, bump_type)
 
-            subjects = [m.splitlines()[0].strip() for m in msgs if m.strip()]
-            raw_joined = " | ".join(subjects[:5]) if subjects else head_subject
-            summary = ""
-            if raw_release_notes:
-                _, clean_rn = parse_release_notes_meta(raw_release_notes)
-                if clean_rn:
-                    summary = clean_rn
-            if not summary:
-                summary = humanize_release_summary(raw_joined, changed_files=changed_files)
-            tag_needed = True
-            history = tag_history
+                subjects = [m.splitlines()[0].strip() for m in msgs if m.strip()]
+                raw_joined = " | ".join(subjects[:5]) if subjects else head_subject
+                summary = ""
+                if raw_release_notes:
+                    _, clean_rn = parse_release_notes_meta(raw_release_notes)
+                    if clean_rn:
+                        summary = clean_rn
+                if not summary:
+                    summary = humanize_release_summary(raw_joined, changed_files=changed_files)
+                tag_needed = True
+                history = tag_history
+                last_bump_type_out = bump_type
+
+    if bump_reason in ("seed_initial", "same_commit_tag"):
+        matching_hist = next((h for h in history if h.get("version") == f"{major}.{minor}.{patch}"), None)
+        last_bump_type_out = (matching_hist or {}).get("type") or str(seed.get("last_bump_type") or "patch")
 
     new_ver = f"{major}.{minor}.{patch}"
     summary = humanize_release_summary(summary, version=new_ver)
@@ -286,14 +330,17 @@ def ci_release(
         "build_number": build_number,
         "git_sha": head_short,
         "git_branch": branch,
-        "deployed_at": now_iso,
-        "deployed_at_msk": format_version_date_msk(now_iso),
-        "last_bump_type": bump_type,
+        "deployed_at": deployed_at,
+        "deployed_at_msk": format_version_date_msk(deployed_at),
+        "last_bump_type": last_bump_type_out,
         "summary": summary,
         "history": history,
+        "beta_build": beta_build,
+        "beta_updated_at": beta_updated_at,
+        "beta_updated_at_msk": format_version_date_msk(beta_updated_at) if beta_updated_at else "—",
+        "beta_note": beta_note,
     }
 
-    out_target = output_path or (repo / "storage" / "runtime_version.json")
     out_target.parent.mkdir(parents=True, exist_ok=True)
     tmp_target = out_target.with_suffix(".tmp")
     tmp_target.write_text(json.dumps(artifact, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
@@ -342,7 +389,7 @@ def bump_version(
 
     last_sha = str(current.get("git_sha") or "").strip()
 
-    if mode == "bump" and explicit_bump in ("major", "minor", "patch"):
+    if mode == "bump" and explicit_bump in ("major", "minor", "patch", "beta"):
         bump_level = explicit_bump
         commit_subject = summary or f"Релиз ({bump_level})"
     else:
@@ -380,35 +427,50 @@ def bump_version(
 
         commit_subject = summary or (msgs[0] if msgs else f"Обновление ({bump_level})")
 
-    major, minor, patch = compute_next_version(current, bump_level)
-    new_ver = f"{major}.{minor}.{patch}"
-    build_num = int(current.get("build_number", 0) or 0) + 1
+    if bump_level == "beta":
+        updated: Dict[str, Any] = {
+            **current,
+            "git_sha": head_sha,
+            "git_branch": branch,
+            "beta_build": int(current.get("beta_build") or 0) + 1,
+            "beta_updated_at": now_iso,
+            "beta_updated_at_msk": format_version_date_msk(now_iso),
+            "beta_note": commit_subject,
+        }
+    else:
+        major, minor, patch = compute_next_version(current, bump_level)
+        new_ver = f"{major}.{minor}.{patch}"
+        build_num = int(current.get("build_number", 0) or 0) + 1
 
-    history = list(current.get("history") or [])
-    history.insert(0, {
-        "version": new_ver,
-        "type": bump_level,
-        "git_sha": head_sha,
-        "date": now_iso,
-        "date_msk": format_version_date_msk(now_iso),
-        "summary": commit_subject,
-    })
-    history = history[:20]
+        history = list(current.get("history") or [])
+        history.insert(0, {
+            "version": new_ver,
+            "type": bump_level,
+            "git_sha": head_sha,
+            "date": now_iso,
+            "date_msk": format_version_date_msk(now_iso),
+            "summary": commit_subject,
+        })
+        history = history[:20]
 
-    updated: Dict[str, Any] = {
-        "version": new_ver,
-        "major": major,
-        "minor": minor,
-        "patch": patch,
-        "build_number": build_num,
-        "git_sha": head_sha,
-        "git_branch": branch,
-        "deployed_at": now_iso,
-        "deployed_at_msk": format_version_date_msk(now_iso),
-        "last_bump_type": bump_level,
-        "summary": commit_subject,
-        "history": history,
-    }
+        updated = {
+            "version": new_ver,
+            "major": major,
+            "minor": minor,
+            "patch": patch,
+            "build_number": build_num,
+            "git_sha": head_sha,
+            "git_branch": branch,
+            "deployed_at": now_iso,
+            "deployed_at_msk": format_version_date_msk(now_iso),
+            "last_bump_type": bump_level,
+            "summary": commit_subject,
+            "history": history,
+            "beta_build": 0,
+            "beta_updated_at": "",
+            "beta_updated_at_msk": "—",
+            "beta_note": "",
+        }
     target.write_text(json.dumps(updated, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     invalidate_version_cache()
 
@@ -425,7 +487,7 @@ def main() -> None:
     parser.add_argument("--output", default=str(RUNTIME_VERSION_FILE), help="Output JSON path for --ci-release")
     parser.add_argument("--github-output", default=None, help="Path to $GITHUB_OUTPUT")
     parser.add_argument("--repo-dir", default=None, help="Git repository directory")
-    parser.add_argument("--bump", choices=["major", "minor", "patch"], help="Explicit bump level")
+    parser.add_argument("--bump", choices=["major", "minor", "patch", "beta"], help="Explicit bump level")
     parser.add_argument("--stamp-deploy", action="store_true", help="Update git_sha and deployed_at only")
     parser.add_argument("--summary", "--note", dest="summary", default=None, help="Release summary text")
     parser.add_argument("--sync-assets", action="store_true", help="Sync ASSET_VERSION and sw.js cache name")

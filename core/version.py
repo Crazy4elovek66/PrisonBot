@@ -43,10 +43,14 @@ def format_version_date_msk(iso_str: Optional[str]) -> str:
 
 
 def normalize_version_payload(info: Dict[str, Any]) -> Dict[str, Any]:
-    """Нормализует поля дат (deployed_at_msk, history[].date_msk) к формату ДД.ММ.ГГГГ ЧЧ:ММ МСК."""
+    """Нормализует поля дат (deployed_at_msk, history[].date_msk, beta_updated_at_msk) к формату ДД.ММ.ГГГГ ЧЧ:ММ МСК."""
     out = dict(info or {})
     deployed_src = out.get("deployed_at") or out.get("deployed_at_msk")
     out["deployed_at_msk"] = format_version_date_msk(deployed_src)
+    out["beta_build"] = int(out.get("beta_build") or 0)
+    beta_src = out.get("beta_updated_at") or out.get("beta_updated_at_msk")
+    out["beta_updated_at_msk"] = format_version_date_msk(beta_src) if beta_src and str(beta_src).strip() != "—" else "—"
+    out["beta_note"] = str(out.get("beta_note") or "")
     norm_hist: List[Dict[str, Any]] = []
     for item in list(out.get("history") or []):
         if not isinstance(item, dict):
@@ -128,10 +132,14 @@ DEFAULT_VERSION_INFO: Dict[str, Any] = {
     "last_bump_type": "patch",
     "summary": "Автономный клиент PrisonBot",
     "history": [],
+    "beta_build": 0,
+    "beta_updated_at": "",
+    "beta_updated_at_msk": "—",
+    "beta_note": "",
 }
 
 
-_BUMP_TAG_RE = re.compile(r"<!--\s*bump\s*:\s*(major|minor|patch)\s*-->", re.IGNORECASE)
+_BUMP_TAG_RE = re.compile(r"<!--\s*bump\s*:\s*(major|minor|patch|beta)\s*-->", re.IGNORECASE)
 _HTML_COMMENT_RE = re.compile(r"<!--[\s\S]*?-->")
 
 _RU_MAJOR_PATTERNS = [
@@ -190,7 +198,7 @@ _FIX_ONLY_PATTERNS = [
 
 def parse_release_notes_meta(text: Optional[str]) -> Tuple[Optional[str], str]:
     """
-    Извлекает скрытую метку <!-- bump: major|minor|patch --> из RELEASE_NOTES.md
+    Извлекает скрытую метку <!-- bump: major|minor|patch|beta --> из RELEASE_NOTES.md
     и возвращает (explicit_bump_or_None, clean_text_without_html_comments).
     """
     raw = str(text or "")
@@ -313,7 +321,7 @@ def classify_bump_with_reason(
         ):
             return ("major", "explicit_commit_major")
 
-    if rn_explicit in ("major", "minor", "patch"):
+    if rn_explicit in ("major", "minor", "patch", "beta"):
         return (rn_explicit, f"explicit_release_notes_{rn_explicit}")
 
     has_explicit_minor = False

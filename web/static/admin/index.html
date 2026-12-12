@@ -103,6 +103,24 @@
         </div>
         <div id="admin-modules-grid" class="admin-modules-grid"></div>
 
+        <div class="admin-card" id="admin-feature-flags-card" style="margin-top: 16px;">
+          <div class="admin-card-head">
+            <div>
+              <h2 class="admin-card-title">Бета-среда и флаги функций</h2>
+              <p class="admin-card-sub">Управление ранним доступом к новым функциям и списком бета-тестеров (без эмодзи и без перезапуска)</p>
+            </div>
+          </div>
+          <div class="admin-beta-testers-box">
+            <div class="admin-beta-label">Бета-тестеры (username без @ или tg_id)</div>
+            <div id="admin-beta-testers-list" class="admin-beta-chips"></div>
+            <div class="admin-beta-add-row">
+              <input type="text" id="admin-beta-tester-input" class="admin-input" placeholder="Например: crazy4elovek или 123456789" autocomplete="off">
+              <button id="btn-add-beta-tester" type="button" class="admin-btn admin-btn-primary admin-btn-sm">Добавить</button>
+            </div>
+          </div>
+          <div id="admin-feature-flags-list" class="admin-feature-flags-list"></div>
+        </div>
+
         <div class="admin-card" id="admin-catalog-sync-card" style="margin-top: 16px;">
           <div class="admin-card-head">
             <div>

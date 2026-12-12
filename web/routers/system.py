@@ -1,5 +1,6 @@
 import asyncio
 from datetime import datetime, timedelta
+import inspect
 import json
 import logging
 from pathlib import Path
@@ -15,6 +16,7 @@ from sqlalchemy import delete, func, select, update
 
 from client.api.raids import RaidsAPI
 from core.database import get_engine, get_or_create_config, get_session, save_player_snapshot
+from core.feature_flags import get_user_feature_snapshot, load_feature_flags_config
 from core.ui_appearance import DEFAULT_UI_APPEARANCE, get_ui_appearance
 from core.drop_parser import CURRENCY_LABELS, DropParser
 from core.models import (
@@ -58,6 +60,7 @@ from web.deps import (
     get_runtime,
     global_state_hub,
     invalidate_subcaches,
+    resolve_request_user_identity,
 )
 
 logger = logging.getLogger(__name__)
@@ -167,11 +170,30 @@ async def get_system_ping(account_id: int = 1) -> Dict[str, Any]:
 
 
 
+async def _build_user_beta_context(request: Optional[Request], ver_info: Dict[str, Any]) -> Dict[str, Any]:
+    await load_feature_flags_config()
+    tg_username, tg_id = await resolve_request_user_identity(request)
+    snap = get_user_feature_snapshot(tg_username=tg_username, tg_id=tg_id)
+    is_beta = bool(snap.get("is_beta_tester", False))
+    features = dict(snap.get("features") or {})
+    raw_beta_build = int((ver_info or {}).get("beta_build") or 0)
+    public_ver = str((ver_info or {}).get("version") or "3.0.0")
+    beta_build = raw_beta_build if is_beta else 0
+    effective_ui_version = f"{public_ver}-beta.{beta_build}" if (is_beta and beta_build > 0) else public_ver
+    return {
+        "is_beta_tester": is_beta,
+        "features": features,
+        "beta_build": beta_build,
+        "effective_ui_version": effective_ui_version,
+    }
+
+
 @router.get("/state")
 async def get_state(
     account_id: int = 1,
     force: bool = Query(False),
     is_admin: bool = Depends(is_admin_request),
+    request: Request = None,
 ) -> Dict[str, Any]:
     """Возвращает текущее состояние персонажа, конфиг, статус планировщика и счетчики уведомлений."""
     hub = _get_hub(account_id)
@@ -181,6 +203,10 @@ async def get_state(
         if warm is not None:
             cached = dict(warm.data)
             cached["is_admin"] = bool(is_admin)
+            beta_ctx = await _build_user_beta_context(request, cached.get("app_version") or {})
+            cached.update(beta_ctx)
+            if isinstance(cached.get("app_version"), dict):
+                cached["app_version"] = {**cached["app_version"], **beta_ctx}
             return cached
 
     rt = get_runtime(account_id)
@@ -414,6 +440,7 @@ async def get_state(
             "summary": ver_info.get("summary", ""),
             "asset_version": asset_ver,
             "frontend_hash": frontend_hash,
+            "beta_build": int(ver_info.get("beta_build") or 0),
         },
         "snapshot": snap_data,
         "daily_friends_damage": int(daily_fd.get("daily_friends_damage", 0)),
@@ -436,7 +463,9 @@ async def get_state(
         "counts": counts,
     }
     hub.update_slice(account_id, "state", payload, source_tag=tag)
-    return {**payload, "is_admin": bool(is_admin)}
+    beta_ctx = await _build_user_beta_context(request, ver_info)
+    app_ver_out = {**payload["app_version"], **beta_ctx}
+    return {**payload, "app_version": app_ver_out, **beta_ctx, "is_admin": bool(is_admin)}
 
 
 @router.post("/auth/accept-terms")
@@ -499,9 +528,35 @@ async def accept_terms(
 async def get_app_version(request: Request) -> JSONResponse:
     """Текущая версия SemVer, метаданные сборки и история релизов из version.json."""
     from core.version import get_version_info, get_client_asset_version, get_frontend_hash
+
     info = dict(get_version_info() or {})
-    principal = await resolve_auth_principal(request)
-    is_sup = bool(principal and principal.is_superadmin)
+    principal = resolve_auth_principal(request)
+    if inspect.isawaitable(principal):
+        principal = await principal
+    is_sup = bool(principal and getattr(principal, "is_superadmin", False))
+    tg_username = getattr(principal, "tg_username", None) if principal else None
+    tg_id = getattr(principal, "tg_id", None) if principal else None
+    if principal is None:
+        tg_username, tg_id = await resolve_request_user_identity(request)
+
+    await load_feature_flags_config()
+    snap = get_user_feature_snapshot(tg_username=tg_username, tg_id=tg_id)
+    is_beta = bool(snap.get("is_beta_tester", False))
+    features = dict(snap.get("features") or {})
+
+    raw_beta_build = int(info.get("beta_build") or 0)
+    public_ver = str(info.get("version") or "3.0.0")
+    beta_build = raw_beta_build if is_beta else 0
+    effective_ui_version = f"{public_ver}-beta.{beta_build}" if (is_beta and beta_build > 0) else public_ver
+
+    if not is_beta:
+        info["beta_build"] = 0
+        info["beta_updated_at"] = ""
+        info["beta_updated_at_msk"] = "—"
+        info["beta_note"] = ""
+    else:
+        info["beta_build"] = beta_build
+
     full_hist = list(info.get("history") or [])
     history_total = len(full_hist)
     history_truncated = False
@@ -511,7 +566,16 @@ async def get_app_version(request: Request) -> JSONResponse:
     info["history_truncated"] = history_truncated
     info["history_total"] = history_total
     return JSONResponse(
-        content={"success": True, "asset_version": get_client_asset_version(), "frontend_hash": get_frontend_hash(), **info},
+        content={
+            "success": True,
+            "asset_version": get_client_asset_version(),
+            "frontend_hash": get_frontend_hash(),
+            **info,
+            "is_beta_tester": is_beta,
+            "features": features,
+            "beta_build": beta_build,
+            "effective_ui_version": effective_ui_version,
+        },
         headers={"Cache-Control": "no-store"},
     )
 

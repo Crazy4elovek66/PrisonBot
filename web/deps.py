@@ -1,16 +1,18 @@
 import asyncio
 import hmac
+import inspect
 import logging
 import time
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from fastapi import Request
+from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 from fastapi.routing import APIRoute
 
 from bot.handlers import bot_context
 from core.config import settings
 from core.database import get_session
+from core.feature_flags import is_feature_enabled, load_feature_flags_config
 from core.models import ActionLog
 from core.runtime_registry import AccountRuntime, get_account_runtime
 from core.state_hub import state_hub as global_state_hub
@@ -299,3 +301,31 @@ class TenantScopedAPIRoute(APIRoute):
             return await original_route_handler(request)
 
         return custom_route_handler
+
+
+async def resolve_request_user_identity(request: Optional[Request]) -> Tuple[Optional[str], Optional[int]]:
+    """Safely extracts (tg_username, tg_id) from a FastAPI Request."""
+    if request is None:
+        return None, None
+    try:
+        principal = await resolve_auth_principal(request)
+    except Exception:
+        principal = None
+    if principal is None:
+        return None, None
+    return getattr(principal, "tg_username", None), getattr(principal, "tg_id", None)
+
+
+def require_feature(feature_key: str):
+    """FastAPI dependency returning quiet HTTP 404 when a feature flag is disabled for the caller."""
+
+    async def _dependency(request: Request) -> None:
+        await load_feature_flags_config()
+        ident = resolve_request_user_identity(request)
+        if inspect.isawaitable(ident):
+            ident = await ident
+        tg_username, tg_id = ident
+        if not is_feature_enabled(feature_key, tg_username=tg_username, tg_id=tg_id):
+            raise HTTPException(status_code=404, detail="Not Found")
+
+    return _dependency

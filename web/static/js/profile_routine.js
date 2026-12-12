@@ -5,9 +5,12 @@
 // --- 4.1 Base State & Config ---
 function renderAppVersionBadge(verInfo) {
   if (!verInfo || typeof verInfo !== "object") return;
+  if (typeof window.setFeatureContext === "function" && (verInfo.features || verInfo.is_beta_tester !== undefined)) {
+    window.setFeatureContext(verInfo);
+  }
   const badge = document.getElementById("app-version-badge");
   if (!badge) return;
-  const ver = String(verInfo.version || "3.0.0");
+  const ver = String(verInfo.effective_ui_version || verInfo.version || "3.0.0");
   const sha = verInfo.git_sha ? ` · #${String(verInfo.git_sha).slice(0, 7)}` : "";
   badge.textContent = `Автономный клиент · v${ver}`;
   badge.title = `Версия v${ver}${sha}${verInfo.deployed_at ? " (" + verInfo.deployed_at + ")" : ""}`;
@@ -268,6 +271,9 @@ function _syncHudStatusBadge(isPaused, isSleeping, isError) {
 function applyStateData(data) {
   if (!data || !data.success) return;
   liveSlices.data.state = data;
+  if (typeof window.setFeatureContext === "function" && (data.features || data.is_beta_tester !== undefined)) {
+    window.setFeatureContext(data);
+  }
   syncTermsModal(data);
   if (data.thoughts) {
     syncThoughtsCard(data.thoughts);
@@ -323,8 +329,9 @@ function applyStateData(data) {
 
   const notifRev = data && data.domain_revisions ? data.domain_revisions.notifications : undefined;
   updateNotificationCounts(data.counts || {}, { revision: notifRev });
-  if (data.asset_version || data.frontend_hash) {
-    checkUiAssetVersion(data.asset_version, data.frontend_hash);
+  if (data.asset_version || data.frontend_hash || data.effective_ui_version || (data.app_version && data.app_version.effective_ui_version)) {
+    const effUiVer = data.effective_ui_version || (data.app_version && data.app_version.effective_ui_version) || (data.app_version && data.app_version.version) || "";
+    checkUiAssetVersion(data.asset_version, data.frontend_hash, effUiVer);
   }
   syncAllVisibleCounters(data);
   if (typeof window !== "undefined" && typeof CustomEvent === "function") {
@@ -337,12 +344,27 @@ function applyStateData(data) {
 let _dismissedAssetVersion = null;
 let _initialFrontendHash = (typeof window !== "undefined" && window.__INITIAL_FRONTEND_HASH__) || null;
 let _dismissedFrontendHash = null;
+let _initialEffectiveUiVersion = null;
+let _dismissedEffectiveUiVersion = null;
 
-function checkUiAssetVersion(serverAssetVersion, serverFrontendHash) {
+function checkUiAssetVersion(serverAssetVersion, serverFrontendHash, serverEffectiveUiVersion) {
   const srv = String(serverAssetVersion || "").trim();
   const srvHash = String(serverFrontendHash || "").trim();
+  const srvEff = String(serverEffectiveUiVersion || "").trim();
   const banner = typeof document !== "undefined" ? document.getElementById("ui-update-banner") : null;
   if (!banner) return;
+
+  if (srvEff) {
+    if (!_initialEffectiveUiVersion) {
+      _initialEffectiveUiVersion = srvEff;
+    } else if (srvEff !== _initialEffectiveUiVersion && _dismissedEffectiveUiVersion !== srvEff) {
+      banner.dataset.serverEffectiveUiVersion = srvEff;
+      if (srvHash) banner.dataset.serverFrontendHash = srvHash;
+      if (srv) banner.dataset.serverAssetVersion = srv;
+      banner.style.display = "flex";
+      return;
+    }
+  }
 
   if (srvHash) {
     if (!_initialFrontendHash) {
