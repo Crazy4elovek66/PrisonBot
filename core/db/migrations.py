@@ -110,6 +110,7 @@ def _migrate_bot_configs(connection) -> None:
         ("admin_disabled_modules", "TEXT DEFAULT '[]' NOT NULL"),
         ("tg_notifications_enabled", "BOOLEAN DEFAULT 1 NOT NULL"),
         ("tg_notify_modules", "JSON DEFAULT '{}' NOT NULL"),
+        ("skip_combo_confirm", "BOOLEAN DEFAULT 0 NOT NULL"),
     ]
 
     for col_name, col_type in col_defs:

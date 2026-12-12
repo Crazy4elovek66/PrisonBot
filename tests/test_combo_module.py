@@ -895,3 +895,169 @@ const sandbox = {
     probe_file.write_text(probe_code, encoding="utf-8")
     proc = subprocess.run([node_bin, str(probe_file)], capture_output=True, text=True, encoding="utf-8")
     assert proc.returncode == 0, f"combo UI v3 probe failed: {proc.stderr}\n{proc.stdout}"
+
+
+@pytest.mark.asyncio
+async def test_skip_combo_confirm_per_account_persistence(monkeypatch):
+    """Настройка skip_combo_confirm по умолчанию False и сохраняется строго per-account."""
+    engine = await create_test_pg_engine()
+    await init_db(engine)
+    async with engine.begin() as conn:
+        from sqlalchemy import text
+        await conn.execute(text("DELETE FROM accounts"))
+    from core.database import get_session
+    async with get_session(engine) as session:
+        session.add(Account(id=1, phone="+79990000101", nickname="acc1"))
+        session.add(Account(id=2, phone="+79990000102", nickname="acc2"))
+
+    from core.db.engine import reset_engine_cache
+    orig_engine = bot_context.db_engine
+    bot_context.db_engine = engine
+    monkeypatch.setattr(settings, "WEB_ADMIN_TOKEN", "test_pref_admin")
+    monkeypatch.setattr("core.database.get_engine", lambda: engine)
+    monkeypatch.setattr("web.routers.combo.get_engine", lambda: engine)
+    monkeypatch.setattr("core.runtime_registry.get_lifecycle_manager", lambda: None)
+
+    try:
+        headers = {"X-Admin-Token": "test_pref_admin"}
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            r1 = await client.get("/api/v1/combo/daily?account_id=1", headers=headers)
+            assert r1.status_code == 200
+            assert r1.json()["user_context"]["skip_combo_confirm"] is False
+
+            r_pref = await client.post("/api/v1/combo/preferences?account_id=1", json={"skip_combo_confirm": True}, headers=headers)
+            assert r_pref.status_code == 200
+            assert r_pref.json()["skip_combo_confirm"] is True
+
+            r1_after = await client.get("/api/v1/combo/daily?account_id=1", headers=headers)
+            r2_after = await client.get("/api/v1/combo/daily?account_id=2", headers=headers)
+            assert r1_after.json()["user_context"]["skip_combo_confirm"] is True
+            assert r2_after.json()["user_context"]["skip_combo_confirm"] is False
+    finally:
+        bot_context.db_engine = orig_engine
+        await dispose_test_pg_engine(engine)
+        reset_engine_cache()
+
+
+def test_combo_inapp_confirm_modal_no_native_confirm_and_no_ctrl_shift_r(tmp_path: Path):
+    """Проверяет отсутствие window.confirm и Ctrl+Shift+R, а также логику модалки и чекбокса в Node vm."""
+    import shutil
+    import subprocess
+
+    combo_js = Path("web/static/js/combo.js").read_text(encoding="utf-8")
+    html = Path("web/static/index.html").read_text(encoding="utf-8")
+    assert "window.confirm(" not in combo_js and "confirm(" not in combo_js
+    assert "Ctrl+Shift+R" not in html and "CTRL+SHIFT+R" not in html
+    assert 'id="btn-ui-update-apply"' in html
+    assert "Вышло обновление" in html
+
+    node_bin = shutil.which("node")
+    assert node_bin
+
+    probe_code = r'''
+const fs = require("fs");
+const vm = require("vm");
+const comboCode = fs.readFileSync("web/static/js/combo.js", "utf8").replace(/\r\n?/g, "\n");
+
+const listeners = {};
+const dom = {
+  "combo-day-title": { textContent: "" },
+  "combo-reset-timer": { textContent: "" },
+  "combo-daily-list": {
+    innerHTML: "",
+    querySelectorAll: (sel) => {
+      if (sel === ".btn-combo-execute") {
+        return [{
+          disabled: false,
+          getAttribute: (k) => (k === "data-boss-id" ? "5" : (k === "data-cmode" ? "pacansky" : "0")),
+          addEventListener: (ev, fn) => { listeners[ev] = fn; },
+        }];
+      }
+      return [];
+    },
+  },
+  "btn-combo-refresh": { disabled: false, textContent: "Обновить", addEventListener: () => {} },
+  "combo-search-input": { addEventListener: () => {} },
+  "combo-only-solved": { addEventListener: () => {} },
+};
+
+const lsStore = {};
+let confirmCalls = 0;
+let nextConfirmAns = { confirmed: false, dontAsk: false };
+const executedPayloads = [];
+
+const sandbox = {
+  document: { readyState: "complete", getElementById: (id) => dom[id] || null, querySelectorAll: () => [] },
+  localStorage: {
+    getItem: (k) => lsStore[k] ?? null,
+    setItem: (k, v) => { lsStore[k] = String(v); },
+    removeItem: (k) => { delete lsStore[k]; },
+  },
+  setInterval: () => 1,
+  clearInterval: () => {},
+  escapeHtml: (s) => String(s ?? ""),
+  resolveAppAssetUrl: (u) => u,
+  showToast: () => {},
+  showActionFeedbackToast: () => {},
+  showInAppConfirm: async (opts) => {
+    confirmCalls++;
+    if (opts.message !== "Начать новый бой?") throw new Error("Unexpected modal message: " + opts.message);
+    if (!opts.showDontAskCheckbox) throw new Error("Expected checkbox enabled");
+    return nextConfirmAns;
+  },
+  apiFetch: async (url, opts) => {
+    if (url === "/combo/daily") {
+      return {
+        success: true,
+        day_msk: "2026-12-12",
+        seconds_until_reset: 1200,
+        user_context: { account_id: 7, skip_combo_confirm: false },
+        items: [{
+          boss_id: 5,
+          boss_name: "Шайба",
+          combo_mode: "pacansky",
+          is_solved: true,
+          cost_rubles: 0,
+          cost_breakdown: {},
+          rewards: { authority: 4000, length: 10 },
+          steps_labeled: [{ step: "kickBalls", label: "Пах" }],
+          execution_check: { has_enough_resources: true, has_enough_keys: true },
+        }],
+      };
+    }
+    if (url === "/combo/execute") {
+      executedPayloads.push(JSON.parse(opts.body));
+      return { success: true, executed_steps: 1 };
+    }
+    throw new Error("Unexpected url: " + url);
+  },
+  console,
+};
+
+(async () => {
+  vm.runInNewContext(comboCode, sandbox);
+  await sandbox.loadComboDaily();
+  // 1. Отмена с галкой -> не сохраняется и execute не вызывается
+  nextConfirmAns = { confirmed: false, dontAsk: true };
+  await listeners.click();
+  if (confirmCalls !== 1 || executedPayloads.length !== 0 || lsStore["prison_skip_combo_confirm_7"]) {
+    throw new Error("Cancel must not persist skip_combo_confirm or execute");
+  }
+  // 2. Подтверждение с галкой -> сохраняется и передает suppress_confirm: true
+  nextConfirmAns = { confirmed: true, dontAsk: true };
+  await listeners.click();
+  if (confirmCalls !== 2 || executedPayloads.length !== 1 || !executedPayloads[0].suppress_confirm || lsStore["prison_skip_combo_confirm_7"] !== "1") {
+    throw new Error("Confirm with checkbox must persist and pass suppress_confirm");
+  }
+  // 3. Следующий клик -> модалка не открывается
+  await listeners.click();
+  if (confirmCalls !== 2 || executedPayloads.length !== 2) {
+    throw new Error("Third click must skip modal");
+  }
+})().catch((e) => { console.error(e); process.exit(1); });
+'''
+    probe_file = tmp_path / "combo_inapp_confirm_probe.js"
+    probe_file.write_text(probe_code, encoding="utf-8")
+    proc = subprocess.run([node_bin, str(probe_file)], capture_output=True, text=True, encoding="utf-8")
+    assert proc.returncode == 0, f"combo inapp confirm probe failed: {proc.stderr}\n{proc.stdout}"

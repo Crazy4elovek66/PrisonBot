@@ -20,6 +20,7 @@ from client.api.combo import (
 )
 from core.database import get_engine
 from core.db.combo_repo import current_msk_date, get_daily_combos, seconds_until_msk_midnight
+from core.db.config_repo import get_skip_combo_confirm, set_skip_combo_confirm
 from core.runtime_registry import get_lifecycle_manager
 from telegram.combo_chat_scanner import get_last_scan_status
 from web.deps import TenantScopedAPIRoute, _flight_cache, _get_hub, _hub_source_tag, _schedule_hub_refresh, get_runtime, invalidate_subcaches
@@ -61,7 +62,15 @@ def _enrich_combo_items(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
 
 async def _build_combo_user_context(account_id: int) -> Dict[str, Any]:
     """Собирает компактный per-account контекст (ресурсы, активный бой, ключи/лимиты боссов) из LiveStateHub/кэша."""
+    skip_confirm = False
+    try:
+        skip_confirm = await get_skip_combo_confirm(account_id, engine=get_engine())
+    except Exception:
+        skip_confirm = False
+
     ctx: Dict[str, Any] = {
+        "account_id": int(account_id or 1),
+        "skip_combo_confirm": bool(skip_confirm),
         "rubles": None,
         "weapons": {},
         "active_battle": {
@@ -259,6 +268,7 @@ async def post_combo_execute(
         raise HTTPException(status_code=400, detail=f"Недопустимый режим комбо '{combo_mode}'")
     fight_mode = str(payload.get("fight_mode") or payload.get("mode") or "pacansky").strip().lower() or "pacansky"
     allow_paid_resets = bool(payload.get("allow_paid_resets", False))
+    suppress_confirm = bool(payload.get("suppress_confirm", False))
 
     sequence = payload.get("sequence")
     if not isinstance(sequence, list) or not sequence:
@@ -303,6 +313,11 @@ async def post_combo_execute(
                 res.get("message") or res.get("error"),
             )
             return {"success": False, **res}
+        if suppress_confirm:
+            try:
+                await set_skip_combo_confirm(account_id, True, engine=get_engine())
+            except Exception as pref_err:
+                logger.debug("[COMBO] Не удалось сохранить skip_combo_confirm: %s", pref_err)
         invalidate_subcaches(account_id, "boss_catalog_full", "boss_list", "boss_weapons")
         _schedule_hub_refresh(account_id, "boss")
         _schedule_hub_refresh(account_id, "profile")
@@ -317,3 +332,14 @@ async def post_combo_execute(
         )
         invalidate_subcaches(account_id, "boss_weapons")
         _schedule_hub_refresh(account_id, "boss", "profile")
+
+
+@router.post("/combo/preferences")
+async def post_combo_preferences(
+    payload: Dict[str, Any] = Body(...),
+    account_id: int = 1,
+) -> Dict[str, Any]:
+    """Сохраняет per-account настройки вкладки Комбо (например, skip_combo_confirm)."""
+    skip = bool(payload.get("skip_combo_confirm", False))
+    saved = await set_skip_combo_confirm(account_id, skip, engine=get_engine())
+    return {"success": True, "account_id": int(account_id or 1), "skip_combo_confirm": saved}

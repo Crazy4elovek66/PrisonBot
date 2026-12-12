@@ -1446,7 +1446,14 @@ async function stopPreset(presetId) {
 }
 
 async function deletePreset(presetId) {
-  if (!confirm("Вы уверены, что хотите удалить этот пресет?")) return;
+  if (typeof showInAppConfirm === "function") {
+    const ans = await showInAppConfirm({
+      title: "Подтверждение",
+      message: "Удалить этот пресет?",
+      confirmText: "Удалить",
+    });
+    if (!ans || !ans.confirmed) return;
+  }
   try {
     const res = await apiFetch(`/boss/presets/${presetId}`, {
       method: "DELETE"

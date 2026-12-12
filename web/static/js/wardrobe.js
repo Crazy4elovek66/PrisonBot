@@ -413,7 +413,14 @@ function renderLazySetParts(partsCont, s) {
       e.stopPropagation();
       const itemId = btn.getAttribute("data-id");
       const kind = wardrobeSubtab === "tattoos" ? "tattoo" : "clothing";
-      if (!confirm(`Купить этот предмет?`)) return;
+      if (typeof showInAppConfirm === "function") {
+        const ans = await showInAppConfirm({
+          title: "Подтверждение",
+          message: "Купить этот предмет?",
+          confirmText: "Купить",
+        });
+        if (!ans || !ans.confirmed) return;
+      }
       try {
         const res = await apiFetch("/actions/wardrobe/buy", {
           method: "POST",
@@ -506,7 +513,14 @@ function renderWardrobeCameras() {
     });
 
     card.querySelector(".btn-buy-camera")?.addEventListener("click", async () => {
-      if (!confirm(`Купить хату «${cam.name}»?`)) return;
+      if (typeof showInAppConfirm === "function") {
+        const ans = await showInAppConfirm({
+          title: "Подтверждение",
+          message: `Купить хату «${cam.name}»?`,
+          confirmText: "Купить",
+        });
+        if (!ans || !ans.confirmed) return;
+      }
       try {
         const res = await apiFetch("/actions/wardrobe/buy", {
           method: "POST",

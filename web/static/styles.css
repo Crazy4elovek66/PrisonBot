@@ -7006,6 +7006,40 @@ svg.ui-svg-icon {
   display: inline-block;
   filter: drop-shadow(0 1px 1px rgba(0, 0, 0, 0.45));
 }
+.inapp-confirm-card {
+  max-width: 380px;
+  width: 100%;
+}
+.inapp-confirm-message {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--foreground);
+  margin-bottom: 6px;
+}
+.inapp-confirm-subtitle {
+  font-size: 12px;
+  color: var(--muted-foreground);
+  margin-bottom: 10px;
+  line-height: 1.4;
+}
+.inapp-confirm-checkbox-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--muted-foreground);
+  cursor: pointer;
+  margin-top: 6px;
+  user-select: none;
+}
+.inapp-confirm-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 14px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
 .combo-missing-note {
   font-size: 11px;
   color: #f87171;

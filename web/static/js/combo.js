@@ -10,6 +10,31 @@ let _comboTimerInterval = null;
 let _comboModeFilter = "all";
 let _comboSearchQuery = "";
 let _comboOnlySolved = false;
+let _comboUserContext = { account_id: 1, skip_combo_confirm: false };
+
+function _getComboConfirmStorageKey() {
+  const aid = Number((_comboUserContext && _comboUserContext.account_id) || 1);
+  return `prison_skip_combo_confirm_${aid}`;
+}
+
+function _isComboConfirmSkipped() {
+  if (_comboUserContext && _comboUserContext.skip_combo_confirm === true) return true;
+  try {
+    if (typeof localStorage !== "undefined") {
+      return localStorage.getItem(_getComboConfirmStorageKey()) === "1";
+    }
+  } catch (e) { }
+  return false;
+}
+
+function _saveLocalComboConfirmSkip(val) {
+  try {
+    if (typeof localStorage !== "undefined") {
+      if (val) localStorage.setItem(_getComboConfirmStorageKey(), "1");
+      else localStorage.removeItem(_getComboConfirmStorageKey());
+    }
+  } catch (e) { }
+}
 
 const COMBO_MODE_NAMES_RU = {
   pacansky: "Пацанский",
@@ -251,23 +276,32 @@ function renderComboDailyList() {
 
       const resets = Number(item?.cost_breakdown?.melee_resets_count || 0);
       const isConflict = String(item?.verification_status || "") === "conflict";
-      let allowPaidResets = false;
-      if (isConflict || resets > 0 || cost > 0 || !ec.is_same_battle) {
-        const parts = [];
-        if (isConflict) {
-          parts.push("Внимание: в чате есть расхождение по этой серии ударов.");
+      const allowPaidResets = resets > 0;
+      let suppressConfirm = false;
+
+      const needConfirm = isConflict || !_isComboConfirmSkipped();
+      if (needConfirm && typeof showInAppConfirm === "function") {
+        const subParts = [];
+        if (item?.boss_name) subParts.push(String(item.boss_name));
+        subParts.push(COMBO_MODE_NAMES_RU[cmode] || cmode);
+        if (cost > 0) subParts.push(`затраты ${cost} руб.`);
+        if (isConflict) subParts.push("в чате есть расхождение");
+        const ans = await showInAppConfirm({
+          title: "Подтверждение",
+          message: "Начать новый бой?",
+          subtitle: subParts.join(" · "),
+          confirmText: "Начать бой",
+          cancelText: "Отмена",
+          showDontAskCheckbox: !isConflict,
+          dontAskLabel: "Больше не показывать это уведомление",
+        });
+        if (!ans || !ans.confirmed) return;
+        if (ans.dontAsk) {
+          suppressConfirm = true;
+          if (!_comboUserContext) _comboUserContext = { account_id: 1, skip_combo_confirm: true };
+          else _comboUserContext.skip_combo_confirm = true;
+          _saveLocalComboConfirmSkip(true);
         }
-        if (!ec.is_same_battle) {
-          parts.push("Если бой еще не начат, будет запущен бой в режиме «Пацанский» с выбранным комбо.");
-        }
-        if (resets > 0) {
-          parts.push(`Расчетная стоимость: ${cost} руб. (включая ${resets} сбросов КД рукопашки по 3 руб.).`);
-        } else if (cost > 0) {
-          parts.push(`Расчетная стоимость оружия: ${cost} руб.`);
-        }
-        parts.push("Выполнить комбо?");
-        if (!window.confirm(parts.join(" "))) return;
-        allowPaidResets = resets > 0;
       }
       btn.disabled = true;
       try {
@@ -278,6 +312,7 @@ function renderComboDailyList() {
             combo_mode: cmode,
             fight_mode: "pacansky",
             allow_paid_resets: allowPaidResets,
+            suppress_confirm: suppressConfirm,
           }),
         });
         if (res && res.success) {
@@ -328,6 +363,10 @@ async function loadComboDaily() {
     _comboDailyItems = res.items;
     _comboDayMsk = res.day_msk || "";
     _comboResetSeconds = Number(res.seconds_until_reset || 0);
+    if (res.user_context && typeof res.user_context === "object") {
+      _comboUserContext = { ..._comboUserContext, ...res.user_context };
+      if (_comboUserContext.skip_combo_confirm === true) _saveLocalComboConfirmSkip(true);
+    }
     const titleEl = document.getElementById("combo-day-title");
     if (titleEl) titleEl.textContent = _formatComboDayTitle(_comboDayMsk);
     _startComboResetCountdown();
@@ -366,6 +405,10 @@ async function refreshComboDaily() {
     _comboDailyItems = res.items;
     _comboDayMsk = res.day_msk || "";
     _comboResetSeconds = Number(res.seconds_until_reset || 0);
+    if (res.user_context && typeof res.user_context === "object") {
+      _comboUserContext = { ..._comboUserContext, ...res.user_context };
+      if (_comboUserContext.skip_combo_confirm === true) _saveLocalComboConfirmSkip(true);
+    }
     const titleEl = document.getElementById("combo-day-title");
     if (titleEl) titleEl.textContent = _formatComboDayTitle(_comboDayMsk);
     _startComboResetCountdown();

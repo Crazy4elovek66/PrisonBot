@@ -188,3 +188,29 @@ def is_night_mode_active(config, now_utc=None) -> bool:
     if start < end:
         return start <= current_hour < end
     return current_hour >= start or current_hour < end
+
+
+async def get_skip_combo_confirm(account_id: int, engine: Optional[AsyncEngine] = None) -> bool:
+    """Возвращает per-account флаг отключения модалки подтверждения запуска комбо."""
+    try:
+        cfg = await get_or_create_config(int(account_id or 1), engine=engine)
+        return bool(getattr(cfg, "skip_combo_confirm", False))
+    except Exception:
+        return False
+
+
+async def set_skip_combo_confirm(
+    account_id: int,
+    skip: bool,
+    engine: Optional[AsyncEngine] = None,
+) -> bool:
+    """Сохраняет per-account флаг отключения модалки подтверждения запуска комбо."""
+    aid = int(account_id or 1)
+    await get_or_create_config(aid, engine=engine)
+    async with get_session(engine) as session:
+        stmt = select(BotConfig).where(BotConfig.account_id == aid)
+        cfg = (await session.execute(stmt)).scalar_one_or_none()
+        if cfg is not None:
+            cfg.skip_combo_confirm = bool(skip)
+            await session.commit()
+    return bool(skip)

@@ -811,7 +811,14 @@ document.querySelectorAll(".btn-melee-hit").forEach(btn => {
 document.querySelectorAll(".btn-weapon-hit").forEach(btn => {
   btn.addEventListener("click", async () => {
     const weapon = btn.getAttribute("data-weapon");
-    if (!confirm(`Вы действительно хотите использовать ${weapon}?`)) return;
+    if (typeof showInAppConfirm === "function") {
+      const ans = await showInAppConfirm({
+        title: "Подтверждение",
+        message: `Использовать ${weapon}?`,
+        confirmText: "Использовать",
+      });
+      if (!ans || !ans.confirmed) return;
+    }
     btn.disabled = true;
     try {
       const res = await apiFetch("/actions/boss/hit", {

@@ -686,8 +686,13 @@ function renderMenyalaState(data) {
         const promoId = btn.getAttribute("data-promo-id");
         const price = Number(btn.getAttribute("data-price") || 0);
         const title = btn.getAttribute("data-title") || promoId;
-        if (price > 0 && typeof confirm === "function") {
-          if (!confirm(`Купить набор «${title}» за ${price} руб.?`)) return;
+        if (price > 0 && typeof showInAppConfirm === "function") {
+          const ans = await showInAppConfirm({
+            title: "Подтверждение",
+            message: `Купить набор «${title}» за ${price} руб.?`,
+            confirmText: "Купить",
+          });
+          if (!ans || !ans.confirmed) return;
         }
         btn.disabled = true;
         try {
@@ -935,7 +940,84 @@ function showActionFeedbackToast(res, fallbackSuccessMsg = "") {
   if (typeof showToast === "function") showToast(res.message || fallbackSuccessMsg || "Готово", res.notice_type || "success");
 }
 
+function showInAppConfirm({
+  title = "Подтверждение",
+  message = "Подтвердить действие?",
+  subtitle = "",
+  confirmText = "Подтвердить",
+  cancelText = "Отмена",
+  showDontAskCheckbox = false,
+  dontAskLabel = "Больше не показывать это уведомление",
+} = {}) {
+  const modal = document.getElementById("modal-inapp-confirm");
+  if (!modal) {
+    return Promise.resolve({ confirmed: true, dontAsk: false });
+  }
+  const titleEl = document.getElementById("inapp-confirm-title");
+  const msgEl = document.getElementById("inapp-confirm-message");
+  const subEl = document.getElementById("inapp-confirm-subtitle");
+  const chkWrap = document.getElementById("inapp-confirm-dont-ask-wrap");
+  const chkEl = document.getElementById("inapp-confirm-dont-ask");
+  const chkText = document.getElementById("inapp-confirm-dont-ask-text");
+  const okBtn = document.getElementById("btn-inapp-confirm-ok");
+  const cancelBtn = document.getElementById("btn-inapp-confirm-cancel");
+  const closeBtn = document.getElementById("btn-inapp-confirm-close");
+
+  if (titleEl) titleEl.textContent = String(title || "Подтверждение");
+  if (msgEl) msgEl.textContent = String(message || "");
+  if (subEl) {
+    const sub = String(subtitle || "").trim();
+    subEl.textContent = sub;
+    subEl.style.display = sub ? "block" : "none";
+  }
+  if (chkWrap) chkWrap.style.display = showDontAskCheckbox ? "inline-flex" : "none";
+  if (chkEl) chkEl.checked = false;
+  if (chkText) chkText.textContent = String(dontAskLabel || "Больше не показывать это уведомление");
+  if (okBtn) okBtn.textContent = String(confirmText || "Подтвердить");
+  if (cancelBtn) cancelBtn.textContent = String(cancelText || "Отмена");
+
+  modal.style.display = "flex";
+
+  return new Promise((resolve) => {
+    let settled = false;
+    const cleanup = () => {
+      okBtn?.removeEventListener("click", onOk);
+      cancelBtn?.removeEventListener("click", onCancel);
+      closeBtn?.removeEventListener("click", onCancel);
+      modal.removeEventListener("click", onBackdrop);
+      if (typeof document !== "undefined" && typeof document.removeEventListener === "function") {
+        document.removeEventListener("keydown", onKey);
+      }
+    };
+    const finish = (confirmed) => {
+      if (settled) return;
+      settled = true;
+      const dontAsk = Boolean(confirmed && showDontAskCheckbox && chkEl && chkEl.checked);
+      modal.style.display = "none";
+      cleanup();
+      resolve({ confirmed, dontAsk });
+    };
+    const onOk = () => finish(true);
+    const onCancel = () => finish(false);
+    const onBackdrop = (e) => {
+      if (e && e.target === modal) finish(false);
+    };
+    const onKey = (e) => {
+      if (e && e.key === "Escape") finish(false);
+    };
+
+    okBtn?.addEventListener("click", onOk);
+    cancelBtn?.addEventListener("click", onCancel);
+    closeBtn?.addEventListener("click", onCancel);
+    modal.addEventListener("click", onBackdrop);
+    if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+      document.addEventListener("keydown", onKey);
+    }
+  });
+}
+
 if (typeof window !== "undefined") {
+  window.showInAppConfirm = showInAppConfirm;
   if (typeof openSleepSettings === "function") window.openSleepSettings = openSleepSettings;
   if (typeof checkUiAssetVersion === "function") window.checkUiAssetVersion = checkUiAssetVersion;
   if (typeof applyUiUpdateNow === "function") window.applyUiUpdateNow = applyUiUpdateNow;
