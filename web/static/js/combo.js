@@ -10,7 +10,8 @@ let _comboTimerInterval = null;
 let _comboModeFilter = "all";
 let _comboSearchQuery = "";
 let _comboOnlySolved = false;
-let _comboUserContext = { account_id: 1, skip_combo_confirm: false };
+let _comboUserContext = { account_id: 1, skip_combo_confirm: false, context_ready: true };
+let _comboLoadRequestId = 0;
 
 function _getComboConfirmStorageKey() {
   const aid = Number((_comboUserContext && _comboUserContext.account_id) || 1);
@@ -209,11 +210,18 @@ function renderComboDailyList() {
         : '<span class="combo-pending-badge">Пока неизвестно</span>';
 
       const ec = (it.execution_check && typeof it.execution_check === "object") ? it.execution_check : {};
+      const contextUnavailable = ec.blocking_reason === "context_unavailable" || (!it.execution_check && _comboUserContext && _comboUserContext.context_ready === false);
       const missingRes = ec.has_enough_resources === false;
       const missingKeys = ec.has_enough_keys === false;
       let actionHtml = '<button type="button" class="btn btn-secondary btn-sm" disabled>Неизвестно</button>';
       if (it.is_solved) {
-        if (missingRes) {
+        if (contextUnavailable) {
+          const ctxMsg = escapeHtml(ec.blocking_message || "Не удалось проверить ключи и ресурсы - нажмите «Обновить»");
+          actionHtml = `
+            <button type="button" class="btn btn-secondary btn-sm" disabled title="${ctxMsg}">Нет данных</button>
+            <div class="combo-missing-note">${ctxMsg}</div>
+          `;
+        } else if (missingRes) {
           const missMsg = escapeHtml(ec.blocking_message || "Не хватает ресурсов");
           actionHtml = `
             <button type="button" class="btn btn-secondary btn-sm" disabled title="${missMsg}">Не хватает ресурсов</button>
@@ -351,12 +359,14 @@ function _renderComboError(message) {
 }
 
 async function loadComboDaily() {
+  const reqId = ++_comboLoadRequestId;
   const container = document.getElementById("combo-daily-list");
   if (container && !_comboDailyItems.length) {
     container.innerHTML = '<div class="card" style="text-align:center;color:var(--muted-foreground);">Загрузка комбо...</div>';
   }
   try {
     const res = await apiFetch("/combo/daily");
+    if (reqId !== _comboLoadRequestId) return;
     if (!res || res.success === false || !Array.isArray(res.items)) {
       throw new Error((res && (res.error || res.detail)) || "Некорректный ответ сервера");
     }
@@ -372,6 +382,7 @@ async function loadComboDaily() {
     _startComboResetCountdown();
     renderComboDailyList();
   } catch (e) {
+    if (reqId !== _comboLoadRequestId) return;
     _renderComboError(e && e.message ? e.message : "unknown");
   }
 }

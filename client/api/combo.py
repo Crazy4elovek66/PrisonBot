@@ -376,12 +376,63 @@ def compute_combo_execution_check(
     }
 
     ctx = user_context if isinstance(user_context, dict) else {}
+    context_ready = ctx.get("context_ready", True)
     weapons_have = ctx.get("weapons") if isinstance(ctx.get("weapons"), dict) else {}
     rubles_have_raw = ctx.get("rubles")
 
+    boss_id = int(item.get("boss_id") or 0)
+    boss_name = str(item.get("boss_name") or f"Босс #{boss_id}")
+    combo_mode = str(item.get("combo_mode") or "").strip().lower()
+    mode_ru = _MODE_LABELS_RU.get(combo_mode, combo_mode)
+
+    from client.api.boss import _load_bosses_catalog
+    b_meta = next((b for b in _load_bosses_catalog() if int(b.get("id") or 0) == boss_id), {}) or {}
+
+    active = ctx.get("active_battle") if isinstance(ctx.get("active_battle"), dict) else {}
+    active_bid = int(active.get("boss_id") or 0)
+    active_bname = str(active.get("boss_name") or (f"Босс #{active_bid}" if active_bid else ""))
+    active_cm = str(active.get("combo_mode") or "").strip().lower()
+    has_pending_reward = bool(active.get("has_pending_reward", False))
+
+    bosses_meta = ctx.get("bosses") if isinstance(ctx.get("bosses"), dict) else {}
+    b_ctx = bosses_meta.get(str(boss_id)) if isinstance(bosses_meta.get(str(boss_id)), dict) else {}
+    owned_keys_raw = b_ctx.get("owned_keys") if "owned_keys" in b_ctx else None
+
+    req_combo_keys = int(((b_ctx.get("required_combo_keys") or {}).get(combo_mode)) or (((b_meta.get("combos") or {}).get(combo_mode) or {}).get("keys")) or 0)
+    req_fight_keys = int(
+        ((b_ctx.get("required_keys_by_mode") or {}).get("pacansky"))
+        or b_ctx.get("required_keys")
+        or (((b_meta.get("modes") or {}).get("pacansky") or {}).get("keys"))
+        or b_meta.get("requiredKeysCount")
+        or 0
+    )
+    total_keys_need = req_combo_keys + req_fight_keys
+    daily_wins = int(b_ctx.get("daily_wins") or 0)
+    daily_limit = int(b_ctx.get("daily_limit") or 0)
+    keys_boss_name = str(b_ctx.get("keys_boss_name") or b_meta.get("requiredKeyBossName") or b_meta.get("keyBoss") or "")
+
+    is_same_battle = bool(active_bid and active_bid == boss_id and (not active_cm or active_cm == combo_mode))
+    keys_required = 0 if is_same_battle else total_keys_need
+    keys_owned = int(owned_keys_raw or 0) if owned_keys_raw is not None else 0
+
+    if context_ready is False:
+        return {
+            "required": required,
+            "missing_resources": [],
+            "has_enough_resources": False,
+            "has_enough_keys": False,
+            "keys_required": keys_required,
+            "keys_owned": keys_owned,
+            "keys_boss_name": keys_boss_name,
+            "is_same_battle": is_same_battle,
+            "context_ready": False,
+            "blocking_reason": "context_unavailable",
+            "blocking_message": "Не удалось проверить ключи и ресурсы - нажмите «Обновить»",
+        }
+
     missing_resources: List[Dict[str, Any]] = []
     for k, need_val in (("poison", need_poison), ("gunshot", need_gunshot), ("knife", need_knife)):
-        if need_val > 0 and k in weapons_have:
+        if need_val > 0 and (k in weapons_have or bool(weapons_have)):
             have_val = int(weapons_have.get(k) or 0)
             if have_val < need_val:
                 missing_resources.append({
@@ -402,35 +453,8 @@ def compute_combo_execution_check(
 
     has_enough_resources = len(missing_resources) == 0
 
-    boss_id = int(item.get("boss_id") or 0)
-    boss_name = str(item.get("boss_name") or f"Босс #{boss_id}")
-    combo_mode = str(item.get("combo_mode") or "").strip().lower()
-    mode_ru = _MODE_LABELS_RU.get(combo_mode, combo_mode)
-
-    active = ctx.get("active_battle") if isinstance(ctx.get("active_battle"), dict) else {}
-    active_bid = int(active.get("boss_id") or 0)
-    active_bname = str(active.get("boss_name") or (f"Босс #{active_bid}" if active_bid else ""))
-    active_cm = str(active.get("combo_mode") or "").strip().lower()
-    has_pending_reward = bool(active.get("has_pending_reward", False))
-
-    bosses_meta = ctx.get("bosses") if isinstance(ctx.get("bosses"), dict) else {}
-    b_ctx = bosses_meta.get(str(boss_id)) if isinstance(bosses_meta.get(str(boss_id)), dict) else {}
-    owned_keys_raw = b_ctx.get("owned_keys") if "owned_keys" in b_ctx else None
-    req_combo_keys = int(((b_ctx.get("required_combo_keys") or {}).get(combo_mode)) or 0)
-    req_fight_keys = int(((b_ctx.get("required_keys_by_mode") or {}).get("pacansky")) or b_ctx.get("required_keys") or 0)
-    total_keys_need = req_combo_keys + req_fight_keys
-    daily_wins = int(b_ctx.get("daily_wins") or 0)
-    daily_limit = int(b_ctx.get("daily_limit") or 0)
-    keys_boss_name = str(b_ctx.get("keys_boss_name") or "")
-
-    is_same_battle = bool(active_bid and active_bid == boss_id and (not active_cm or active_cm == combo_mode))
-    keys_required = 0 if is_same_battle else total_keys_need
-    keys_owned = int(owned_keys_raw or 0) if owned_keys_raw is not None else 0
-    has_enough_keys = (
-        True
-        if (is_same_battle or owned_keys_raw is None or total_keys_need <= 0)
-        else (keys_owned >= total_keys_need)
-    )
+    # Строгая проверка ключей без fail-open: если требуются ключи и нет активного боя, проверяем keys_owned >= keys_required
+    has_enough_keys = True if (is_same_battle or keys_required <= 0) else (keys_owned >= keys_required)
 
     blocking_reason: Optional[str] = None
     blocking_message = ""

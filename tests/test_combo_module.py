@@ -1061,3 +1061,146 @@ const sandbox = {
     probe_file.write_text(probe_code, encoding="utf-8")
     proc = subprocess.run([node_bin, str(probe_file)], capture_output=True, text=True, encoding="utf-8")
     assert proc.returncode == 0, f"combo inapp confirm probe failed: {proc.stderr}\n{proc.stdout}"
+
+
+@pytest.mark.asyncio
+async def test_combo_no_fail_open_on_empty_cache_and_api_failure(monkeypatch):
+    """При пустом кэше догружает контекст через fallback, а при сбое API отдает context_unavailable без fail-open."""
+    from types import SimpleNamespace
+    from client.api.combo import compute_combo_execution_check
+    from web.deps import _flight_cache
+    from web.routers import combo as combo_router
+
+    # 1. compute_combo_execution_check не должен делать fail-open при context_ready=False или отсутствии босса
+    ec_unavail = compute_combo_execution_check(
+        {"boss_id": 5, "boss_name": "Шайба", "combo_mode": "avtoritetny", "sequence": ["poison"]},
+        {"context_ready": False, "bosses": {}, "weapons": {}, "rubles": None},
+    )
+    assert ec_unavail["context_ready"] is False
+    assert ec_unavail["has_enough_keys"] is False
+    assert ec_unavail["has_enough_resources"] is False
+    assert ec_unavail["blocking_reason"] == "context_unavailable"
+
+    ec_missing_boss = compute_combo_execution_check(
+        {"boss_id": 5, "boss_name": "Шайба", "combo_mode": "blotnoy", "sequence": ["kickBalls"]},
+        {"context_ready": True, "bosses": {}, "weapons": {"poison": 5}, "rubles": 100},
+    )
+    assert ec_missing_boss["keys_required"] >= 1
+    assert ec_missing_boss["keys_owned"] == 0
+    assert ec_missing_boss["has_enough_keys"] is False
+    assert ec_missing_boss["blocking_reason"] == "insufficient_keys"
+
+    # 2. _build_combo_user_context: fallback при сбое API без last_good -> context_ready=False
+    combo_router._COMBO_CTX_CACHE.clear()
+    combo_router._LAST_GOOD_USER_CONTEXT.clear()
+    _flight_cache.invalidate("combo_user_context:51", "combo_boot:51", "combo_player:51", "boss_weapons:51")
+    monkeypatch.setattr(combo_router, "get_skip_combo_confirm", AsyncMock(return_value=False))
+    monkeypatch.setattr(combo_router, "_get_hub", lambda aid: SimpleNamespace(get_slice=lambda *a, **kw: None))
+    monkeypatch.setattr(
+        combo_router,
+        "get_runtime",
+        lambda aid: SimpleNamespace(
+            boss_api=SimpleNamespace(
+                get_bootstrap=AsyncMock(side_effect=RuntimeError("api down")),
+                get_weapons=AsyncMock(side_effect=RuntimeError("api down")),
+            ),
+            player_api=SimpleNamespace(get_player=AsyncMock(side_effect=RuntimeError("api down"))),
+        ),
+    )
+    ctx_fail = await combo_router._build_combo_user_context(51)
+    assert ctx_fail["context_ready"] is False
+
+    # 3. Изоляция аккаунтов 51 (0 ключей) и 52 (10 ключей) при холодном кэше
+    combo_router._COMBO_CTX_CACHE.clear()
+    combo_router._LAST_GOOD_USER_CONTEXT.clear()
+    _flight_cache.invalidate("combo_user_context:51", "combo_user_context:52", "combo_boot:51", "combo_boot:52")
+
+    def fake_rt(aid: int):
+        keys = {"4": 0} if aid == 51 else {"4": 10}
+        return SimpleNamespace(
+            boss_api=SimpleNamespace(
+                get_bootstrap=AsyncMock(return_value={"session": None, "playerStats": {"keys": keys, "dailyWins": {}}}),
+                get_weapons=AsyncMock(return_value={"counts": {"poison": 10, "gunshot": 10, "knife": 10}}),
+            ),
+            player_api=SimpleNamespace(get_player=AsyncMock(return_value={"rubles": 100})),
+        )
+
+    monkeypatch.setattr(combo_router, "get_runtime", fake_rt)
+    ctx_51 = await combo_router._build_combo_user_context(51)
+    ctx_52 = await combo_router._build_combo_user_context(52)
+    assert ctx_51["context_ready"] is True and ctx_52["context_ready"] is True
+    ec_51 = compute_combo_execution_check({"boss_id": 5, "boss_name": "Шайба", "combo_mode": "avtoritetny", "sequence": ["poison"]}, ctx_51)
+    ec_52 = compute_combo_execution_check({"boss_id": 5, "boss_name": "Шайба", "combo_mode": "avtoritetny", "sequence": ["poison"]}, ctx_52)
+    assert ec_51["has_enough_keys"] is False and ec_51["blocking_reason"] == "insufficient_keys"
+    assert ec_52["has_enough_keys"] is True and ec_52["blocking_reason"] is None
+
+
+def test_combo_ui_context_unavailable_disables_button_and_prevents_race(tmp_path: Path):
+    """При blocking_reason === 'context_unavailable' кнопка disabled ('Нет данных'), а повторный рендер сохраняет блокировки."""
+    import shutil
+    import subprocess
+
+    node_bin = shutil.which("node")
+    assert node_bin
+
+    probe_code = r'''
+const fs = require("fs");
+const vm = require("vm");
+const comboCode = fs.readFileSync("web/static/js/combo.js", "utf8").replace(/\r\n?/g, "\n");
+const dom = {
+  "combo-day-title": { textContent: "" },
+  "combo-reset-timer": { textContent: "" },
+  "combo-daily-list": { innerHTML: "", querySelectorAll: () => [] },
+  "btn-combo-refresh": { disabled: false, textContent: "Обновить", addEventListener: () => {} },
+  "combo-search-input": { addEventListener: () => {} },
+  "combo-only-solved": { addEventListener: () => {} },
+};
+const sandbox = {
+  document: { readyState: "complete", getElementById: (id) => dom[id] || null, querySelectorAll: () => [] },
+  setInterval: () => 1,
+  clearInterval: () => {},
+  escapeHtml: (s) => String(s ?? ""),
+  resolveAppAssetUrl: (u) => u,
+  showToast: () => {},
+  apiFetch: async () => ({
+    success: true,
+    day_msk: "2026-12-12",
+    seconds_until_reset: 1200,
+    user_context: { account_id: 1, context_ready: false },
+    items: [{
+      boss_id: 5,
+      boss_name: "Шайба",
+      combo_mode: "avtoritetny",
+      is_solved: true,
+      cost_rubles: 0,
+      cost_breakdown: {},
+      rewards: { authority: 4000, length: 19 },
+      steps_labeled: [{ step: "poison", label: "Яд" }],
+      execution_check: {
+        context_ready: false,
+        has_enough_resources: false,
+        has_enough_keys: false,
+        blocking_reason: "context_unavailable",
+        blocking_message: "Не удалось проверить ключи и ресурсы - нажмите «Обновить»",
+      },
+    }],
+  }),
+  console,
+};
+
+(async () => {
+  vm.runInNewContext(comboCode, sandbox);
+  await sandbox.loadComboDaily();
+  const out = dom["combo-daily-list"].innerHTML;
+  if (!out.includes("disabled") || !out.includes("Нет данных")) {
+    throw new Error("Expected disabled 'Нет данных' button on context_unavailable, got: " + out);
+  }
+  if (out.includes("Выполнить комбо")) {
+    throw new Error("Must not render active 'Выполнить комбо' when context_unavailable");
+  }
+})().catch((e) => { console.error(e); process.exit(1); });
+'''
+    probe_file = tmp_path / "combo_ctx_unavail_probe.js"
+    probe_file.write_text(probe_code, encoding="utf-8")
+    proc = subprocess.run([node_bin, str(probe_file)], capture_output=True, text=True, encoding="utf-8")
+    assert proc.returncode == 0, f"combo context_unavailable probe failed: {proc.stderr}\n{proc.stdout}"

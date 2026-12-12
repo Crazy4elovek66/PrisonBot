@@ -757,7 +757,7 @@ async def action_boss_buy_key(payload: Dict[str, Any] = Body(...), account_id: i
             "price": spec["price"],
         })
         _flight_cache.invalidate("boss", "state")
-        invalidate_subcaches(account_id, "boss_list", "boss_weapons", "boss_catalog_full")
+        invalidate_subcaches(account_id, "boss_list", "boss_weapons", "boss_catalog_full", "combo_user_context", "combo_boot", "combo_player")
         _schedule_hub_refresh(account_id, "boss")
         if get_runtime(account_id).player_api is not None:
             _schedule_hub_refresh(account_id, "profile")
@@ -905,8 +905,8 @@ async def action_boss_start(payload: Dict[str, Any] = Body(...), account_id: int
         })
         raise HTTPException(status_code=500, detail=str(e))
     finally:
-        _flight_cache.invalidate(f"boss:{account_id}", f"boss_bootstrap:{account_id}", f"boss_weapons:{account_id}", f"boss_list:{account_id}", f"boss_catalog_full:{account_id}")
-        invalidate_subcaches(account_id, "boss_list", "boss_weapons", "boss_catalog_full")
+        _flight_cache.invalidate(f"boss:{account_id}", f"boss_bootstrap:{account_id}", f"boss_weapons:{account_id}", f"boss_list:{account_id}", f"boss_catalog_full:{account_id}", f"combo_user_context:{account_id}", f"combo_boot:{account_id}")
+        invalidate_subcaches(account_id, "boss_list", "boss_weapons", "boss_catalog_full", "combo_user_context", "combo_boot", "combo_player")
         _schedule_hub_refresh(account_id, "boss", "profile")
 
 
@@ -936,7 +936,7 @@ async def action_boss_claim(payload: Optional[Dict[str, Any]] = Body(None), acco
             except Exception:
                 before_inv = None
         res = await boss_api.claim_reward(claim_id)
-        invalidate_subcaches(account_id, "wardrobe_inv", "boss_list", "boss_weapons", "boss_catalog_full")
+        invalidate_subcaches(account_id, "wardrobe_inv", "boss_list", "boss_weapons", "boss_catalog_full", "combo_user_context", "combo_boot", "combo_player")
         parsed = DropParser.parse_boss_claim(res, boss_name=boss_name, mode=mode)
         if isinstance(before_inv, dict) and get_runtime(account_id).player_api and hasattr(get_runtime(account_id).player_api, "get_wardrobe_inventory"):
             try:
