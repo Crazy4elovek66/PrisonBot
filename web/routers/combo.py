@@ -48,6 +48,59 @@ def _get_combo_ctx_lock(account_id: int) -> asyncio.Lock:
     return lock
 
 
+def _extract_boss_ctx_entry(
+    b_item: Dict[str, Any],
+    keys_map: Optional[Dict[str, Any]] = None,
+    *,
+    require_owned: bool = False,
+) -> Optional[Dict[str, Any]]:
+    """Извлекает реальные ключи и лимиты босса из результата evaluate_bosses_availability() / LiveStateHub."""
+    req_cnt = int(b_item.get("requiredKeysCount") or 0)
+    avail_k = b_item.get("ownedKeys")
+    if avail_k is None:
+        avail_k = b_item.get("availableKeys")
+
+    if avail_k is None or req_cnt <= 0:
+        reqs = ((b_item.get("availability") or {}).get("requirements") if isinstance(b_item.get("availability"), dict) else None) or []
+        for req_row in reqs:
+            if isinstance(req_row, dict) and req_row.get("type") == "keys":
+                if avail_k is None and req_row.get("current") is not None:
+                    avail_k = req_row.get("current")
+                if req_cnt <= 0 and req_row.get("required") is not None:
+                    req_cnt = int(req_row.get("required") or 0)
+                break
+
+    if avail_k is None and isinstance(keys_map, dict):
+        req_k_bid = b_item.get("requiredKeyBossId")
+        if req_k_bid is not None and str(req_k_bid) in keys_map:
+            avail_k = keys_map.get(str(req_k_bid))
+
+    if require_owned and req_cnt > 0 and avail_k is None:
+        return None
+
+    owned_val = max(0, int(avail_k or 0)) if avail_k is not None else 0
+    combos_raw = b_item.get("combos") if isinstance(b_item.get("combos"), dict) else (b_item.get("comboModes") or {})
+    combo_keys_map = {
+        str(mk).strip().lower(): int((mv or {}).get("keys") or (mv or {}).get("keysCount") or (mv or {}).get("requiredKeys") or 0)
+        for mk, mv in combos_raw.items()
+        if isinstance(mv, dict)
+    }
+    return {
+        "owned_keys": owned_val,
+        "keys_boss_name": str(b_item.get("requiredKeyBossName") or b_item.get("keyBoss") or ""),
+        "required_keys": req_cnt,
+        "required_keys_by_mode": {
+            mk: int((mv or {}).get("keys") or req_cnt)
+            for mk, mv in (b_item.get("modes") or {}).items()
+            if isinstance(mv, dict)
+        },
+        "required_combo_keys": combo_keys_map,
+        "combo_extra_keys": combo_keys_map,
+        "daily_wins": int(b_item.get("dailyWins") or 0),
+        "daily_limit": int(b_item.get("dailyLimit") or 7),
+    }
+
+
 def invalidate_combo_user_context(account_id: int) -> None:
     """Сбрасывает per-account кэш контекста комбо (после траты/покупки ключей или боя)."""
     aid = int(account_id or 1)
@@ -147,33 +200,16 @@ async def _build_combo_user_context(account_id: int) -> Dict[str, Any]:
                 boss_weapons = _extract_weapons_inventory(boss_data)
                 for wk, wv in boss_weapons.items():
                     ctx["weapons"].setdefault(wk, wv)
+                hub_keys_map = ((boss_data.get("playerStats") or {}).get("keys") if isinstance(boss_data.get("playerStats"), dict) else None)
                 for b_item in (boss_data.get("bosses") or []):
                     if not isinstance(b_item, dict):
                         continue
                     bid = int(b_item.get("id") or 0)
                     if not bid:
                         continue
-                    req_cnt = int(b_item.get("requiredKeysCount") or 0)
-                    avail_k = b_item.get("availableKeys")
-                    if req_cnt > 0 and avail_k is None:
-                        continue
-                    ctx["bosses"][str(bid)] = {
-                        "owned_keys": avail_k,
-                        "keys_boss_name": str(b_item.get("requiredKeyBossName") or b_item.get("keyBoss") or ""),
-                        "required_keys": req_cnt,
-                        "required_keys_by_mode": {
-                            mk: int((mv or {}).get("keys") or req_cnt)
-                            for mk, mv in (b_item.get("modes") or {}).items()
-                            if isinstance(mv, dict)
-                        },
-                        "required_combo_keys": {
-                            mk: int((mv or {}).get("keys") or 0)
-                            for mk, mv in (b_item.get("combos") or {}).items()
-                            if isinstance(mv, dict)
-                        },
-                        "daily_wins": int(b_item.get("dailyWins") or 0),
-                        "daily_limit": int(b_item.get("dailyLimit") or 7),
-                    }
+                    parsed_entry = _extract_boss_ctx_entry(b_item, hub_keys_map, require_owned=True)
+                    if parsed_entry is not None:
+                        ctx["bosses"][str(bid)] = parsed_entry
 
             rt = get_runtime(aid)
             need_rubles = ctx["rubles"] is None
@@ -268,35 +304,21 @@ async def _build_combo_user_context(account_id: int) -> Dict[str, Any]:
 
                 if isinstance(bosses_res, list) and len(bosses_res) > 0:
                     from client.api.boss import BossAPI
+                    boot_for_eval = boot_res if isinstance(boot_res, dict) else (boss_data if isinstance(boss_data, dict) else None)
                     evaluated = BossAPI.evaluate_bosses_availability(
                         bosses_res,
-                        bootstrap=boot_res if isinstance(boot_res, dict) else None,
+                        bootstrap=boot_for_eval,
                     )
+                    eval_keys_map = ((boot_for_eval or {}).get("playerStats") or {}).get("keys") if isinstance(boot_for_eval, dict) else None
                     for b_item in evaluated:
                         if not isinstance(b_item, dict):
                             continue
                         bid = int(b_item.get("id") or 0)
                         if not bid:
                             continue
-                        req_cnt = int(b_item.get("requiredKeysCount") or 0)
-                        avail_k = b_item.get("availableKeys")
-                        ctx["bosses"][str(bid)] = {
-                            "owned_keys": int(avail_k or 0) if avail_k is not None else 0,
-                            "keys_boss_name": str(b_item.get("requiredKeyBossName") or b_item.get("keyBoss") or ""),
-                            "required_keys": req_cnt,
-                            "required_keys_by_mode": {
-                                mk: int((mv or {}).get("keys") or req_cnt)
-                                for mk, mv in (b_item.get("modes") or {}).items()
-                                if isinstance(mv, dict)
-                            },
-                            "required_combo_keys": {
-                                mk: int((mv or {}).get("keys") or 0)
-                                for mk, mv in (b_item.get("combos") or {}).items()
-                                if isinstance(mv, dict)
-                            },
-                            "daily_wins": int(b_item.get("dailyWins") or 0),
-                            "daily_limit": int(b_item.get("dailyLimit") or 7),
-                        }
+                        parsed_entry = _extract_boss_ctx_entry(b_item, eval_keys_map, require_owned=False)
+                        if parsed_entry is not None:
+                            ctx["bosses"][str(bid)] = parsed_entry
                 elif isinstance(boot_res, dict):
                     p_stats = boot_res.get("playerStats") if isinstance(boot_res.get("playerStats"), dict) else None
                     if isinstance(p_stats, dict):

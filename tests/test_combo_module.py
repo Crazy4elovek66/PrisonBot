@@ -2013,5 +2013,116 @@ const sandbox = {{
     assert proc.returncode == 0, f"combo personal cost probe failed: {proc.stderr}\n{proc.stdout}"
 
 
+@pytest.mark.asyncio
+async def test_combo_real_boss_keys_via_evaluate_availability_and_multiuser_isolation(monkeypatch):
+    """Регрессионный тест: реальный BossAPI.evaluate_bosses_availability() для Хирурга (5 ключей, нужно 3), Шайбы, Пресса и изоляции аккаунтов."""
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from client.api.boss import BossAPI
+    from client.api.combo import compute_combo_execution_check
+    from client.api.player import PlayerAPI
+    from core.state_hub import LiveStateHub
+    from web.routers import combo as combo_router
+
+    combo_router.invalidate_combo_user_context(111)
+    combo_router.invalidate_combo_user_context(112)
+
+    raw_bosses = [
+        {
+            "id": 5,
+            "name": "Шайба",
+            "requiredKeyBossId": 4,
+            "requiredKeyBossName": "Сизый",
+            "requiredKeysCount": 1,
+            "dailyLimit": 7,
+            "combos": {"pacansky": {"keys": 0}, "blotnoy": {"keys": 0}, "avtoritetny": {"keys": 0}},
+        },
+        {
+            "id": 8,
+            "name": "Хирург",
+            "requiredKeyBossId": 7,
+            "requiredKeyBossName": "Дядя Миша",
+            "requiredKeysCount": 1,
+            "dailyLimit": 7,
+            "combos": {"pacansky": {"keys": 0}, "blotnoy": {"keys": 0}, "avtoritetny": {"keys": 10}},
+        },
+        {
+            "id": 25,
+            "name": "Пресс",
+            "requiredKeyBossId": 8,
+            "requiredKeyBossName": "Хирург",
+            "requiredKeysCount": 1,
+            "dailyLimit": 7,
+            "combos": {"pacansky": {"keys": 0}, "blotnoy": {"keys": 0}, "avtoritetny": {"keys": 0}},
+        },
+    ]
+
+    hub = LiveStateHub()
+
+    def make_rt(aid: int):
+        keys_map = {"4": 0, "7": 0, "8": 0} if aid == 111 else {"4": 0, "7": 5, "8": 10}
+        p_api = AsyncMock(spec=PlayerAPI)
+        p_api.get_me.return_value = {"rubles": 200, "poisonCount": 10, "gunshotCount": 10, "knifeCount": 10}
+        b_api = AsyncMock(spec=BossAPI)
+        b_api.get_weapons.return_value = {"weaponStatsEffective": {"poison": 250, "gunshot": 60, "knife": 30}}
+        b_api.get_bootstrap.return_value = {
+            "session": None,
+            "hasReward": False,
+            "playerStats": {"keys": keys_map, "dailyWins": {}, "dailyBossBattleLimit": 7},
+        }
+        b_api.get_all_bosses.return_value = [dict(b) for b in raw_bosses]
+        return SimpleNamespace(player_api=p_api, boss_api=b_api)
+
+    monkeypatch.setattr(combo_router, "_get_hub", lambda aid: hub)
+    monkeypatch.setattr(combo_router, "_hub_source_tag", lambda aid: "test")
+    monkeypatch.setattr(combo_router, "get_runtime", make_rt)
+
+    async def _no_skip(*a, **kw):
+        return False
+
+    monkeypatch.setattr(combo_router, "get_skip_combo_confirm", _no_skip)
+
+    # Аккаунт 112 (5 ключей на Хирурга, 0 на Шайбу, 10 на Пресса)
+    ctx_112 = await combo_router._build_combo_user_context(112)
+    assert ctx_112["context_ready"] is True
+    assert ctx_112["bosses"]["8"]["owned_keys"] == 5
+    assert ctx_112["bosses"]["8"]["required_keys"] == 1
+
+    ec_hir_pac = compute_combo_execution_check({"boss_id": 8, "boss_name": "Хирург", "combo_mode": "pacansky", "sequence": ["poison"]}, ctx_112)
+    ec_hir_bl = compute_combo_execution_check({"boss_id": 8, "boss_name": "Хирург", "combo_mode": "blotnoy", "sequence": ["poison"]}, ctx_112)
+    ec_hir_avt = compute_combo_execution_check({"boss_id": 8, "boss_name": "Хирург", "combo_mode": "avtoritetny", "sequence": ["poison"]}, ctx_112)
+    ec_shayba = compute_combo_execution_check({"boss_id": 5, "boss_name": "Шайба", "combo_mode": "pacansky", "sequence": ["poison"]}, ctx_112)
+    ec_press = compute_combo_execution_check({"boss_id": 25, "boss_name": "Пресс", "combo_mode": "pacansky", "sequence": ["poison"]}, ctx_112)
+
+    assert ec_hir_pac["keys_owned"] == 5 and ec_hir_pac["keys_required"] == 1 and ec_hir_pac["has_enough_keys"] is True and ec_hir_pac["blocking_reason"] is None
+    assert ec_hir_bl["keys_owned"] == 5 and ec_hir_bl["keys_required"] == 1 and ec_hir_bl["has_enough_keys"] is True and ec_hir_bl["blocking_reason"] is None
+    assert ec_hir_avt["keys_owned"] == 5 and ec_hir_avt["keys_required"] == 11 and ec_hir_avt["has_enough_keys"] is False and ec_hir_avt["blocking_reason"] == "insufficient_keys"
+    assert ec_shayba["keys_owned"] == 0 and ec_shayba["has_enough_keys"] is False and ec_shayba["blocking_reason"] == "insufficient_keys"
+    assert ec_press["keys_owned"] == 10 and ec_press["has_enough_keys"] is True and ec_press["blocking_reason"] is None
+
+    # Изоляция: аккаунт 111 (0 ключей на Хирурга) получает 0, а не 5!
+    ctx_111 = await combo_router._build_combo_user_context(111)
+    assert ctx_111["bosses"]["8"]["owned_keys"] == 0
+    ec_111 = compute_combo_execution_check({"boss_id": 8, "boss_name": "Хирург", "combo_mode": "pacansky", "sequence": ["poison"]}, ctx_111)
+    assert ec_111["keys_owned"] == 0 and ec_111["keys_required"] == 1 and ec_111["has_enough_keys"] is False and ec_111["blocking_reason"] == "insufficient_keys"
+    assert ec_111["blocking_message"] == "Ключи: нужно 1 (есть 0)"
+
+    # Проверка чтения из теплого LiveStateHub["boss"] после evaluate_bosses_availability()
+    combo_router.invalidate_combo_user_context(112)
+    evaluated = BossAPI.evaluate_bosses_availability(
+        [dict(b) for b in raw_bosses],
+        bootstrap={"playerStats": {"keys": {"4": 0, "7": 5, "8": 10}, "dailyWins": {}}},
+    )
+    hub.update_slice(112, "boss", {"session": None, "hasReward": False, "bosses": evaluated}, source_tag="test")
+    ctx_112_hub = await combo_router._build_combo_user_context(112)
+    assert ctx_112_hub["bosses"]["8"]["owned_keys"] == 5
+    assert ctx_112_hub["bosses"]["8"]["required_keys"] == 1
+
+    combo_router.invalidate_combo_user_context(111)
+    combo_router.invalidate_combo_user_context(112)
+
+
+
 
 

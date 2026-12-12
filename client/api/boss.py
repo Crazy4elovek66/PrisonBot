@@ -604,7 +604,14 @@ class BossAPI:
             # Д. Проверка ключей
             req_key_boss_id = boss.get("requiredKeyBossId")
             req_keys_count = int(boss.get("requiredKeysCount") or 0)
-            owned_keys = int(keys_map.get(str(req_key_boss_id), 0)) if req_key_boss_id else 0
+            if req_key_boss_id and keys_map:
+                owned_keys = int(keys_map.get(str(req_key_boss_id), 0))
+            elif boss.get("ownedKeys") is not None:
+                owned_keys = int(boss.get("ownedKeys") or 0)
+            elif boss.get("availableKeys") is not None:
+                owned_keys = int(boss.get("availableKeys") or 0)
+            else:
+                owned_keys = 0
             missing_keys = max(0, req_keys_count - owned_keys) if (req_key_boss_id and req_keys_count > 0) else 0
             key_boss_name = boss.get("requiredKeyBossName") or (f"#{req_key_boss_id}" if req_key_boss_id else "")
             if req_key_boss_id and req_keys_count > 0:
@@ -707,6 +714,8 @@ class BossAPI:
             boss["unlockReason"] = unlock_reason
             boss["attackBlockReason"] = attack_block_reason
             boss["progressText"] = progress_text
+            boss["ownedKeys"] = owned_keys
+            boss["availableKeys"] = owned_keys
             boss["missingKeysCount"] = missing_keys
             boss["modesAccess"] = modes_access
             boss["totalWins"] = total_wins

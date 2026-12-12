@@ -759,16 +759,29 @@ def compute_combo_execution_check(
     }
 
     bosses_meta = ctx.get("bosses") if isinstance(ctx.get("bosses"), dict) else {}
-    b_ctx = bosses_meta.get(str(boss_id)) if isinstance(bosses_meta.get(str(boss_id)), dict) else {}
-    owned_keys_raw = b_ctx.get("owned_keys") if "owned_keys" in b_ctx else None
+    b_ctx_raw = bosses_meta.get(str(boss_id))
+    if not isinstance(b_ctx_raw, dict):
+        b_ctx_raw = bosses_meta.get(boss_id)
+    b_ctx = b_ctx_raw if isinstance(b_ctx_raw, dict) else {}
+    owned_keys_raw = b_ctx.get("owned_keys") if "owned_keys" in b_ctx else b_ctx.get("available_keys")
 
-    req_combo_keys = int(((b_ctx.get("required_combo_keys") or {}).get(combo_mode)) or (((b_meta.get("combos") or {}).get(combo_mode) or {}).get("keys")) or 0)
-    req_fight_keys = int(
-        ((b_ctx.get("required_keys_by_mode") or {}).get("pacansky"))
-        or b_ctx.get("required_keys")
-        or (((b_meta.get("modes") or {}).get("pacansky") or {}).get("keys"))
-        or b_meta.get("requiredKeysCount")
+    combo_extra_map = b_ctx.get("combo_extra_keys") if isinstance(b_ctx.get("combo_extra_keys"), dict) else (b_ctx.get("required_combo_keys") or {})
+    req_combo_keys = int(
+        combo_extra_map.get(combo_mode)
+        or (combo_extra_map.get("blatnoy") if combo_mode == "blotnoy" else 0)
+        or (((b_meta.get("combos") or {}).get(combo_mode) or {}).get("keys"))
+        or (((b_meta.get("combos") or {}).get(combo_mode) or {}).get("keysCount"))
         or 0
+    )
+    req_fight_keys = int(
+        b_ctx.get("required_keys")
+        if b_ctx.get("required_keys") is not None
+        else (
+            ((b_ctx.get("required_keys_by_mode") or {}).get("pacansky"))
+            or (((b_meta.get("modes") or {}).get("pacansky") or {}).get("keys"))
+            or b_meta.get("requiredKeysCount")
+            or 0
+        )
     )
     total_keys_need = req_combo_keys + req_fight_keys
     daily_wins = int(b_ctx.get("daily_wins") or 0)
