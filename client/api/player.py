@@ -427,13 +427,34 @@ class PlayerAPI:
                         recipient_ids.append(int(fid))
 
             if not recipient_ids:
-                return {"success": True, "sent": 0, "message": "Нет доступных друзей для отправки подогревов"}
+                return {
+                    "success": True,
+                    "sent": 0,
+                    "already_done": True,
+                    "code": "already_done",
+                    "notice_type": "info",
+                    "message": "Подогревы уже отправлены сегодня",
+                }
 
             res = await self.send_podogrev(recipient_ids=recipient_ids, send_to_all=True)
-            return {"success": True, "sent": len(recipient_ids), "result": res}
+            return {"success": True, "sent": len(recipient_ids), "notice_type": "success", "result": res}
         except Exception as e:
+            from core.game_action_feedback import classify_game_action_feedback, is_expected_game_rejection
+
+            if is_expected_game_rejection(e):
+                fb = classify_game_action_feedback(e, action_hint="podogrev_send")
+                logger.info("[PODOGREV] Штатный ответ игры в send_all_podogrev: %s", fb["message"])
+                return {
+                    "success": False,
+                    "sent": 0,
+                    "already_done": fb["already_done"],
+                    "code": fb["code"],
+                    "notice_type": fb["notice_type"],
+                    "message": fb["message"],
+                    "error": fb["message"],
+                }
             logger.error("Ошибка в send_all_podogrev: %s", e)
-            return {"success": False, "error": str(e), "sent": 0}
+            return {"success": False, "error": str(e), "message": str(e), "notice_type": "error", "sent": 0}
 
     async def get_monthly_state(self, track_open: bool = True) -> Dict[str, Any]:
         """Получение состояния Месячных Делюг (GET /api/monthly/state)."""

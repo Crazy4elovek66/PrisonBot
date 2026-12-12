@@ -269,9 +269,11 @@ function renderComboDailyList() {
           showToast(`Комбо выполнено (${res.executed_steps || 0} шагов)`, "success");
           loadComboDaily();
           if (typeof loadBoss === "function") loadBoss(true);
+        } else if (typeof showActionFeedbackToast === "function") {
+          showActionFeedbackToast(res, "Не удалось выполнить комбо");
         } else {
           const msg = (res && (res.message || res.error || res.detail)) || "Не удалось выполнить комбо";
-          showToast(msg, "warning");
+          showToast(msg, "info");
         }
       } catch (e) {
         showToast((e && e.message) || "Ошибка выполнения комбо", "error");

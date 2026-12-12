@@ -980,10 +980,12 @@ document.getElementById("btn-collect-business")?.addEventListener("click", async
       method: "POST",
       body: JSON.stringify({ target: "business" }),
     });
-    if (res.success) {
+    if (res && res.success) {
       showToast("Прибыль с бизнесов собрана!", "success");
       loadProfile();
       refreshState();
+    } else if (typeof showActionFeedbackToast === "function") {
+      showActionFeedbackToast(res, "Прибыль с бизнесов еще копится");
     }
   } catch (e) {
     showToast(`Ошибка: ${e.message}`, "error");
@@ -1000,8 +1002,8 @@ document.querySelectorAll(".btn-routine-action").forEach(btn => {
       if (target === "toilet_paper") {
         res = await apiFetch("/daily/toilet-paper", { method: "POST" });
         const inner = res.result || {};
-        if (inner.success === false) {
-          msg = inner.message || "Ещё рано! Приходи завтра.";
+        if (res.success === false || res.already_done || inner.success === false) {
+          msg = res.message || inner.message || "Туалетная бумага уже собрана сегодня";
           if (res.toiletPaper) updateToiletPaperState(res.toiletPaper);
           showToast(msg, "info");
           loadProfile();
@@ -1011,6 +1013,12 @@ document.querySelectorAll(".btn-routine-action").forEach(btn => {
         msg = "Бесплатная туалетная бумага успешно получена!";
       } else if (target === "podogrev_send") {
         res = await apiFetch("/daily/podogrev-send", { method: "POST" });
+        if (res && (res.success === false || res.already_done || res.notice_type === "info")) {
+          if (typeof showActionFeedbackToast === "function") showActionFeedbackToast(res, "Подогревы уже отправлены сегодня");
+          else showToast(res.message || "Подогревы уже отправлены сегодня", "info");
+          loadProfile();
+          return;
+        }
         const cnt = res.result?.sent || res.result?.count || 0;
         msg = `Подогревы друзьям отправлены (отправлено: ${cnt})!`;
       } else if (target === "katala") {
@@ -1034,12 +1042,14 @@ document.querySelectorAll(".btn-routine-action").forEach(btn => {
         });
       }
 
-      if (res && res.success !== false) {
+      if (res && res.success !== false && !res.already_done && res.notice_type !== "info") {
         showToast(msg, "success");
         loadProfile();
         refreshState();
         if (target === "monthly") loadMonthlyState();
         if (target === "katala") loadKatalaStatus();
+      } else if (typeof showActionFeedbackToast === "function") {
+        showActionFeedbackToast(res, msg);
       } else if (res && res.message) {
         showToast(res.message, "info");
       }

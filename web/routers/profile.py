@@ -793,6 +793,17 @@ async def action_routine_collect(payload: Dict[str, Any] = Body(...), account_id
         })
         return {"success": True, "target": target, "result": res, "parsed": parsed}
 
+    except httpx.HTTPStatusError as he:
+        from core.game_action_feedback import classify_game_action_feedback, is_expected_game_rejection
+        if is_expected_game_rejection(he):
+            fb = classify_game_action_feedback(he, action_hint=target)
+            logger.info("[ROUTINE] Штатный отказ игры (%s): %s", target, fb["message"])
+            await _log_action(account_id, f"manual_{target}_collect", endpoint, fb["status_code"] or 400, True, {"skipped": True, **fb})
+            return {"success": False, "target": target, **fb}
+        await _log_action(account_id, f"manual_{target}_collect", endpoint, 500, False, {
+            "target": target, "error": str(he)
+        })
+        raise HTTPException(status_code=500, detail=str(he))
     except HTTPException:
         raise
     except Exception as e:
@@ -946,6 +957,17 @@ async def post_monthly_claim(
         fresh = await get_monthly_state(account_id=account_id, force=True)
         hub.notify_mutation(account_id, "routine_action", reason="manual_monthly_claim")
         return {"success": True, "result": res, **fresh}
+    except httpx.HTTPStatusError as he:
+        from core.game_action_feedback import classify_game_action_feedback, is_expected_game_rejection
+        if is_expected_game_rejection(he):
+            fb = classify_game_action_feedback(he, action_hint=target)
+            logger.info("[ROUTINE] Штатный отказ игры (%s): %s", target, fb["message"])
+            await _log_action(account_id, f"manual_{target}_collect", endpoint, fb["status_code"] or 400, True, {"skipped": True, **fb})
+            return {"success": False, "target": target, **fb}
+        await _log_action(account_id, f"manual_{target}_collect", endpoint, 500, False, {
+            "target": target, "error": str(he)
+        })
+        raise HTTPException(status_code=500, detail=str(he))
     except HTTPException:
         raise
     except Exception as e:
@@ -1282,6 +1304,15 @@ async def action_claim_toilet_paper(account_id: int = 1) -> Dict[str, Any]:
             "result": res,
             "toiletPaper": get_toilet_paper_reset_info(can_claim_after),
         }
+    except httpx.HTTPStatusError as he:
+        from core.game_action_feedback import classify_game_action_feedback, is_expected_game_rejection
+        from workers.routine_worker import get_toilet_paper_reset_info
+        if is_expected_game_rejection(he):
+            fb = classify_game_action_feedback(he, action_hint="toilet_paper")
+            logger.info("[DAILY] Штатный отказ сбора туалетной бумаги: %s", fb["message"])
+            return {"success": False, **fb, "toiletPaper": get_toilet_paper_reset_info(False)}
+        log_upstream_exception(logger, "Ошибка сбора туалетной бумаги: %s", he)
+        raise HTTPException(status_code=500, detail=str(he))
     except Exception as e:
         log_upstream_exception(logger, "Ошибка сбора туалетной бумаги: %s", e)
         if is_client_closed_error(e):
@@ -1297,7 +1328,24 @@ async def action_send_podogrev(account_id: int = 1) -> Dict[str, Any]:
         raise HTTPException(status_code=503, detail="PlayerAPI not available")
     try:
         res = await player_api.send_all_podogrev()
-        return {"success": True, "result": res}
+        if isinstance(res, dict) and (res.get("success") is False or res.get("already_done")):
+            return {
+                "success": bool(res.get("success", False)),
+                "already_done": bool(res.get("already_done", False)),
+                "code": res.get("code", "already_done"),
+                "notice_type": res.get("notice_type", "info"),
+                "message": res.get("message") or "Подогревы уже отправлены сегодня",
+                "result": res,
+            }
+        return {"success": True, "notice_type": "success", "result": res}
+    except httpx.HTTPStatusError as he:
+        from core.game_action_feedback import classify_game_action_feedback, is_expected_game_rejection
+        if is_expected_game_rejection(he):
+            fb = classify_game_action_feedback(he, action_hint="podogrev_send")
+            logger.info("[DAILY] Штатный отказ отправки подогревов: %s", fb["message"])
+            return {"success": False, **fb}
+        log_upstream_exception(logger, "Ошибка отправки подогревов: %s", he)
+        raise HTTPException(status_code=500, detail=str(he))
     except Exception as e:
         log_upstream_exception(logger, "Ошибка отправки подогревов: %s", e)
         if is_client_closed_error(e):

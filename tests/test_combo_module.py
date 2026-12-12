@@ -141,16 +141,17 @@ async def test_execute_combo_sequence_fail_closed_paid_resets():
     fake_resp.json = MagicMock(return_value={"success": True})
     fake_http.post = AsyncMock(return_value=fake_resp)
 
-    boss_api = BossAPI(fake_http)
+    boss_api = AsyncMock(spec=BossAPI)
+    boss_api.http = fake_http
     boss_api.get_bootstrap = AsyncMock(return_value={"session": {"bossId": 5}, "combo": {"selectedComboType": "pacansky"}})
     boss_api.get_weapons = AsyncMock(return_value={"cooldowns": {}})
-    boss_api.use_weapon = AsyncMock(return_value={"success": True})
+    boss_api.hit_boss = AsyncMock(return_value={"success": True})
 
     seq = ["kickBalls", "poison", "kickBalls"]  # Повтор kickBalls требует сброса КД (3 руб.)
     blocked = await execute_combo_sequence(boss_api, seq, boss_id=5, combo_mode="pacansky", allow_paid_resets=False)
     assert blocked["success"] is False
     assert blocked["blocked_reason"] == "paid_reset_not_confirmed"
-    boss_api.use_weapon.assert_not_called()
+    boss_api.hit_boss.assert_not_called()
     fake_http.post.assert_not_called()
 
     # С явным подтверждением allow_paid_resets=True -> вызывает restore-free-hit
@@ -528,11 +529,12 @@ async def test_combo_preflight_checks_autostart_and_resume_revealed(monkeypatch)
     fake_resp.json = MagicMock(return_value={"success": True})
     fake_http.post = AsyncMock(return_value=fake_resp)
 
-    boss_api = BossAPI(fake_http)
+    boss_api = AsyncMock(spec=BossAPI)
+    boss_api.http = fake_http
     boss_api.get_bootstrap = AsyncMock(return_value={"session": None, "playerStats": {"dailyWins": {"5": 0}, "keys": {"4": 5}}})
     boss_api.get_weapons = AsyncMock(return_value={"cooldowns": {}, "counts": {"poison": 2, "gunshot": 2, "knife": 2}})
-    boss_api.start_attack = AsyncMock(return_value={"success": True})
-    boss_api.use_weapon = AsyncMock(return_value={"success": True})
+    boss_api.start_battle = AsyncMock(return_value={"success": True})
+    boss_api.hit_boss = AsyncMock(return_value={"success": True})
 
     res_start = await execute_combo_sequence(
         boss_api,
@@ -547,11 +549,11 @@ async def test_combo_preflight_checks_autostart_and_resume_revealed(monkeypatch)
     assert res_start["success"] is True
     assert res_start["started_battle"] is True
     assert res_start["executed_steps"] == 2
-    boss_api.start_attack.assert_awaited_once_with(5, mode="pacansky", combo_mode="pacansky")
+    boss_api.start_battle.assert_awaited_once_with(5, mode="pacansky", combo_mode="pacansky")
 
     # 3. Продолжение активного боя с тем же боссом и раскрытым префиксом
-    boss_api.start_attack.reset_mock()
-    boss_api.use_weapon.reset_mock()
+    boss_api.start_battle.reset_mock()
+    boss_api.hit_boss.reset_mock()
     boss_api.get_bootstrap = AsyncMock(
         return_value={
             "session": {"bossId": 5},
@@ -571,11 +573,11 @@ async def test_combo_preflight_checks_autostart_and_resume_revealed(monkeypatch)
     assert res_resume["started_battle"] is False
     assert res_resume["skipped_revealed_steps"] == 2
     assert res_resume["executed_steps"] == 1
-    boss_api.start_attack.assert_not_awaited()
-    boss_api.use_weapon.assert_awaited_once_with("gunshot", count=1)
+    boss_api.start_battle.assert_not_awaited()
+    boss_api.hit_boss.assert_awaited_once_with("gunshot", count=1)
 
     # 4. Активный бой с другим боссом -> battle_already_active
-    boss_api.use_weapon.reset_mock()
+    boss_api.hit_boss.reset_mock()
     boss_api.get_bootstrap = AsyncMock(return_value={"session": {"bossId": 6, "title": "Бурят"}})
     res_busy = await execute_combo_sequence(
         boss_api,
@@ -587,7 +589,45 @@ async def test_combo_preflight_checks_autostart_and_resume_revealed(monkeypatch)
     )
     assert res_busy["success"] is False
     assert res_busy["code"] == "battle_already_active"
-    boss_api.use_weapon.assert_not_awaited()
+    boss_api.hit_boss.assert_not_awaited()
+
+    # 5. Реальный BossAPI с замоканным http_client: HTTP 400 на шаге удара -> безопасный отказ без AttributeError
+    real_http = MagicMock()
+
+    async def fake_get(url, **kwargs):
+        r = MagicMock()
+        r.raise_for_status = MagicMock()
+        if "bootstrap" in url:
+            r.json = MagicMock(return_value={"session": None})
+        else:
+            r.json = MagicMock(return_value={"cooldowns": {}})
+        return r
+
+    async def fake_post(url, json=None, **kwargs):
+        if url == "/api/boss/use-weapon":
+            req = httpx.Request("POST", "https://example.test/api/boss/use-weapon")
+            resp = httpx.Response(400, json={"message": "Удар на перезарядке", "timeLeft": 15}, request=req)
+            raise httpx.HTTPStatusError("400 Bad Request", request=req, response=resp)
+        r = MagicMock()
+        r.raise_for_status = MagicMock()
+        r.json = MagicMock(return_value={"success": True})
+        return r
+
+    real_http.get = AsyncMock(side_effect=fake_get)
+    real_http.post = AsyncMock(side_effect=fake_post)
+    real_boss_api = BossAPI(real_http)
+    res_400 = await execute_combo_sequence(
+        real_boss_api,
+        ["poison", "gunshot"],
+        boss_id=5,
+        combo_mode="pacansky",
+        step_delay_sec=0.0,
+        account_id=104,
+    )
+    assert res_400["success"] is False
+    assert res_400["code"] == "cooldown"
+    assert res_400["notice_type"] == "info"
+    assert res_400["executed_steps"] == 0
 
 
 def test_combo_ui_v2_icons_badges_and_html_cleanup(tmp_path: Path):

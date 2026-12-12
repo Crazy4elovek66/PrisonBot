@@ -506,6 +506,12 @@ async def play_free_daily_game(
         else:
             start_res = await katala_api.start_game()
     except Exception as e:
+        from core.game_action_feedback import classify_game_action_feedback, is_expected_game_rejection
+
+        if is_expected_game_rejection(e):
+            fb = classify_game_action_feedback(e, action_hint="katala")
+            logger.info("Катала: штатный ответ при старте игры: %s", fb["message"])
+            return {"success": False, "status": fb["code"], **fb, "error": fb["message"]}
         logger.error(f"Катала: ошибка старта игры: {e}")
         return {"success": False, "status": "error", "error": f"start_error: {e}"}
 
@@ -630,6 +636,12 @@ async def play_free_daily_game(
             "next_cooldown_sec": int(finish_res.get("cooldownSec") or 86400),
         }
     except Exception as e:
+        from core.game_action_feedback import classify_game_action_feedback, is_expected_game_rejection
+
+        if is_expected_game_rejection(e):
+            fb = classify_game_action_feedback(e, action_hint="katala")
+            logger.info("Катала: штатный ответ при завершении игры: %s", fb["message"])
+            return {"success": False, "status": fb["code"], **fb, "error": fb["message"], "final_hand": [card1, card2]}
         logger.error(f"Катала: ошибка при завершении игры: {e}")
         return {
             "success": False,

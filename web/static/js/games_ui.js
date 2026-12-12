@@ -917,6 +917,24 @@ function initConcreteCopperUi() {
   }
 }
 
+function showActionFeedbackToast(res, fallbackSuccessMsg = "") {
+  if (!res || typeof res !== "object") {
+    if (fallbackSuccessMsg && typeof showToast === "function") showToast(fallbackSuccessMsg, "success");
+    return;
+  }
+  const infoCodes = new Set(["already_done", "cooldown", "limit_reached", "pending_reward", "battle_already_active", "not_available", "insufficient_resources", "insufficient_keys"]);
+  const isInfo = res.notice_type === "info" || res.already_done === true || infoCodes.has(String(res.code || ""));
+  if (isInfo) {
+    if (typeof showToast === "function") showToast(res.message || res.detail || fallbackSuccessMsg || "Действие сейчас недоступно", "info");
+    return;
+  }
+  if (res.success === false) {
+    if (typeof showToast === "function") showToast(res.message || res.error || res.detail || "Не удалось выполнить действие", res.notice_type || "warning");
+    return;
+  }
+  if (typeof showToast === "function") showToast(res.message || fallbackSuccessMsg || "Готово", res.notice_type || "success");
+}
+
 if (typeof window !== "undefined") {
   if (typeof openSleepSettings === "function") window.openSleepSettings = openSleepSettings;
   if (typeof checkUiAssetVersion === "function") window.checkUiAssetVersion = checkUiAssetVersion;

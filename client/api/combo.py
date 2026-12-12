@@ -16,6 +16,7 @@ import asyncio
 import logging
 from typing import Any, Dict, List, Optional
 
+import httpx
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from core.db.combo_repo import (
@@ -24,6 +25,7 @@ from core.db.combo_repo import (
     purge_old_daily_combos,
     upsert_daily_combo,
 )
+from core.game_action_feedback import classify_game_action_feedback, is_expected_game_rejection
 
 logger = logging.getLogger(__name__)
 
@@ -611,15 +613,22 @@ async def execute_combo_sequence(
         if active_boss_id == 0:
             if not auto_start_battle:
                 msg = f"Нет активного боя с боссом #{boss_id} (текущий: нет)"
-                return {"success": False, "code": "no_active_battle", "error": msg, "message": msg, "executed_steps": 0}
-            start_resp = await boss_api.start_attack(
-                int(boss_id),
-                mode=fight_mode_norm,
-                combo_mode=combo_mode_norm,
-            )
+                return {"success": False, "code": "no_active_battle", "notice_type": "info", "error": msg, "message": msg, "executed_steps": 0}
+            try:
+                start_resp = await boss_api.start_battle(
+                    int(boss_id),
+                    mode=fight_mode_norm,
+                    combo_mode=combo_mode_norm,
+                )
+            except httpx.HTTPStatusError as exc:
+                if is_expected_game_rejection(exc):
+                    fb = classify_game_action_feedback(exc, action_hint="boss_combo")
+                    logger.info("[COMBO] Штатный отказ start_battle (boss_id=%s): %s", boss_id, fb["message"])
+                    return {"success": False, **fb, "error": fb["message"], "executed_steps": 0}
+                raise
             if isinstance(start_resp, dict) and start_resp.get("success") is False:
-                err_msg = str(start_resp.get("message") or start_resp.get("error") or "Не удалось начать бой с боссом")
-                return {"success": False, "code": "start_attack_failed", "error": err_msg, "message": err_msg, "executed_steps": 0}
+                fb = classify_game_action_feedback(start_resp, action_hint="boss_combo")
+                return {"success": False, **fb, "error": fb["message"], "executed_steps": 0}
             started_new_battle = True
 
         melee_used_in_run: Dict[str, int] = {}
@@ -636,25 +645,40 @@ async def execute_combo_sequence(
                         return {
                             "success": False,
                             "code": "paid_reset_not_confirmed",
+                            "notice_type": "warning",
                             "blocked_reason": "paid_reset_not_confirmed",
                             "error": msg,
                             "message": msg,
                             "executed_steps": executed,
                         }
                     pascal_name = COMBO_STEP_PASCAL.get(step, step)
-                    reset_resp = await boss_api.http.post("/api/boss/restore-free-hit", json={"weaponType": pascal_name})
-                    reset_resp.raise_for_status()
-                    reset_json = reset_resp.json()
+                    try:
+                        reset_resp = await boss_api.http.post("/api/boss/restore-free-hit", json={"weaponType": pascal_name})
+                        reset_resp.raise_for_status()
+                        reset_json = reset_resp.json()
+                    except httpx.HTTPStatusError as exc:
+                        if is_expected_game_rejection(exc):
+                            fb = classify_game_action_feedback(exc, action_hint="boss_combo")
+                            logger.info("[COMBO] Штатный отказ restore-free-hit (boss_id=%s): %s", boss_id, fb["message"])
+                            return {"success": False, **fb, "error": fb["message"], "executed_steps": executed}
+                        raise
                     if isinstance(reset_json, dict) and reset_json.get("success") is False:
                         err_msg = reset_json.get("message") or "Ошибка сброса КД рукопашного удара"
-                        return {"success": False, "code": "restore_failed", "error": err_msg, "message": err_msg, "executed_steps": executed}
+                        return {"success": False, "code": "restore_failed", "notice_type": "info", "error": err_msg, "message": err_msg, "executed_steps": executed}
                     resets_done += 1
                 melee_used_in_run[step] = melee_used_in_run.get(step, 0) + 1
 
-            use_resp = await boss_api.use_weapon(step, count=1)
+            try:
+                use_resp = await boss_api.hit_boss(step, count=1)
+            except httpx.HTTPStatusError as exc:
+                if is_expected_game_rejection(exc):
+                    fb = classify_game_action_feedback(exc, action_hint="boss_combo")
+                    logger.info("[COMBO] Штатный отказ hit_boss (boss_id=%s, step=%s): %s", boss_id, step, fb["message"])
+                    return {"success": False, **fb, "error": fb["message"], "executed_steps": executed}
+                raise
             if isinstance(use_resp, dict) and use_resp.get("success") is False:
-                err_msg = use_resp.get("message") or f"Сервер отклонил удар {step} на шаге {start_idx + idx + 1}"
-                return {"success": False, "code": "weapon_rejected", "error": err_msg, "message": err_msg, "executed_steps": executed}
+                fb = classify_game_action_feedback(use_resp, action_hint="boss_combo")
+                return {"success": False, **fb, "error": fb["message"], "executed_steps": executed}
             executed += 1
             if step_delay_sec > 0 and idx < len(remaining_steps) - 1:
                 await asyncio.sleep(step_delay_sec)
