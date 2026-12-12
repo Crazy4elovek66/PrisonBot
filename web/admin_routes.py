@@ -2011,7 +2011,13 @@ async def get_admin_accounts() -> Dict[str, Any]:
         if created_dt is not None:
             dt_utc = created_dt.replace(tzinfo=timezone.utc) if created_dt.tzinfo is None else created_dt.astimezone(timezone.utc)
             dt_msk = dt_utc.astimezone(timezone(timedelta(hours=3)))
-            first_login_msk = dt_msk.strftime("%d.%m.%Y %H:%M МСК")
+            first_login_msk = dt_msk.strftime("%d.%m.%Y %H:%M")
+        last_open_dt = getattr(acc, "last_webapp_open_at", None)
+        last_webapp_open_msk = None
+        if last_open_dt is not None:
+            lo_utc = last_open_dt.replace(tzinfo=timezone.utc) if last_open_dt.tzinfo is None else last_open_dt.astimezone(timezone.utc)
+            lo_msk = lo_utc.astimezone(timezone(timedelta(hours=3)))
+            last_webapp_open_msk = lo_msk.strftime("%d.%m.%Y %H:%M")
         ob_st = telegram_onboarding_manager.get_onboarding_status(
             acc,
             has_game_session=(acc.id in session_acc_ids),
@@ -2040,6 +2046,8 @@ async def get_admin_accounts() -> Dict[str, Any]:
             "created_at": created_dt.isoformat() if created_dt else None,
             "first_login_at": created_dt.isoformat() if created_dt else None,
             "first_login_msk": first_login_msk,
+            "last_webapp_open_at": last_open_dt.isoformat() if last_open_dt else None,
+            "last_webapp_open_msk": last_webapp_open_msk,
             "onboarding_step": ob_st.get("onboarding_step"),
             "onboarding_step_label": ob_st.get("onboarding_step_label"),
             "subscription_paused": getattr(acc, "subscription_paused_at", None) is not None,

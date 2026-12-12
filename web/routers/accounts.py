@@ -22,6 +22,7 @@ from core.database import (
     get_waitlist_position,
     register_or_get_telegram_user,
 )
+from core.db.accounts_repo import touch_webapp_open
 from core.models import Account, SessionData
 from core.onboarding import (
     OnboardingError,
@@ -99,6 +100,8 @@ async def get_account_me(
     has_game_session = False
     has_tg_session = bool(acc is not None and acc.session_name)
     if acc is not None:
+        if x_telegram_init_data:
+            await touch_webapp_open(acc.id, throttle_sec=5.0, engine=eng)
         async with get_session(eng) as session:
             s_res = await session.execute(select(SessionData).where(SessionData.account_id == acc.id))
             sess = s_res.scalar_one_or_none()
@@ -310,6 +313,8 @@ async def post_account_register(
         engine=eng,
     )
     acc = res["account"]
+    if acc is not None and x_telegram_init_data:
+        await touch_webapp_open(acc.id, force=bool(res.get("created")), throttle_sec=5.0, engine=eng)
     if res.get("created") and principal.tg_id is not None:
         from core.admin_observer import notify_first_webapp_open
         notify_first_webapp_open(
@@ -625,6 +630,8 @@ async def get_onboarding_status_route(
 
     has_game_session = False
     if acc is not None:
+        if x_telegram_init_data:
+            await touch_webapp_open(acc.id, throttle_sec=5.0, engine=eng)
         async with get_session(eng) as session:
             s_res = await session.execute(select(SessionData).where(SessionData.account_id == acc.id))
             sess = s_res.scalar_one_or_none()

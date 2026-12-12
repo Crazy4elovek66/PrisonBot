@@ -6,9 +6,10 @@ import asyncio
 from datetime import datetime, timezone
 import logging
 from pathlib import Path
+import time
 from typing import Any, Dict, List, Optional
 
-from sqlalchemy import func, select, text
+from sqlalchemy import func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from core.config import settings
@@ -26,6 +27,7 @@ TIER_PRIORITY_MAP: Dict[str, int] = {
 ACTIVE_SLOT_STATUSES = ("active",)
 PENDING_AUTH_TTL_SECONDS = 3600
 _registration_lock = asyncio.Lock()
+_webapp_open_throttle_mono: Dict[int, float] = {}
 
 
 def has_valid_session(sess: Optional[Any]) -> bool:
@@ -461,6 +463,50 @@ async def get_slot_capacity_stats(
             max_active_slots=max_active_slots,
             registration_mode=registration_mode,
         )
+
+
+async def touch_webapp_open(
+    account_id: int,
+    opened_at: Optional[datetime] = None,
+    *,
+    force: bool = False,
+    throttle_sec: float = 60.0,
+    engine: Optional[AsyncEngine] = None,
+) -> bool:
+    """Фиксирует время последнего открытия WebApp с per-account throttle (безотказно, не роняет запрос)."""
+    try:
+        aid = int(account_id or 0)
+    except (TypeError, ValueError):
+        return False
+    if aid <= 0:
+        return False
+
+    now_mono = time.monotonic()
+    if not force and throttle_sec > 0:
+        prev_mono = _webapp_open_throttle_mono.get(aid)
+        if prev_mono is not None and (now_mono - prev_mono) < float(throttle_sec):
+            return False
+
+    dt_utc = opened_at if isinstance(opened_at, datetime) else datetime.now(timezone.utc)
+    if dt_utc.tzinfo is None:
+        dt_utc = dt_utc.replace(tzinfo=timezone.utc)
+    else:
+        dt_utc = dt_utc.astimezone(timezone.utc)
+
+    try:
+        eng = _resolve_engine(engine)
+        async with get_session(eng) as session:
+            await session.execute(
+                update(Account)
+                .where(Account.id == aid)
+                .values(last_webapp_open_at=dt_utc)
+            )
+            await session.commit()
+        _webapp_open_throttle_mono[aid] = now_mono
+        return True
+    except Exception as exc:
+        logger.debug("touch_webapp_open skipped for account_id=%s: %s", aid, exc)
+        return False
 
 
 async def get_waitlist_position(account_id: int, engine: Optional[AsyncEngine] = None) -> Optional[int]:

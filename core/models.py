@@ -44,6 +44,7 @@ class Account(Base):
     terms_version = Column(String(32), nullable=True)
     subscription_paused_at = Column(DateTime(timezone=True), nullable=True)
     subscription_notified_at = Column(DateTime(timezone=True), nullable=True)
+    last_webapp_open_at = Column(DateTime(timezone=True), nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
 
     __table_args__ = (

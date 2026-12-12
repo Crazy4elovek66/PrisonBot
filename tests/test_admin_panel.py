@@ -754,3 +754,68 @@ async def test_pending_auth_onboarding_status_guard_exclusion_snapshot_and_start
     finally:
         bot_context.db_engine = orig_engine
         await dispose_test_pg_engine(engine)
+
+
+@pytest.mark.asyncio
+async def test_webapp_open_tracking_admin_format_and_inline_inputs():
+    """Проверяет трекинг last_webapp_open_at (изоляция + throttle), формат админки и CSS инлайн-полей."""
+    from datetime import datetime, timezone
+    from pathlib import Path
+    from httpx import AsyncClient, ASGITransport
+    from core.config import settings
+    from core.database import init_db, get_session
+    from core.db.accounts_repo import touch_webapp_open, _webapp_open_throttle_mono
+    from core.models import Account
+    from web.app import app
+    from bot.handlers import bot_context
+
+    engine = await create_test_pg_engine("webapp_open_admin")
+    orig_engine = bot_context.db_engine
+    bot_context.db_engine = engine
+    _webapp_open_throttle_mono.clear()
+    try:
+        await init_db(engine)
+        async with get_session(engine) as session:
+            session.add_all([
+                Account(id=1, phone="tg_1", owner_tg_id=101, owner_username="u1", role="superadmin", status="active"),
+                Account(id=2, phone="tg_2", owner_tg_id=202, owner_username="u2", role="user", status="active"),
+            ])
+            await session.commit()
+
+        t1 = datetime(2026, 12, 12, 16, 20, tzinfo=timezone.utc)  # 19:20 MSK
+        assert await touch_webapp_open(1, opened_at=t1, throttle_sec=60.0, engine=engine) is True
+        # Повторный вызов в пределах 60с блокируется throttle
+        assert await touch_webapp_open(1, opened_at=t1, throttle_sec=60.0, engine=engine) is False
+        # Другой аккаунт изолирован и не заблокирован throttle первого
+        assert await touch_webapp_open(2, opened_at=t1, throttle_sec=60.0, engine=engine) is True
+
+        headers = {"X-Admin-Token": settings.WEB_ADMIN_TOKEN}
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            # Сбросим #2 в None для проверки формата '-' в админке
+            async with get_session(engine) as session:
+                acc2 = await session.get(Account, 2)
+                acc2.last_webapp_open_at = None
+                await session.commit()
+
+            r_acc = await client.get("/api/v1/admin/accounts", headers=headers)
+            assert r_acc.status_code == 200
+            accs = {a["id"]: a for a in r_acc.json()["accounts"]}
+            assert not str(accs[1]["first_login_msk"]).endswith("МСК")
+            assert accs[1]["last_webapp_open_msk"] == "12.12.2026 19:20"
+            assert accs[2]["last_webapp_open_at"] is None
+            assert accs[2]["last_webapp_open_msk"] is None
+
+        admin_js = Path("web/static/admin/admin.js").read_text(encoding="utf-8")
+        assert "Первый вход:" in admin_js
+        assert "Последнее открытие:" in admin_js
+
+        styles_css = Path("web/static/styles.css").read_text(encoding="utf-8")
+        winter_css = Path("web/static/theme_winter.css").read_text(encoding="utf-8")
+        for cls in (".input,", ".text-input,", ".combo-search-input,", ".input-sm,", ".text-input-sm"):
+            assert cls in styles_css
+            assert cls.rstrip(",") in winter_css
+    finally:
+        _webapp_open_throttle_mono.clear()
+        bot_context.db_engine = orig_engine
+        await dispose_test_pg_engine(engine)

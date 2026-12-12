@@ -1023,11 +1023,8 @@ class BossSummonMixin:
             if not normalized_targets:
                 break
 
-            cursor_raw = getattr(config, "boss_queue_cursor", None)
-            if cursor_raw is None:
-                cursor_raw = getattr(self, "_boss_queue_cursor", 0)
-            start_idx = int(cursor_raw or 0) % len(normalized_targets)
-            ordered_indices = [(start_idx + off) % len(normalized_targets) for off in range(len(normalized_targets))]
+            # Строго поэтапный порядок ротации [0, 1, ..., N-1] без round-robin перепрыгиваний
+            ordered_indices = list(range(len(normalized_targets)))
 
             restart_selection = False
             skip_reasons: List[str] = []
@@ -1230,7 +1227,7 @@ class BossSummonMixin:
                                 self.state_hub.emit_change(self.account_id, ["boss"], reason="boss_summoned")
                         except Exception as sync_err:
                             logger.debug("Ошибка мгновенной синхронизации призыва босса: %s", sync_err)
-                        next_cursor = (q_idx + 1) % len(normalized_targets)
+                        next_cursor = q_idx
                         self._boss_queue_cursor = next_cursor
                         try:
                             setattr(config, "boss_queue_cursor", next_cursor)

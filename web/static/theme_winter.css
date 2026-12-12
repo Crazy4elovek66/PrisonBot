@@ -329,13 +329,25 @@ html[data-theme="concrete-copper"][data-season="winter"] .terms-checkbox-row {
 }
 
 html[data-theme="concrete-copper"][data-season="winter"] .thoughts-custom-input,
-html[data-theme="concrete-copper"][data-season="winter"] .thoughts-preview-box {
+html[data-theme="concrete-copper"][data-season="winter"] .thoughts-preview-box,
+html[data-theme="concrete-copper"][data-season="winter"] .input,
+html[data-theme="concrete-copper"][data-season="winter"] .text-input,
+html[data-theme="concrete-copper"][data-season="winter"] .combo-search-input,
+html[data-theme="concrete-copper"][data-season="winter"] .input-sm,
+html[data-theme="concrete-copper"][data-season="winter"] .text-input-sm {
   background: #0f141d;
   border-color: rgba(168, 206, 236, 0.16);
+  color: var(--foreground);
 }
 
-html[data-theme="concrete-copper"][data-season="winter"] .thoughts-custom-input:focus {
+html[data-theme="concrete-copper"][data-season="winter"] .thoughts-custom-input:focus,
+html[data-theme="concrete-copper"][data-season="winter"] .input:focus,
+html[data-theme="concrete-copper"][data-season="winter"] .text-input:focus,
+html[data-theme="concrete-copper"][data-season="winter"] .combo-search-input:focus,
+html[data-theme="concrete-copper"][data-season="winter"] .input-sm:focus,
+html[data-theme="concrete-copper"][data-season="winter"] .text-input-sm:focus {
   border-color: rgba(168, 206, 236, 0.45);
+  box-shadow: 0 0 0 2px rgba(125, 184, 232, 0.18);
 }
 
 

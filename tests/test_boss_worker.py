@@ -4095,16 +4095,16 @@ async def test_boss_queue_persistent_cursor_rotation_and_account_isolation():
 
         boot_ok = {"playerStats": {"keys": {}, "dailyWins": {"2": 0, "3": 0, "4": 0}}}
         cfg1 = await get_or_create_config(1, engine)
-        # A -> B -> C -> A
+        # Строго поэтапный порядок: пока #1 (id=2 Сизый) доступен -> выбирается строго #1
         summoned_order = []
         for _ in range(4):
             ok, _, _ = await bw1._try_summon_next_boss(boot_ok, cfg1, {"prisons": []}, None, [], {"summoned_bosses": []})
             assert ok is True
             summoned_order.append(boss_api_1.start_battle.await_args.kwargs["boss_id"])
             cfg1 = await get_or_create_config(1, engine)
-        assert summoned_order == [2, 3, 4, 2]
+        assert summoned_order == [2, 2, 2, 2]
 
-        # Проверяем, что курсор account_id=3 остался независимым (0 -> призовет 2)
+        # Проверяем изоляцию account_id=3 (независимо берет #1 = Сизый)
         boss_api_3 = MagicMock()
         boss_api_3.get_all_bosses = AsyncMock(return_value=[_mk_boss(2, "Сизый"), _mk_boss(3, "Махно"), _mk_boss(4, "Лютый")])
         boss_api_3.start_battle = AsyncMock(return_value={"success": True, "sessionId": "s3"})
@@ -4116,14 +4116,18 @@ async def test_boss_queue_persistent_cursor_rotation_and_account_isolation():
         assert ok3 is True
         assert boss_api_3.start_battle.await_args.kwargs["boss_id"] == 2
 
-        # Если у B (id=3) исчерпан лимит, очередь account_id=1 (cursor=1 -> B) переходит на C (id=4)
-        async with get_session(engine) as session:
-            c1 = (await session.execute(select(BotConfig).where(BotConfig.account_id == 1))).scalar_one()
-            assert c1.boss_queue_cursor == 1
-        boss_api_1.get_all_bosses = AsyncMock(return_value=[_mk_boss(2, "Сизый"), _mk_boss(3, "Махно", wins=7), _mk_boss(4, "Лютый")])
-        boot_lim = {"playerStats": {"keys": {}, "dailyWins": {"2": 1, "3": 7, "4": 0}}}
-        ok_skip, _, _ = await bw1._try_summon_next_boss(boot_lim, await get_or_create_config(1, engine), {"prisons": []}, None, [], {"summoned_bosses": []})
-        assert ok_skip is True
+        # Когда #1 (id=2) достиг лимита -> строго переходит к #2 (id=3 Махно), а не к #3
+        boss_api_1.get_all_bosses = AsyncMock(return_value=[_mk_boss(2, "Сизый", wins=7), _mk_boss(3, "Махно"), _mk_boss(4, "Лютый")])
+        boot_lim1 = {"playerStats": {"keys": {}, "dailyWins": {"2": 7, "3": 0, "4": 0}}}
+        ok_step2, _, _ = await bw1._try_summon_next_boss(boot_lim1, await get_or_create_config(1, engine), {"prisons": []}, None, [], {"summoned_bosses": []})
+        assert ok_step2 is True
+        assert boss_api_1.start_battle.await_args.kwargs["boss_id"] == 3
+
+        # Когда #1 и #2 достигли лимита -> строго переходит к #3 (id=4 Лютый)
+        boss_api_1.get_all_bosses = AsyncMock(return_value=[_mk_boss(2, "Сизый", wins=7), _mk_boss(3, "Махно", wins=7), _mk_boss(4, "Лютый")])
+        boot_lim2 = {"playerStats": {"keys": {}, "dailyWins": {"2": 7, "3": 7, "4": 0}}}
+        ok_step3, _, _ = await bw1._try_summon_next_boss(boot_lim2, await get_or_create_config(1, engine), {"prisons": []}, None, [], {"summoned_bosses": []})
+        assert ok_step3 is True
         assert boss_api_1.start_battle.await_args.kwargs["boss_id"] == 4
     finally:
         await dispose_test_pg_engine(engine)

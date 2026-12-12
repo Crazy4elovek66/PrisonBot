@@ -434,6 +434,11 @@ async def resolve_auth_principal(
         tg_username = str((parsed.get("user") or {}).get("username") or "").strip() or None
         admin_tg_id = int(getattr(settings, "ADMIN_TG_ID", 0) or 0)
         if admin_tg_id > 0 and user_id == admin_tg_id:
+            try:
+                from core.db.accounts_repo import touch_webapp_open
+                await touch_webapp_open(1, throttle_sec=60.0)
+            except Exception:
+                pass
             return AuthPrincipal(
                 actor_type="tg_superadmin",
                 is_superadmin=True,
@@ -446,6 +451,11 @@ async def resolve_auth_principal(
             )
         acc = await _lookup_account_by_tg_id_safe(user_id)
         if acc is not None:
+            try:
+                from core.db.accounts_repo import touch_webapp_open
+                await touch_webapp_open(int(acc.id), throttle_sec=60.0)
+            except Exception:
+                pass
             return AuthPrincipal(
                 actor_type="tg_user",
                 is_superadmin=(acc.role == "superadmin"),

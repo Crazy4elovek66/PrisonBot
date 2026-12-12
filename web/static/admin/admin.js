@@ -1722,11 +1722,16 @@ async function loadAdminAccounts() {
         } else if (!acc.is_paused && !acc.is_running && acc.status === "pending_auth" && acc.onboarding_step_label) {
           rtLabel = `Остановлен - ${acc.onboarding_step_label}`;
         }
-        const firstLoginLabel = acc.first_login_msk || (acc.first_login_at || acc.created_at ? String(acc.first_login_at || acc.created_at).slice(0, 16).replace("T", " ") : "Нет данных");
+        const firstLoginLabel = acc.first_login_msk
+          ? String(acc.first_login_msk).replace(/\s*МСК$/i, "")
+          : (acc.first_login_at || acc.created_at ? String(acc.first_login_at || acc.created_at).slice(0, 16).replace("T", " ") : "-");
+        const lastOpenLabel = acc.last_webapp_open_msk
+          ? String(acc.last_webapp_open_msk).replace(/\s*МСК$/i, "")
+          : (acc.last_webapp_open_at ? String(acc.last_webapp_open_at).slice(0, 16).replace("T", " ") : "-");
         return `
           <tr>
             <td>#${acc.id}</td>
-            <td>${_escAdmin(nameParts.join(" · ") || "Без имени")}<br><small>Первый вход: ${_escAdmin(firstLoginLabel)}</small></td>
+            <td>${_escAdmin(nameParts.join(" · ") || "Без имени")}<br><small>Первый вход: ${_escAdmin(firstLoginLabel)} · Последнее открытие: ${_escAdmin(lastOpenLabel)}</small></td>
             <td><strong>${_escAdmin(acc.status)}</strong><br><small>${_escAdmin(rtLabel)}</small></td>
             <td>
               <select class="admin-input admin-input-sm" data-tier-acc="${acc.id}">
