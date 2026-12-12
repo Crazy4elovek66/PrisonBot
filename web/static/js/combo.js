@@ -200,7 +200,55 @@ function _renderComboTrustBadge(item) {
   return `<span class="combo-trust-badge combo-trust-unverified">${cnt} ${srcWord}</span>`;
 }
 
+const _COMBO_MODE_RU = {
+  pacansky: "Пацанский",
+  blotnoy: "Блатной",
+  avtoritetny: "Авторитетный",
+};
+
+function _renderComboActiveBattleBanner() {
+  if (typeof document === "undefined") return;
+  const banner = document.getElementById("combo-active-battle-banner");
+  if (!banner) return;
+  const ab = (_comboUserContext && typeof _comboUserContext.active_battle === "object")
+    ? _comboUserContext.active_battle
+    : null;
+  if (!ab) {
+    banner.style.display = "none";
+    banner.classList.remove("is-reward");
+    banner.innerHTML = "";
+    return;
+  }
+  if (ab.has_pending_reward === true) {
+    banner.classList.add("is-reward");
+    banner.innerHTML = `
+      <div><strong>Есть незабранная награда за прошлый бой</strong></div>
+      <div class="combo-active-battle-sub">Заберите ее во вкладке «Боссы», чтобы запускать комбо.</div>
+    `;
+    banner.style.display = "flex";
+    return;
+  }
+  const activeBid = Number(ab.boss_id || 0);
+  if (activeBid > 0) {
+    const bName = escapeHtml(ab.boss_name || `Босс #${activeBid}`);
+    const cModeRaw = String(ab.combo_mode || "").trim().toLowerCase();
+    const cModeLabel = cModeRaw ? (_COMBO_MODE_RU[cModeRaw] || cModeRaw) : "";
+    const modeNote = cModeLabel ? ` (комбо: ${escapeHtml(cModeLabel)})` : "";
+    banner.classList.remove("is-reward");
+    banner.innerHTML = `
+      <div><strong>Сейчас идет бой с боссом «${bName}»${modeNote}</strong></div>
+      <div class="combo-active-battle-sub">Запуск других комбо заблокирован до завершения текущего боя.</div>
+    `;
+    banner.style.display = "flex";
+    return;
+  }
+  banner.style.display = "none";
+  banner.classList.remove("is-reward");
+  banner.innerHTML = "";
+}
+
 function renderComboDailyList() {
+  _renderComboActiveBattleBanner();
   const container = document.getElementById("combo-daily-list");
   if (!container) return;
 
@@ -241,12 +289,13 @@ function renderComboDailyList() {
         : '<span class="combo-pending-badge">Пока неизвестно</span>';
 
       const ec = (it.execution_check && typeof it.execution_check === "object") ? it.execution_check : {};
-      const contextUnavailable = ec.blocking_reason === "context_unavailable" || (!it.execution_check && _comboUserContext && _comboUserContext.context_ready === false);
-      const missingRes = ec.has_enough_resources === false;
-      const missingKeys = ec.has_enough_keys === false;
+      let reason = ec.blocking_reason || null;
+      if (!reason && (ec.context_ready === false || (!it.execution_check && _comboUserContext && _comboUserContext.context_ready === false))) {
+        reason = "context_unavailable";
+      }
       let actionHtml = '<button type="button" class="btn btn-secondary btn-sm" disabled>Неизвестно</button>';
       if (it.is_solved) {
-        if (contextUnavailable) {
+        if (reason === "context_unavailable") {
           const ctxMsg = escapeHtml(
             (ec.blocking_message && !String(ec.blocking_message).includes("нажмите"))
               ? ec.blocking_message
@@ -256,21 +305,37 @@ function renderComboDailyList() {
             <button type="button" class="btn btn-secondary btn-sm" disabled title="${ctxMsg}">Нет данных</button>
             <div class="combo-missing-note" style="color: var(--muted-foreground);">${ctxMsg}</div>
           `;
-        } else if (missingRes) {
+        } else if (reason === "pending_reward") {
+          const rewTitle = escapeHtml(ec.blocking_message || "Сначала заберите награду за прошлый бой");
+          actionHtml = `<button type="button" class="btn btn-secondary btn-sm" disabled title="${rewTitle}">Заберите награду</button>`;
+        } else if (reason === "battle_already_active") {
+          const actTitle = escapeHtml(ec.blocking_message || "Идет другой бой");
+          actionHtml = `<button type="button" class="btn btn-secondary btn-sm" disabled title="${actTitle}">Идет другой бой</button>`;
+        } else if (reason === "daily_limit_reached") {
+          const dWins = Number(ec.daily_wins || 0);
+          const dLim = Number(ec.daily_limit || 0);
+          const limNote = dLim > 0 ? `Лимит на сегодня: ${dWins}/${dLim}` : (ec.blocking_message || "Суточный лимит побед");
+          actionHtml = `
+            <button type="button" class="btn btn-secondary btn-sm" disabled title="${escapeHtml(limNote)}">Лимит побед</button>
+            <div class="combo-missing-note">${escapeHtml(limNote)}</div>
+          `;
+        } else if (reason === "insufficient_keys") {
+          const keyHint = `Ключи: нужно ${Number(ec.keys_required || 0)} (есть ${Number(ec.keys_owned || 0)})`;
+          const keyNote = escapeHtml(ec.blocking_message || keyHint);
+          actionHtml = `
+            <button type="button" class="btn btn-secondary btn-sm" disabled title="${keyNote}">Не хватает ключей</button>
+            <div class="combo-missing-note">${keyNote}</div>
+          `;
+        } else if (reason === "insufficient_resources") {
           const missMsg = escapeHtml(ec.blocking_message || "Не хватает ресурсов");
           actionHtml = `
             <button type="button" class="btn btn-secondary btn-sm" disabled title="${missMsg}">Не хватает ресурсов</button>
             <div class="combo-missing-note">${missMsg}</div>
           `;
-        } else if (missingKeys) {
-          const keyHint = `Ключи: нужно ${Number(ec.keys_required || 0)} (есть ${Number(ec.keys_owned || 0)})`;
-          const keyTitle = escapeHtml(ec.blocking_message || keyHint);
-          actionHtml = `
-            <button type="button" class="btn btn-secondary btn-sm" disabled title="${keyTitle}">Не хватает ключей</button>
-            <div class="combo-missing-note">${escapeHtml(keyHint)}</div>
-          `;
         } else {
-          actionHtml = `<button type="button" class="btn btn-primary btn-sm btn-combo-execute" data-boss-id="${it.boss_id}" data-cmode="${escapeHtml(it.combo_mode)}" data-cost="${Number(it.cost_rubles || 0)}">Выполнить комбо</button>`;
+          const isSameActive = ec.is_same_active_battle === true || ec.is_same_battle === true;
+          const btnLabel = isSameActive ? "Добить комбо" : "Выполнить комбо";
+          actionHtml = `<button type="button" class="btn btn-primary btn-sm btn-combo-execute" data-boss-id="${it.boss_id}" data-cmode="${escapeHtml(it.combo_mode)}" data-cost="${Number(it.cost_rubles || 0)}">${btnLabel}</button>`;
         }
       }
 

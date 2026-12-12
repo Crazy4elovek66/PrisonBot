@@ -424,10 +424,14 @@ def compute_combo_execution_check(
             "keys_required": keys_required,
             "keys_owned": keys_owned,
             "keys_boss_name": keys_boss_name,
+            "daily_wins": daily_wins,
+            "daily_limit": daily_limit,
             "is_same_battle": is_same_battle,
+            "is_same_active_battle": is_same_battle,
+            "can_execute": False,
             "context_ready": False,
             "blocking_reason": "context_unavailable",
-            "blocking_message": "Проверяем наличие ключей и ресурсов...",
+            "blocking_message": "Проверка ключей и ресурсов...",
         }
 
     missing_resources: List[Dict[str, Any]] = []
@@ -457,34 +461,29 @@ def compute_combo_execution_check(
     has_enough_keys = True if (is_same_battle or keys_required <= 0) else (keys_owned >= keys_required)
 
     blocking_reason: Optional[str] = None
-    blocking_message = ""
+    blocking_message: Optional[str] = None
+    can_execute = False
+
     if has_pending_reward:
         blocking_reason = "pending_reward"
-        blocking_message = "Завершите прошлый бой: сначала заберите награду за босса, затем запускайте комбо."
+        blocking_message = "Сначала заберите награду за прошлый бой"
     elif active_bid and not is_same_battle:
         blocking_reason = "battle_already_active"
-        blocking_message = (
-            f"Сейчас уже идет бой с боссом «{active_bname}». "
-            f"Завершите текущий бой, чтобы запустить комбо на «{boss_name}»."
-        )
+        blocking_message = f"Сейчас идет бой с боссом «{active_bname}»"
+    elif not is_same_battle and daily_limit > 0 and daily_wins >= daily_limit:
+        blocking_reason = "daily_limit_reached"
+        blocking_message = f"Суточный лимит побед ({daily_wins}/{daily_limit})"
+    elif not has_enough_keys:
+        blocking_reason = "insufficient_keys"
+        blocking_message = f"Ключи: нужно {keys_required} (есть {keys_owned})"
+        if not has_enough_resources:
+            blocking_message = f"{blocking_message}; не хватает ресурсов"
     elif not has_enough_resources:
         blocking_reason = "insufficient_resources"
         parts = [f"{m['label']} {m['need']} (есть {m['have']})" for m in missing_resources]
-        if not has_enough_keys:
-            parts.append(f"Ключи: {keys_owned}/{keys_required}")
         blocking_message = f"Нужно: {', '.join(parts)}"
-    elif not is_same_battle and daily_limit > 0 and daily_wins >= daily_limit:
-        blocking_reason = "daily_limit_reached"
-        blocking_message = f"Достигнут суточный лимит побед над боссом «{boss_name}» ({daily_wins}/{daily_limit})."
-    elif not has_enough_keys:
-        blocking_reason = "insufficient_keys"
-        blocking_message = (
-            f"Не хватает ключей для атаки босса «{boss_name}»: "
-            f"нужно {keys_required}, у вас {keys_owned}."
-        )
-    elif str(item.get("verification_status") or "") == "conflict":
-        blocking_reason = "conflict_warning"
-        blocking_message = "В чате есть расхождение по этой серии ударов."
+    else:
+        can_execute = True
 
     return {
         "required": required,
@@ -494,7 +493,11 @@ def compute_combo_execution_check(
         "keys_required": keys_required,
         "keys_owned": keys_owned,
         "keys_boss_name": keys_boss_name,
+        "daily_wins": daily_wins,
+        "daily_limit": daily_limit,
         "is_same_battle": is_same_battle,
+        "is_same_active_battle": is_same_battle,
+        "can_execute": can_execute,
         "context_ready": True,
         "blocking_reason": blocking_reason,
         "blocking_message": blocking_message,

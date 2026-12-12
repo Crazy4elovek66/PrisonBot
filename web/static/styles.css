@@ -7062,6 +7062,26 @@ svg.ui-svg-icon {
   max-width: 240px;
   text-align: right;
 }
+.combo-active-battle-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 10px 14px;
+  margin-bottom: 10px;
+  border-radius: var(--radius, 12px);
+  background: var(--card, rgba(30, 41, 59, 0.72));
+  border: 1px solid rgba(245, 158, 11, 0.42);
+  color: var(--foreground, #f8fafc);
+  font-size: 13px;
+  line-height: 1.4;
+}
+.combo-active-battle-banner.is-reward {
+  border-color: rgba(239, 68, 68, 0.45);
+}
+.combo-active-battle-sub {
+  font-size: 12px;
+  color: var(--muted-foreground, #94a3b8);
+}
 .combo-item-body {
   display: grid;
   grid-template-columns: 1.5fr 1fr 0.9fr;

@@ -71,6 +71,12 @@ html[data-season="winter"] .hud-beta-badge {
   border-color: rgba(168, 206, 236, 0.48);
 }
 
+html[data-season="winter"] .combo-active-battle-banner {
+  background: rgba(19, 25, 34, 0.92);
+  border-color: rgba(217, 119, 54, 0.48);
+  box-shadow: inset 0 1px 0 rgba(168, 206, 236, 0.14);
+}
+
 /* Карточки и модалки: холодный бетон + легкий ледяной блик по верхней кромке */
 html[data-season="winter"] .card,
 html[data-season="winter"] .modal-card,

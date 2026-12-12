@@ -516,7 +516,7 @@ async def test_combo_preflight_checks_autostart_and_resume_revealed(monkeypatch)
             "rubles": 1,
             "weapons": {"poison": 0, "gunshot": 0, "knife": 0},
             "active_battle": {"boss_id": 0},
-            "bosses": {},
+            "bosses": {"5": {"owned_keys": 5}},
         },
     )
     assert ec_missing["has_enough_resources"] is False
@@ -1441,4 +1441,252 @@ const sandbox = {{
     probe_file.write_text(probe_code, encoding="utf-8")
     proc = subprocess.run([node_bin, str(probe_file)], capture_output=True, text=True, encoding="utf-8")
     assert proc.returncode == 0, f"combo auto retry probe failed: {proc.stderr}\n{proc.stdout}"
+
+
+def test_combo_execution_check_priority_hierarchy():
+    """Проверяет единую иерархию blocking_reason в compute_combo_execution_check()."""
+    from client.api.combo import compute_combo_execution_check
+
+    shayba_item = {"boss_id": 5, "boss_name": "Шайба", "combo_mode": "avtoritetny", "sequence": ["poison"]}
+    hirurg_item = {"boss_id": 11, "boss_name": "Хирург", "combo_mode": "blotnoy", "sequence": ["poison", "gunshot"]}
+    press_item = {"boss_id": 23, "boss_name": "Пресс", "combo_mode": "avtoritetny", "sequence": ["poison"]}
+
+    # 1. Активный бой с Прессом -> на Шайбе (нет ключей) и Хирурге (нет ресурсов и ключей) строго battle_already_active
+    ctx_press_active = {
+        "context_ready": True,
+        "rubles": 0,
+        "weapons": {"poison": 0, "gunshot": 0, "knife": 0},
+        "active_battle": {"boss_id": 23, "boss_name": "Пресс", "combo_mode": "avtoritetny", "has_pending_reward": False},
+        "bosses": {
+            "5": {"owned_keys": 0, "required_keys": 1, "required_combo_keys": {"avtoritetny": 1}, "daily_wins": 0, "daily_limit": 7},
+            "11": {"owned_keys": 0, "required_keys": 1, "required_combo_keys": {"blotnoy": 1}, "daily_wins": 0, "daily_limit": 7},
+            "23": {"owned_keys": 0, "required_keys": 1, "required_combo_keys": {"avtoritetny": 1}, "daily_wins": 0, "daily_limit": 7},
+        },
+    }
+    ec_sh = compute_combo_execution_check(shayba_item, ctx_press_active)
+    ec_hi = compute_combo_execution_check(hirurg_item, ctx_press_active)
+    assert ec_sh["blocking_reason"] == "battle_already_active"
+    assert ec_sh["can_execute"] is False
+    assert ec_hi["blocking_reason"] == "battle_already_active"
+    assert ec_hi["can_execute"] is False
+
+    # 2. Совпадающий активный бой (Пресс, avtoritetny) без ресурсов -> insufficient_resources
+    ec_press_no_res = compute_combo_execution_check(press_item, ctx_press_active)
+    assert ec_press_no_res["is_same_active_battle"] is True
+    assert ec_press_no_res["has_enough_keys"] is True
+    assert ec_press_no_res["blocking_reason"] == "insufficient_resources"
+    assert ec_press_no_res["can_execute"] is False
+
+    # Совпадающий активный бой с достаточными ресурсами -> can_execute=True, blocking_reason=None
+    ctx_press_ready = {
+        **ctx_press_active,
+        "weapons": {"poison": 3, "gunshot": 1, "knife": 1},
+    }
+    ec_press_ok = compute_combo_execution_check(press_item, ctx_press_ready)
+    assert ec_press_ok["is_same_active_battle"] is True
+    assert ec_press_ok["has_enough_keys"] is True
+    assert ec_press_ok["blocking_reason"] is None
+    assert ec_press_ok["can_execute"] is True
+
+    # 3. Незабранная награда -> pending_reward на всех карточках
+    ctx_reward = {
+        **ctx_press_ready,
+        "active_battle": {"boss_id": 23, "boss_name": "Пресс", "combo_mode": "avtoritetny", "has_pending_reward": True},
+    }
+    ec_rew = compute_combo_execution_check(press_item, ctx_reward)
+    assert ec_rew["blocking_reason"] == "pending_reward"
+    assert ec_rew["can_execute"] is False
+
+    # 4. Без активного боя: лимит побед -> ключи -> ресурсы -> готово
+    ctx_idle = {
+        "context_ready": True,
+        "rubles": 100,
+        "weapons": {"poison": 5, "gunshot": 5, "knife": 5},
+        "active_battle": {"boss_id": 0, "boss_name": "", "combo_mode": "", "has_pending_reward": False},
+        "bosses": {
+            "5": {"owned_keys": 10, "required_keys": 1, "required_combo_keys": {"avtoritetny": 1}, "daily_wins": 7, "daily_limit": 7},
+            "11": {"owned_keys": 0, "required_keys": 1, "required_combo_keys": {"blotnoy": 1}, "daily_wins": 0, "daily_limit": 7},
+            "23": {"owned_keys": 10, "required_keys": 1, "required_combo_keys": {"avtoritetny": 1}, "daily_wins": 0, "daily_limit": 7},
+        },
+    }
+    assert compute_combo_execution_check(shayba_item, ctx_idle)["blocking_reason"] == "daily_limit_reached"
+    assert compute_combo_execution_check(hirurg_item, ctx_idle)["blocking_reason"] == "insufficient_keys"
+    ctx_no_res = {**ctx_idle, "weapons": {"poison": 0, "gunshot": 0, "knife": 0}}
+    assert compute_combo_execution_check(press_item, ctx_no_res)["blocking_reason"] == "insufficient_resources"
+    ec_ok = compute_combo_execution_check(press_item, ctx_idle)
+    assert ec_ok["blocking_reason"] is None
+    assert ec_ok["can_execute"] is True
+
+
+def test_combo_ui_active_battle_banner_and_strict_blocking_reason(tmp_path):
+    """Проверяет верхнюю плашку активного боя и строгий выбор текста кнопки по blocking_reason в combo.js."""
+    import shutil
+    import subprocess
+    from pathlib import Path
+
+    node_bin = shutil.which("node")
+    if not node_bin:
+        pytest.skip("node not found")
+
+    root = Path(__file__).resolve().parents[1]
+    probe_code = f'''
+const fs = require("fs");
+const vm = require("vm");
+const comboCode = fs.readFileSync({str(root / "web" / "static" / "js" / "combo.js")!r}, "utf8");
+function makeEl(id) {{
+  const cls = new Set(id === "sec-combo" ? ["active"] : []);
+  return {{
+    id, innerHTML: "", textContent: "", value: "", checked: false, disabled: false,
+    style: {{ display: "none" }}, dataset: {{}},
+    classList: {{
+      add: (c) => cls.add(c),
+      remove: (c) => cls.delete(c),
+      contains: (c) => cls.has(c),
+    }},
+    addEventListener(){{}}, querySelectorAll(){{ return []; }}, getAttribute(){{ return null; }},
+  }};
+}}
+const dom = {{
+  "combo-active-battle-banner": makeEl("combo-active-battle-banner"),
+  "combo-daily-list": makeEl("combo-daily-list"),
+  "combo-day-title": makeEl("combo-day-title"),
+  "sec-combo": makeEl("sec-combo"),
+}};
+let currentPayload = null;
+const sandbox = {{
+  document: {{
+    readyState: "complete",
+    getElementById: (id) => dom[id] || makeEl(id),
+    querySelectorAll: () => [],
+    addEventListener(){{}},
+  }},
+  localStorage: {{ getItem: () => null, setItem(){{}} }},
+  escapeHtml: (s) => String(s ?? ""),
+  formatNum: (n) => String(n),
+  showToast(){{}},
+  setInterval: () => 1,
+  clearInterval(){{}},
+  setTimeout: () => 1,
+  clearTimeout(){{}},
+  apiFetch: async () => currentPayload,
+  console,
+}};
+(async () => {{
+  vm.runInNewContext(comboCode, sandbox);
+
+  // Сценарий 1: активный бой с боссом «Пресс»
+  currentPayload = {{
+    success: true,
+    day_msk: "2026-12-12",
+    seconds_until_reset: 1200,
+    user_context: {{
+      account_id: 1,
+      context_ready: true,
+      active_battle: {{ boss_id: 23, boss_name: "Пресс", combo_mode: "avtoritetny", has_pending_reward: false }},
+    }},
+    items: [
+      {{
+        boss_id: 5,
+        boss_name: "Шайба",
+        combo_mode: "avtoritetny",
+        is_solved: true,
+        cost_rubles: 0,
+        rewards: {{ authority: 4000, length: 19 }},
+        steps_labeled: [{{ step: "poison", label: "Яд" }}],
+        execution_check: {{
+          has_enough_resources: false,
+          has_enough_keys: false,
+          blocking_reason: "battle_already_active",
+          blocking_message: "Сейчас идет бой с боссом «Пресс»",
+        }},
+      }},
+      {{
+        boss_id: 23,
+        boss_name: "Пресс",
+        combo_mode: "avtoritetny",
+        is_solved: true,
+        cost_rubles: 0,
+        rewards: {{ authority: 15000, length: 24 }},
+        steps_labeled: [{{ step: "poison", label: "Яд" }}],
+        execution_check: {{
+          has_enough_resources: true,
+          has_enough_keys: true,
+          is_same_active_battle: true,
+          can_execute: true,
+          blocking_reason: null,
+        }},
+      }},
+    ],
+  }};
+  await sandbox.loadComboDaily();
+  const banner = dom["combo-active-battle-banner"];
+  if (banner.style.display === "none" || !banner.innerHTML.includes("Пресс")) {{
+    throw new Error("Expected visible active battle banner with Пресс, got: " + banner.style.display + " / " + banner.innerHTML);
+  }}
+  const html1 = dom["combo-daily-list"].innerHTML;
+  if (!html1.includes("Идет другой бой") || !html1.includes("Добить комбо")) {{
+    throw new Error("Expected 'Идет другой бой' and 'Добить комбо', got: " + html1);
+  }}
+  if (html1.includes("Не хватает ресурсов") || html1.includes("Не хватает ключей")) {{
+    throw new Error("Must not show resource/key mismatch when battle_already_active: " + html1);
+  }}
+
+  // Сценарий 2: нет активного боя
+  currentPayload = {{
+    success: true,
+    day_msk: "2026-12-12",
+    seconds_until_reset: 1200,
+    user_context: {{
+      account_id: 1,
+      context_ready: true,
+      active_battle: {{ boss_id: 0, boss_name: "", combo_mode: "", has_pending_reward: false }},
+    }},
+    items: [
+      {{
+        boss_id: 5,
+        boss_name: "Шайба",
+        combo_mode: "avtoritetny",
+        is_solved: true,
+        cost_rubles: 0,
+        rewards: {{ authority: 4000, length: 19 }},
+        steps_labeled: [{{ step: "poison", label: "Яд" }}],
+        execution_check: {{ blocking_reason: "insufficient_keys", blocking_message: "Ключи: нужно 2 (есть 0)" }},
+      }},
+      {{
+        boss_id: 8,
+        boss_name: "Бурят",
+        combo_mode: "avtoritetny",
+        is_solved: true,
+        cost_rubles: 0,
+        rewards: {{ authority: 8000, length: 20 }},
+        steps_labeled: [{{ step: "poison", label: "Яд" }}],
+        execution_check: {{ blocking_reason: "daily_limit_reached", daily_wins: 7, daily_limit: 7 }},
+      }},
+      {{
+        boss_id: 11,
+        boss_name: "Хирург",
+        combo_mode: "blotnoy",
+        is_solved: true,
+        cost_rubles: 0,
+        rewards: {{ authority: 10000, length: 21 }},
+        steps_labeled: [{{ step: "poison", label: "Яд" }}],
+        execution_check: {{ blocking_reason: null, can_execute: true }},
+      }},
+    ],
+  }};
+  await sandbox.loadComboDaily();
+  if (banner.style.display !== "none") {{
+    throw new Error("Expected hidden banner when no active battle, got: " + banner.style.display);
+  }}
+  const html2 = dom["combo-daily-list"].innerHTML;
+  if (!html2.includes("Не хватает ключей") || !html2.includes("Лимит побед") || !html2.includes("Выполнить комбо")) {{
+    throw new Error("Expected key/limit/execute buttons in idle scenario, got: " + html2);
+  }}
+}})().catch((e) => {{ console.error(e); process.exit(1); }});
+'''
+    probe_file = tmp_path / "combo_banner_hierarchy_probe.js"
+    probe_file.write_text(probe_code, encoding="utf-8")
+    proc = subprocess.run([node_bin, str(probe_file)], capture_output=True, text=True, encoding="utf-8")
+    assert proc.returncode == 0, f"combo banner hierarchy probe failed: {proc.stderr}\n{proc.stdout}"
+
 
