@@ -13,7 +13,9 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime, timezone
 import logging
+import time
 from typing import Any, Dict, List, Optional
 
 import httpx
@@ -80,14 +82,36 @@ def normalize_combo_step(raw_step: Any) -> str:
     return mapping.get(compact, s)
 
 
-def calculate_combo_cost_rubles(sequence: List[Any]) -> Dict[str, Any]:
+def normalize_combo_mode(raw: Optional[str]) -> Optional[str]:
+    """Нормализует режим комбо (pacansky / blotnoy / avtoritetny) или возвращает None."""
+    val = str(raw or "").strip().lower()
+    if not val:
+        return None
+    aliases = {
+        "pacansky": "pacansky",
+        "пацанский": "pacansky",
+        "blotnoy": "blotnoy",
+        "blatnoy": "blotnoy",
+        "блатной": "blotnoy",
+        "avtoritetny": "avtoritetny",
+        "avtoritetniy": "avtoritetny",
+        "авторитетный": "avtoritetny",
+    }
+    norm = aliases.get(val, val)
+    return norm if norm in VALID_COMBO_MODES else None
+
+
+def calculate_combo_cost_rubles(
+    sequence: List[Any],
+    melee_cooldowns: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
     """
     Рассчитывает точную стоимость серии ударов комбо в рублях:
     - poison (Яд): 18 руб. за удар
     - gunshot (Самопал): 5 руб. за удар
     - knife (Финка): 4 руб. за удар
     - Рукопашные (punchChest, kickBalls, pokeEyes, kneeEar):
-      1-е применение конкретного типа = 0 руб., каждое повторное применение = 3 руб. (сброс КД).
+      1-е применение конкретного типа = 0 руб. (если не на КД), каждое повторное (или на КД) = 3 руб.
     """
     steps = [normalize_combo_step(x) for x in (sequence or []) if str(x or "").strip()]
     poison_cnt = 0
@@ -95,6 +119,7 @@ def calculate_combo_cost_rubles(sequence: List[Any]) -> Dict[str, Any]:
     knife_cnt = 0
     melee_counts: Dict[str, int] = {}
     melee_resets = 0
+    cds = melee_cooldowns if isinstance(melee_cooldowns, dict) else {}
 
     for st in steps:
         if st == "poison":
@@ -105,7 +130,8 @@ def calculate_combo_cost_rubles(sequence: List[Any]) -> Dict[str, Any]:
             knife_cnt += 1
         elif st in COMBO_MELEE_KEYS:
             prev = melee_counts.get(st, 0)
-            if prev >= 1:
+            on_cd = int(cds.get(st) or 0) > 0
+            if prev >= 1 or (prev == 0 and on_cd):
                 melee_resets += 1
             melee_counts[st] = prev + 1
 
@@ -329,26 +355,243 @@ def get_combo_exec_lock(account_id: int) -> asyncio.Lock:
     return lock
 
 
+_WEAPON_FIELD_ALIASES: Dict[str, tuple] = {
+    "poison": ("poison", "poisonCount", "poison_count", "yad"),
+    "gunshot": ("gunshot", "gunshotCount", "gunshot_count", "gun", "shot", "samopal"),
+    "knife": ("knife", "knifeCount", "knife_count", "shilo", "finka"),
+}
+_WEAPON_ITEM_KEY_MAP: Dict[str, str] = {
+    alias.lower(): canon
+    for canon, aliases in _WEAPON_FIELD_ALIASES.items()
+    for alias in aliases
+}
+
+
+def _extract_int_val(raw: Any) -> Optional[int]:
+    if raw is None or isinstance(raw, bool):
+        return None
+    if isinstance(raw, (int, float)):
+        return max(0, int(raw))
+    if isinstance(raw, dict):
+        for sub_k in ("count", "amount", "quantity", "available", "owned", "value"):
+            if sub_k in raw and raw[sub_k] is not None:
+                parsed = _extract_int_val(raw[sub_k])
+                if parsed is not None:
+                    return parsed
+        return None
+    s = str(raw).strip()
+    if s and s.lstrip("-").isdigit():
+        return max(0, int(s))
+    return None
+
+
 def _extract_weapons_inventory(weapons_payload: Optional[Dict[str, Any]]) -> Dict[str, int]:
-    """Извлекает доступное количество платного оружия из ответа /api/boss/weapons или bootstrap."""
+    """Извлекает доступное количество платного оружия из ответа /api/boss/weapons, /api/player/me или bootstrap."""
     out: Dict[str, int] = {}
     if not isinstance(weapons_payload, dict):
         return out
-    for key in ("poison", "gunshot", "knife"):
-        for src in (
-            weapons_payload.get("inventory"),
-            weapons_payload.get("counts"),
-            weapons_payload.get("weapons"),
-            weapons_payload,
-        ):
-            if isinstance(src, dict) and key in src and src[key] is not None:
-                val = src[key]
-                if isinstance(val, dict):
-                    val = val.get("count", val.get("amount", val.get("owned")))
-                if val is not None and str(val).lstrip("-").isdigit():
-                    out[key] = max(0, int(val))
-                    break
+
+    sources: List[Any] = [
+        weapons_payload.get("inventory"),
+        weapons_payload.get("counts"),
+        weapons_payload.get("weapons"),
+        weapons_payload.get("items"),
+        weapons_payload.get("resources"),
+        weapons_payload.get("data"),
+        weapons_payload.get("player"),
+        weapons_payload.get("playerStats"),
+        weapons_payload,
+    ]
+    nested_data = weapons_payload.get("data")
+    if isinstance(nested_data, dict):
+        sources.extend([
+            nested_data.get("inventory"),
+            nested_data.get("counts"),
+            nested_data.get("weapons"),
+            nested_data.get("items"),
+            nested_data.get("resources"),
+        ])
+
+    for src in sources:
+        if isinstance(src, dict):
+            for canon, aliases in _WEAPON_FIELD_ALIASES.items():
+                if canon in out:
+                    continue
+                for alias in aliases:
+                    if alias in src and src[alias] is not None:
+                        val = _extract_int_val(src[alias])
+                        if val is not None:
+                            out[canon] = val
+                            break
+        elif isinstance(src, list):
+            for entry in src:
+                if not isinstance(entry, dict):
+                    continue
+                raw_name = (
+                    entry.get("key")
+                    or entry.get("type")
+                    or entry.get("weapon")
+                    or entry.get("id")
+                    or entry.get("slug")
+                    or entry.get("name")
+                )
+                canon = _WEAPON_ITEM_KEY_MAP.get(str(raw_name or "").strip().lower())
+                if not canon or canon in out:
+                    continue
+                val = _extract_int_val(entry)
+                if val is not None:
+                    out[canon] = val
     return out
+
+
+def _parse_ts_epoch(raw: Any) -> Optional[float]:
+    if raw is None or isinstance(raw, bool):
+        return None
+    if isinstance(raw, (int, float)):
+        v = float(raw)
+        return v / 1000.0 if v > 1e12 else v
+    s = str(raw or "").strip()
+    if not s:
+        return None
+    try:
+        dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.timestamp()
+    except Exception:
+        return None
+
+
+def _extract_melee_cooldowns(
+    weapons_payload: Optional[Dict[str, Any]],
+    bootstrap_payload: Optional[Dict[str, Any]] = None,
+    *,
+    now_epoch: Optional[float] = None,
+) -> Dict[str, int]:
+    """Извлекает оставшиеся секунды КД для 4 рукопашных ударов (0 = готов прямо сейчас)."""
+    now_ts = float(now_epoch if now_epoch is not None else time.time())
+    out: Dict[str, int] = {k: 0 for k in COMBO_MELEE_KEYS}
+    payloads = [p for p in (weapons_payload, bootstrap_payload) if isinstance(p, dict)]
+    if not payloads:
+        return out
+
+    key_pairs = (
+        ("punchChest", "lastPunchChestTime", "punchChestCooldownSec"),
+        ("kickBalls", "lastKickBallsTime", "kickBallsCooldownSec"),
+        ("pokeEyes", "lastPokeEyesTime", "pokeEyesCooldownSec"),
+        ("kneeEar", "lastKneeEarTime", "kneeEarCooldownSec"),
+    )
+
+    for w_key, last_key, cd_sec_key in key_pairs:
+        best_rem = 0
+        for p in payloads:
+            for container in (p, p.get("melee"), p.get("cooldowns"), p.get("weapons")):
+                if not isinstance(container, dict):
+                    continue
+                entry = container.get(w_key)
+                if isinstance(entry, dict):
+                    if entry.get("isReady") is True:
+                        best_rem = max(best_rem, 0)
+                        continue
+                    for rem_k in ("cooldownLeft", "cooldownSec", "cooldownSeconds", "cooldown", "remainingSec"):
+                        if rem_k in entry and entry[rem_k] is not None:
+                            rv = _extract_int_val(entry[rem_k])
+                            if rv is not None:
+                                best_rem = max(best_rem, rv)
+                                break
+                    for until_k in ("cooldownUntil", "availableAt", "nextAvailableAt", "readyAt"):
+                        if until_k in entry and entry[until_k] is not None:
+                            ets = _parse_ts_epoch(entry[until_k])
+                            if ets is not None:
+                                best_rem = max(best_rem, max(0, int(ets - now_ts)))
+
+            cd_total = 28800
+            for cd_src in (p, p.get("cooldowns")):
+                if isinstance(cd_src, dict) and cd_src.get(cd_sec_key) is not None:
+                    cv = _extract_int_val(cd_src.get(cd_sec_key))
+                    if cv and cv > 0:
+                        cd_total = cv
+                        break
+
+            last_ts = None
+            for ts_src in (p, p.get("meleeTimestamps")):
+                if isinstance(ts_src, dict) and ts_src.get(last_key):
+                    last_ts = _parse_ts_epoch(ts_src.get(last_key))
+                    if last_ts is not None:
+                        break
+            if last_ts is not None:
+                rem = int((last_ts + cd_total) - now_ts)
+                if rem > 0:
+                    best_rem = max(best_rem, rem)
+        out[w_key] = best_rem
+    return out
+
+
+def extract_active_battle_info(payload: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """Нормализует активный бой, режим боя, выбранный режим комбо, прогресс и награду."""
+    empty = {
+        "boss_id": 0,
+        "boss_name": "",
+        "mode": None,
+        "combo_mode": None,
+        "combo_completed": False,
+        "combo_revealed_count": 0,
+        "has_pending_reward": False,
+    }
+    if not isinstance(payload, dict):
+        return empty
+    sess = payload.get("session") or payload.get("currentBattle") or payload.get("activeBoss") or payload.get("battle") or {}
+    if not isinstance(sess, dict):
+        sess = {}
+    combo_st = payload.get("combo") if isinstance(payload.get("combo"), dict) else {}
+    sess_combo = sess.get("combo") if isinstance(sess.get("combo"), dict) else {}
+
+    boss_id = int(sess.get("bossId") or sess.get("id") or 0)
+    boss_name = str(sess.get("title") or sess.get("bossName") or sess.get("name") or "")
+    mode_raw = str(sess.get("mode") or "").strip().lower() or None
+
+    raw_cm = (
+        combo_st.get("selectedComboType")
+        or combo_st.get("selectedType")
+        or combo_st.get("comboMode")
+        or combo_st.get("mode")
+        or sess_combo.get("selectedComboType")
+        or sess_combo.get("selectedType")
+        or sess_combo.get("comboMode")
+        or sess_combo.get("mode")
+        or sess.get("comboMode")
+        or sess.get("selectedComboType")
+        or payload.get("comboMode")
+    )
+    combo_mode = normalize_combo_mode(raw_cm)
+
+    revealed = combo_st.get("revealed") if isinstance(combo_st.get("revealed"), list) else sess_combo.get("revealed")
+    revealed_count = len(revealed) if isinstance(revealed, list) else int(combo_st.get("revealedCount") or 0)
+    req_hits = int(
+        payload.get("comboRequiredHits")
+        or combo_st.get("required")
+        or sess_combo.get("required")
+        or 0
+    )
+    last_out = str(combo_st.get("lastOutcome") or sess_combo.get("lastOutcome") or "").strip().lower()
+    combo_completed = bool(
+        combo_st.get("completed")
+        or combo_st.get("isCompleted")
+        or sess_combo.get("completed")
+        or sess_combo.get("isCompleted")
+        or last_out == "completed"
+        or (req_hits > 0 and revealed_count >= req_hits)
+    )
+
+    return {
+        "boss_id": boss_id,
+        "boss_name": boss_name,
+        "mode": mode_raw,
+        "combo_mode": combo_mode,
+        "combo_completed": combo_completed,
+        "combo_revealed_count": revealed_count,
+        "has_pending_reward": bool(payload.get("hasReward", False)),
+    }
 
 
 def compute_combo_execution_check(
@@ -356,16 +599,51 @@ def compute_combo_execution_check(
     user_context: Optional[Dict[str, Any]],
 ) -> Dict[str, Any]:
     """Рассчитывает per-account готовность ресурсов, ключей, лимитов и активного боя для карточки комбо."""
-    seq = item.get("sequence") or []
-    bd = item.get("cost_breakdown") or {}
-    if not bd and seq:
-        bd = calculate_combo_cost_rubles(seq).get("breakdown") or {}
+    seq = [normalize_combo_step(x) for x in (item.get("sequence") or []) if str(x or "").strip()]
+    ctx = user_context if isinstance(user_context, dict) else {}
+    context_ready = ctx.get("context_ready", True)
+    weapons_have = ctx.get("weapons") if isinstance(ctx.get("weapons"), dict) else {}
+    rubles_have_raw = ctx.get("rubles")
+    melee_cds = ctx.get("melee_cooldowns") if isinstance(ctx.get("melee_cooldowns"), dict) else None
+
+    boss_id = int(item.get("boss_id") or 0)
+    boss_name = str(item.get("boss_name") or f"Босс #{boss_id}")
+    combo_mode_raw = str(item.get("combo_mode") or "").strip().lower()
+    combo_mode = normalize_combo_mode(combo_mode_raw) or combo_mode_raw
+
+    from client.api.boss import _load_bosses_catalog
+    b_meta = next((b for b in _load_bosses_catalog() if int(b.get("id") or 0) == boss_id), {}) or {}
+
+    active = ctx.get("active_battle") if isinstance(ctx.get("active_battle"), dict) else {}
+    active_bid = int(active.get("boss_id") or 0)
+    active_bname = str(active.get("boss_name") or (f"Босс #{active_bid}" if active_bid else ""))
+    active_cm = normalize_combo_mode(active.get("combo_mode"))
+    combo_completed = bool(active.get("combo_completed", False))
+    revealed_cnt = max(0, int(active.get("combo_revealed_count") or 0))
+    has_pending_reward = bool(active.get("has_pending_reward", False))
+
+    is_same_battle = bool(
+        active_bid
+        and active_bid == boss_id
+        and active_cm is not None
+        and combo_mode is not None
+        and active_cm == combo_mode
+    )
+
+    eff_seq = seq
+    if is_same_battle and revealed_cnt > 0:
+        eff_seq = seq[revealed_cnt:] if revealed_cnt <= len(seq) else []
+
+    if is_same_battle or melee_cds or not isinstance(item.get("cost_breakdown"), dict) or not item.get("cost_breakdown"):
+        bd = calculate_combo_cost_rubles(eff_seq, melee_cooldowns=melee_cds).get("breakdown") or {}
+    else:
+        bd = item.get("cost_breakdown") or {}
 
     need_poison = int(bd.get("poison_count") or 0)
     need_gunshot = int(bd.get("gunshot_count") or 0)
     need_knife = int(bd.get("knife_count") or 0)
     need_resets = int(bd.get("melee_resets_count") or 0)
-    need_rubles = int(need_resets * 3)
+    need_rubles = int(need_resets * COMBO_MELEE_RESET_COST)
 
     required = {
         "poison": need_poison,
@@ -374,25 +652,6 @@ def compute_combo_execution_check(
         "melee_resets": need_resets,
         "rubles": need_rubles,
     }
-
-    ctx = user_context if isinstance(user_context, dict) else {}
-    context_ready = ctx.get("context_ready", True)
-    weapons_have = ctx.get("weapons") if isinstance(ctx.get("weapons"), dict) else {}
-    rubles_have_raw = ctx.get("rubles")
-
-    boss_id = int(item.get("boss_id") or 0)
-    boss_name = str(item.get("boss_name") or f"Босс #{boss_id}")
-    combo_mode = str(item.get("combo_mode") or "").strip().lower()
-    mode_ru = _MODE_LABELS_RU.get(combo_mode, combo_mode)
-
-    from client.api.boss import _load_bosses_catalog
-    b_meta = next((b for b in _load_bosses_catalog() if int(b.get("id") or 0) == boss_id), {}) or {}
-
-    active = ctx.get("active_battle") if isinstance(ctx.get("active_battle"), dict) else {}
-    active_bid = int(active.get("boss_id") or 0)
-    active_bname = str(active.get("boss_name") or (f"Босс #{active_bid}" if active_bid else ""))
-    active_cm = str(active.get("combo_mode") or "").strip().lower()
-    has_pending_reward = bool(active.get("has_pending_reward", False))
 
     bosses_meta = ctx.get("bosses") if isinstance(ctx.get("bosses"), dict) else {}
     b_ctx = bosses_meta.get(str(boss_id)) if isinstance(bosses_meta.get(str(boss_id)), dict) else {}
@@ -411,7 +670,6 @@ def compute_combo_execution_check(
     daily_limit = int(b_ctx.get("daily_limit") or 0)
     keys_boss_name = str(b_ctx.get("keys_boss_name") or b_meta.get("requiredKeyBossName") or b_meta.get("keyBoss") or "")
 
-    is_same_battle = bool(active_bid and active_bid == boss_id and (not active_cm or active_cm == combo_mode))
     keys_required = 0 if is_same_battle else total_keys_need
     keys_owned = int(owned_keys_raw or 0) if owned_keys_raw is not None else 0
 
@@ -462,6 +720,7 @@ def compute_combo_execution_check(
 
     blocking_reason: Optional[str] = None
     blocking_message: Optional[str] = None
+    mismatch_kind: Optional[str] = None
     can_execute = False
 
     if has_pending_reward:
@@ -469,7 +728,19 @@ def compute_combo_execution_check(
         blocking_message = "Сначала заберите награду за прошлый бой"
     elif active_bid and not is_same_battle:
         blocking_reason = "battle_already_active"
-        blocking_message = f"Сейчас идет бой с боссом «{active_bname}»"
+        if active_bid == boss_id:
+            if active_cm is None:
+                mismatch_kind = "no_combo_mode"
+                blocking_message = f"Бой с боссом «{active_bname}» запущен без режима комбо"
+            else:
+                mismatch_kind = "other_combo_mode"
+                active_cm_ru = _MODE_LABELS_RU.get(active_cm, active_cm)
+                blocking_message = f"В текущем бое выбран режим комбо «{active_cm_ru}»"
+        else:
+            blocking_message = f"Сейчас идет бой с боссом «{active_bname}»"
+    elif is_same_battle and combo_completed:
+        blocking_reason = "combo_already_completed"
+        blocking_message = "Комбо в текущем бое уже выполнено"
     elif not is_same_battle and daily_limit > 0 and daily_wins >= daily_limit:
         blocking_reason = "daily_limit_reached"
         blocking_message = f"Суточный лимит побед ({daily_wins}/{daily_limit})"
@@ -497,6 +768,8 @@ def compute_combo_execution_check(
         "daily_limit": daily_limit,
         "is_same_battle": is_same_battle,
         "is_same_active_battle": is_same_battle,
+        "mismatch_kind": mismatch_kind,
+        "combo_completed": combo_completed if is_same_battle else False,
         "can_execute": can_execute,
         "context_ready": True,
         "blocking_reason": blocking_reason,

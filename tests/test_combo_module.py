@@ -1690,3 +1690,155 @@ const sandbox = {{
     assert proc.returncode == 0, f"combo banner hierarchy probe failed: {proc.stderr}\n{proc.stdout}"
 
 
+def test_combo_active_battle_combo_mode_matching_and_completed():
+    """Проверяет строгую проверку combo_mode (включая None и combo_completed) в текущем бое."""
+    from client.api.combo import compute_combo_execution_check
+
+    cards = {
+        "pacansky": {"boss_id": 23, "boss_name": "Пресс", "combo_mode": "pacansky", "sequence": ["poison", "knife"]},
+        "blotnoy": {"boss_id": 23, "boss_name": "Пресс", "combo_mode": "blotnoy", "sequence": ["poison", "gunshot"]},
+        "avtoritetny": {"boss_id": 23, "boss_name": "Пресс", "combo_mode": "avtoritetny", "sequence": ["poison", "gunshot", "knife"]},
+    }
+    base_ctx = {
+        "context_ready": True,
+        "rubles": 100,
+        "weapons": {"poison": 56, "gunshot": 122, "knife": 25},
+        "bosses": {"23": {"owned_keys": 5, "required_keys": 1, "required_combo_keys": {"pacansky": 1, "blotnoy": 1, "avtoritetny": 1}, "daily_wins": 0, "daily_limit": 7}},
+    }
+
+    # 1. Активный бой с Прессом в режиме pacansky -> совпадает только pacansky; blotnoy и avtoritetny заблокированы!
+    ctx_pac = {
+        **base_ctx,
+        "active_battle": {"boss_id": 23, "boss_name": "Пресс", "combo_mode": "pacansky", "combo_completed": False, "combo_revealed_count": 0, "has_pending_reward": False},
+    }
+    ec_p = compute_combo_execution_check(cards["pacansky"], ctx_pac)
+    ec_b = compute_combo_execution_check(cards["blotnoy"], ctx_pac)
+    ec_a = compute_combo_execution_check(cards["avtoritetny"], ctx_pac)
+    assert ec_p["is_same_active_battle"] is True and ec_p["can_execute"] is True and ec_p["blocking_reason"] is None
+    assert ec_b["is_same_active_battle"] is False and ec_b["can_execute"] is False and ec_b["blocking_reason"] == "battle_already_active"
+    assert ec_a["is_same_active_battle"] is False and ec_a["can_execute"] is False and ec_a["blocking_reason"] == "battle_already_active"
+
+    # 2. Активный бой с Прессом без режима комбо (combo_mode=None) -> все 3 карточки заблокированы!
+    ctx_none = {
+        **base_ctx,
+        "active_battle": {"boss_id": 23, "boss_name": "Пресс", "combo_mode": None, "combo_completed": False, "combo_revealed_count": 0, "has_pending_reward": False},
+    }
+    for mode_key, card in cards.items():
+        ec = compute_combo_execution_check(card, ctx_none)
+        assert ec["is_same_active_battle"] is False, f"{mode_key} must not match when combo_mode is None"
+        assert ec["can_execute"] is False
+        assert ec["blocking_reason"] == "battle_already_active"
+
+    # 3. Комбо уже выполнено (combo_completed=True) -> combo_already_completed
+    ctx_done = {
+        **base_ctx,
+        "active_battle": {"boss_id": 23, "boss_name": "Пресс", "combo_mode": "pacansky", "combo_completed": True, "combo_revealed_count": 2, "has_pending_reward": False},
+    }
+    ec_done = compute_combo_execution_check(cards["pacansky"], ctx_done)
+    assert ec_done["can_execute"] is False
+    assert ec_done["blocking_reason"] == "combo_already_completed"
+
+
+@pytest.mark.asyncio
+async def test_combo_real_weapons_and_melee_cooldowns_parsing(monkeypatch):
+    """Проверяет извлечение poison=56, gunshot=122, knife=25 из реальных структур игры, КД рукопашки и оставшиеся шаги."""
+    from datetime import datetime, timedelta, timezone
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from client.api.boss import BossAPI
+    from client.api.combo import _extract_melee_cooldowns, _extract_weapons_inventory, calculate_combo_cost_rubles, compute_combo_execution_check
+    from client.api.player import PlayerAPI
+    from core.state_hub import LiveStateHub
+    from web.routers import combo as combo_router
+
+    combo_router.invalidate_combo_user_context(109)
+
+    hub = LiveStateHub()
+    # Симулируем реальный срез LiveStateHub["boss"] из get_live_boss() (БЕЗ counts и БЕЗ combo!)
+    hub.update_slice(
+        109,
+        "boss",
+        {
+            "session": {"bossId": 23, "title": "Пресс", "mode": "pacansky"},
+            "hasReward": False,
+            "weaponStatsEffective": {"poison": 250, "gunshot": 60, "knife": 30},
+            "bosses": [
+                {
+                    "id": 23,
+                    "name": "Пресс",
+                    "requiredKeysCount": 1,
+                    "availableKeys": 4,
+                    "dailyWins": 0,
+                    "dailyLimit": 7,
+                    "modes": {"pacansky": {"keys": 1}},
+                    "combos": {"pacansky": {"keys": 1}},
+                }
+            ],
+        },
+        source_tag="test",
+    )
+
+    p_api = AsyncMock(spec=PlayerAPI)
+    p_api.get_me.return_value = {
+        "rubles": 100,
+        "poisonCount": 56,
+        "gunshotCount": 122,
+        "knifeCount": 25,
+    }
+
+    now_utc = datetime.now(timezone.utc)
+    recent_iso = (now_utc - timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    b_api = AsyncMock(spec=BossAPI)
+    b_api.get_weapons.return_value = {
+        "weaponStatsEffective": {"poison": 250, "gunshot": 60, "knife": 30},
+        "lastPunchChestTime": recent_iso,
+        "punchChestCooldownSec": 28800,
+    }
+    b_api.get_bootstrap.return_value = {
+        "session": {"bossId": 23, "title": "Пресс", "mode": "pacansky"},
+        "hasReward": False,
+        "combo": {"selectedComboType": "pacansky", "revealed": ["poison", "gunshot"], "required": 4},
+    }
+
+    monkeypatch.setattr(combo_router, "_get_hub", lambda aid: hub)
+    monkeypatch.setattr(combo_router, "_hub_source_tag", lambda aid: "test")
+    monkeypatch.setattr(combo_router, "get_runtime", lambda aid: SimpleNamespace(player_api=p_api, boss_api=b_api))
+
+    async def _no_skip(*a, **kw):
+        return False
+
+    monkeypatch.setattr(combo_router, "get_skip_combo_confirm", _no_skip)
+
+    ctx = await combo_router._build_combo_user_context(109)
+    assert ctx["context_ready"] is True
+    assert ctx["weapons"] == {"poison": 56, "gunshot": 122, "knife": 25}
+    assert ctx["active_battle"]["combo_mode"] == "pacansky"
+    assert ctx["active_battle"]["combo_revealed_count"] == 2
+    assert ctx["melee_cooldowns"]["punchChest"] > 0
+    assert ctx["melee_cooldowns"]["kickBalls"] == 0
+
+    # Проверка _extract_melee_cooldowns и калькулятора с КД
+    cds = _extract_melee_cooldowns(b_api.get_weapons.return_value, now_epoch=now_utc.timestamp())
+    assert cds["punchChest"] > 0
+    cost_cd = calculate_combo_cost_rubles(["punchChest", "kickBalls"], melee_cooldowns=cds)
+    assert cost_cd["breakdown"]["melee_resets_count"] == 1
+    assert cost_cd["total_rubles"] == 3
+
+    # Проверка, что при combo_revealed_count=2 учитываются только оставшиеся шаги sequence[2:]
+    ec = compute_combo_execution_check(
+        {"boss_id": 23, "boss_name": "Пресс", "combo_mode": "pacansky", "sequence": ["poison", "gunshot", "knife", "punchChest"]},
+        ctx,
+    )
+    assert ec["is_same_active_battle"] is True
+    assert ec["can_execute"] is True
+    assert ec["required"]["poison"] == 0
+    assert ec["required"]["gunshot"] == 0
+    assert ec["required"]["knife"] == 1
+    assert ec["required"]["melee_resets"] == 1
+    assert ec["required"]["rubles"] == 3
+    assert _extract_weapons_inventory({"items": [{"key": "poison", "amount": 56}, {"type": "shot", "quantity": 122}, {"id": "finka", "available": 25}]}) == {"poison": 56, "gunshot": 122, "knife": 25}
+    combo_router.invalidate_combo_user_context(109)
+
+
+

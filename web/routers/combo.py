@@ -13,10 +13,12 @@ from client.api.boss import _load_bosses_catalog
 from client.api.combo import (
     COMBO_STEP_LABELS_RU,
     VALID_COMBO_MODES,
+    _extract_melee_cooldowns,
     _extract_weapons_inventory,
     calculate_combo_cost_rubles,
     compute_combo_execution_check,
     execute_combo_sequence,
+    extract_active_battle_info,
     sync_daily_combos_from_game,
 )
 from core.database import get_engine
@@ -112,11 +114,14 @@ async def _build_combo_user_context(account_id: int) -> Dict[str, Any]:
             "context_ready": False,
             "rubles": None,
             "weapons": {},
+            "melee_cooldowns": {"punchChest": 0, "kickBalls": 0, "pokeEyes": 0, "kneeEar": 0},
             "active_battle": {
                 "boss_id": 0,
                 "boss_name": "",
-                "mode": "",
-                "combo_mode": "",
+                "mode": None,
+                "combo_mode": None,
+                "combo_completed": False,
+                "combo_revealed_count": 0,
                 "has_pending_reward": False,
             },
             "bosses": {},
@@ -130,21 +135,18 @@ async def _build_combo_user_context(account_id: int) -> Dict[str, Any]:
                 res_obj = prof_entry.data.get("resources") if isinstance(prof_entry.data.get("resources"), dict) else prof_entry.data
                 if isinstance(res_obj, dict) and res_obj.get("rubles") is not None:
                     ctx["rubles"] = int(res_obj.get("rubles") or 0)
+                prof_weapons = _extract_weapons_inventory(prof_entry.data)
+                if prof_weapons:
+                    ctx["weapons"].update(prof_weapons)
 
             boss_entry = hub.get_slice(aid, "boss", max_age_seconds=90.0, source_tag=tag)
             boss_data = boss_entry.data if (boss_entry is not None and isinstance(boss_entry.data, dict)) else None
             if boss_data is not None:
-                sess = boss_data.get("session") or {}
-                combo_st = boss_data.get("combo") or {}
-                ctx["active_battle"] = {
-                    "boss_id": int((sess or {}).get("bossId") or 0) if isinstance(sess, dict) else 0,
-                    "boss_name": str((sess or {}).get("title") or (sess or {}).get("bossName") or "") if isinstance(sess, dict) else "",
-                    "mode": str((sess or {}).get("mode") or "") if isinstance(sess, dict) else "",
-                    "combo_mode": str((combo_st or {}).get("selectedComboType") or (combo_st or {}).get("selectedType") or "").strip().lower() if isinstance(combo_st, dict) else "",
-                    "has_pending_reward": bool(boss_data.get("hasReward", False)),
-                }
-                w_stats = boss_data.get("weapons") or boss_data.get("weaponStats") or boss_data
-                ctx["weapons"] = _extract_weapons_inventory(w_stats)
+                ctx["active_battle"] = extract_active_battle_info(boss_data)
+                ctx["melee_cooldowns"] = _extract_melee_cooldowns(boss_data)
+                boss_weapons = _extract_weapons_inventory(boss_data)
+                for wk, wv in boss_weapons.items():
+                    ctx["weapons"].setdefault(wk, wv)
                 for b_item in (boss_data.get("bosses") or []):
                     if not isinstance(b_item, dict):
                         continue
@@ -177,20 +179,26 @@ async def _build_combo_user_context(account_id: int) -> Dict[str, Any]:
             need_rubles = ctx["rubles"] is None
             need_weapons = not all(k in ctx["weapons"] for k in ("poison", "gunshot", "knife"))
             need_bosses = len(ctx["bosses"]) == 0
+            need_boot = need_bosses or (
+                ctx["active_battle"]["boss_id"] > 0
+                and not (isinstance(boss_data, dict) and isinstance(boss_data.get("combo"), dict))
+            )
+            need_player = need_rubles or need_weapons
+            need_weapons_api = need_weapons or boss_data is None
 
-            if rt and (need_rubles or need_weapons or need_bosses):
+            if rt and (need_player or need_weapons_api or need_boot or need_bosses):
                 async def _get_player_safe():
-                    if not (need_rubles and rt.player_api):
+                    if not (need_player and rt.player_api):
                         return None
                     return await _flight_cache.get_or_set(f"combo_player:{aid}", 30.0, lambda: rt.player_api.get_me())
 
                 async def _get_weapons_safe():
-                    if not (need_weapons and rt.boss_api):
+                    if not (need_weapons_api and rt.boss_api):
                         return None
                     return await _flight_cache.get_or_set(f"boss_weapons:{aid}", 30.0, lambda: rt.boss_api.get_weapons())
 
                 async def _get_boot_safe():
-                    if not (need_bosses and rt.boss_api):
+                    if not (need_boot and rt.boss_api):
                         return None
                     return await _flight_cache.get_or_set(f"combo_boot:{aid}", 15.0, lambda: rt.boss_api.get_bootstrap())
 
@@ -233,24 +241,30 @@ async def _build_combo_user_context(account_id: int) -> Dict[str, Any]:
                             break
                     if r_raw is not None:
                         ctx["rubles"] = max(0, int(r_raw))
+                    p_weapons = _extract_weapons_inventory(p_res)
+                    if p_weapons:
+                        ctx["weapons"].update(p_weapons)
 
                 if isinstance(w_res, dict):
                     ext_w = _extract_weapons_inventory(w_res)
-                    ctx["weapons"] = {
-                        k: int(ext_w.get(k, 0))
-                        for k in ("poison", "gunshot", "knife")
-                    }
+                    if ext_w:
+                        ctx["weapons"].update(ext_w)
+
+                if isinstance(p_res, dict) or isinstance(w_res, dict):
+                    for k in ("poison", "gunshot", "knife"):
+                        ctx["weapons"].setdefault(k, 0)
 
                 if isinstance(boot_res, dict):
-                    sess = boot_res.get("session") or boot_res.get("currentBattle") or boot_res.get("activeBoss") or {}
-                    combo_st = boot_res.get("combo") or {}
-                    ctx["active_battle"] = {
-                        "boss_id": int((sess or {}).get("bossId") or 0) if isinstance(sess, dict) else 0,
-                        "boss_name": str((sess or {}).get("title") or (sess or {}).get("bossName") or "") if isinstance(sess, dict) else "",
-                        "mode": str((sess or {}).get("mode") or "") if isinstance(sess, dict) else "",
-                        "combo_mode": str((combo_st or {}).get("selectedComboType") or (combo_st or {}).get("selectedType") or "").strip().lower() if isinstance(combo_st, dict) else "",
-                        "has_pending_reward": bool(boot_res.get("hasReward", False)),
-                    }
+                    ctx["active_battle"] = extract_active_battle_info(boot_res)
+                    boot_w = _extract_weapons_inventory(boot_res)
+                    for wk, wv in boot_w.items():
+                        ctx["weapons"].setdefault(wk, wv)
+
+                if isinstance(w_res, dict) or isinstance(boot_res, dict):
+                    ctx["melee_cooldowns"] = _extract_melee_cooldowns(
+                        w_res if isinstance(w_res, dict) else boss_data,
+                        boot_res if isinstance(boot_res, dict) else boss_data,
+                    )
 
                 if isinstance(bosses_res, list) and len(bosses_res) > 0:
                     from client.api.boss import BossAPI

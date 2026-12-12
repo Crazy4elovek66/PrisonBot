@@ -203,6 +203,7 @@ function _renderComboTrustBadge(item) {
 const _COMBO_MODE_RU = {
   pacansky: "Пацанский",
   blotnoy: "Блатной",
+  blatnoy: "Блатной",
   avtoritetny: "Авторитетный",
 };
 
@@ -233,7 +234,7 @@ function _renderComboActiveBattleBanner() {
     const bName = escapeHtml(ab.boss_name || `Босс #${activeBid}`);
     const cModeRaw = String(ab.combo_mode || "").trim().toLowerCase();
     const cModeLabel = cModeRaw ? (_COMBO_MODE_RU[cModeRaw] || cModeRaw) : "";
-    const modeNote = cModeLabel ? ` (комбо: ${escapeHtml(cModeLabel)})` : "";
+    const modeNote = cModeLabel ? ` (комбо: ${escapeHtml(cModeLabel)})` : " (без режима комбо)";
     banner.classList.remove("is-reward");
     banner.innerHTML = `
       <div><strong>Сейчас идет бой с боссом «${bName}»${modeNote}</strong></div>
@@ -309,8 +310,13 @@ function renderComboDailyList() {
           const rewTitle = escapeHtml(ec.blocking_message || "Сначала заберите награду за прошлый бой");
           actionHtml = `<button type="button" class="btn btn-secondary btn-sm" disabled title="${rewTitle}">Заберите награду</button>`;
         } else if (reason === "battle_already_active") {
-          const actTitle = escapeHtml(ec.blocking_message || "Идет другой бой");
-          actionHtml = `<button type="button" class="btn btn-secondary btn-sm" disabled title="${actTitle}">Идет другой бой</button>`;
+          const isModeMismatch = ec.mismatch_kind === "no_combo_mode" || ec.mismatch_kind === "other_combo_mode";
+          const actLabel = isModeMismatch ? "Другой режим комбо" : "Идет другой бой";
+          const actTitle = escapeHtml(ec.blocking_message || actLabel);
+          actionHtml = `<button type="button" class="btn btn-secondary btn-sm" disabled title="${actTitle}">${actLabel}</button>`;
+        } else if (reason === "combo_already_completed") {
+          const doneTitle = escapeHtml(ec.blocking_message || "Комбо в текущем бое уже выполнено");
+          actionHtml = `<button type="button" class="btn btn-secondary btn-sm" disabled title="${doneTitle}">Комбо выполнено</button>`;
         } else if (reason === "daily_limit_reached") {
           const dWins = Number(ec.daily_wins || 0);
           const dLim = Number(ec.daily_limit || 0);
