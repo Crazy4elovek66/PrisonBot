@@ -300,103 +300,371 @@ async def sync_daily_combos_from_game(
     }
 
 
+_COMBO_EXEC_LOCKS: Dict[int, asyncio.Lock] = {}
+
+_RESOURCE_LABELS_RU: Dict[str, str] = {
+    "poison": "Яд",
+    "gunshot": "Самопал",
+    "knife": "Финка",
+    "rubles": "Рубли",
+}
+
+_MODE_LABELS_RU: Dict[str, str] = {
+    "pacansky": "Пацанский",
+    "blotnoy": "Блатной",
+    "avtoritetny": "Авторитетный",
+    "odin": "В одного",
+}
+
+
+def get_combo_exec_lock(account_id: int) -> asyncio.Lock:
+    """Возвращает per-account asyncio.Lock для предотвращения двойного запуска комбо."""
+    aid = int(account_id or 1)
+    lock = _COMBO_EXEC_LOCKS.get(aid)
+    if lock is None:
+        lock = asyncio.Lock()
+        _COMBO_EXEC_LOCKS[aid] = lock
+    return lock
+
+
+def _extract_weapons_inventory(weapons_payload: Optional[Dict[str, Any]]) -> Dict[str, int]:
+    """Извлекает доступное количество платного оружия из ответа /api/boss/weapons или bootstrap."""
+    out: Dict[str, int] = {}
+    if not isinstance(weapons_payload, dict):
+        return out
+    for key in ("poison", "gunshot", "knife"):
+        for src in (
+            weapons_payload.get("inventory"),
+            weapons_payload.get("counts"),
+            weapons_payload.get("weapons"),
+            weapons_payload,
+        ):
+            if isinstance(src, dict) and key in src and src[key] is not None:
+                val = src[key]
+                if isinstance(val, dict):
+                    val = val.get("count", val.get("amount", val.get("owned")))
+                if val is not None and str(val).lstrip("-").isdigit():
+                    out[key] = max(0, int(val))
+                    break
+    return out
+
+
+def compute_combo_execution_check(
+    item: Dict[str, Any],
+    user_context: Optional[Dict[str, Any]],
+) -> Dict[str, Any]:
+    """Рассчитывает per-account готовность ресурсов, ключей, лимитов и активного боя для карточки комбо."""
+    seq = item.get("sequence") or []
+    bd = item.get("cost_breakdown") or {}
+    if not bd and seq:
+        bd = calculate_combo_cost_rubles(seq).get("breakdown") or {}
+
+    need_poison = int(bd.get("poison_count") or 0)
+    need_gunshot = int(bd.get("gunshot_count") or 0)
+    need_knife = int(bd.get("knife_count") or 0)
+    need_resets = int(bd.get("melee_resets_count") or 0)
+    need_rubles = int(need_resets * 3)
+
+    required = {
+        "poison": need_poison,
+        "gunshot": need_gunshot,
+        "knife": need_knife,
+        "melee_resets": need_resets,
+        "rubles": need_rubles,
+    }
+
+    ctx = user_context if isinstance(user_context, dict) else {}
+    weapons_have = ctx.get("weapons") if isinstance(ctx.get("weapons"), dict) else {}
+    rubles_have_raw = ctx.get("rubles")
+
+    missing_resources: List[Dict[str, Any]] = []
+    for k, need_val in (("poison", need_poison), ("gunshot", need_gunshot), ("knife", need_knife)):
+        if need_val > 0 and k in weapons_have:
+            have_val = int(weapons_have.get(k) or 0)
+            if have_val < need_val:
+                missing_resources.append({
+                    "key": k,
+                    "label": _RESOURCE_LABELS_RU[k],
+                    "need": need_val,
+                    "have": have_val,
+                })
+    if need_rubles > 0 and rubles_have_raw is not None:
+        have_rub = int(rubles_have_raw or 0)
+        if have_rub < need_rubles:
+            missing_resources.append({
+                "key": "rubles",
+                "label": _RESOURCE_LABELS_RU["rubles"],
+                "need": need_rubles,
+                "have": have_rub,
+            })
+
+    has_enough_resources = len(missing_resources) == 0
+
+    boss_id = int(item.get("boss_id") or 0)
+    boss_name = str(item.get("boss_name") or f"Босс #{boss_id}")
+    combo_mode = str(item.get("combo_mode") or "").strip().lower()
+    mode_ru = _MODE_LABELS_RU.get(combo_mode, combo_mode)
+
+    active = ctx.get("active_battle") if isinstance(ctx.get("active_battle"), dict) else {}
+    active_bid = int(active.get("boss_id") or 0)
+    active_bname = str(active.get("boss_name") or (f"Босс #{active_bid}" if active_bid else ""))
+    active_cm = str(active.get("combo_mode") or "").strip().lower()
+    has_pending_reward = bool(active.get("has_pending_reward", False))
+
+    bosses_meta = ctx.get("bosses") if isinstance(ctx.get("bosses"), dict) else {}
+    b_ctx = bosses_meta.get(str(boss_id)) if isinstance(bosses_meta.get(str(boss_id)), dict) else {}
+    owned_keys = int(b_ctx.get("owned_keys") or 0) if "owned_keys" in b_ctx else None
+    req_combo_keys = int(((b_ctx.get("required_combo_keys") or {}).get(combo_mode)) or 0)
+    req_fight_keys = int(((b_ctx.get("required_keys_by_mode") or {}).get("pacansky")) or b_ctx.get("required_keys") or 0)
+    total_keys_need = req_combo_keys + req_fight_keys
+    daily_wins = int(b_ctx.get("daily_wins") or 0)
+    daily_limit = int(b_ctx.get("daily_limit") or 0)
+
+    is_same_battle = bool(active_bid and active_bid == boss_id and (not active_cm or active_cm == combo_mode))
+
+    blocking_reason: Optional[str] = None
+    blocking_message = ""
+    if has_pending_reward:
+        blocking_reason = "pending_reward"
+        blocking_message = "Завершите прошлый бой: сначала заберите награду за босса, затем запускайте комбо."
+    elif active_bid and not is_same_battle:
+        blocking_reason = "battle_already_active"
+        blocking_message = (
+            f"Сейчас уже идет бой с боссом «{active_bname}». "
+            f"Завершите текущий бой, чтобы запустить комбо на «{boss_name}»."
+        )
+    elif not has_enough_resources:
+        blocking_reason = "insufficient_resources"
+        parts = [f"{m['label']} {m['need']} (есть {m['have']})" for m in missing_resources]
+        blocking_message = f"Нужно: {', '.join(parts)}"
+    elif not is_same_battle and daily_limit > 0 and daily_wins >= daily_limit:
+        blocking_reason = "daily_limit_reached"
+        blocking_message = f"Достигнут суточный лимит побед над боссом «{boss_name}» ({daily_wins}/{daily_limit})."
+    elif not is_same_battle and owned_keys is not None and total_keys_need > 0 and owned_keys < total_keys_need:
+        blocking_reason = "insufficient_keys"
+        blocking_message = (
+            f"Не хватает ключей для босса «{boss_name}» ({mode_ru}): "
+            f"нужно {total_keys_need}, у вас {owned_keys}."
+        )
+    elif str(item.get("verification_status") or "") == "conflict":
+        blocking_reason = "conflict_warning"
+        blocking_message = "В чате есть расхождение по этой серии ударов."
+
+    return {
+        "required": required,
+        "missing_resources": missing_resources,
+        "has_enough_resources": has_enough_resources,
+        "is_same_battle": is_same_battle,
+        "blocking_reason": blocking_reason,
+        "blocking_message": blocking_message,
+    }
+
+
 async def execute_combo_sequence(
     boss_api: Any,
     sequence: List[Any],
     *,
     boss_id: int,
     combo_mode: Optional[str] = None,
+    fight_mode: Optional[str] = None,
     allow_paid_resets: bool = False,
     step_delay_sec: float = 0.25,
+    account_id: int = 1,
+    auto_start_battle: bool = True,
+    player_api: Optional[Any] = None,
 ) -> Dict[str, Any]:
     """
-    Последовательно выполняет известную серию ударов комбо в активном бою.
-    Fail-Closed защита рублей: повторное применение рукопашного удара (сброс КД за 3 руб.)
-    выполняется ТОЛЬКО при allow_paid_resets=True.
+    Последовательно выполняет известную серию ударов комбо (с автозапуском боя при необходимости).
+    Выполняет pre-flight проверки ресурсов, ключей, лимита и активного боя под per-account asyncio.Lock.
     """
     steps = [normalize_combo_step(x) for x in (sequence or []) if str(x or "").strip()]
     if not steps:
-        return {"success": False, "error": "Пустая последовательность комбо", "executed_steps": 0}
+        return {"success": False, "code": "empty_sequence", "error": "Пустая последовательность комбо", "message": "Пустая последовательность комбо", "executed_steps": 0}
 
-    cost_info = calculate_combo_cost_rubles(steps)
-    boot = await boss_api.get_bootstrap(force=True)
-    sess = (boot or {}).get("session") or {}
-    active_boss_id = int(sess.get("bossId") or 0)
-    if active_boss_id != int(boss_id):
-        return {
-            "success": False,
-            "error": f"Нет активного боя с боссом #{boss_id} (текущий: {active_boss_id or 'нет'})",
-            "executed_steps": 0,
-        }
+    combo_mode_norm = str(combo_mode or "").strip().lower() or None
+    fight_mode_norm = str(fight_mode or "pacansky").strip().lower() or "pacansky"
 
-    if combo_mode:
-        combo_state = (boot or {}).get("combo") or {}
+    async with get_combo_exec_lock(account_id):
+        cost_info = calculate_combo_cost_rubles(steps)
+        boot = await boss_api.get_bootstrap(force=True)
+        boot = boot if isinstance(boot, dict) else {}
+
+        if bool(boot.get("hasReward", False)):
+            msg = "Завершите прошлый бой: сначала заберите награду за босса, затем запускайте комбо."
+            return {"success": False, "code": "pending_reward", "error": msg, "message": msg, "executed_steps": 0}
+
+        sess = boot.get("session") or boot.get("currentBattle") or boot.get("activeBoss") or {}
+        if not isinstance(sess, dict):
+            sess = {}
+        active_boss_id = int(sess.get("bossId") or 0)
+        combo_state = boot.get("combo") or {}
+        if not isinstance(combo_state, dict):
+            combo_state = {}
         active_cm = str(combo_state.get("selectedComboType") or combo_state.get("selectedType") or "").strip().lower()
-        if active_cm and active_cm != str(combo_mode).strip().lower():
+
+        from client.api.boss import _load_bosses_catalog
+        b_meta = next((b for b in _load_bosses_catalog() if int(b.get("id") or 0) == int(boss_id)), {}) or {}
+        boss_name = str(b_meta.get("name") or f"Босс #{boss_id}")
+
+        if active_boss_id and active_boss_id != int(boss_id):
+            active_name = str(sess.get("title") or sess.get("bossName") or f"Босс #{active_boss_id}")
+            msg = f"Сейчас уже идет бой с боссом «{active_name}». Завершите текущий бой, чтобы запустить комбо на «{boss_name}»."
+            return {"success": False, "code": "battle_already_active", "error": msg, "message": msg, "executed_steps": 0}
+
+        if active_boss_id == int(boss_id) and combo_mode_norm and active_cm and active_cm != combo_mode_norm:
+            msg = f"Сейчас уже идет бой с боссом «{boss_name}» в другом режиме комбо ({active_cm})."
+            return {"success": False, "code": "battle_already_active", "error": msg, "message": msg, "executed_steps": 0}
+
+        # Проверка инвентаря оружия, рублей, лимита и ключей (если данные присутствуют в ответе)
+        weapons_state = await boss_api.get_weapons()
+        weapons_inv = _extract_weapons_inventory(weapons_state)
+        rubles_have: Optional[int] = None
+        if player_api is not None:
+            try:
+                p_data = await player_api.get_player()
+                if isinstance(p_data, dict):
+                    r_raw = p_data.get("rubles") or ((p_data.get("resources") or {}).get("rubles") if isinstance(p_data.get("resources"), dict) else None)
+                    if r_raw is not None:
+                        rubles_have = int(r_raw)
+            except Exception:
+                rubles_have = None
+
+        bd = cost_info["breakdown"]
+        # Учитываем только оставшиеся шаги, если бой с тем же боссом и combo_mode уже идет
+        start_idx = 0
+        if active_boss_id == int(boss_id):
+            revealed_raw = combo_state.get("revealed")
+            if isinstance(revealed_raw, list) and revealed_raw:
+                revealed_norm = [normalize_combo_step(x) for x in revealed_raw if str(x or "").strip()]
+                if len(revealed_norm) <= len(steps) and steps[:len(revealed_norm)] == revealed_norm:
+                    start_idx = len(revealed_norm)
+
+        remaining_steps = steps[start_idx:]
+        rem_cost_info = calculate_combo_cost_rubles(remaining_steps) if remaining_steps else {"total_rubles": 0, "breakdown": {"poison_count": 0, "gunshot_count": 0, "knife_count": 0, "melee_resets_count": 0}}
+        rem_bd = rem_cost_info["breakdown"]
+
+        missing_parts: List[str] = []
+        for w_key, bd_key in (("poison", "poison_count"), ("gunshot", "gunshot_count"), ("knife", "knife_count")):
+            need_w = int(rem_bd.get(bd_key) or 0)
+            if need_w > 0 and w_key in weapons_inv and weapons_inv[w_key] < need_w:
+                missing_parts.append(f"{_RESOURCE_LABELS_RU[w_key]} {need_w} (есть {weapons_inv[w_key]})")
+        need_rub_rem = int(rem_bd.get("melee_resets_count") or 0) * 3
+        if need_rub_rem > 0 and rubles_have is not None and rubles_have < need_rub_rem:
+            missing_parts.append(f"Рубли {need_rub_rem} (есть {rubles_have})")
+
+        if missing_parts:
+            msg = f"Не хватает ресурсов для выполнения комбо: {', '.join(missing_parts)}."
             return {
                 "success": False,
-                "error": f"Активен другой режим комбо ({active_cm} != {combo_mode})",
+                "code": "insufficient_resources",
+                "error": msg,
+                "message": msg,
                 "executed_steps": 0,
             }
 
-    # Если нужны платные сбросы КД и пользователь не подтвердил -> блокируем до первого платного списания
-    melee_resets_needed = int(cost_info["breakdown"].get("melee_resets_count") or 0)
-    if melee_resets_needed > 0 and not allow_paid_resets:
-        return {
-            "success": False,
-            "blocked_reason": "paid_reset_not_confirmed",
-            "error": f"Для выполнения комбо требуется {melee_resets_needed} платных сбросов рукопашки ({melee_resets_needed * 3} руб.). Подтвердите списание.",
-            "cost_rubles": cost_info["total_rubles"],
-            "cost_breakdown": cost_info["breakdown"],
-            "executed_steps": 0,
-        }
-
-    weapons_state = await boss_api.get_weapons()
-    melee_used_in_run: Dict[str, int] = {}
-    executed = 0
-    resets_done = 0
-
-    for idx, step in enumerate(steps):
-        if step in COMBO_MELEE_KEYS:
-            # Проверяем КД или повторное применение в этой серии
-            cd_map = (weapons_state or {}).get("cooldowns") or (weapons_state or {}).get("meleeCooldowns") or {}
-            on_cooldown = bool(cd_map.get(step)) or melee_used_in_run.get(step, 0) >= 1
-            if on_cooldown:
-                if not allow_paid_resets:
+        # Проверка ключей и суточного лимита, если бой еще не начат
+        if active_boss_id == 0:
+            p_stats = boot.get("playerStats") if isinstance(boot.get("playerStats"), dict) else {}
+            daily_wins_map = p_stats.get("dailyWins") if isinstance(p_stats.get("dailyWins"), dict) else {}
+            keys_map = p_stats.get("keys") if isinstance(p_stats.get("keys"), dict) else {}
+            if daily_wins_map:
+                d_wins = int(daily_wins_map.get(str(boss_id)) or 0)
+                d_lim = int(p_stats.get("dailyBossBattleLimit") or 7)
+                if d_lim > 0 and d_wins >= d_lim:
+                    msg = f"Достигнут суточный лимит побед над боссом «{boss_name}» ({d_wins}/{d_lim})."
+                    return {"success": False, "code": "daily_limit_reached", "error": msg, "message": msg, "executed_steps": 0}
+            req_key_bid = b_meta.get("requiredKeyBossId")
+            req_fight_keys = int(b_meta.get("requiredKeysCount") or 0)
+            req_combo_keys = int((((b_meta.get("combos") or {}).get(combo_mode_norm or "")) or {}).get("keys") or 0)
+            total_keys_need = req_fight_keys + req_combo_keys
+            if keys_map and req_key_bid is not None and total_keys_need > 0:
+                have_keys = int(keys_map.get(str(req_key_bid)) or 0)
+                if have_keys < total_keys_need:
+                    mode_ru = _MODE_LABELS_RU.get(combo_mode_norm or "", combo_mode_norm or "")
+                    msg = f"Не хватает ключей для босса «{boss_name}» ({mode_ru}): нужно {total_keys_need}, у вас {have_keys}."
                     return {
                         "success": False,
-                        "blocked_reason": "paid_reset_not_confirmed",
-                        "error": f"Шаг {idx + 1} ({step}) требует платного сброса КД (3 руб.)",
-                        "executed_steps": executed,
+                        "code": "insufficient_keys",
+                        "need": total_keys_need,
+                        "have": have_keys,
+                        "error": msg,
+                        "message": msg,
+                        "executed_steps": 0,
                     }
-                pascal_name = COMBO_STEP_PASCAL.get(step, step)
-                reset_resp = await boss_api.http.post("/api/boss/restore-free-hit", json={"weaponType": pascal_name})
-                reset_resp.raise_for_status()
-                reset_json = reset_resp.json()
-                if isinstance(reset_json, dict) and reset_json.get("success") is False:
-                    return {
-                        "success": False,
-                        "error": reset_json.get("message") or "Ошибка сброса КД рукопашного удара",
-                        "executed_steps": executed,
-                    }
-                resets_done += 1
-            melee_used_in_run[step] = melee_used_in_run.get(step, 0) + 1
 
-        use_resp = await boss_api.use_weapon(step, count=1)
-        if isinstance(use_resp, dict) and use_resp.get("success") is False:
+        # Если нужны платные сбросы КД и пользователь не подтвердил -> блокируем до старта боя / первого списания
+        melee_resets_needed = int(rem_bd.get("melee_resets_count") or 0)
+        if melee_resets_needed > 0 and not allow_paid_resets:
+            msg = f"Для выполнения комбо требуется {melee_resets_needed} платных сбросов рукопашки ({melee_resets_needed * 3} руб.). Подтвердите списание."
             return {
                 "success": False,
-                "error": use_resp.get("message") or f"Сервер отклонил удар {step} на шаге {idx + 1}",
-                "executed_steps": executed,
+                "code": "paid_reset_not_confirmed",
+                "blocked_reason": "paid_reset_not_confirmed",
+                "error": msg,
+                "message": msg,
+                "cost_rubles": rem_cost_info["total_rubles"],
+                "cost_breakdown": rem_bd,
+                "executed_steps": 0,
             }
-        executed += 1
-        if step_delay_sec > 0 and idx < len(steps) - 1:
-            await asyncio.sleep(step_delay_sec)
 
-    return {
-        "success": True,
-        "executed_steps": executed,
-        "resets_done": resets_done,
-        "cost_rubles": cost_info["total_rubles"],
-        "cost_breakdown": cost_info["breakdown"],
-    }
+        started_new_battle = False
+        if active_boss_id == 0:
+            if not auto_start_battle:
+                msg = f"Нет активного боя с боссом #{boss_id} (текущий: нет)"
+                return {"success": False, "code": "no_active_battle", "error": msg, "message": msg, "executed_steps": 0}
+            start_resp = await boss_api.start_attack(
+                int(boss_id),
+                mode=fight_mode_norm,
+                combo_mode=combo_mode_norm,
+            )
+            if isinstance(start_resp, dict) and start_resp.get("success") is False:
+                err_msg = str(start_resp.get("message") or start_resp.get("error") or "Не удалось начать бой с боссом")
+                return {"success": False, "code": "start_attack_failed", "error": err_msg, "message": err_msg, "executed_steps": 0}
+            started_new_battle = True
+
+        melee_used_in_run: Dict[str, int] = {}
+        executed = 0
+        resets_done = 0
+
+        for idx, step in enumerate(remaining_steps):
+            if step in COMBO_MELEE_KEYS:
+                cd_map = (weapons_state or {}).get("cooldowns") or (weapons_state or {}).get("meleeCooldowns") or {}
+                on_cooldown = bool(cd_map.get(step)) or melee_used_in_run.get(step, 0) >= 1
+                if on_cooldown:
+                    if not allow_paid_resets:
+                        msg = f"Шаг {start_idx + idx + 1} ({step}) требует платного сброса КД (3 руб.)"
+                        return {
+                            "success": False,
+                            "code": "paid_reset_not_confirmed",
+                            "blocked_reason": "paid_reset_not_confirmed",
+                            "error": msg,
+                            "message": msg,
+                            "executed_steps": executed,
+                        }
+                    pascal_name = COMBO_STEP_PASCAL.get(step, step)
+                    reset_resp = await boss_api.http.post("/api/boss/restore-free-hit", json={"weaponType": pascal_name})
+                    reset_resp.raise_for_status()
+                    reset_json = reset_resp.json()
+                    if isinstance(reset_json, dict) and reset_json.get("success") is False:
+                        err_msg = reset_json.get("message") or "Ошибка сброса КД рукопашного удара"
+                        return {"success": False, "code": "restore_failed", "error": err_msg, "message": err_msg, "executed_steps": executed}
+                    resets_done += 1
+                melee_used_in_run[step] = melee_used_in_run.get(step, 0) + 1
+
+            use_resp = await boss_api.use_weapon(step, count=1)
+            if isinstance(use_resp, dict) and use_resp.get("success") is False:
+                err_msg = use_resp.get("message") or f"Сервер отклонил удар {step} на шаге {start_idx + idx + 1}"
+                return {"success": False, "code": "weapon_rejected", "error": err_msg, "message": err_msg, "executed_steps": executed}
+            executed += 1
+            if step_delay_sec > 0 and idx < len(remaining_steps) - 1:
+                await asyncio.sleep(step_delay_sec)
+
+        return {
+            "success": True,
+            "started_battle": started_new_battle,
+            "skipped_revealed_steps": start_idx,
+            "executed_steps": executed,
+            "resets_done": resets_done,
+            "cost_rubles": cost_info["total_rubles"],
+            "cost_breakdown": cost_info["breakdown"],
+        }

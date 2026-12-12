@@ -495,3 +495,180 @@ const sandbox = {
     probe_file.write_text(probe_code, encoding="utf-8")
     proc = subprocess.run([node_bin, str(probe_file)], capture_output=True, text=True, encoding="utf-8")
     assert proc.returncode == 0, f"combo.js probe failed: {proc.stderr}\n{proc.stdout}"
+
+
+@pytest.mark.asyncio
+async def test_combo_preflight_checks_autostart_and_resume_revealed(monkeypatch):
+    """Проверяет pre-flight (ресурсы/ключи/активный бой), автозапуск боя и добивку оставшихся шагов."""
+    from client.api.combo import compute_combo_execution_check
+
+    # 1. Pre-flight check: нехватка ресурсов
+    ec_missing = compute_combo_execution_check(
+        {
+            "boss_id": 5,
+            "boss_name": "Шайба",
+            "combo_mode": "pacansky",
+            "sequence": ["poison", "kickBalls", "kickBalls"],
+            "cost_breakdown": {"poison_count": 1, "gunshot_count": 0, "knife_count": 0, "melee_resets_count": 1},
+        },
+        {
+            "rubles": 1,
+            "weapons": {"poison": 0, "gunshot": 0, "knife": 0},
+            "active_battle": {"boss_id": 0},
+            "bosses": {},
+        },
+    )
+    assert ec_missing["has_enough_resources"] is False
+    assert ec_missing["blocking_reason"] == "insufficient_resources"
+
+    # 2. Автозапуск боя, когда активного боя нет
+    fake_http = MagicMock()
+    fake_resp = MagicMock()
+    fake_resp.raise_for_status = MagicMock()
+    fake_resp.json = MagicMock(return_value={"success": True})
+    fake_http.post = AsyncMock(return_value=fake_resp)
+
+    boss_api = BossAPI(fake_http)
+    boss_api.get_bootstrap = AsyncMock(return_value={"session": None, "playerStats": {"dailyWins": {"5": 0}, "keys": {"4": 5}}})
+    boss_api.get_weapons = AsyncMock(return_value={"cooldowns": {}, "counts": {"poison": 2, "gunshot": 2, "knife": 2}})
+    boss_api.start_attack = AsyncMock(return_value={"success": True})
+    boss_api.use_weapon = AsyncMock(return_value={"success": True})
+
+    res_start = await execute_combo_sequence(
+        boss_api,
+        ["poison", "kickBalls"],
+        boss_id=5,
+        combo_mode="pacansky",
+        fight_mode="pacansky",
+        allow_paid_resets=False,
+        step_delay_sec=0.0,
+        account_id=101,
+    )
+    assert res_start["success"] is True
+    assert res_start["started_battle"] is True
+    assert res_start["executed_steps"] == 2
+    boss_api.start_attack.assert_awaited_once_with(5, mode="pacansky", combo_mode="pacansky")
+
+    # 3. Продолжение активного боя с тем же боссом и раскрытым префиксом
+    boss_api.start_attack.reset_mock()
+    boss_api.use_weapon.reset_mock()
+    boss_api.get_bootstrap = AsyncMock(
+        return_value={
+            "session": {"bossId": 5},
+            "combo": {"selectedComboType": "pacansky", "revealed": ["poison", "kickBalls"]},
+        }
+    )
+    res_resume = await execute_combo_sequence(
+        boss_api,
+        ["poison", "kickBalls", "gunshot"],
+        boss_id=5,
+        combo_mode="pacansky",
+        allow_paid_resets=False,
+        step_delay_sec=0.0,
+        account_id=102,
+    )
+    assert res_resume["success"] is True
+    assert res_resume["started_battle"] is False
+    assert res_resume["skipped_revealed_steps"] == 2
+    assert res_resume["executed_steps"] == 1
+    boss_api.start_attack.assert_not_awaited()
+    boss_api.use_weapon.assert_awaited_once_with("gunshot", count=1)
+
+    # 4. Активный бой с другим боссом -> battle_already_active
+    boss_api.use_weapon.reset_mock()
+    boss_api.get_bootstrap = AsyncMock(return_value={"session": {"bossId": 6, "title": "Бурят"}})
+    res_busy = await execute_combo_sequence(
+        boss_api,
+        ["poison", "kickBalls"],
+        boss_id=5,
+        combo_mode="pacansky",
+        step_delay_sec=0.0,
+        account_id=103,
+    )
+    assert res_busy["success"] is False
+    assert res_busy["code"] == "battle_already_active"
+    boss_api.use_weapon.assert_not_awaited()
+
+
+def test_combo_ui_v2_icons_badges_and_html_cleanup(tmp_path: Path):
+    """Проверяет UI комбо: нет расценок в шапке, нет 'Из чата', 'Пока неизвестно', иконки, время МСК и 'Не хватает ресурсов'."""
+    import shutil
+    import subprocess
+
+    html = Path("web/static/index.html").read_text(encoding="utf-8")
+    assert "Яд 18р | Самопал 5р" not in html
+
+    node_bin = shutil.which("node")
+    assert node_bin
+
+    probe_code = r'''
+const fs = require("fs");
+const vm = require("vm");
+const comboCode = fs.readFileSync("web/static/js/combo.js", "utf8").replace(/\r\n?/g, "\n");
+const dom = {
+  "combo-day-title": { textContent: "" },
+  "combo-reset-timer": { textContent: "" },
+  "combo-daily-list": { innerHTML: "", querySelectorAll: () => [] },
+  "btn-combo-refresh": { disabled: false, textContent: "Обновить", addEventListener: () => {} },
+  "combo-search-input": { addEventListener: () => {} },
+  "combo-only-solved": { addEventListener: () => {} },
+};
+const sandbox = {
+  document: { readyState: "complete", getElementById: (id) => dom[id] || null, querySelectorAll: () => [] },
+  window: { confirm: () => true },
+  setInterval: () => 1,
+  clearInterval: () => {},
+  escapeHtml: (s) => String(s ?? ""),
+  resolveAppAssetUrl: (u) => u,
+  showToast: () => {},
+  apiFetch: async () => ({
+    success: true,
+    day_msk: "2026-12-12",
+    seconds_until_reset: 1200,
+    items: [
+      {
+        boss_id: 5,
+        boss_name: "Шайба",
+        combo_mode: "pacansky",
+        is_solved: true,
+        confirmations_count: 2,
+        verification_status: "verified",
+        added_at_msk: "00:05",
+        cost_rubles: 21,
+        cost_breakdown: { poison_count: 1, gunshot_count: 0, knife_count: 0, melee_resets_count: 1 },
+        rewards: { authority: 4000, length: 10 },
+        steps_labeled: Array.from({ length: 10 }, () => ({ step: "poison", label: "Яд" })),
+        execution_check: { has_enough_resources: false, blocking_reason: "insufficient_resources", blocking_message: "Нужно: Яд 1 (есть 0)" },
+      },
+      {
+        boss_id: 6,
+        boss_name: "Бурят",
+        combo_mode: "blotnoy",
+        is_solved: false,
+        rewards: { authority: 5000, length: 15 },
+        steps_labeled: [],
+      },
+    ],
+  }),
+  console,
+};
+
+(async () => {
+  vm.runInNewContext(comboCode, sandbox);
+  await sandbox.loadComboDaily();
+  const out = dom["combo-daily-list"].innerHTML;
+  if (out.includes("Из чата")) throw new Error("Found forbidden 'Из чата' in combo card");
+  if (!out.includes("2 источника")) throw new Error("Expected '2 источника' badge");
+  if (!out.includes("10 ударов")) throw new Error("Expected '10 ударов' in header");
+  if (!out.includes("00:05 МСК")) throw new Error("Expected '00:05 МСК' badge");
+  if (!out.includes("Пока неизвестно")) throw new Error("Expected 'Пока неизвестно'");
+  if (!out.includes("<img src=")) throw new Error("Expected <img> icons in combo card");
+  if (!out.includes("disabled") || !out.includes("Не хватает ресурсов")) throw new Error("Expected disabled 'Не хватает ресурсов' button");
+  const buryatChunk = out.split("Бурят")[1] || "";
+  if (buryatChunk.includes("Комбинация ударов")) throw new Error("Unsolved card must not show 'Комбинация ударов' label");
+})().catch((e) => { console.error(e); process.exit(1); });
+'''
+    probe_file = tmp_path / "combo_ui_v2_probe.js"
+    probe_file.write_text(probe_code, encoding="utf-8")
+    proc = subprocess.run([node_bin, str(probe_file)], capture_output=True, text=True, encoding="utf-8")
+    assert proc.returncode == 0, f"combo UI v2 probe failed: {proc.stderr}\n{proc.stdout}"

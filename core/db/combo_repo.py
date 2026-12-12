@@ -30,6 +30,14 @@ def seconds_until_msk_midnight() -> int:
     return max(0, int((tomorrow - now).total_seconds()))
 
 
+def _format_dt_msk_hm(dt_val: Optional[datetime]) -> Optional[str]:
+    if dt_val is None:
+        return None
+    if dt_val.tzinfo is None:
+        dt_val = dt_val.replace(tzinfo=timezone.utc)
+    return dt_val.astimezone(MSK_TZ).strftime("%H:%M")
+
+
 def _row_to_dict(row: DailyBossCombo) -> Dict[str, Any]:
     try:
         seq = json.loads(row.sequence_json or "[]")
@@ -51,6 +59,8 @@ def _row_to_dict(row: DailyBossCombo) -> Dict[str, Any]:
         breakdown = {}
 
     v_status = getattr(row, "verification_status", None) or ("solved_live" if row.source == "solved_live" else "unverified")
+    created_dt = getattr(row, "created_at", None)
+    updated_dt = getattr(row, "updated_at", None)
     return {
         "id": row.id,
         "day_msk": row.day_msk,
@@ -67,7 +77,10 @@ def _row_to_dict(row: DailyBossCombo) -> Dict[str, Any]:
         "verification_status": v_status,
         "confirmations_count": int(getattr(row, "confirmations_count", 0) or 0),
         "conflict_variants_count": int(getattr(row, "conflict_variants_count", 0) or 0),
-        "updated_at": row.updated_at.isoformat() if row.updated_at else None,
+        "created_at": created_dt.isoformat() if created_dt else None,
+        "updated_at": updated_dt.isoformat() if updated_dt else None,
+        "added_at_msk": _format_dt_msk_hm(created_dt or updated_dt) if len(seq) > 0 else None,
+        "updated_at_msk": _format_dt_msk_hm(updated_dt) if len(seq) > 0 else None,
     }
 
 

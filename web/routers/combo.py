@@ -12,7 +12,9 @@ from client.api.boss import _load_bosses_catalog
 from client.api.combo import (
     COMBO_STEP_LABELS_RU,
     VALID_COMBO_MODES,
+    _extract_weapons_inventory,
     calculate_combo_cost_rubles,
+    compute_combo_execution_check,
     execute_combo_sequence,
     sync_daily_combos_from_game,
 )
@@ -20,7 +22,7 @@ from core.database import get_engine
 from core.db.combo_repo import current_msk_date, get_daily_combos, seconds_until_msk_midnight
 from core.runtime_registry import get_lifecycle_manager
 from telegram.combo_chat_scanner import get_last_scan_status
-from web.deps import TenantScopedAPIRoute, _flight_cache, _schedule_hub_refresh, get_runtime, invalidate_subcaches
+from web.deps import TenantScopedAPIRoute, _flight_cache, _get_hub, _hub_source_tag, _schedule_hub_refresh, get_runtime, invalidate_subcaches
 
 logger = logging.getLogger(__name__)
 router = APIRouter(route_class=TenantScopedAPIRoute)
@@ -57,6 +59,117 @@ def _enrich_combo_items(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     return out
 
 
+async def _build_combo_user_context(account_id: int) -> Dict[str, Any]:
+    """Собирает компактный per-account контекст (ресурсы, активный бой, ключи/лимиты боссов) из LiveStateHub/кэша."""
+    ctx: Dict[str, Any] = {
+        "rubles": None,
+        "weapons": {},
+        "active_battle": {
+            "boss_id": 0,
+            "boss_name": "",
+            "mode": "",
+            "combo_mode": "",
+            "has_pending_reward": False,
+        },
+        "bosses": {},
+    }
+    try:
+        hub = _get_hub(account_id)
+        tag = _hub_source_tag(account_id)
+        prof_entry = hub.get_slice(account_id, "profile", max_age_seconds=120.0, source_tag=tag)
+        if prof_entry is not None and isinstance(prof_entry.data, dict):
+            res_obj = prof_entry.data.get("resources") if isinstance(prof_entry.data.get("resources"), dict) else prof_entry.data
+            if isinstance(res_obj, dict) and res_obj.get("rubles") is not None:
+                ctx["rubles"] = int(res_obj.get("rubles") or 0)
+
+        boss_entry = hub.get_slice(account_id, "boss", max_age_seconds=90.0, source_tag=tag)
+        boss_data = boss_entry.data if (boss_entry is not None and isinstance(boss_entry.data, dict)) else None
+        if boss_data is None:
+            rt = get_runtime(account_id)
+            if rt and rt.boss_api:
+                try:
+                    boot = await _flight_cache.get_or_set(f"combo_boot:{account_id}", 15.0, lambda: rt.boss_api.get_bootstrap())
+                    w_data = await _flight_cache.get_or_set(f"boss_weapons:{account_id}", 30.0, lambda: rt.boss_api.get_weapons())
+                    if isinstance(w_data, dict):
+                        ctx["weapons"] = _extract_weapons_inventory(w_data)
+                    if isinstance(boot, dict):
+                        sess = boot.get("session") or boot.get("currentBattle") or boot.get("activeBoss") or {}
+                        combo_st = boot.get("combo") or {}
+                        ctx["active_battle"] = {
+                            "boss_id": int((sess or {}).get("bossId") or 0) if isinstance(sess, dict) else 0,
+                            "boss_name": str((sess or {}).get("title") or (sess or {}).get("bossName") or "") if isinstance(sess, dict) else "",
+                            "mode": str((sess or {}).get("mode") or "") if isinstance(sess, dict) else "",
+                            "combo_mode": str((combo_st or {}).get("selectedComboType") or (combo_st or {}).get("selectedType") or "").strip().lower() if isinstance(combo_st, dict) else "",
+                            "has_pending_reward": bool(boot.get("hasReward", False)),
+                        }
+                        p_stats = boot.get("playerStats") if isinstance(boot.get("playerStats"), dict) else {}
+                        keys_map = p_stats.get("keys") if isinstance(p_stats.get("keys"), dict) else {}
+                        dw_map = p_stats.get("dailyWins") if isinstance(p_stats.get("dailyWins"), dict) else {}
+                        d_lim = int(p_stats.get("dailyBossBattleLimit") or 7)
+                        for b_meta in _load_bosses_catalog():
+                            combos_map = b_meta.get("combos")
+                            if not isinstance(combos_map, dict) or not combos_map:
+                                continue
+                            bid = int(b_meta.get("id") or 0)
+                            req_k_bid = b_meta.get("requiredKeyBossId")
+                            owned_k = int(keys_map.get(str(req_k_bid), 0)) if req_k_bid is not None else None
+                            ctx["bosses"][str(bid)] = {
+                                "owned_keys": owned_k,
+                                "required_keys": int(b_meta.get("requiredKeysCount") or 0),
+                                "required_keys_by_mode": {
+                                    mk: int((mv or {}).get("keys") or b_meta.get("requiredKeysCount") or 0)
+                                    for mk, mv in (b_meta.get("modes") or {}).items()
+                                    if isinstance(mv, dict)
+                                },
+                                "required_combo_keys": {
+                                    mk: int((mv or {}).get("keys") or 0)
+                                    for mk, mv in combos_map.items()
+                                    if isinstance(mv, dict)
+                                },
+                                "daily_wins": int(dw_map.get(str(bid), 0)),
+                                "daily_limit": d_lim,
+                            }
+                except Exception:
+                    pass
+        else:
+            sess = boss_data.get("session") or {}
+            combo_st = boss_data.get("combo") or {}
+            ctx["active_battle"] = {
+                "boss_id": int((sess or {}).get("bossId") or 0) if isinstance(sess, dict) else 0,
+                "boss_name": str((sess or {}).get("title") or (sess or {}).get("bossName") or "") if isinstance(sess, dict) else "",
+                "mode": str((sess or {}).get("mode") or "") if isinstance(sess, dict) else "",
+                "combo_mode": str((combo_st or {}).get("selectedComboType") or (combo_st or {}).get("selectedType") or "").strip().lower() if isinstance(combo_st, dict) else "",
+                "has_pending_reward": bool(boss_data.get("hasReward", False)),
+            }
+            w_stats = boss_data.get("weapons") or boss_data.get("weaponStats") or boss_data
+            ctx["weapons"] = _extract_weapons_inventory(w_stats)
+            for b_item in (boss_data.get("bosses") or []):
+                if not isinstance(b_item, dict):
+                    continue
+                bid = int(b_item.get("id") or 0)
+                if not bid:
+                    continue
+                ctx["bosses"][str(bid)] = {
+                    "owned_keys": b_item.get("availableKeys"),
+                    "required_keys": int(b_item.get("requiredKeysCount") or 0),
+                    "required_keys_by_mode": {
+                        mk: int((mv or {}).get("keys") or b_item.get("requiredKeysCount") or 0)
+                        for mk, mv in (b_item.get("modes") or {}).items()
+                        if isinstance(mv, dict)
+                    },
+                    "required_combo_keys": {
+                        mk: int((mv or {}).get("keys") or 0)
+                        for mk, mv in (b_item.get("combos") or {}).items()
+                        if isinstance(mv, dict)
+                    },
+                    "daily_wins": int(b_item.get("dailyWins") or 0),
+                    "daily_limit": int(b_item.get("dailyLimit") or 7),
+                }
+    except Exception as exc:
+        logger.debug("[COMBO] Не удалось собрать user_context account_id=%s: %s", account_id, exc)
+    return ctx
+
+
 @router.get("/combo/daily")
 async def get_combo_daily(
     account_id: int = 1,
@@ -64,7 +177,7 @@ async def get_combo_daily(
     boss_id: Optional[int] = Query(None),
     only_solved: bool = Query(False),
 ) -> Dict[str, Any]:
-    """Возвращает общую суточную таблицу комбо строго за текущую дату по МСК."""
+    """Возвращает общую суточную таблицу комбо строго за текущую дату по МСК и per-account user_context."""
     engine = get_engine()
     today_msk = current_msk_date()
     rows = await get_daily_combos(engine, day_msk=today_msk, boss_id=boss_id, combo_mode=combo_mode)
@@ -72,7 +185,10 @@ async def get_combo_daily(
         await sync_daily_combos_from_game(engine, lifecycle_manager=get_lifecycle_manager())
         rows = await get_daily_combos(engine, day_msk=today_msk)
 
+    user_context = await _build_combo_user_context(account_id)
     items = _enrich_combo_items(rows)
+    for it in items:
+        it["execution_check"] = compute_combo_execution_check(it, user_context)
     if only_solved:
         items = [it for it in items if it.get("is_solved")]
 
@@ -89,6 +205,7 @@ async def get_combo_daily(
         "total_count": len(items),
         "solved_count": sum(1 for it in items if it.get("is_solved")),
         "chat_scan_status": get_last_scan_status(),
+        "user_context": user_context,
         "items": items,
     }
 
@@ -138,6 +255,7 @@ async def post_combo_execute(
     combo_mode = str(payload.get("combo_mode") or payload.get("comboMode") or "").strip().lower() or None
     if combo_mode and combo_mode not in VALID_COMBO_MODES:
         raise HTTPException(status_code=400, detail=f"Недопустимый режим комбо '{combo_mode}'")
+    fight_mode = str(payload.get("fight_mode") or payload.get("mode") or "pacansky").strip().lower() or "pacansky"
     allow_paid_resets = bool(payload.get("allow_paid_resets", False))
 
     sequence = payload.get("sequence")
@@ -151,12 +269,14 @@ async def post_combo_execute(
         )
         matched = next((r for r in rows if r.get("is_solved") and r.get("sequence")), None)
         if not matched:
-            raise HTTPException(status_code=400, detail="Комбинация на сегодня еще не разгадана или не найдена")
+            msg = "Комбинация на сегодня еще не разгадана или не найдена"
+            return {"success": False, "code": "not_solved", "message": msg, "error": msg}
         sequence = matched["sequence"]
         if not combo_mode:
             combo_mode = matched.get("combo_mode")
 
-    boss_api = get_runtime(account_id).boss_api
+    rt = get_runtime(account_id)
+    boss_api = rt.boss_api
     if not boss_api:
         raise HTTPException(status_code=503, detail="BossAPI not available")
 
@@ -166,14 +286,32 @@ async def post_combo_execute(
             sequence,
             boss_id=boss_id,
             combo_mode=combo_mode,
+            fight_mode=fight_mode,
             allow_paid_resets=allow_paid_resets,
+            account_id=account_id,
+            auto_start_battle=True,
+            player_api=rt.player_api,
         )
-        if res.get("blocked_reason") == "paid_reset_not_confirmed":
-            return {"success": False, **res}
         if not res.get("success"):
-            raise HTTPException(status_code=400, detail=res.get("error") or "Ошибка выполнения комбо")
+            logger.info(
+                "[COMBO] Выполнение отклонено pre-flight/сервером (account_id=%s, boss_id=%s, code=%s): %s",
+                account_id,
+                boss_id,
+                res.get("code") or res.get("blocked_reason") or "rejected",
+                res.get("message") or res.get("error"),
+            )
+            return {"success": False, **res}
+        invalidate_subcaches(account_id, "boss_catalog_full", "boss_list", "boss_weapons")
+        _schedule_hub_refresh(account_id, "boss")
+        _schedule_hub_refresh(account_id, "profile")
         return {"success": True, **res}
     finally:
-        _flight_cache.invalidate(f"boss:{account_id}", f"boss_bootstrap:{account_id}", f"boss_weapons:{account_id}")
+        _flight_cache.invalidate(
+            f"boss:{account_id}",
+            f"boss_bootstrap:{account_id}",
+            f"combo_boot:{account_id}",
+            f"boss_weapons:{account_id}",
+            f"boss_catalog_full:{account_id}",
+        )
         invalidate_subcaches(account_id, "boss_weapons")
         _schedule_hub_refresh(account_id, "boss", "profile")

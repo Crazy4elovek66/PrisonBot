@@ -43,21 +43,64 @@ function _startComboResetCountdown() {
   }, 1000);
 }
 
+const COMBO_ICON_FILES = {
+  authority: "authority.webp",
+  cigarettes: "cigarettes.webp",
+  rubles: "rubles.webp",
+  stash: "stashed_gear.webp",
+  keys: "keys.webp",
+  sugar: "sugar.webp",
+  sprats: "sprats.webp",
+  soap: "soap.webp",
+  poison: "poison.webp",
+  gunshot: "gunshot.webp",
+  knife: "knife.webp",
+  punchChest: "punchChest.webp",
+  kickBalls: "kickBalls.webp",
+  pokeEyes: "pokeEyes.webp",
+  kneeEar: "kneeEar.webp",
+  melee_reset: "combo.webp",
+};
+
+function _comboIconHtml(key, alt = "") {
+  const file = COMBO_ICON_FILES[key];
+  if (!file) return "";
+  const raw = `/static/assets/icons/${file}`;
+  const src = typeof resolveAppAssetUrl === "function" ? resolveAppAssetUrl(raw) : raw;
+  const safeAlt = escapeHtml(alt || key);
+  return `<img src="${escapeHtml(src)}" class="combo-icon-inline" alt="${safeAlt}" title="${safeAlt}" loading="lazy" decoding="async">`;
+}
+
+function _pluralRu(n, one, few, many) {
+  const abs = Math.abs(Number(n) || 0) % 100;
+  const n1 = abs % 10;
+  if (abs > 10 && abs < 20) return many;
+  if (n1 > 1 && n1 < 5) return few;
+  if (n1 === 1) return one;
+  return many;
+}
+
 function _renderComboRewardsHtml(rewards) {
   if (!rewards || typeof rewards !== "object") return "<span>-</span>";
   const parts = [];
-  if (rewards.authority) parts.push(`<span class="combo-reward-chip">+${Number(rewards.authority)} авт.</span>`);
+  if (rewards.authority) {
+    parts.push(`<span class="combo-reward-chip" title="Авторитет">${_comboIconHtml("authority", "Авторитет")}<span>+${Number(rewards.authority)}</span></span>`);
+  }
   if (Array.isArray(rewards.currencyChoice)) {
     for (const c of rewards.currencyChoice) {
-      const label = c.type === "cigarettes" ? "папирос" : (c.type === "rubles" ? "руб." : (c.type || ""));
-      if (c.amount) parts.push(`<span class="combo-reward-chip">+${Number(c.amount)} ${escapeHtml(label)}</span>`);
+      const cType = String(c.type || "");
+      const label = cType === "cigarettes" ? "Папиросы" : (cType === "rubles" ? "Рубли" : cType);
+      const iconKey = COMBO_ICON_FILES[cType] ? cType : "rubles";
+      if (c.amount) {
+        parts.push(`<span class="combo-reward-chip" title="${escapeHtml(label)}">${_comboIconHtml(iconKey, label)}<span>+${Number(c.amount)}</span></span>`);
+      }
     }
   }
   if (rewards.stash && rewards.stash.count) {
-    parts.push(`<span class="combo-reward-chip">Шмот x${Number(rewards.stash.count)}</span>`);
+    parts.push(`<span class="combo-reward-chip" title="Заныканный шмот">${_comboIconHtml("stash", "Заныканный шмот")}<span>x${Number(rewards.stash.count)}</span></span>`);
   }
-  if (rewards.length) {
-    parts.push(`<span class="combo-reward-muted">(${Number(rewards.length)} уд.)</span>`);
+  if (rewards.keys) {
+    parts.push(`<span class="combo-reward-chip" title="Ключи">${_comboIconHtml("keys", "Ключи")}<span>+${Number(rewards.keys)}</span></span>`);
   }
   return parts.length ? parts.join(" ") : "<span>-</span>";
 }
@@ -68,29 +111,32 @@ function _renderComboCostHtml(item) {
   }
   const total = Number(item.cost_rubles || 0);
   const bd = item.cost_breakdown || {};
-  const details = Array.isArray(bd.items)
-    ? bd.items.map((x) => `${x.label} x${x.count} = ${x.rubles}р`).join(", ")
-    : "";
+  const chips = [];
+  if (bd.poison_count) chips.push(`<span class="combo-cost-chip" title="Яд">${_comboIconHtml("poison", "Яд")}<span>x${Number(bd.poison_count)}</span></span>`);
+  if (bd.gunshot_count) chips.push(`<span class="combo-cost-chip" title="Самопал">${_comboIconHtml("gunshot", "Самопал")}<span>x${Number(bd.gunshot_count)}</span></span>`);
+  if (bd.knife_count) chips.push(`<span class="combo-cost-chip" title="Финка">${_comboIconHtml("knife", "Финка")}<span>x${Number(bd.knife_count)}</span></span>`);
+  if (bd.melee_resets_count) chips.push(`<span class="combo-cost-chip" title="Сброс рукопашки">${_comboIconHtml("melee_reset", "Сброс рукопашки")}<span>x${Number(bd.melee_resets_count)}</span></span>`);
   return `
-    <div class="combo-cost-val" title="${escapeHtml(details)}">${total} руб.</div>
-    ${details ? `<div class="combo-cost-sub">${escapeHtml(details)}</div>` : ""}
+    <div class="combo-cost-val" title="Итого затрат в рублях">${total} ${_comboIconHtml("rubles", "руб.")}</div>
+    ${chips.length ? `<div class="combo-cost-sub">${chips.join("")}</div>` : ""}
   `;
 }
 
 function _renderComboTrustBadge(item) {
   if (!item || !item.is_solved) return "";
   const st = String(item.verification_status || "unverified");
-  const cnt = Number(item.confirmations_count || 0);
+  const cnt = Math.max(1, Number(item.confirmations_count || 0) || 1);
+  const srcWord = _pluralRu(cnt, "источник", "источника", "источников");
   if (st === "solved_live" || item.source === "solved_live") {
     return '<span class="combo-trust-badge combo-trust-verified">Проверено в бою</span>';
   }
-  if (st === "verified") {
-    return `<span class="combo-trust-badge combo-trust-verified">Подтверждено (${cnt || 2})</span>`;
-  }
   if (st === "conflict") {
-    return '<span class="combo-trust-badge combo-trust-conflict">Есть расхождение</span>';
+    return `<span class="combo-trust-badge combo-trust-conflict">Расхождение (${cnt} ${srcWord})</span>`;
   }
-  return '<span class="combo-trust-badge combo-trust-unverified">Из чата (1 источник)</span>';
+  if (st === "verified" || cnt >= 2) {
+    return `<span class="combo-trust-badge combo-trust-verified">${cnt} ${srcWord}</span>`;
+  }
+  return `<span class="combo-trust-badge combo-trust-unverified">${cnt} ${srcWord}</span>`;
 }
 
 function renderComboDailyList() {
@@ -113,15 +159,37 @@ function renderComboDailyList() {
   container.innerHTML = filtered
     .map((it) => {
       const modeTitle = COMBO_MODE_NAMES_RU[it.combo_mode] || it.combo_mode;
-      const stepsHtml = it.is_solved && Array.isArray(it.steps_labeled) && it.steps_labeled.length
-        ? `<div class="combo-steps-wrap">${it.steps_labeled
-            .map((st, idx) => `<span class="combo-step-pill">${idx + 1}. ${escapeHtml(st.label)}</span>`)
-            .join("")}</div>`
-        : '<span class="combo-pending-badge">Ожидает разгадки</span>';
+      const hitsCount = (Array.isArray(it.steps_labeled) && it.steps_labeled.length)
+        ? it.steps_labeled.length
+        : Number((it.rewards && it.rewards.length) || 0);
+      const hitsBadge = hitsCount > 0
+        ? `<span class="combo-hits-badge">${hitsCount} ${_pluralRu(hitsCount, "удар", "удара", "ударов")}</span>`
+        : "";
+      const timeMsk = it.is_solved && it.added_at_msk
+        ? `<span class="combo-time-badge" title="Добавлено в таблицу в ${escapeHtml(it.added_at_msk)} МСК">${escapeHtml(it.added_at_msk)} МСК</span>`
+        : "";
 
-      const execBtn = it.is_solved
-        ? `<button type="button" class="btn btn-primary btn-sm btn-combo-execute" data-boss-id="${it.boss_id}" data-cmode="${escapeHtml(it.combo_mode)}" data-cost="${Number(it.cost_rubles || 0)}">Выполнить комбо</button>`
-        : '<button type="button" class="btn btn-secondary btn-sm" disabled>Неизвестно</button>';
+      const stepsColHtml = it.is_solved && Array.isArray(it.steps_labeled) && it.steps_labeled.length
+        ? `<div class="combo-col-label">Комбинация ударов</div>
+           <div class="combo-steps-wrap">${it.steps_labeled
+             .map((st, idx) => `<span class="combo-step-pill" title="${escapeHtml(st.label)}">${idx + 1}. ${_comboIconHtml(st.step, st.label)}<span>${escapeHtml(st.label)}</span></span>`)
+             .join("")}</div>`
+        : '<span class="combo-pending-badge">Пока неизвестно</span>';
+
+      const ec = (it.execution_check && typeof it.execution_check === "object") ? it.execution_check : {};
+      const missingRes = ec.has_enough_resources === false;
+      let actionHtml = '<button type="button" class="btn btn-secondary btn-sm" disabled>Неизвестно</button>';
+      if (it.is_solved) {
+        if (missingRes) {
+          const missMsg = escapeHtml(ec.blocking_message || "Не хватает ресурсов");
+          actionHtml = `
+            <button type="button" class="btn btn-secondary btn-sm" disabled title="${missMsg}">Не хватает ресурсов</button>
+            <div class="combo-missing-note">${missMsg}</div>
+          `;
+        } else {
+          actionHtml = `<button type="button" class="btn btn-primary btn-sm btn-combo-execute" data-boss-id="${it.boss_id}" data-cmode="${escapeHtml(it.combo_mode)}" data-cost="${Number(it.cost_rubles || 0)}">Выполнить комбо</button>`;
+        }
+      }
 
       return `
         <div class="card combo-item-card">
@@ -129,21 +197,22 @@ function renderComboDailyList() {
             <div class="combo-boss-info">
               <strong>${escapeHtml(it.boss_name)}</strong>
               <span class="combo-mode-badge combo-mode-${escapeHtml(it.combo_mode)}">${escapeHtml(modeTitle)}</span>
+              ${hitsBadge}
               ${_renderComboTrustBadge(it)}
+              ${timeMsk}
             </div>
-            <div class="combo-item-action">${execBtn}</div>
+            <div class="combo-item-action">${actionHtml}</div>
           </div>
           <div class="combo-item-body">
             <div class="combo-col">
-              <div class="combo-col-label">Комбинация ударов</div>
-              ${stepsHtml}
+              ${stepsColHtml}
             </div>
             <div class="combo-col">
               <div class="combo-col-label">Награда за комбо</div>
               <div class="combo-rewards-wrap">${_renderComboRewardsHtml(it.rewards)}</div>
             </div>
             <div class="combo-col">
-              <div class="combo-col-label">Затраты (руб.)</div>
+              <div class="combo-col-label">Затраты</div>
               ${_renderComboCostHtml(it)}
             </div>
           </div>
@@ -158,17 +227,27 @@ function renderComboDailyList() {
       const cmode = btn.getAttribute("data-cmode");
       const cost = Number(btn.getAttribute("data-cost") || 0);
       const item = (_comboDailyItems || []).find((x) => Number(x.boss_id) === bossId && x.combo_mode === cmode);
+      const ec = (item && item.execution_check && typeof item.execution_check === "object") ? item.execution_check : {};
+
+      if (ec.blocking_reason && ec.blocking_reason !== "conflict_warning") {
+        showToast(ec.blocking_message || "Выполнение комбо сейчас недоступно", "warning");
+        return;
+      }
+
       const resets = Number(item?.cost_breakdown?.melee_resets_count || 0);
       const isConflict = String(item?.verification_status || "") === "conflict";
       let allowPaidResets = false;
-      if (isConflict || resets > 0 || cost > 0) {
+      if (isConflict || resets > 0 || cost > 0 || !ec.is_same_battle) {
         const parts = [];
         if (isConflict) {
           parts.push("Внимание: в чате есть расхождение по этой серии ударов.");
         }
+        if (!ec.is_same_battle) {
+          parts.push("Если бой еще не начат, будет запущен бой в режиме «Пацанский» с выбранным комбо.");
+        }
         if (resets > 0) {
           parts.push(`Расчетная стоимость: ${cost} руб. (включая ${resets} сбросов КД рукопашки по 3 руб.).`);
-        } else {
+        } else if (cost > 0) {
           parts.push(`Расчетная стоимость оружия: ${cost} руб.`);
         }
         parts.push("Выполнить комбо?");
@@ -182,17 +261,20 @@ function renderComboDailyList() {
           body: JSON.stringify({
             boss_id: bossId,
             combo_mode: cmode,
+            fight_mode: "pacansky",
             allow_paid_resets: allowPaidResets,
           }),
         });
         if (res && res.success) {
           showToast(`Комбо выполнено (${res.executed_steps || 0} шагов)`, "success");
+          loadComboDaily();
           if (typeof loadBoss === "function") loadBoss(true);
         } else {
-          showToast((res && (res.error || res.detail)) || "Не удалось выполнить комбо", "error");
+          const msg = (res && (res.message || res.error || res.detail)) || "Не удалось выполнить комбо";
+          showToast(msg, "warning");
         }
       } catch (e) {
-        showToast(e.message || "Ошибка выполнения комбо", "error");
+        showToast((e && e.message) || "Ошибка выполнения комбо", "error");
       } finally {
         btn.disabled = false;
       }

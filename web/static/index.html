@@ -630,7 +630,6 @@
         <div class="combo-header-top">
           <div>
             <h2 class="combo-title" id="combo-day-title">Комбо на сегодня (МСК)</h2>
-            <div class="combo-tariffs-note">Яд 18р | Самопал 5р | Финка 4р | Сброс рукопашки 3р</div>
           </div>
           <div class="combo-header-actions">
             <span id="combo-reset-timer" class="combo-timer-pill" title="До суточного сброса в 00:00 МСК">Сброс: --:--:--</span>
@@ -2953,7 +2952,7 @@
        ======================================================================== -->
   <div id="modal-boss-menu" class="modal-overlay" style="display: none;">
     <div class="modal-card boss-modal-card">
-      <div class="card-header-row" style="margin-bottom: 8px;">
+      <div class="card-header-row boss-modal-header" style="margin-bottom: 8px;">
         <div style="min-width: 0; flex: 1;">
           <div class="card-title">
             <span style="display: inline-flex; align-items: center; gap: 6px;">
@@ -2969,13 +2968,13 @@
       </div>
 
       <!-- Search & Category Filters -->
-      <div style="display: flex; gap: 8px; margin-bottom: 8px;">
-        <input type="text" id="boss-menu-search" placeholder="Поиск босса по имени..." class="btn btn-secondary"
+      <div class="boss-search-row">
+        <input type="search" id="boss-menu-search" name="boss_menu_search" autocomplete="off" placeholder="Поиск босса по имени..." class="btn btn-secondary"
           style="flex: 1; text-align: left; font-size: 12px; padding: 6px 10px;">
       </div>
-      <div class="boss-category-tabs" id="boss-category-tabs"
-        style="display: flex; gap: 6px; margin-bottom: 10px; overflow-x: auto; flex-wrap: wrap;">
+      <div class="boss-category-tabs" id="boss-category-tabs">
         <button class="filter-pill active" data-bcat="all">Все</button>
+        <button class="filter-pill" data-bcat="queued">В очереди (<span id="boss-cat-queued-count">0</span>)</button>
         <button class="filter-pill" data-bcat="1">Беспредельщики</button>
         <button class="filter-pill" data-bcat="2">Надзиратели</button>
         <button class="filter-pill" data-bcat="3">Рецидивисты</button>
@@ -2986,7 +2985,10 @@
       <div id="boss-modal-strategy-panel" class="boss-strategy-panel">
         <div class="boss-strategy-header">
           <span id="boss-modal-strategy-title" class="boss-strategy-title">Порядок ротации (0):</span>
-          <span class="boss-strategy-hint">Клик по чипу - переход к боссу</span>
+          <div style="display:flex;align-items:center;gap:6px;">
+            <span class="boss-strategy-hint">Клик по чипу - к боссу</span>
+            <button type="button" id="btn-toggle-strategy-expand" class="btn btn-secondary btn-xs boss-strategy-toggle-btn">Развернуть</button>
+          </div>
         </div>
         <div id="boss-modal-strategy-chain" class="boss-strategy-chain">
           <span class="boss-strategy-empty">Очередь пуста - выберите боссов для автоатаки</span>
@@ -2994,14 +2996,12 @@
       </div>
 
       <!-- Bosses List Scroll Area -->
-      <div id="boss-menu-list" class="boss-menu-list"
-        style="max-height: 420px; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; padding-right: 4px;">
+      <div id="boss-menu-list" class="boss-menu-list">
         <!-- Rendered by JS -->
       </div>
 
       <!-- Modal Footer -->
-      <div
-        style="display: flex; justify-content: space-between; align-items: center; margin-top: 12px; border-top: 1px solid var(--border); padding-top: 10px;">
+      <div class="boss-modal-footer">
         <button id="btn-clear-boss-queue" class="btn btn-secondary btn-sm" style="color: var(--destructive);">Очистить
           очередь</button>
         <button id="btn-save-boss-queue" class="btn btn-primary btn-sm">Готово</button>

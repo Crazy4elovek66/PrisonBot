@@ -6,7 +6,9 @@ import json
 import re
 import subprocess
 from pathlib import Path
+from unittest.mock import AsyncMock
 
+import pytest
 from fastapi.testclient import TestClient
 
 from core.version import get_client_asset_version
@@ -401,5 +403,147 @@ if (sandbox.resolvePlayerAvatarUrl(okHttps) !== "") throw new Error("Expected fa
     probe_file.write_text(probe_code, encoding="utf-8")
     proc = subprocess.run([node_bin, str(probe_file)], capture_output=True, text=True, encoding="utf-8")
     assert proc.returncode == 0, f"Avatar probe failed: {proc.stderr}\n{proc.stdout}"
+
+
+def test_boss_menu_presets_renders_full_list_after_gastroler_and_combo_mode(tmp_path):
+    """Проверяет, что renderBossMenuList не обрывается после #4 Гастролёр и рендерит выбор режима комбо."""
+    import shutil
+    import subprocess
+    from pathlib import Path
+
+    node_bin = shutil.which("node")
+    assert node_bin
+
+    html = Path("web/static/index.html").read_text(encoding="utf-8")
+    css = Path("web/static/styles.css").read_text(encoding="utf-8")
+    assert 'data-bcat="queued"' in html
+    assert 'id="btn-toggle-strategy-expand"' in html
+    assert ".boss-category-tabs" in css and "flex-shrink: 0" in css
+
+    probe_code = r'''
+const fs = require("fs");
+const vm = require("vm");
+
+const code = fs.readFileSync("web/static/js/boss_menu_presets.js", "utf8").replace(/\r\n?/g, "\n");
+
+function makeEl(id) {
+  return {
+    id,
+    innerHTML: "",
+    textContent: "",
+    style: {},
+    classList: { add: () => {}, remove: () => {}, toggle: () => false, contains: () => false },
+    addEventListener: () => {},
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    appendChild: function(child) { this._children.push(child); },
+    _children: [],
+  };
+}
+
+const dom = {
+  "boss-menu-list": makeEl("boss-menu-list"),
+  "boss-modal-strategy-chain": makeEl("boss-modal-strategy-chain"),
+  "boss-modal-strategy-title": makeEl("boss-modal-strategy-title"),
+  "boss-menu-header-badge": makeEl("boss-menu-header-badge"),
+  "boss-cat-queued-count": makeEl("boss-cat-queued-count"),
+};
+
+const sandbox = {
+  document: {
+    getElementById: (id) => dom[id] || null,
+    querySelectorAll: () => [],
+    querySelector: () => null,
+    createElement: (tag) => ({
+      tagName: tag.toUpperCase(),
+      className: "",
+      dataset: {},
+      style: {},
+      innerHTML: "",
+      classList: { add: () => {}, remove: () => {} },
+      querySelector: () => ({ addEventListener: () => {}, value: "" }),
+      querySelectorAll: () => [],
+      addEventListener: () => {},
+    }),
+  },
+  window: {},
+  Map,
+  Set,
+  ASSET_VERSION: "20261207_03",
+  escapeHtml: (s) => String(s ?? ""),
+  formatNum: (n) => String(n ?? 0),
+  resolveAppAssetUrl: (u) => u,
+  renderUiIcon: () => "",
+  botConfig: { boss_targets: [{ bossId: 5, mode: "pacansky", combo_mode: "blotnoy", limit: 7, enabled: true }] },
+  console,
+};
+
+sandbox.__testBosses = [
+  { id: 4, name: "Гастролёр", categoryId: 1, sortOrder: 3, modes: { pacansky: { hp: 1000 } } },
+  { id: 5, name: "Шайба", categoryId: 1, sortOrder: 4, modes: { pacansky: { hp: 5000 } }, combos: { pacansky: { length: 10 }, blotnoy: { length: 15 } } },
+  { id: 6, name: "Бурят", categoryId: 1, sortOrder: 5, modes: { pacansky: { hp: 9000 } }, combos: { pacansky: { length: 10 } } },
+  { id: 60, name: "Кощей", categoryId: 4, sortOrder: 59, modes: { pacansky: { hp: 50000 } } },
+];
+sandbox.__testTargets = [{ bossId: 5, mode: "pacansky", combo_mode: "blotnoy", limit: 7, enabled: true }];
+vm.runInNewContext(
+  code + "\nbossCatalog = __testBosses; bossTargetsWorkingCopy = __testTargets; renderBossMenuList();",
+  sandbox
+);
+
+const renderedIds = dom["boss-menu-list"]._children.map((c) => Number(c.dataset.bossId));
+if (renderedIds.length !== 4 || !renderedIds.includes(5) || !renderedIds.includes(60)) {
+  throw new Error("Expected all 4 bosses rendered after Gastroler, got: " + JSON.stringify(renderedIds));
+}
+const shaybaHtml = dom["boss-menu-list"]._children[1].innerHTML;
+if (!shaybaHtml.includes("boss-combo-mode-select") || !shaybaHtml.includes('value="blotnoy" selected')) {
+  throw new Error("Expected combo_mode select with blotnoy selected for Shayba");
+}
+'''
+    probe_file = tmp_path / "boss_menu_probe.js"
+    probe_file.write_text(probe_code, encoding="utf-8")
+    proc = subprocess.run([node_bin, str(probe_file)], capture_output=True, text=True, encoding="utf-8")
+    assert proc.returncode == 0, f"Boss menu probe failed: {proc.stderr}\n{proc.stdout}"
+
+
+@pytest.mark.asyncio
+async def test_boss_catalog_per_account_ttl_cache_and_isolation(monkeypatch):
+    """Повторный GET /api/v1/bosses/catalog для того же аккаунта берется из кэша, для другого аккаунта изолирован."""
+    from types import SimpleNamespace
+    from web.deps import _flight_cache
+    from web.routers import bosses as bosses_router
+    from web.routers import profile as profile_router
+
+    calls = {1: 0, 2: 0}
+
+    def make_rt(acc_id: int):
+        async def fake_all_bosses():
+            calls[acc_id] += 1
+            return [{"id": 5, "name": f"Шайба_{acc_id}", "categoryId": 1, "modes": {"pacansky": {"hp": 100}}}]
+
+        return SimpleNamespace(
+            boss_api=SimpleNamespace(
+                get_all_bosses=fake_all_bosses,
+                get_bootstrap=AsyncMock(return_value={"playerStats": {"keys": {}, "wins": {}, "dailyWins": {}}}),
+            ),
+            prison_api=None,
+            player_api=None,
+        )
+
+    _flight_cache.invalidate("boss_catalog_full:1", "boss_catalog_full:2")
+    monkeypatch.setattr(profile_router, "get_runtime", make_rt)
+
+    r1_a = await bosses_router.get_bosses_catalog(account_id=1)
+    r1_b = await bosses_router.get_bosses_catalog(account_id=1)
+    r2_a = await bosses_router.get_bosses_catalog(account_id=2)
+
+    assert calls[1] == 1
+    assert calls[2] == 1
+    assert r1_a["bosses"][0]["name"] == "Шайба_1"
+    assert r1_b["bosses"][0]["name"] == "Шайба_1"
+    assert r2_a["bosses"][0]["name"] == "Шайба_2"
+
+    _flight_cache.invalidate("boss_catalog_full:1")
+    await bosses_router.get_bosses_catalog(account_id=1)
+    assert calls[1] == 2
 
 

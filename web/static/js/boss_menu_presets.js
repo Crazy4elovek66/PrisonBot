@@ -155,11 +155,13 @@ function renderBossStrategyPanel(targets, movedBossId = null) {
     if (idx > 0) {
       parts.push('<span class="boss-strategy-arrow" aria-hidden="true">→</span>');
     }
+    const cmKey = t.combo_mode || t.comboMode || "";
+    const cmShort = cmKey ? `· ${cmKey === "avtoritetny" ? "Авт-комбо" : (cmKey === "blotnoy" ? "Блат-комбо" : "Пац-комбо")}` : "";
     parts.push(
       `<button type="button" class="boss-strategy-chip${isMoved ? " strategy-chip--moved" : ""}" data-boss-id="${t.bossId}" title="Перейти к боссу ${bName}">` +
       `<span class="boss-strategy-num">#${idx + 1}</span>` +
       `<span class="boss-strategy-name">${bName}</span>` +
-      `<span class="boss-strategy-mode mode-${escapeHtml(modeKey)}">[${mLabel}]</span>` +
+      `<span class="boss-strategy-mode mode-${escapeHtml(modeKey)}">[${mLabel}${cmShort ? " " + escapeHtml(cmShort) : ""}]</span>` +
       `</button>`
     );
   });
@@ -193,6 +195,10 @@ function updateBossQueueUI(targets) {
   const headerBadge = document.getElementById("boss-menu-header-badge");
   if (headerBadge) {
     headerBadge.textContent = `В очереди: ${count}`;
+  }
+  const queuedCatCount = document.getElementById("boss-cat-queued-count");
+  if (queuedCatCount) {
+    queuedCatCount.textContent = String(count);
   }
 
   const summaryEl = document.getElementById("boss-active-queue-summary");
@@ -309,6 +315,13 @@ async function openBossMenu() {
     setBossQueueSyncStatus("idle", "");
   }
   updateBossQueueUI(bossTargetsWorkingCopy);
+  const listEl = document.getElementById("boss-menu-list");
+  if (bossCatalog.length > 0) {
+    renderBossMenuList();
+    setBossQueueSyncStatus("saving", "Обновление...");
+  } else if (listEl) {
+    listEl.innerHTML = '<div style="color: var(--muted-foreground); text-align: center; padding: 24px; font-size: 12px;">Загрузка списка боссов...</div>';
+  }
 
   try {
     const data = await apiFetch("/bosses/catalog");
@@ -317,6 +330,7 @@ async function openBossMenu() {
       bossPlayerStats = data.playerStats || {};
       bossCatalogMap = new Map(bossCatalog.map(b => [String(b.id), b.name]));
       updateBossQueueUI(bossTargetsWorkingCopy);
+      if (!_bossMenuDirty) setBossQueueSyncStatus("idle", "");
     }
   } catch (err) {
     console.warn("Error fetching boss catalog:", err);
@@ -489,7 +503,9 @@ function renderBossMenuList() {
   updateBossQueueUI(bossTargetsWorkingCopy);
 
   let filtered = bossCatalog.slice();
-  if (currentBossCategoryFilter !== "all") {
+  if (currentBossCategoryFilter === "queued") {
+    filtered = filtered.filter(b => queuePosMap.has(String(b.id)));
+  } else if (currentBossCategoryFilter !== "all") {
     filtered = filtered.filter(b => String(b.categoryId) === String(currentBossCategoryFilter));
   }
   if (bossSearchQuery.trim()) {
@@ -588,7 +604,7 @@ function renderBossMenuList() {
       ${(() => {
         const cModes = b.combos || b.comboModes;
         if (!cModes || typeof cModes !== "object" || Object.keys(cModes).length === 0) return "";
-        const savedCm = (savedTarget && (savedTarget.combo_mode || savedTarget.comboMode)) || "";
+        const savedCm = (target && (target.combo_mode || target.comboMode)) || "";
         return `
           <div style="display:flex;align-items:center;gap:6px;margin-top:6px;font-size:11px;">
             <span style="color:var(--muted-foreground);">Режим комбо:</span>
@@ -791,6 +807,14 @@ document.getElementById("btn-save-boss-queue")?.addEventListener("click", async 
   closeBossMenu();
 });
 
+document.getElementById("btn-toggle-strategy-expand")?.addEventListener("click", () => {
+  const panel = document.getElementById("boss-modal-strategy-panel");
+  const btn = document.getElementById("btn-toggle-strategy-expand");
+  if (!panel) return;
+  const expanded = panel.classList.toggle("is-expanded");
+  if (btn) btn.textContent = expanded ? "Свернуть" : "Развернуть";
+});
+
 document.querySelectorAll("#boss-category-tabs .filter-pill").forEach(pill => {
   pill.addEventListener("click", () => {
     document.querySelectorAll("#boss-category-tabs .filter-pill").forEach(p => p.classList.remove("active"));
@@ -818,6 +842,13 @@ async function openSingleBossAttackModal() {
   const modal = document.getElementById("modal-single-boss-attack");
   if (!modal) return;
   modal.style.display = "flex";
+
+  const sListEl = document.getElementById("single-boss-attack-list");
+  if (bossCatalog.length > 0) {
+    renderSingleBossAttackList();
+  } else if (sListEl) {
+    sListEl.innerHTML = '<div style="color: var(--muted-foreground); text-align: center; padding: 24px; font-size: 12px;">Загрузка списка боссов...</div>';
+  }
 
   try {
     const data = await apiFetch("/bosses/catalog");

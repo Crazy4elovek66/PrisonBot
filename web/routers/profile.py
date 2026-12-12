@@ -67,14 +67,23 @@ router = APIRouter()
 
 @router.get("/catalogs")
 async def get_catalogs(account_id: int = 1) -> Dict[str, Any]:
-    """Получение справочников тюрем, боссов и мастеров."""
+    """Получение справочников тюрем, боссов и мастеров с параллельной загрузкой."""
+    return await _build_catalogs_uncached(account_id)
+
+
+async def _build_catalogs_uncached(account_id: int = 1) -> Dict[str, Any]:
+    """Собирает справочники тюрем, боссов и мастеров параллельно через asyncio.gather."""
     prisons_data = []
     bosses_data = []
     masters_data = []
     player_stats = {}
+    boot: Dict[str, Any] = {}
 
-    # 1. Тюрьмы (строго с реальными dayRuns / nightRuns для точной проверки разблокировки боссов)
-    if get_runtime(account_id).prison_api:
+    rt = get_runtime(account_id)
+
+    async def _fetch_prisons():
+        if not rt.prison_api:
+            return []
         try:
             from client.api.prison import fetch_enriched_prisons_list
             hub = _get_hub(account_id)
@@ -84,58 +93,84 @@ async def get_catalogs(account_id: int = 1) -> Dict[str, Any]:
             if p_entry is not None and not p_dom.dirty and isinstance(p_entry.data, dict):
                 cached_p = p_entry.data.get("prisons") or []
                 if any(isinstance(x, dict) and "dayRuns" in x for x in cached_p):
-                    prisons_data = cached_p
-            if not prisons_data:
-                prisons_data = await fetch_enriched_prisons_list(get_runtime(account_id).prison_api)
-                if prisons_data:
-                    hub.set_domain_data(account_id, "prisons", {"success": True, "prisons": prisons_data})
-                elif p_entry is not None and isinstance(p_entry.data, dict):
-                    prisons_data = p_entry.data.get("prisons") or []
+                    return cached_p
+            res_p = await fetch_enriched_prisons_list(rt.prison_api)
+            if res_p:
+                hub.set_domain_data(account_id, "prisons", {"success": True, "prisons": res_p})
+                return res_p
+            if p_entry is not None and isinstance(p_entry.data, dict):
+                return p_entry.data.get("prisons") or []
         except Exception as e:
             logger.warning("Ошибка получения каталога тюрем: %s", e)
+        return []
 
-    # 2. Боссы (все категории с реальным HP по режимам)
-    boot = {}
-    if get_runtime(account_id).boss_api:
+    async def _fetch_bosses():
+        if not rt.boss_api:
+            return []
         try:
-            bosses_data = await get_runtime(account_id).boss_api.get_all_bosses()
+            return await rt.boss_api.get_all_bosses()
         except Exception as e:
             logger.warning("Ошибка получения каталога боссов: %s", e)
+            return []
 
+    async def _fetch_boot():
+        if not rt.boss_api:
+            return {}
         try:
-            boot_res = await get_runtime(account_id).boss_api.get_bootstrap()
-            if isinstance(boot_res, dict):
-                boot = boot_res
-                p_stats = boot.get("playerStats")
-                if isinstance(p_stats, dict):
-                    player_stats = p_stats
+            res = await rt.boss_api.get_bootstrap()
+            return res if isinstance(res, dict) else {}
         except Exception as e:
             logger.warning("Ошибка получения playerStats боссов: %s", e)
+            return {}
+
+    async def _fetch_wardrobe():
+        if not rt.player_api:
+            return None
+        try:
+            return await rt.player_api.get_wardrobe_inventory()
+        except Exception as e:
+            logger.warning("Ошибка получения wardrobe_inventory в get_catalogs: %s", e)
+            return None
+
+    async def _fetch_masters():
+        if not rt.prison_api:
+            return []
+        try:
+            m_res = await rt.prison_api.get_masters()
+            return m_res.get("masters", []) if isinstance(m_res, dict) else m_res
+        except Exception as e:
+            logger.warning("Ошибка получения каталога мастеров: %s", e)
+            return []
+
+    prisons_data, bosses_data, boot, wardrobe_inv, masters_data = await asyncio.gather(
+        _fetch_prisons(),
+        _fetch_bosses(),
+        _fetch_boot(),
+        _fetch_wardrobe(),
+        _fetch_masters(),
+    )
+
+    if isinstance(boot, dict):
+        p_stats = boot.get("playerStats")
+        if isinstance(p_stats, dict):
+            player_stats = p_stats
 
     # Fallback каталог боссов если API недоступно
     if not bosses_data:
         from client.api.boss import FALLBACK_BOSSES
         bosses_data = [dict(b) for b in FALLBACK_BOSSES]
 
-    # Точная серверная оценка доступности и блокировок 58 боссов
+    # Точная серверная оценка доступности и блокировок боссов
     from client.api.boss import BossAPI
     bosses_data = BossAPI.evaluate_bosses_availability(bosses_data, bootstrap=boot, prisons_data=prisons_data)
 
-    # Живой инвентарь для точной проверки владения вещами, наколками и хатами
     owned_cameras_set = set()
     owned_tattoos_set = set()
     owned_clothing_set = set()
-    player_api = get_runtime(account_id).player_api
-
-    if player_api:
-        try:
-            wardrobe_inv = await player_api.get_wardrobe_inventory()
-            if isinstance(wardrobe_inv, dict):
-                owned_cameras_set = {int(x) for x in wardrobe_inv.get("ownedCameras", []) if str(x).isdigit()}
-                owned_tattoos_set = {int(x) for x in wardrobe_inv.get("ownedTattoos", []) if str(x).isdigit()}
-                owned_clothing_set = {int(x) for x in wardrobe_inv.get("ownedClothing", []) if str(x).isdigit()}
-        except Exception as e:
-            logger.warning("Ошибка получения wardrobe_inventory в get_catalogs: %s", e)
+    if isinstance(wardrobe_inv, dict):
+        owned_cameras_set = {int(x) for x in wardrobe_inv.get("ownedCameras", []) if str(x).isdigit()}
+        owned_tattoos_set = {int(x) for x in wardrobe_inv.get("ownedTattoos", []) if str(x).isdigit()}
+        owned_clothing_set = {int(x) for x in wardrobe_inv.get("ownedClothing", []) if str(x).isdigit()}
 
     # Маппинг ключей строго по requiredKeyBossId, счетчики побед и динамическое владение лутом
     if not isinstance(player_stats, dict):
@@ -153,7 +188,6 @@ async def get_catalogs(account_id: int = 1) -> Dict[str, Any]:
         daily_limit = 7
     for b in bosses_data:
         b_id_str = str(b.get("id"))
-        b_id = b.get("id")
         req_id = b.get("requiredKeyBossId")
         req_count = b.get("requiredKeysCount", 0)
         if req_id is not None and req_count > 0:
@@ -169,14 +203,6 @@ async def get_catalogs(account_id: int = 1) -> Dict[str, Any]:
 
         # Динамический расчет владения предметами (хаты, шмот, тату) строго по modeItemIds режима
         _enrich_boss_mode_rewards(b, owned_cameras_set, owned_clothing_set, owned_tattoos_set)
-
-    # 3. Мастера
-    if get_runtime(account_id).prison_api:
-        try:
-            m_res = await get_runtime(account_id).prison_api.get_masters()
-            masters_data = m_res.get("masters", []) if isinstance(m_res, dict) else m_res
-        except Exception as e:
-            logger.warning("Ошибка получения каталога мастеров: %s", e)
 
     return {
         "success": True,

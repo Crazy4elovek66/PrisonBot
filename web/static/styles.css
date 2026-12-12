@@ -3737,17 +3737,59 @@ body {
 }
 
 .boss-modal-card {
-  max-width: 520px;
+  max-width: 560px;
   width: 100%;
   display: flex;
   flex-direction: column;
-  max-height: 90vh;
+  max-height: 90dvh;
+  overflow: hidden;
+}
+
+.boss-modal-header,
+.boss-search-row,
+.boss-modal-footer {
+  flex-shrink: 0;
+}
+
+.boss-search-row {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.boss-category-tabs {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 8px;
+  overflow-x: auto;
+  flex-wrap: nowrap;
+  flex-shrink: 0;
+  padding-bottom: 2px;
+  scrollbar-width: thin;
+}
+
+.boss-category-tabs .filter-pill {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.boss-modal-footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-top: 10px;
+  border-top: 1px solid var(--border);
+  padding-top: 10px;
 }
 
 .boss-menu-list {
   flex: 1 1 auto;
-  min-height: 220px;
+  min-height: 0;
   overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-right: 4px;
 }
 
 .boss-menu-item {
@@ -3884,12 +3926,24 @@ body {
 
 .boss-strategy-chain {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
   gap: 4px 5px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding-bottom: 2px;
+  scrollbar-width: thin;
+}
+
+.boss-strategy-panel.is-expanded .boss-strategy-chain {
+  flex-wrap: wrap;
+  overflow-x: hidden;
+  overflow-y: auto;
+  max-height: 120px;
 }
 
 .boss-strategy-chip {
+  flex-shrink: 0;
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -6922,7 +6976,8 @@ svg.ui-svg-icon {
 .combo-boss-info {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
+  flex-wrap: wrap;
 }
 .combo-mode-badge {
   font-size: 11px;
@@ -6930,6 +6985,29 @@ svg.ui-svg-icon {
   border-radius: 6px;
   background: rgba(217, 119, 54, 0.2);
   color: #f3b37f;
+}
+.combo-hits-badge,
+.combo-time-badge {
+  font-size: 11px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: var(--surface-2, rgba(255, 255, 255, 0.08));
+  border: 1px solid var(--border-color, rgba(255, 255, 255, 0.1));
+  color: var(--muted-foreground);
+}
+.combo-icon-inline {
+  width: 16px;
+  height: 16px;
+  object-fit: contain;
+  vertical-align: middle;
+  flex-shrink: 0;
+}
+.combo-missing-note {
+  font-size: 11px;
+  color: #f87171;
+  margin-top: 4px;
+  max-width: 240px;
+  text-align: right;
 }
 .combo-item-body {
   display: grid;
@@ -6952,10 +7030,15 @@ svg.ui-svg-icon {
   gap: 4px;
 }
 .combo-step-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   font-size: 11px;
-  padding: 2px 6px;
+  padding: 3px 7px;
   border-radius: 5px;
-  background: rgba(255, 255, 255, 0.08);
+  background: var(--surface-2, rgba(255, 255, 255, 0.08));
+  border: 1px solid var(--border-color, rgba(255, 255, 255, 0.1));
+  color: var(--foreground);
 }
 .combo-pending-badge {
   font-size: 12px;
@@ -6965,25 +7048,43 @@ svg.ui-svg-icon {
 .combo-rewards-wrap {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px;
+  gap: 5px;
   font-size: 12px;
 }
 .combo-reward-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   font-size: 11px;
-  padding: 2px 6px;
+  padding: 3px 7px;
   border-radius: 5px;
   background: rgba(52, 211, 153, 0.14);
   color: #34d399;
 }
 .combo-cost-val {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   font-weight: 700;
   color: #fbbf24;
   font-size: 13px;
 }
 .combo-cost-sub {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
   font-size: 11px;
   color: var(--muted-foreground);
-  margin-top: 2px;
+  margin-top: 4px;
+}
+.combo-cost-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: var(--surface-2, rgba(255, 255, 255, 0.06));
+  border: 1px solid var(--border-color, rgba(255, 255, 255, 0.08));
 }
 .combo-trust-badge {
   font-size: 11px;
