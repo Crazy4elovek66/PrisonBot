@@ -427,7 +427,7 @@ def compute_combo_execution_check(
             "is_same_battle": is_same_battle,
             "context_ready": False,
             "blocking_reason": "context_unavailable",
-            "blocking_message": "Не удалось проверить ключи и ресурсы - нажмите «Обновить»",
+            "blocking_message": "Проверяем наличие ключей и ресурсов...",
         }
 
     missing_resources: List[Dict[str, Any]] = []
@@ -495,6 +495,7 @@ def compute_combo_execution_check(
         "keys_owned": keys_owned,
         "keys_boss_name": keys_boss_name,
         "is_same_battle": is_same_battle,
+        "context_ready": True,
         "blocking_reason": blocking_reason,
         "blocking_message": blocking_message,
     }

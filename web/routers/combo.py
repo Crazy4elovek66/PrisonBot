@@ -175,14 +175,14 @@ async def _build_combo_user_context(account_id: int) -> Dict[str, Any]:
 
             rt = get_runtime(aid)
             need_rubles = ctx["rubles"] is None
-            need_weapons = len(ctx["weapons"]) == 0
+            need_weapons = not all(k in ctx["weapons"] for k in ("poison", "gunshot", "knife"))
             need_bosses = len(ctx["bosses"]) == 0
 
             if rt and (need_rubles or need_weapons or need_bosses):
                 async def _get_player_safe():
                     if not (need_rubles and rt.player_api):
                         return None
-                    return await _flight_cache.get_or_set(f"combo_player:{aid}", 30.0, lambda: rt.player_api.get_player())
+                    return await _flight_cache.get_or_set(f"combo_player:{aid}", 30.0, lambda: rt.player_api.get_me())
 
                 async def _get_weapons_safe():
                     if not (need_weapons and rt.boss_api):
@@ -194,24 +194,52 @@ async def _build_combo_user_context(account_id: int) -> Dict[str, Any]:
                         return None
                     return await _flight_cache.get_or_set(f"combo_boot:{aid}", 15.0, lambda: rt.boss_api.get_bootstrap())
 
-                p_res, w_res, boot_res = await asyncio.gather(
+                async def _get_all_bosses_safe():
+                    if not (need_bosses and rt.boss_api):
+                        return None
+                    return await _flight_cache.get_or_set(f"boss_list:{aid}", 60.0, lambda: rt.boss_api.get_all_bosses())
+
+                p_res, w_res, boot_res, bosses_res = await asyncio.gather(
                     _get_player_safe(),
                     _get_weapons_safe(),
                     _get_boot_safe(),
+                    _get_all_bosses_safe(),
                     return_exceptions=True,
                 )
 
+                for part_name, part_val in (
+                    ("player_me", p_res),
+                    ("boss_weapons", w_res),
+                    ("boss_bootstrap", boot_res),
+                    ("boss_list", bosses_res),
+                ):
+                    if isinstance(part_val, Exception):
+                        logger.warning(
+                            "[COMBO] Ошибка загрузки %s для account_id=%s: %s: %s",
+                            part_name,
+                            aid,
+                            type(part_val).__name__,
+                            part_val,
+                        )
+
                 if isinstance(p_res, dict):
-                    r_raw = p_res.get("rubles") if p_res.get("rubles") is not None else (
-                        (p_res.get("resources") or {}).get("rubles") if isinstance(p_res.get("resources"), dict) else None
-                    )
+                    p_data = p_res.get("data") if isinstance(p_res.get("data"), dict) else {}
+                    p_res_obj = p_res.get("resources") if isinstance(p_res.get("resources"), dict) else {}
+                    p_player = p_res.get("player") if isinstance(p_res.get("player"), dict) else {}
+                    r_raw = None
+                    for cand in (p_res, p_data, p_res_obj, p_player):
+                        if isinstance(cand, dict) and cand.get("rubles") is not None:
+                            r_raw = cand.get("rubles")
+                            break
                     if r_raw is not None:
-                        ctx["rubles"] = int(r_raw or 0)
+                        ctx["rubles"] = max(0, int(r_raw))
 
                 if isinstance(w_res, dict):
                     ext_w = _extract_weapons_inventory(w_res)
-                    if ext_w:
-                        ctx["weapons"] = ext_w
+                    ctx["weapons"] = {
+                        k: int(ext_w.get(k, 0))
+                        for k in ("poison", "gunshot", "knife")
+                    }
 
                 if isinstance(boot_res, dict):
                     sess = boot_res.get("session") or boot_res.get("currentBattle") or boot_res.get("activeBoss") or {}
@@ -223,6 +251,39 @@ async def _build_combo_user_context(account_id: int) -> Dict[str, Any]:
                         "combo_mode": str((combo_st or {}).get("selectedComboType") or (combo_st or {}).get("selectedType") or "").strip().lower() if isinstance(combo_st, dict) else "",
                         "has_pending_reward": bool(boot_res.get("hasReward", False)),
                     }
+
+                if isinstance(bosses_res, list) and len(bosses_res) > 0:
+                    from client.api.boss import BossAPI
+                    evaluated = BossAPI.evaluate_bosses_availability(
+                        bosses_res,
+                        bootstrap=boot_res if isinstance(boot_res, dict) else None,
+                    )
+                    for b_item in evaluated:
+                        if not isinstance(b_item, dict):
+                            continue
+                        bid = int(b_item.get("id") or 0)
+                        if not bid:
+                            continue
+                        req_cnt = int(b_item.get("requiredKeysCount") or 0)
+                        avail_k = b_item.get("availableKeys")
+                        ctx["bosses"][str(bid)] = {
+                            "owned_keys": int(avail_k or 0) if avail_k is not None else 0,
+                            "keys_boss_name": str(b_item.get("requiredKeyBossName") or b_item.get("keyBoss") or ""),
+                            "required_keys": req_cnt,
+                            "required_keys_by_mode": {
+                                mk: int((mv or {}).get("keys") or req_cnt)
+                                for mk, mv in (b_item.get("modes") or {}).items()
+                                if isinstance(mv, dict)
+                            },
+                            "required_combo_keys": {
+                                mk: int((mv or {}).get("keys") or 0)
+                                for mk, mv in (b_item.get("combos") or {}).items()
+                                if isinstance(mv, dict)
+                            },
+                            "daily_wins": int(b_item.get("dailyWins") or 0),
+                            "daily_limit": int(b_item.get("dailyLimit") or 7),
+                        }
+                elif isinstance(boot_res, dict):
                     p_stats = boot_res.get("playerStats") if isinstance(boot_res.get("playerStats"), dict) else None
                     if isinstance(p_stats, dict):
                         keys_map = p_stats.get("keys") if isinstance(p_stats.get("keys"), dict) else {}
@@ -253,7 +314,12 @@ async def _build_combo_user_context(account_id: int) -> Dict[str, Any]:
                                 "daily_limit": d_lim,
                             }
 
-            if len(ctx["bosses"]) > 0 and (len(ctx["weapons"]) > 0 or ctx["rubles"] is not None):
+            rubles_ok = isinstance(ctx.get("rubles"), (int, float))
+            weapons_ok = isinstance(ctx.get("weapons"), dict) and all(
+                isinstance(ctx["weapons"].get(k), (int, float)) for k in ("poison", "gunshot", "knife")
+            )
+            bosses_ok = isinstance(ctx.get("bosses"), dict) and len(ctx["bosses"]) > 0
+            if rubles_ok and weapons_ok and bosses_ok:
                 ctx["context_ready"] = True
                 now_m = time.monotonic()
                 _LAST_GOOD_USER_CONTEXT[aid] = (now_m, dict(ctx))
@@ -269,7 +335,7 @@ async def _build_combo_user_context(account_id: int) -> Dict[str, Any]:
                 return snap
 
         except Exception as exc:
-            logger.debug("[COMBO] Не удалось собрать user_context account_id=%s: %s", aid, exc)
+            logger.warning("[COMBO] Не удалось собрать user_context account_id=%s: %s: %s", aid, type(exc).__name__, exc)
 
         return ctx
 
@@ -333,6 +399,7 @@ async def post_combo_refresh(account_id: int = 1) -> Dict[str, Any]:
 
     today_msk = current_msk_date()
     rows = await get_daily_combos(engine, day_msk=today_msk)
+    invalidate_combo_user_context(account_id)
     user_context = await _build_combo_user_context(account_id)
     items = _enrich_combo_items(rows)
     for it in items:

@@ -1103,8 +1103,9 @@ async def test_combo_no_fail_open_on_empty_cache_and_api_failure(monkeypatch):
             boss_api=SimpleNamespace(
                 get_bootstrap=AsyncMock(side_effect=RuntimeError("api down")),
                 get_weapons=AsyncMock(side_effect=RuntimeError("api down")),
+                get_all_bosses=AsyncMock(side_effect=RuntimeError("api down")),
             ),
-            player_api=SimpleNamespace(get_player=AsyncMock(side_effect=RuntimeError("api down"))),
+            player_api=SimpleNamespace(get_me=AsyncMock(side_effect=RuntimeError("api down"))),
         ),
     )
     ctx_fail = await combo_router._build_combo_user_context(51)
@@ -1117,12 +1118,14 @@ async def test_combo_no_fail_open_on_empty_cache_and_api_failure(monkeypatch):
 
     def fake_rt(aid: int):
         keys = {"4": 0} if aid == 51 else {"4": 10}
+        avail = 0 if aid == 51 else 10
         return SimpleNamespace(
             boss_api=SimpleNamespace(
                 get_bootstrap=AsyncMock(return_value={"session": None, "playerStats": {"keys": keys, "dailyWins": {}}}),
                 get_weapons=AsyncMock(return_value={"counts": {"poison": 10, "gunshot": 10, "knife": 10}}),
+                get_all_bosses=AsyncMock(return_value=[{"id": 5, "name": "Шайба", "requiredKeysCount": 1, "availableKeys": avail, "dailyWins": 0, "dailyLimit": 7, "modes": {"pacansky": {"keys": 1}}, "combos": {"avtoritetny": {"keys": 1}}}]),
             ),
-            player_api=SimpleNamespace(get_player=AsyncMock(return_value={"rubles": 100})),
+            player_api=SimpleNamespace(get_me=AsyncMock(return_value={"rubles": 100})),
         )
 
     monkeypatch.setattr(combo_router, "get_runtime", fake_rt)
@@ -1181,7 +1184,7 @@ const sandbox = {
         has_enough_resources: false,
         has_enough_keys: false,
         blocking_reason: "context_unavailable",
-        blocking_message: "Не удалось проверить ключи и ресурсы - нажмите «Обновить»",
+        blocking_message: "Проверяем наличие ключей и ресурсов...",
       },
     }],
   }),
@@ -1204,3 +1207,238 @@ const sandbox = {
     probe_file.write_text(probe_code, encoding="utf-8")
     proc = subprocess.run([node_bin, str(probe_file)], capture_output=True, text=True, encoding="utf-8")
     assert proc.returncode == 0, f"combo context_unavailable probe failed: {proc.stderr}\n{proc.stdout}"
+
+
+@pytest.mark.asyncio
+async def test_build_combo_user_context_contract_with_real_api_specs(monkeypatch):
+    """Контрактный тест _build_combo_user_context на пустом кэше с AsyncMock(spec=PlayerAPI/BossAPI)."""
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from client.api.boss import BossAPI
+    from client.api.combo import compute_combo_execution_check
+    from client.api.player import PlayerAPI
+    from core.state_hub import LiveStateHub
+    from web.routers import combo as combo_router
+
+    combo_router.invalidate_combo_user_context(101)
+
+    p_api = AsyncMock(spec=PlayerAPI)
+    p_api.get_me.return_value = {"data": {"rubles": 150}}
+
+    b_api = AsyncMock(spec=BossAPI)
+    b_api.get_weapons.return_value = {"inventory": {"poison": 2, "gunshot": 1, "knife": 3}}
+    b_api.get_bootstrap.return_value = {"session": None, "hasReward": False}
+    b_api.get_all_bosses.return_value = [
+        {
+            "id": 5,
+            "name": "Шайба",
+            "requiredKeysCount": 1,
+            "requiredKeyBossName": "Кирпич",
+            "availableKeys": 0,
+            "dailyWins": 0,
+            "dailyLimit": 7,
+            "modes": {"pacansky": {"keys": 1}},
+            "combos": {"avtoritetny": {"keys": 1}},
+        },
+        {
+            "id": 8,
+            "name": "Бурят",
+            "requiredKeysCount": 1,
+            "requiredKeyBossName": "Бурят",
+            "availableKeys": 5,
+            "dailyWins": 1,
+            "dailyLimit": 7,
+            "modes": {"pacansky": {"keys": 1}},
+            "combos": {"avtoritetny": {"keys": 2}},
+        },
+    ]
+
+    empty_hub = LiveStateHub()
+    monkeypatch.setattr(combo_router, "_get_hub", lambda aid: empty_hub)
+    monkeypatch.setattr(combo_router, "_hub_source_tag", lambda aid: "test")
+    monkeypatch.setattr(combo_router, "get_runtime", lambda aid: SimpleNamespace(player_api=p_api, boss_api=b_api))
+
+    async def _no_skip(*a, **kw):
+        return False
+
+    monkeypatch.setattr(combo_router, "get_skip_combo_confirm", _no_skip)
+
+    ctx = await combo_router._build_combo_user_context(101)
+    assert ctx["context_ready"] is True
+    assert ctx["rubles"] == 150
+    assert ctx["weapons"] == {"poison": 2, "gunshot": 1, "knife": 3}
+    p_api.get_me.assert_awaited_once()
+    b_api.get_weapons.assert_awaited_once()
+    b_api.get_bootstrap.assert_awaited_once()
+    b_api.get_all_bosses.assert_awaited_once()
+
+    sh_check = compute_combo_execution_check(
+        {"boss_id": 5, "boss_name": "Шайба", "combo_mode": "avtoritetny", "sequence": ["poison"]},
+        ctx,
+    )
+    assert sh_check["context_ready"] is True
+    assert sh_check["has_enough_keys"] is False
+    assert sh_check["blocking_reason"] == "insufficient_keys"
+
+    bur_check = compute_combo_execution_check(
+        {"boss_id": 8, "boss_name": "Бурят", "combo_mode": "avtoritetny", "sequence": ["poison"]},
+        ctx,
+    )
+    assert bur_check["context_ready"] is True
+    assert bur_check["has_enough_keys"] is True
+    combo_router.invalidate_combo_user_context(101)
+
+
+@pytest.mark.asyncio
+async def test_build_combo_user_context_zero_balances_are_ready(monkeypatch):
+    """Нулевые остатки (0 рублей, 0 оружия, 0 ключей) дают context_ready=True, а не context_unavailable."""
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from client.api.boss import BossAPI
+    from client.api.combo import compute_combo_execution_check
+    from client.api.player import PlayerAPI
+    from core.state_hub import LiveStateHub
+    from web.routers import combo as combo_router
+
+    combo_router.invalidate_combo_user_context(102)
+    p_api = AsyncMock(spec=PlayerAPI)
+    p_api.get_me.return_value = {"rubles": 0}
+    b_api = AsyncMock(spec=BossAPI)
+    b_api.get_weapons.return_value = {"counts": {"poison": 0, "gunshot": 0, "knife": 0}}
+    b_api.get_bootstrap.return_value = {"session": None, "hasReward": False}
+    b_api.get_all_bosses.return_value = [
+        {
+            "id": 5,
+            "name": "Шайба",
+            "requiredKeysCount": 1,
+            "availableKeys": 0,
+            "dailyWins": 0,
+            "dailyLimit": 7,
+            "modes": {"pacansky": {"keys": 1}},
+            "combos": {"avtoritetny": {"keys": 1}},
+        }
+    ]
+
+    empty_hub = LiveStateHub()
+    monkeypatch.setattr(combo_router, "_get_hub", lambda aid: empty_hub)
+    monkeypatch.setattr(combo_router, "_hub_source_tag", lambda aid: "test")
+    monkeypatch.setattr(combo_router, "get_runtime", lambda aid: SimpleNamespace(player_api=p_api, boss_api=b_api))
+
+    async def _no_skip(*a, **kw):
+        return False
+
+    monkeypatch.setattr(combo_router, "get_skip_combo_confirm", _no_skip)
+
+    ctx = await combo_router._build_combo_user_context(102)
+    assert ctx["context_ready"] is True
+    assert ctx["rubles"] == 0
+    assert ctx["weapons"] == {"poison": 0, "gunshot": 0, "knife": 0}
+
+    chk = compute_combo_execution_check(
+        {
+            "boss_id": 5,
+            "boss_name": "Шайба",
+            "combo_mode": "avtoritetny",
+            "sequence": ["poison", "punchChest", "punchChest"],
+        },
+        ctx,
+    )
+    assert chk["context_ready"] is True
+    assert chk["blocking_reason"] != "context_unavailable"
+    assert chk["has_enough_resources"] is False
+    assert chk["has_enough_keys"] is False
+    combo_router.invalidate_combo_user_context(102)
+
+
+def test_no_manual_refresh_prompt_and_auto_retry_in_combo_js(tmp_path):
+    """Проверяет отсутствие фразы 'нажмите «Обновить»' и наличие тихого авто-повтора в combo.js."""
+    import shutil
+    import subprocess
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    py_combo = (root / "client" / "api" / "combo.py").read_text(encoding="utf-8")
+    js_combo = (root / "web" / "static" / "js" / "combo.js").read_text(encoding="utf-8")
+    assert "нажмите «Обновить»" not in py_combo
+    assert "нажмите «Обновить»" not in js_combo
+
+    node_bin = shutil.which("node")
+    if not node_bin:
+        pytest.skip("node not found")
+
+    probe_code = f'''
+const fs = require("fs");
+const vm = require("vm");
+const comboCode = fs.readFileSync({str(root / "web" / "static" / "js" / "combo.js")!r}, "utf8");
+function makeEl(id) {{
+  return {{
+    id, innerHTML: "", textContent: "", value: "", checked: false, disabled: false,
+    style: {{}}, dataset: {{}},
+    classList: {{ add(){{}}, remove(){{}}, contains: (c) => c === "active" }},
+    addEventListener(){{}}, querySelectorAll(){{ return []; }}, getAttribute(){{ return null; }},
+  }};
+}}
+const dom = {{ "combo-daily-list": makeEl("combo-daily-list"), "combo-day-title": makeEl("combo-day-title"), "sec-combo": makeEl("sec-combo") }};
+let scheduledMs = [];
+const sandbox = {{
+  document: {{
+    readyState: "complete",
+    getElementById: (id) => dom[id] || makeEl(id),
+    querySelectorAll: () => [],
+    addEventListener(){{}},
+  }},
+  localStorage: {{ getItem: () => null, setItem(){{}} }},
+  escapeHtml: (s) => String(s ?? ""),
+  formatNum: (n) => String(n),
+  showToast(){{}},
+  setInterval: () => 1,
+  clearInterval(){{}},
+  setTimeout: (fn, ms) => {{ scheduledMs.push(ms); return 1; }},
+  clearTimeout(){{}},
+  apiFetch: async () => ({{
+    success: true,
+    day_msk: "2026-12-12",
+    seconds_until_reset: 1200,
+    user_context: {{ account_id: 1, context_ready: false }},
+    items: [{{
+      boss_id: 5,
+      boss_name: "Шайба",
+      combo_mode: "avtoritetny",
+      is_solved: true,
+      cost_rubles: 0,
+      cost_breakdown: {{}},
+      rewards: {{ authority: 4000, length: 19 }},
+      steps_labeled: [{{ step: "poison", label: "Яд" }}],
+      execution_check: {{
+        context_ready: false,
+        has_enough_resources: false,
+        has_enough_keys: false,
+        blocking_reason: "context_unavailable",
+        blocking_message: "Проверяем наличие ключей и ресурсов...",
+      }},
+    }}],
+  }}),
+  console,
+}};
+(async () => {{
+  vm.runInNewContext(comboCode, sandbox);
+  await sandbox.loadComboDaily();
+  const out = dom["combo-daily-list"].innerHTML;
+  if (!out.includes("Проверяем наличие ключей и ресурсов")) {{
+    throw new Error("Expected neutral checking status, got: " + out);
+  }}
+  if (out.includes("нажмите")) {{
+    throw new Error("Found forbidden manual refresh prompt in: " + out);
+  }}
+  if (!scheduledMs.includes(3000)) {{
+    throw new Error("Expected 3000ms auto-retry timer, got: " + JSON.stringify(scheduledMs));
+  }}
+}})().catch((e) => {{ console.error(e); process.exit(1); }});
+'''
+    probe_file = tmp_path / "combo_auto_retry_probe.js"
+    probe_file.write_text(probe_code, encoding="utf-8")
+    proc = subprocess.run([node_bin, str(probe_file)], capture_output=True, text=True, encoding="utf-8")
+    assert proc.returncode == 0, f"combo auto retry probe failed: {proc.stderr}\n{proc.stdout}"
+

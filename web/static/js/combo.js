@@ -12,6 +12,37 @@ let _comboSearchQuery = "";
 let _comboOnlySolved = false;
 let _comboUserContext = { account_id: 1, skip_combo_confirm: false, context_ready: true };
 let _comboLoadRequestId = 0;
+let _comboAutoRetryTimer = null;
+let _comboAutoRetryCount = 0;
+const _COMBO_AUTO_RETRY_MAX = 2;
+const _COMBO_AUTO_RETRY_DELAY_MS = 3000;
+
+function _clearComboAutoRetry() {
+  if (_comboAutoRetryTimer) {
+    if (typeof clearTimeout === "function") clearTimeout(_comboAutoRetryTimer);
+    _comboAutoRetryTimer = null;
+  }
+}
+
+function _isComboTabActive() {
+  if (typeof document === "undefined") return true;
+  const sec = document.getElementById("sec-combo");
+  if (!sec) return true;
+  return sec.classList.contains("active");
+}
+
+function _scheduleComboContextAutoRetry() {
+  _clearComboAutoRetry();
+  if (typeof setTimeout !== "function") return;
+  if (_comboAutoRetryCount >= _COMBO_AUTO_RETRY_MAX) return;
+  if (!_isComboTabActive()) return;
+  _comboAutoRetryCount += 1;
+  _comboAutoRetryTimer = setTimeout(() => {
+    _comboAutoRetryTimer = null;
+    if (!_isComboTabActive()) return;
+    loadComboDaily({ isAutoRetry: true });
+  }, _COMBO_AUTO_RETRY_DELAY_MS);
+}
 
 function _getComboConfirmStorageKey() {
   const aid = Number((_comboUserContext && _comboUserContext.account_id) || 1);
@@ -216,10 +247,14 @@ function renderComboDailyList() {
       let actionHtml = '<button type="button" class="btn btn-secondary btn-sm" disabled>Неизвестно</button>';
       if (it.is_solved) {
         if (contextUnavailable) {
-          const ctxMsg = escapeHtml(ec.blocking_message || "Не удалось проверить ключи и ресурсы - нажмите «Обновить»");
+          const ctxMsg = escapeHtml(
+            (ec.blocking_message && !String(ec.blocking_message).includes("нажмите"))
+              ? ec.blocking_message
+              : "Проверка ключей и ресурсов..."
+          );
           actionHtml = `
             <button type="button" class="btn btn-secondary btn-sm" disabled title="${ctxMsg}">Нет данных</button>
-            <div class="combo-missing-note">${ctxMsg}</div>
+            <div class="combo-missing-note" style="color: var(--muted-foreground);">${ctxMsg}</div>
           `;
         } else if (missingRes) {
           const missMsg = escapeHtml(ec.blocking_message || "Не хватает ресурсов");
@@ -358,7 +393,12 @@ function _renderComboError(message) {
   }
 }
 
-async function loadComboDaily() {
+async function loadComboDaily(opts) {
+  const isAutoRetry = Boolean(opts && opts.isAutoRetry);
+  if (!isAutoRetry) {
+    _clearComboAutoRetry();
+    _comboAutoRetryCount = 0;
+  }
   const reqId = ++_comboLoadRequestId;
   const container = document.getElementById("combo-daily-list");
   if (container && !_comboDailyItems.length) {
@@ -381,6 +421,12 @@ async function loadComboDaily() {
     if (titleEl) titleEl.textContent = _formatComboDayTitle(_comboDayMsk);
     _startComboResetCountdown();
     renderComboDailyList();
+    if (_comboUserContext && _comboUserContext.context_ready === false) {
+      _scheduleComboContextAutoRetry();
+    } else {
+      _clearComboAutoRetry();
+      _comboAutoRetryCount = 0;
+    }
   } catch (e) {
     if (reqId !== _comboLoadRequestId) return;
     _renderComboError(e && e.message ? e.message : "unknown");
@@ -403,6 +449,8 @@ function _formatComboScanNote(chatScan) {
 }
 
 async function refreshComboDaily() {
+  _clearComboAutoRetry();
+  _comboAutoRetryCount = 0;
   const btn = document.getElementById("btn-combo-refresh");
   if (btn) {
     btn.disabled = true;
@@ -452,6 +500,13 @@ function _bindComboControls() {
       pill.classList.add("active");
       _comboModeFilter = pill.getAttribute("data-cmode") || "all";
       renderComboDailyList();
+    });
+  });
+  document.querySelectorAll(".nav-item[data-sec]").forEach((nav) => {
+    nav.addEventListener("click", () => {
+      if (nav.getAttribute("data-sec") !== "combo") {
+        _clearComboAutoRetry();
+      }
     });
   });
 }
