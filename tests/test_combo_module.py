@@ -2336,6 +2336,90 @@ const sandbox = {{
     assert proc.returncode == 0, f"combo full UI probe failed: {proc.stderr}\n{proc.stdout}"
 
 
+def test_live_bundle_contract_nested_combo_completed_and_rewards(monkeypatch):
+    """Проверяет живые контракты bundle.js: вложенный combo.combo (19/19 completed) и combos[mode].items/rewardSets."""
+    from client.api.combo import (
+        extract_active_battle_info,
+        normalize_combo_rewards,
+        compute_combo_execution_check,
+    )
+    from web.routers.combo import _enrich_combo_items
+
+    # 1. Имитация /api/boss/bootstrap с вложенным combo.combo (как в applyComboState bundle.js)
+    revealed_19 = ["poison"] * 19
+    live_bootstrap = {
+        "state": "active",
+        "hasReward": False,
+        "session": {"bossId": 8, "title": "Хирург", "mode": "avtoritetny"},
+        "combo": {
+            "selectedComboType": "avtoritetny",
+            "comboRequiredHits": 19,
+            "combo": {
+                "revealed": revealed_19,
+                "lastOutcome": "completed",
+            },
+        },
+    }
+    ab = extract_active_battle_info(live_bootstrap)
+    assert ab["boss_id"] == 8
+    assert ab["combo_mode"] == "avtoritetny"
+    assert ab["combo_revealed_count"] == 19
+    assert ab["combo_completed"] is True
+
+    ec = compute_combo_execution_check(
+        {
+            "boss_id": 8,
+            "boss_name": "Хирург",
+            "combo_mode": "avtoritetny",
+            "sequence": ["poison"] * 19,
+            "is_solved": True,
+        },
+        {
+            "context_ready": True,
+            "rubles": 100,
+            "weapons": {"poison": 10, "gunshot": 10, "knife": 10},
+            "active_battle": ab,
+            "bosses": {"8": {"owned_keys": 5, "required_keys": 1, "daily_wins": 0, "daily_limit": 7}},
+        },
+    )
+    assert ec["blocking_reason"] == "combo_already_completed"
+    assert ec["can_execute"] is False
+
+    # 2. Имитация live /api/boss/list: combos.avtoritetny с keys: 1, items: {tattoos: [{id: 13500}]}, rewardSets
+    live_combo_raw = {
+        "length": 19,
+        "authority": 6000,
+        "keys": 1,
+        "currencyChoice": [{"type": "cigarettes", "amount": 6000}, {"type": "rubles", "amount": 10}],
+        "stash": {"icon": "hidesicon", "count": 70},
+        "items": {
+            "tattoos": [{"id": 13500, "previewUrl": "assets/PrisonV3/Tattoos/bad_angel/P/prev_bad_angel_Zone1.png"}],
+            "clothing": [],
+            "cameras": [],
+        },
+    }
+    rewards = normalize_combo_rewards(
+        live_combo_raw,
+        boss_id=8,
+        boss_name="Хирург",
+        combo_mode="avtoritetny",
+        owned_tattoos=[13500],
+    )
+    assert rewards["keys"] and rewards["keys"][0]["boss_name"] == "Хирург" and rewards["keys"][0]["count"] == 1
+    assert any('Грехопадение' in ts["name"] and ts["owned"] == 1 and ts["total"] == 42 for ts in rewards["tattoo_sets"])
+
+    # 3. Обогащение из storage/bosses_catalog.json (когда /api/boss/list недоступен из-за активного боя)
+    enriched = _enrich_combo_items(
+        [{"boss_id": 8, "boss_name": "Хирург", "combo_mode": "avtoritetny", "sequence": ["poison"] * 19}],
+        user_context={"owned_tattoos": []},
+    )
+    assert len(enriched) == 1
+    r_cat = enriched[0]["rewards"]
+    assert r_cat["keys"] and r_cat["keys"][0]["boss_name"] == "Хирург" and r_cat["keys"][0]["count"] == 1
+    assert any('Грехопадение' in ts["name"] and ts["owned"] == 0 and ts["total"] == 42 for ts in r_cat["tattoo_sets"])
+
+
+
 
 
 

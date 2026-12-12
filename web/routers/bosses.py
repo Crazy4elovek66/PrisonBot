@@ -394,6 +394,7 @@ async def get_live_boss(account_id: int = 1, force: bool = Query(False)) -> Dict
         "hasReward": has_reward,
         "isSolo": is_solo_active,
         "session": session_data,
+        "combo": bootstrap.get("combo"),
         "weaponStatsEffective": weapon_stats,
         "weaponDamages": weapon_damages,
         "meleeTimestamps": melee_ts,

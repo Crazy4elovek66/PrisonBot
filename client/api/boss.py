@@ -373,6 +373,10 @@ class BossAPI:
                         target["combos"] = item["combos"]
                     if isinstance(target.get("combos"), dict):
                         target["comboModes"] = target["combos"]
+                    if isinstance(boss_data.get("rewardSets"), list):
+                        target["rewardSets"] = boss_data["rewardSets"]
+                    elif isinstance(item.get("rewardSets"), list):
+                        target["rewardSets"] = item["rewardSets"]
                 else:
                     base_hp = int(boss_data.get("hp") or boss_data.get("baseHp") or 0)
                     kr = boss_data.get("keysRequired") or {}
@@ -390,6 +394,7 @@ class BossAPI:
                         "modes": parsed_modes,
                         "combos": live_combos,
                         "comboModes": live_combos,
+                        "rewardSets": boss_data.get("rewardSets") if isinstance(boss_data.get("rewardSets"), list) else (item.get("rewardSets") if isinstance(item.get("rewardSets"), list) else None),
                         "requiredKeyBossId": kr.get("bossId"),
                         "requiredKeyBossName": kr.get("bossName"),
                         "requiredKeysCount": kr.get("count", 0),

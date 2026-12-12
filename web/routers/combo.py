@@ -123,6 +123,7 @@ def _enrich_combo_items(
     ctx = user_context if isinstance(user_context, dict) else {}
     owned_tattoos = ctx.get("owned_tattoos") or []
     live_combos = ctx.get("live_boss_combos") if isinstance(ctx.get("live_boss_combos"), dict) else {}
+    live_reward_sets = ctx.get("live_boss_reward_sets") if isinstance(ctx.get("live_boss_reward_sets"), dict) else {}
     out: List[Dict[str, Any]] = []
     for r in rows:
         bid = int(r.get("boss_id") or 0)
@@ -139,12 +140,15 @@ def _enrich_combo_items(
         live_mode_rewards = ((live_combos.get(str(bid)) or {}).get(c_mode) if isinstance(live_combos.get(str(bid)), dict) else None)
         cat_mode_rewards = ((b_meta.get("combos") or {}).get(c_mode)) if isinstance(b_meta.get("combos"), dict) else None
         raw_rewards = live_mode_rewards or r.get("rewards") or cat_mode_rewards or {}
+        boss_reward_sets = live_reward_sets.get(str(bid)) if isinstance(live_reward_sets.get(str(bid)), list) else b_meta.get("rewardSets")
         boss_name = r.get("boss_name") or b_meta.get("name") or f"Босс #{bid}"
         rewards = normalize_combo_rewards(
             raw_rewards,
             boss_id=bid,
             boss_name=boss_name,
+            combo_mode=c_mode,
             owned_tattoos=owned_tattoos,
+            reward_sets=boss_reward_sets,
         )
         out.append(
             {
@@ -186,6 +190,7 @@ async def _build_combo_user_context(account_id: int) -> Dict[str, Any]:
             "weapons": {},
             "owned_tattoos": [],
             "live_boss_combos": {},
+            "live_boss_reward_sets": {},
             "melee_cooldowns": {"punchChest": 0, "kickBalls": 0, "pokeEyes": 0, "kneeEar": 0},
             "active_battle": {
                 "boss_id": 0,
@@ -232,6 +237,8 @@ async def _build_combo_user_context(account_id: int) -> Dict[str, Any]:
                     b_combos = b_item.get("combos") if isinstance(b_item.get("combos"), dict) else b_item.get("comboModes")
                     if isinstance(b_combos, dict) and b_combos:
                         ctx["live_boss_combos"][str(bid)] = b_combos
+                    if isinstance(b_item.get("rewardSets"), list):
+                        ctx["live_boss_reward_sets"][str(bid)] = b_item["rewardSets"]
 
             rt = get_runtime(aid)
             need_rubles = ctx["rubles"] is None
@@ -243,8 +250,9 @@ async def _build_combo_user_context(account_id: int) -> Dict[str, Any]:
             )
             need_player = need_rubles or need_weapons
             need_weapons_api = need_weapons or boss_data is None
+            need_wardrobe = bool(rt and rt.player_api and hasattr(rt.player_api, "get_wardrobe_inventory"))
 
-            if rt and (need_player or need_weapons_api or need_boot or need_bosses):
+            if rt and (need_player or need_weapons_api or need_boot or need_bosses or need_wardrobe):
                 async def _get_player_safe():
                     if not (need_player and rt.player_api):
                         return None
@@ -359,6 +367,8 @@ async def _build_combo_user_context(account_id: int) -> Dict[str, Any]:
                         b_combos = b_item.get("combos") if isinstance(b_item.get("combos"), dict) else b_item.get("comboModes")
                         if isinstance(b_combos, dict) and b_combos:
                             ctx["live_boss_combos"][str(bid)] = b_combos
+                        if isinstance(b_item.get("rewardSets"), list):
+                            ctx["live_boss_reward_sets"][str(bid)] = b_item["rewardSets"]
                 elif isinstance(boot_res, dict):
                     p_stats = boot_res.get("playerStats") if isinstance(boot_res.get("playerStats"), dict) else None
                     if isinstance(p_stats, dict):

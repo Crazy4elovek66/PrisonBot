@@ -3998,6 +3998,16 @@
         "stash": {
           "icon": "hidesicon",
           "count": 50
+        },
+        "items": {
+          "tattoos": [
+            {
+              "id": 1474,
+              "previewUrl": "assets/PrisonV3/Tattoos/combo/11/P/prev__Zone2.webp"
+            }
+          ],
+          "clothing": [],
+          "cameras": []
         }
       }
     },
@@ -5462,6 +5472,16 @@
         "stash": {
           "icon": "hidesicon",
           "count": 70
+        },
+        "items": {
+          "tattoos": [
+            {
+              "id": 1306,
+              "previewUrl": "assets/PrisonV3/Tattoos/combo/6/P/prev__Zone2.webp"
+            }
+          ],
+          "clothing": [],
+          "cameras": []
         }
       }
     },
@@ -8188,6 +8208,16 @@
         "stash": {
           "icon": "hidesicon",
           "count": 90
+        },
+        "items": {
+          "tattoos": [
+            {
+              "id": 4180,
+              "previewUrl": "assets/PrisonV3/Tattoos/TOV2/66/P/_Zone1.webp"
+            }
+          ],
+          "clothing": [],
+          "cameras": []
         }
       }
     },
@@ -13171,7 +13201,18 @@
         "stash": {
           "icon": "hidesicon",
           "count": 70
-        }
+        },
+        "items": {
+          "tattoos": [
+            {
+              "id": 13500,
+              "previewUrl": "assets/PrisonV3/Tattoos/bad_angel/P/prev_bad_angel_Zone1.png"
+            }
+          ],
+          "clothing": [],
+          "cameras": []
+        },
+        "rewardKeys": 1
       }
     },
     "bonusTattooThresholds": null,
@@ -14183,6 +14224,16 @@
         "stash": {
           "icon": "hidesicon",
           "count": 90
+        },
+        "items": {
+          "tattoos": [
+            {
+              "id": 13400,
+              "previewUrl": "assets/PrisonV3/Tattoos/counterfeiter/P/prev_counterfeiter_Zone1.png"
+            }
+          ],
+          "clothing": [],
+          "cameras": []
         }
       }
     },
@@ -34975,6 +35026,16 @@
         "stash": {
           "icon": "hidesicon",
           "count": 50
+        },
+        "items": {
+          "tattoos": [
+            {
+              "id": 1408,
+              "previewUrl": "assets/PrisonV3/Tattoos/combo/9/P/prev__Zone2.webp"
+            }
+          ],
+          "clothing": [],
+          "cameras": []
         }
       }
     },
@@ -36149,6 +36210,16 @@
         "stash": {
           "icon": "hidesicon",
           "count": 50
+        },
+        "items": {
+          "tattoos": [
+            {
+              "id": 1340,
+              "previewUrl": "assets/PrisonV3/Tattoos/combo/7/P/prev__Zone2.webp"
+            }
+          ],
+          "clothing": [],
+          "cameras": []
         }
       }
     },
@@ -36422,6 +36493,16 @@
         "stash": {
           "icon": "hidesicon",
           "count": 50
+        },
+        "items": {
+          "tattoos": [
+            {
+              "id": 1267,
+              "previewUrl": "assets/PrisonV3/Tattoos/combo/5/P/prev__Zone2.webp"
+            }
+          ],
+          "clothing": [],
+          "cameras": []
         }
       }
     },
@@ -37728,6 +37809,16 @@
         "stash": {
           "icon": "hidesicon",
           "count": 70
+        },
+        "items": {
+          "tattoos": [
+            {
+              "id": 1198,
+              "previewUrl": "assets/PrisonV3/Tattoos/combo/3/P/prev__Zone2.webp"
+            }
+          ],
+          "clothing": [],
+          "cameras": []
         }
       }
     },
@@ -44114,6 +44205,16 @@
         "stash": {
           "icon": "hidesicon",
           "count": 70
+        },
+        "items": {
+          "tattoos": [
+            {
+              "id": 13300,
+              "previewUrl": "assets/PrisonV3/Tattoos/garage_psycho/P/prev_garage_psycho_Zone1.png"
+            }
+          ],
+          "clothing": [],
+          "cameras": []
         }
       }
     },
@@ -58310,6 +58411,16 @@
         "stash": {
           "icon": "hidesicon",
           "count": 90
+        },
+        "items": {
+          "tattoos": [
+            {
+              "id": 4257,
+              "previewUrl": "assets/PrisonV3/Tattoos/TOV2/68/P/_Zone1.webp"
+            }
+          ],
+          "clothing": [],
+          "cameras": []
         }
       }
     },

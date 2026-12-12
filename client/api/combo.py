@@ -543,20 +543,27 @@ def extract_active_battle_info(payload: Optional[Dict[str, Any]]) -> Dict[str, A
     sess = payload.get("session") or payload.get("currentBattle") or payload.get("activeBoss") or payload.get("battle") or {}
     if not isinstance(sess, dict):
         sess = {}
-    combo_st = payload.get("combo") if isinstance(payload.get("combo"), dict) else {}
+    combo_st = payload.get("combo") if isinstance(payload.get("combo"), dict) else (
+        payload.get("comboState") if isinstance(payload.get("comboState"), dict) else {}
+    )
+    inner_combo = combo_st.get("combo") if isinstance(combo_st.get("combo"), dict) else {}
     sess_combo = sess.get("combo") if isinstance(sess.get("combo"), dict) else {}
 
     boss_id = int(sess.get("bossId") or sess.get("id") or 0)
     boss_name = str(sess.get("title") or sess.get("bossName") or sess.get("name") or "")
     mode_raw = str(sess.get("mode") or "").strip().lower() or None
 
-    # Уровень 1: явное поле режима комбо в API
+    # Уровень 1: явное поле режима комбо в API (включая вложенный combo_st.combo из bundle.js)
     raw_cm = (
         combo_st.get("selectedComboType")
         or combo_st.get("selectedType")
         or combo_st.get("comboMode")
         or combo_st.get("mode")
         or combo_st.get("difficulty")
+        or inner_combo.get("selectedComboType")
+        or inner_combo.get("selectedType")
+        or inner_combo.get("comboMode")
+        or inner_combo.get("mode")
         or sess_combo.get("selectedComboType")
         or sess_combo.get("selectedType")
         or sess_combo.get("comboMode")
@@ -564,19 +571,49 @@ def extract_active_battle_info(payload: Optional[Dict[str, Any]]) -> Dict[str, A
         or sess_combo.get("difficulty")
         or sess.get("comboMode")
         or sess.get("selectedComboType")
+        or payload.get("selectedComboType")
+        or payload.get("selectedType")
         or payload.get("comboMode")
     )
     combo_mode = normalize_combo_mode(raw_cm)
     if combo_mode is None and isinstance(raw_cm, int) and raw_cm in (1, 2, 3):
         combo_mode = {1: "pacansky", 2: "blotnoy", 3: "avtoritetny"}[raw_cm]
 
-    revealed = combo_st.get("revealed") if isinstance(combo_st.get("revealed"), list) else sess_combo.get("revealed")
-    revealed_count = len(revealed) if isinstance(revealed, list) else int(combo_st.get("revealedCount") or 0)
+    revealed = (
+        inner_combo.get("revealed")
+        if isinstance(inner_combo.get("revealed"), list)
+        else (
+            combo_st.get("revealed")
+            if isinstance(combo_st.get("revealed"), list)
+            else (
+                sess_combo.get("revealed")
+                if isinstance(sess_combo.get("revealed"), list)
+                else (payload.get("revealed") if isinstance(payload.get("revealed"), list) else None)
+            )
+        )
+    )
+    revealed_count = (
+        len(revealed)
+        if isinstance(revealed, list)
+        else int(
+            inner_combo.get("revealedCount")
+            or combo_st.get("revealedCount")
+            or inner_combo.get("hitsCount")
+            or combo_st.get("hitsCount")
+            or inner_combo.get("progress")
+            or combo_st.get("progress")
+            or 0
+        )
+    )
     req_hits = int(
-        combo_st.get("total")
+        combo_st.get("comboRequiredHits")
+        or combo_st.get("required")
+        or combo_st.get("total")
+        or inner_combo.get("comboRequiredHits")
+        or inner_combo.get("required")
+        or inner_combo.get("total")
         or sess_combo.get("total")
         or payload.get("comboRequiredHits")
-        or combo_st.get("required")
         or sess_combo.get("required")
         or 0
     )
@@ -610,12 +647,28 @@ def extract_active_battle_info(payload: Optional[Dict[str, Any]]) -> Dict[str, A
     if combo_mode is None and boss_id > 0 and combos_meta:
         combo_mode = "pacansky"
 
-    last_out = str(combo_st.get("lastOutcome") or sess_combo.get("lastOutcome") or "").strip().lower()
-    st_str = str(combo_st.get("status") or sess_combo.get("status") or "").strip().lower()
-    cur_step = int(combo_st.get("currentStep") or sess_combo.get("currentStep") or 0)
-    tot_steps = int(combo_st.get("totalSteps") or sess_combo.get("totalSteps") or 0)
+    last_out = str(
+        inner_combo.get("lastOutcome")
+        or combo_st.get("lastOutcome")
+        or sess_combo.get("lastOutcome")
+        or payload.get("lastOutcome")
+        or ""
+    ).strip().lower()
+    st_str = str(
+        inner_combo.get("status")
+        or combo_st.get("status")
+        or sess_combo.get("status")
+        or ""
+    ).strip().lower()
+    cur_step = int(inner_combo.get("currentStep") or combo_st.get("currentStep") or sess_combo.get("currentStep") or 0)
+    tot_steps = int(inner_combo.get("totalSteps") or combo_st.get("totalSteps") or sess_combo.get("totalSteps") or 0)
     combo_completed = bool(
-        combo_st.get("completed")
+        inner_combo.get("completed")
+        or inner_combo.get("isCompleted")
+        or inner_combo.get("finished")
+        or inner_combo.get("isFinished")
+        or inner_combo.get("rewardClaimed")
+        or combo_st.get("completed")
         or combo_st.get("isCompleted")
         or combo_st.get("finished")
         or combo_st.get("isFinished")
@@ -723,8 +776,11 @@ def normalize_combo_rewards(
     *,
     boss_id: int = 0,
     boss_name: str = "",
+    combo_mode: Optional[str] = None,
     owned_tattoos: Optional[Any] = None,
     tattoo_catalog: Optional[List[Dict[str, Any]]] = None,
+    clothing_catalog: Optional[List[Dict[str, Any]]] = None,
+    reward_sets: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """Нормализует награды комбо: ресурсы, ключи с босса, сеты наколок с owned/total и шмот."""
     base = dict(raw_rewards) if isinstance(raw_rewards, dict) else {}
@@ -774,9 +830,15 @@ def normalize_combo_rewards(
             int(raw_keys),
         )
 
-    for k_alias in ("key", "bossKey", "bossKeys"):
+    for k_alias in ("rewardKeys", "reward_keys", "key", "bossKey", "bossKeys"):
         rk = base.get(k_alias)
-        if isinstance(rk, dict):
+        if isinstance(rk, (int, float)) and int(rk) > 0:
+            _add_key(
+                base.get("keyBossId") or boss_id,
+                base.get("keyBossName") or boss_name,
+                int(rk),
+            )
+        elif isinstance(rk, dict):
             _add_key(
                 rk.get("boss_id") or rk.get("bossId") or rk.get("keyBossId"),
                 rk.get("boss_name") or rk.get("bossName") or rk.get("keyBossName") or rk.get("name"),
@@ -801,20 +863,38 @@ def normalize_combo_rewards(
                 c_entry.get("amount") or c_entry.get("count") or 1,
             )
 
-    # Индекс каталога татуировок по нормализованному имени сета
+    # Индекс каталога татуировок и одежды по нормализованному имени сета и ID
     sets_by_norm: Dict[str, List[Dict[str, Any]]] = {}
-    if tattoo_catalog is None:
+    tattoos_by_id: Dict[int, Dict[str, Any]] = {}
+    clothing_by_id: Dict[int, Dict[str, Any]] = {}
+    if tattoo_catalog is None or clothing_catalog is None:
         try:
             from core.catalog_cache import get_tattoo_clothing_cache
-            tattoo_catalog = (get_tattoo_clothing_cache() or {}).get("tattoos") or []
+            tc_cache = get_tattoo_clothing_cache() or {}
+            if tattoo_catalog is None:
+                tattoo_catalog = tc_cache.get("tattoos") or []
+            if clothing_catalog is None:
+                clothing_catalog = tc_cache.get("clothing") or []
         except Exception:
-            tattoo_catalog = []
+            if tattoo_catalog is None:
+                tattoo_catalog = []
+            if clothing_catalog is None:
+                clothing_catalog = []
     for t_row in (tattoo_catalog or []):
         if not isinstance(t_row, dict):
             continue
+        tid_raw = t_row.get("id")
+        if tid_raw is not None and str(tid_raw).isdigit():
+            tattoos_by_id[int(tid_raw)] = t_row
         sn = _norm_set_label(t_row.get("setName"))
         if sn:
             sets_by_norm.setdefault(sn, []).append(t_row)
+    for c_row in (clothing_catalog or []):
+        if not isinstance(c_row, dict):
+            continue
+        cid_raw = c_row.get("id")
+        if cid_raw is not None and str(cid_raw).isdigit():
+            clothing_by_id[int(cid_raw)] = c_row
 
     # 2. Сеты наколок и 3. Шмот/предметы
     tattoo_sets_out: List[Dict[str, Any]] = []
@@ -831,18 +911,25 @@ def normalize_combo_rewards(
         seen_set_names.add(dedup_key)
 
         matched_rows = sets_by_norm.get(norm_name, []) if norm_name else []
-        total_cnt = int(raw_s.get("totalCount") or raw_s.get("total") or raw_s.get("setTotalCount") or len(matched_rows) or 0)
+        total_cnt = int(
+            raw_s.get("totalCount")
+            or raw_s.get("total")
+            or raw_s.get("setTotalCount")
+            or raw_s.get("setTotal")
+            or len(matched_rows)
+            or 0
+        )
         if matched_rows:
             owned_cnt = sum(1 for r in matched_rows if int(r.get("id") or 0) in owned_set)
             if total_cnt <= 0:
                 total_cnt = len(matched_rows)
             sample = matched_rows[0]
-            bonus = str(raw_s.get("bonusText") or raw_s.get("bonus") or raw_s.get("setDescription") or sample.get("setDescription") or "")
+            bonus = str(raw_s.get("bonusText") or raw_s.get("bonus") or raw_s.get("setDescription") or raw_s.get("description") or sample.get("setDescription") or "")
             icon = str(raw_s.get("icon") or raw_s.get("previewUrl") or raw_s.get("imageUrl") or sample.get("cardPreviewUrl") or sample.get("rewardPreviewUrl") or "")
             display_name = raw_name or str(sample.get("setName") or sid)
         else:
-            owned_cnt = int(raw_s.get("owned") or raw_s.get("ownedCount") or 0)
-            bonus = str(raw_s.get("bonusText") or raw_s.get("bonus") or raw_s.get("setDescription") or "")
+            owned_cnt = int(raw_s.get("owned") or raw_s.get("ownedCount") or raw_s.get("setOwned") or 0)
+            bonus = str(raw_s.get("bonusText") or raw_s.get("bonus") or raw_s.get("setDescription") or raw_s.get("description") or "")
             icon = str(raw_s.get("icon") or raw_s.get("previewUrl") or raw_s.get("imageUrl") or "")
             display_name = raw_name or sid
 
@@ -864,8 +951,64 @@ def normalize_combo_rewards(
                 if isinstance(se, dict):
                     _add_tattoo_set(se)
 
+    norm_cm = normalize_combo_mode(combo_mode)
+    if isinstance(reward_sets, list):
+        for rs in reward_sets:
+            if not isinstance(rs, dict):
+                continue
+            if str(rs.get("scope") or "").strip().lower() != "combo":
+                continue
+            rs_mode = normalize_combo_mode(rs.get("mode")) or str(rs.get("mode") or "").strip().lower()
+            if norm_cm and rs_mode and rs_mode != norm_cm:
+                continue
+            if str(rs.get("kind") or "tattoo").strip().lower() == "tattoo":
+                _add_tattoo_set(rs)
+
     for it_key in ("items", "loot", "drops"):
         raw_items = base.get(it_key)
+        if isinstance(raw_items, dict):
+            # Формат live /api/boss/list: combos[mode].items = {"tattoos": [...], "clothing": [...], "cameras": [...]}
+            for t_it in (raw_items.get("tattoos") or []):
+                if isinstance(t_it, dict):
+                    tid = _extract_int_val(t_it.get("id") or t_it.get("tattooId"))
+                    t_row = tattoos_by_id.get(tid) if tid else None
+                    if t_row and t_row.get("setName"):
+                        _add_tattoo_set({
+                            "setName": t_row.get("setName"),
+                            "setId": t_row.get("setId") or t_row.get("setName"),
+                            "previewUrl": t_it.get("previewUrl") or "",
+                        })
+                    elif t_it.get("setName") or t_it.get("name"):
+                        _add_tattoo_set(t_it)
+                elif str(t_it).isdigit():
+                    t_row = tattoos_by_id.get(int(t_it))
+                    if t_row and t_row.get("setName"):
+                        _add_tattoo_set({
+                            "setName": t_row.get("setName"),
+                            "setId": t_row.get("setId") or t_row.get("setName"),
+                        })
+            for c_it in (raw_items.get("clothing") or []):
+                if isinstance(c_it, dict):
+                    cid = _extract_int_val(c_it.get("id") or c_it.get("clothingId"))
+                    c_row = clothing_by_id.get(cid) if cid else None
+                    items_out.append({
+                        "kind": "clothing",
+                        "id": cid or c_it.get("id"),
+                        "name": str(c_it.get("name") or (c_row or {}).get("name") or (c_row or {}).get("setName") or "Шмот"),
+                        "count": max(1, int(c_it.get("count") or c_it.get("amount") or 1)),
+                        "icon": str(c_it.get("icon") or c_it.get("previewUrl") or (c_row or {}).get("cardPreviewUrl") or (c_row or {}).get("imageUrl") or ""),
+                    })
+            for cam_it in (raw_items.get("cameras") or []):
+                if isinstance(cam_it, dict):
+                    cam_id = _extract_int_val(cam_it.get("id") or cam_it.get("cameraId"))
+                    items_out.append({
+                        "kind": "camera",
+                        "id": cam_id or cam_it.get("id"),
+                        "name": str(cam_it.get("name") or cam_it.get("title") or "Камера"),
+                        "count": max(1, int(cam_it.get("count") or cam_it.get("amount") or 1)),
+                        "icon": str(cam_it.get("icon") or cam_it.get("previewUrl") or cam_it.get("imageUrl") or ""),
+                    })
+            continue
         if not isinstance(raw_items, list):
             continue
         for it in raw_items:
