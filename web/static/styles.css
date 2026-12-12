@@ -7109,6 +7109,42 @@ svg.ui-svg-icon {
   border-color: rgba(239, 68, 68, 0.45);
   color: #fca5a5;
 }
+.combo-reward-tattoo-btn {
+  cursor: pointer;
+  background: rgba(168, 85, 247, 0.14);
+  border: 1px solid rgba(168, 85, 247, 0.38);
+  color: var(--foreground, #f8fafc);
+  transition: transform 0.12s ease, border-color 0.12s ease;
+}
+.combo-reward-tattoo-btn:hover {
+  border-color: rgba(168, 85, 247, 0.72);
+  transform: translateY(-1px);
+}
+.combo-confirm-details {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 4px;
+}
+.combo-confirm-title-line {
+  font-weight: 600;
+  color: var(--foreground, #f8fafc);
+}
+.combo-confirm-cost-line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.combo-confirm-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.combo-confirm-conflict {
+  font-size: 12px;
+  color: #f87171;
+}
 .combo-item-body {
   display: grid;
   grid-template-columns: 1.5fr 1fr 0.9fr;

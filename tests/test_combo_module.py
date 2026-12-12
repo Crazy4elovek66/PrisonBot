@@ -2123,6 +2123,220 @@ async def test_combo_real_boss_keys_via_evaluate_availability_and_multiuser_isol
     combo_router.invalidate_combo_user_context(112)
 
 
+def test_normalize_combo_rewards_keys_and_tattoo_sets_per_account():
+    """Проверяет парсинг ключей, кликабельных сетов наколок (owned/total per-account) и шмота."""
+    from client.api.combo import normalize_combo_rewards
+
+    fake_tattoos = [
+        {"id": 1001, "setName": 'Комплект "Грехопадение"', "setDescription": "Урон финкой +200", "cardPreviewUrl": "assets/t1.webp"},
+        {"id": 1002, "setName": 'Комплект "Грехопадение"', "setDescription": "Урон финкой +200", "cardPreviewUrl": "assets/t2.webp"},
+        {"id": 1003, "setName": 'Комплект "Грехопадение"', "setDescription": "Урон финкой +200", "cardPreviewUrl": "assets/t3.webp"},
+    ]
+    raw_rew = {
+        "authority": 6000,
+        "currencyChoice": [{"type": "cigarettes", "amount": 6000}, {"type": "rubles", "amount": 10}],
+        "stash": {"count": 70},
+        "keys": [{"bossId": 8, "bossName": "Хирург", "count": 1}],
+        "tattooSets": [{"setId": "grehopadenie", "setName": 'Комплект "Грехопадение"'}],
+        "items": [{"kind": "clothing", "id": 55, "name": "Шмот Босса", "count": 1}],
+    }
+
+    r_acc1 = normalize_combo_rewards(raw_rew, boss_id=8, boss_name="Хирург", owned_tattoos=[], tattoo_catalog=fake_tattoos)
+    assert r_acc1["keys"] == [{"boss_id": 8, "boss_name": "Хирург", "count": 1, "icon": "assets/icons/keys.webp"}]
+    assert r_acc1["tattoo_sets"][0]["owned"] == 0 and r_acc1["tattoo_sets"][0]["total"] == 3
+    assert r_acc1["items"][0]["name"] == "Шмот Босса"
+
+    r_acc2 = normalize_combo_rewards(raw_rew, boss_id=8, boss_name="Хирург", owned_tattoos=[1001, 1003], tattoo_catalog=fake_tattoos)
+    assert r_acc2["tattoo_sets"][0]["owned"] == 2 and r_acc2["tattoo_sets"][0]["total"] == 3
+
+
+def test_extract_active_battle_combo_completed_variants():
+    """Проверяет определение combo_completed=True по всем реальным полям ответа /api/boss/bootstrap."""
+    from client.api.combo import compute_combo_execution_check, extract_active_battle_info
+
+    variants = [
+        {"session": {"bossId": 8, "title": "Хирург"}, "combo": {"selectedComboType": "avtoritetny", "completed": True}},
+        {"session": {"bossId": 8, "title": "Хирург"}, "combo": {"selectedComboType": "avtoritetny", "isCompleted": True}},
+        {"session": {"bossId": 8, "title": "Хирург"}, "combo": {"selectedComboType": "avtoritetny", "status": "completed"}},
+        {"session": {"bossId": 8, "title": "Хирург"}, "combo": {"selectedComboType": "avtoritetny", "lastOutcome": "completed"}},
+        {"session": {"bossId": 8, "title": "Хирург"}, "combo": {"selectedComboType": "avtoritetny", "total": 19, "revealed": ["poison"] * 19}},
+        {"session": {"bossId": 8, "title": "Хирург"}, "combo": {"selectedComboType": "avtoritetny", "currentStep": 19, "totalSteps": 19}},
+    ]
+    for p in variants:
+        ab = extract_active_battle_info(p)
+        assert ab["combo_completed"] is True, f"Failed for payload: {p}"
+        ec = compute_combo_execution_check(
+            {"boss_id": 8, "boss_name": "Хирург", "combo_mode": "avtoritetny", "sequence": ["poison"]},
+            {"context_ready": True, "rubles": 100, "weapons": {"poison": 10, "gunshot": 10, "knife": 10}, "active_battle": ab, "bosses": {}},
+        )
+        assert ec["can_execute"] is False
+        assert ec["blocking_reason"] == "combo_already_completed"
+
+
+@pytest.mark.asyncio
+async def test_weapon_deltas_after_combo_execution():
+    """Проверяет честный расчет отрицательной дневной дельты оружия (current - baseline) после траты в комбо."""
+    from datetime import datetime, timedelta, timezone
+    from core.database import init_db
+    from core.db.snapshots_repo import compute_daily_resource_deltas
+    from tests._db_helpers import create_test_pg_engine, dispose_test_pg_engine
+
+    eng = await create_test_pg_engine()
+    try:
+        await init_db(eng)
+        now_msk = datetime(2026, 12, 12, 12, 0, tzinfo=timezone(timedelta(hours=3)))
+
+        base_res = {
+            "authority": 1000, "rubles": 100, "cigarettes": 500, "sugar": 10,
+            "soap": 5, "sprats": 5, "stew": 1, "paper": 5, "energy": 50,
+            "weapon_poison": 56, "weapon_gunshot": 122, "weapon_knife": 25,
+        }
+        d0 = await compute_daily_resource_deltas(base_res, now_msk=now_msk, engine=eng, account_id=1)
+        assert d0["deltas"]["weapon_poison"] == 0
+        assert d0["deltas"]["weapon_gunshot"] == 0
+        assert d0["deltas"]["weapon_knife"] == 0
+
+        after_combo = {
+            **base_res,
+            "weapon_poison": 54, "weapon_gunshot": 119, "weapon_knife": 23,
+        }
+        d1 = await compute_daily_resource_deltas(after_combo, now_msk=now_msk, engine=eng, account_id=1)
+        assert d1["deltas"]["weapon_poison"] == -2
+        assert d1["deltas"]["weapon_gunshot"] == -3
+        assert d1["deltas"]["weapon_knife"] == -2
+    finally:
+        await dispose_test_pg_engine(eng)
+
+
+def test_combo_ui_rewards_confirm_modal_lock_and_already_completed(tmp_path):
+    """Проверяет рендер ключей/сетов с примеркой, личные затраты в модалке, блокировку кнопок и 'Уже пробито'."""
+    import shutil
+    import subprocess
+    from pathlib import Path
+
+    node_bin = shutil.which("node")
+    if not node_bin:
+        pytest.skip("node not found")
+
+    root = Path(__file__).resolve().parents[1]
+    probe_code = f'''
+const fs = require("fs");
+const vm = require("vm");
+const comboCode = fs.readFileSync({str(root / "web" / "static" / "js" / "combo.js")!r}, "utf8");
+const previewCalls = [];
+const confirmCalls = [];
+const btnList = [];
+function makeBtn(cls, attrs) {{
+  const b = {{
+    className: cls,
+    disabled: false,
+    textContent: attrs.text || "",
+    dataset: {{}},
+    _listeners: {{}},
+    getAttribute: (k) => attrs[k] ?? null,
+    addEventListener: (ev, fn) => {{ b._listeners[ev] = fn; }},
+  }};
+  return b;
+}}
+const dom = {{
+  "combo-active-battle-banner": {{ style: {{ display: "none" }}, classList: {{ add(){{}}, remove(){{}}, contains: () => false }}, innerHTML: "" }},
+  "combo-day-title": {{ textContent: "" }},
+  "sec-combo": {{ classList: {{ contains: () => true }} }},
+  "combo-daily-list": {{
+    innerHTML: "",
+    querySelectorAll: (sel) => {{
+      if (sel === ".combo-reward-tattoo-btn") return [makeBtn("combo-reward-tattoo-btn", {{ "data-set-id": "grehopadenie", "data-set-name": "Грехопадение" }})];
+      if (sel === ".btn-combo-execute") return btnList;
+      return [];
+    }},
+  }},
+}};
+let executeResolve = null;
+const sandbox = {{
+  document: {{ readyState: "complete", getElementById: (id) => dom[id] || null, querySelectorAll: () => [], addEventListener(){{}} }},
+  localStorage: {{ getItem: () => null, setItem(){{}} }},
+  escapeHtml: (s) => String(s ?? ""),
+  formatNum: (n) => String(n),
+  showToast(){{}},
+  setInterval: () => 1, clearInterval(){{}}, setTimeout: () => 1, clearTimeout(){{}},
+  openItemPreviewModal: (opts) => previewCalls.push(opts),
+  showInAppConfirm: async (opts) => {{ confirmCalls.push(opts); return {{ confirmed: true, dontAsk: false }}; }},
+  apiFetch: (url) => {{
+    if (url === "/combo/execute") {{
+      return new Promise((res) => {{ executeResolve = res; }});
+    }}
+    return Promise.resolve({{
+      success: true,
+      day_msk: "2026-12-12",
+      seconds_until_reset: 1200,
+      user_context: {{ account_id: 1, context_ready: true, active_battle: {{ boss_id: 0 }} }},
+      items: [
+        {{
+          boss_id: 8,
+          boss_name: "Хирург",
+          combo_mode: "avtoritetny",
+          is_solved: true,
+          cost_rubles: 83,
+          cost_breakdown: {{ poison_count: 2, gunshot_count: 3, knife_count: 2, melee_resets_count: 8 }},
+          rewards: {{
+            authority: 6000,
+            keys: [{{ boss_id: 8, boss_name: "Хирург", count: 1 }}],
+            tattoo_sets: [{{ id: "grehopadenie", name: "Грехопадение", owned: 0, total: 42, bonus: "+200" }}],
+          }},
+          steps_labeled: [{{ step: "poison", label: "Яд" }}],
+          personal_cost: {{
+            available: true, base_rubles: 83, personal_rubles: 24, saved_rubles: 59, melee_resets: 8,
+            weapons_to_spend: {{ poison: 2, gunshot: 3, knife: 2 }}, weapons_missing: {{ poison: 0, gunshot: 0, knife: 0 }}, remaining_steps: 19,
+          }},
+          execution_check: {{ blocking_reason: null, can_execute: true }},
+        }},
+        {{
+          boss_id: 5,
+          boss_name: "Шайба",
+          combo_mode: "pacansky",
+          is_solved: true,
+          cost_rubles: 10,
+          rewards: {{ authority: 1000 }},
+          steps_labeled: [{{ step: "poison", label: "Яд" }}],
+          execution_check: {{ blocking_reason: "combo_already_completed", can_execute: false }},
+        }},
+      ],
+    }});
+  }},
+  console,
+}};
+(async () => {{
+  const b1 = makeBtn("btn-combo-execute", {{ "data-boss-id": "8", "data-cmode": "avtoritetny", "data-cost": "83", text: "Выполнить комбо" }});
+  const b2 = makeBtn("btn-combo-execute", {{ "data-boss-id": "6", "data-cmode": "pacansky", "data-cost": "10", text: "Выполнить комбо" }});
+  btnList.push(b1, b2);
+  vm.runInNewContext(comboCode, sandbox);
+  await sandbox.loadComboDaily();
+  const html = dom["combo-daily-list"].innerHTML;
+  if (!html.includes("Грехопадение (0/42)") || !html.includes("Ключ с босса: Хирург") || !html.includes("Уже пробито")) {{
+    throw new Error("Missing expected rewards or 'Уже пробито' in HTML: " + html);
+  }}
+  // Проверяем клик по сету наколок
+  const tBtns = dom["combo-daily-list"].querySelectorAll(".combo-reward-tattoo-btn");
+  // Запускаем обработку b1
+  const clickPromise = b1._listeners.click();
+  await new Promise((r) => setTimeout(r, 0));
+  if (!confirmCalls.length || !String(confirmCalls[0].subtitleHtml || "").includes("<strong>24</strong>") || String(confirmCalls[0].subtitleHtml || "").includes("<strong>83</strong>")) {{
+    throw new Error("Expected personal_rubles=24 (not 83) in confirm modal subtitleHtml: " + JSON.stringify(confirmCalls));
+  }}
+  if (!b1.disabled || !b2.disabled) {{
+    throw new Error("Expected all combo buttons locked during execution");
+  }}
+  executeResolve({{ success: true, executed_steps: 19 }});
+  await clickPromise;
+}})().catch((e) => {{ console.error(e); process.exit(1); }});
+'''
+    probe_file = tmp_path / "combo_full_ui_probe.js"
+    probe_file.write_text(probe_code, encoding="utf-8")
+    proc = subprocess.run([node_bin, str(probe_file)], capture_output=True, text=True, encoding="utf-8")
+    assert proc.returncode == 0, f"combo full UI probe failed: {proc.stderr}\n{proc.stdout}"
+
+
+
 
 
 

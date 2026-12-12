@@ -944,6 +944,7 @@ function showInAppConfirm({
   title = "Подтверждение",
   message = "Подтвердить действие?",
   subtitle = "",
+  subtitleHtml = "",
   confirmText = "Подтвердить",
   cancelText = "Отмена",
   showDontAskCheckbox = false,
@@ -966,9 +967,15 @@ function showInAppConfirm({
   if (titleEl) titleEl.textContent = String(title || "Подтверждение");
   if (msgEl) msgEl.textContent = String(message || "");
   if (subEl) {
+    const subHtml = String(subtitleHtml || "").trim();
     const sub = String(subtitle || "").trim();
-    subEl.textContent = sub;
-    subEl.style.display = sub ? "block" : "none";
+    if (subHtml) {
+      subEl.innerHTML = subHtml;
+      subEl.style.display = "block";
+    } else {
+      subEl.textContent = sub;
+      subEl.style.display = sub ? "block" : "none";
+    }
   }
   if (chkWrap) chkWrap.style.display = showDontAskCheckbox ? "inline-flex" : "none";
   if (chkEl) chkEl.checked = false;

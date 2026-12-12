@@ -14,6 +14,8 @@ let _comboUserContext = { account_id: 1, skip_combo_confirm: false, context_read
 let _comboLoadRequestId = 0;
 let _comboAutoRetryTimer = null;
 let _comboAutoRetryCount = 0;
+let _comboExecuting = false;
+let _comboExecutingKey = "";
 const _COMBO_AUTO_RETRY_MAX = 2;
 const _COMBO_AUTO_RETRY_DELAY_MS = 3000;
 
@@ -105,6 +107,7 @@ const COMBO_ICON_FILES = {
   cigarettes: "cigarettes.webp",
   rubles: "rubles.webp",
   stash: "stashed_gear.webp",
+  tattoo: "complect.webp",
   keys: "keys.webp",
   sugar: "sugar.webp",
   sprats: "sprats.webp",
@@ -156,8 +159,31 @@ function _renderComboRewardsHtml(rewards) {
   if (rewards.stash && rewards.stash.count) {
     parts.push(`<span class="combo-reward-chip" title="Заныканный шмот">${_comboIconHtml("stash", "Заныканный шмот")}<span>x${Number(rewards.stash.count)}</span></span>`);
   }
-  if (rewards.keys) {
-    parts.push(`<span class="combo-reward-chip" title="Ключи">${_comboIconHtml("keys", "Ключи")}<span>+${Number(rewards.keys)}</span></span>`);
+  if (Array.isArray(rewards.keys)) {
+    for (const k of rewards.keys) {
+      if (!k || !Number(k.count || 0)) continue;
+      const bName = String(k.boss_name || "Босс");
+      parts.push(`<span class="combo-reward-chip combo-reward-key" title="Ключ с босса: ${escapeHtml(bName)} (выпадает за собранное комбо)">${_comboIconHtml("keys", "Ключ")}<span>x${Number(k.count)}</span></span>`);
+    }
+  } else if (rewards.keys) {
+    parts.push(`<span class="combo-reward-chip combo-reward-key" title="Ключи">${_comboIconHtml("keys", "Ключи")}<span>+${Number(rewards.keys)}</span></span>`);
+  }
+  if (Array.isArray(rewards.tattoo_sets)) {
+    for (const ts of rewards.tattoo_sets) {
+      if (!ts || !ts.name) continue;
+      const owned = Number(ts.owned || 0);
+      const total = Number(ts.total || 0);
+      const bonusTip = ts.bonus ? ` - ${String(ts.bonus)}` : "";
+      const progText = total > 0 ? ` (${owned}/${total})` : "";
+      parts.push(`<button type="button" class="combo-reward-chip combo-reward-tattoo-btn" data-set-id="${escapeHtml(ts.id || "")}" data-set-name="${escapeHtml(ts.name)}" title="${escapeHtml(ts.name + bonusTip)}">${_comboIconHtml("tattoo", ts.name)}<span>${escapeHtml(ts.name)}${progText}</span></button>`);
+    }
+  }
+  if (Array.isArray(rewards.items)) {
+    for (const ri of rewards.items) {
+      if (!ri || !ri.name) continue;
+      const cnt = Number(ri.count || 1);
+      parts.push(`<span class="combo-reward-chip" title="${escapeHtml(ri.name)}">${_comboIconHtml("stash", ri.name)}<span>${escapeHtml(ri.name)}${cnt > 1 ? " x" + cnt : ""}</span></span>`);
+    }
   }
   return parts.length ? parts.join(" ") : "<span>-</span>";
 }
@@ -292,7 +318,8 @@ function _renderComboActiveBattleBanner() {
     const bName = escapeHtml(ab.boss_name || `Босс #${activeBid}`);
     const cModeRaw = String(ab.combo_mode || "").trim().toLowerCase();
     const cModeLabel = cModeRaw ? (_COMBO_MODE_RU[cModeRaw] || cModeRaw) : "";
-    const modeNote = cModeLabel ? ` (комбо: ${escapeHtml(cModeLabel)})` : " (без режима комбо)";
+    const doneNote = ab.combo_completed === true ? " · комбо пробито" : "";
+    const modeNote = cModeLabel ? ` (комбо: ${escapeHtml(cModeLabel)}${doneNote})` : " (без режима комбо)";
     banner.classList.remove("is-reward");
     banner.innerHTML = `
       <div><strong>Сейчас идет бой с боссом «${bName}»${modeNote}</strong></div>
@@ -373,8 +400,8 @@ function renderComboDailyList() {
           const actTitle = escapeHtml(ec.blocking_message || actLabel);
           actionHtml = `<button type="button" class="btn btn-secondary btn-sm" disabled title="${actTitle}">${actLabel}</button>`;
         } else if (reason === "combo_already_completed") {
-          const doneTitle = escapeHtml(ec.blocking_message || "Комбо в текущем бое уже выполнено");
-          actionHtml = `<button type="button" class="btn btn-secondary btn-sm" disabled title="${doneTitle}">Комбо выполнено</button>`;
+          const doneTitle = escapeHtml(ec.blocking_message || "Комбо в текущем бое уже пробито");
+          actionHtml = `<button type="button" class="btn btn-secondary btn-sm" disabled title="${doneTitle}">Уже пробито</button>`;
         } else if (reason === "daily_limit_reached") {
           const dWins = Number(ec.daily_wins || 0);
           const dLim = Number(ec.daily_limit || 0);
@@ -432,8 +459,81 @@ function renderComboDailyList() {
     })
     .join("");
 
+  container.querySelectorAll(".combo-reward-tattoo-btn").forEach((tBtn) => {
+    tBtn.addEventListener("click", () => {
+      const sId = tBtn.getAttribute("data-set-id") || null;
+      const sName = tBtn.getAttribute("data-set-name") || "";
+      if (typeof openItemPreviewModal === "function") {
+        openItemPreviewModal({
+          mode: "set",
+          type: "tattoo",
+          setId: sId,
+          name: sName,
+          setName: sName,
+        });
+      }
+    });
+  });
+
+  function _setAllComboButtonsLocked(locked, activeBtn) {
+    container.querySelectorAll(".btn-combo-execute").forEach((otherBtn) => {
+      if (!otherBtn.dataset) otherBtn.dataset = {};
+      otherBtn.disabled = Boolean(locked);
+      if (locked) {
+        if (otherBtn === activeBtn) {
+          otherBtn.textContent = "Выполняется...";
+        } else {
+          otherBtn.dataset.prevText = otherBtn.textContent;
+          otherBtn.textContent = "Идет запуск...";
+        }
+      } else if (otherBtn !== activeBtn && otherBtn.dataset.prevText) {
+        otherBtn.textContent = otherBtn.dataset.prevText;
+      }
+    });
+  }
+
+  function _buildComboConfirmDetailsHtml(item, cmode, cost, isConflict) {
+    const bossTitle = escapeHtml(item?.boss_name ? `${item.boss_name} · ${COMBO_MODE_NAMES_RU[cmode] || cmode}` : (COMBO_MODE_NAMES_RU[cmode] || cmode));
+    const ecObj = (item && item.execution_check && typeof item.execution_check === "object") ? item.execution_check : {};
+    const pc = (item && item.personal_cost && typeof item.personal_cost === "object") ? item.personal_cost : ecObj.personal_cost;
+    const usePc = pc && pc.available === true;
+    const rub = usePc ? Number(pc.personal_rubles || 0) : Number(cost || 0);
+    const saved = usePc ? Number(pc.saved_rubles || 0) : 0;
+    const savedHtml = saved > 0 ? ` <span class="combo-saved-badge">-${saved} руб.</span>` : "";
+
+    const chips = [];
+    if (usePc) {
+      const ts = pc.weapons_to_spend || {};
+      if (Number(ts.poison || 0) > 0) chips.push(`<span class="combo-cost-chip">${_comboIconHtml("poison", "Яд")}<span>Яд x${Number(ts.poison)}</span></span>`);
+      if (Number(ts.gunshot || 0) > 0) chips.push(`<span class="combo-cost-chip">${_comboIconHtml("gunshot", "Самопал")}<span>Самопал x${Number(ts.gunshot)}</span></span>`);
+      if (Number(ts.knife || 0) > 0) chips.push(`<span class="combo-cost-chip">${_comboIconHtml("knife", "Финка")}<span>Финка x${Number(ts.knife)}</span></span>`);
+      if (Number(pc.melee_resets || 0) > 0) chips.push(`<span class="combo-cost-chip">${_comboMeleeResetSvg()}<span>Сброс КД x${Number(pc.melee_resets)}</span></span>`);
+    } else {
+      const bd = item?.cost_breakdown || {};
+      if (Number(bd.poison_count || 0) > 0) chips.push(`<span class="combo-cost-chip">${_comboIconHtml("poison", "Яд")}<span>Яд x${Number(bd.poison_count)}</span></span>`);
+      if (Number(bd.gunshot_count || 0) > 0) chips.push(`<span class="combo-cost-chip">${_comboIconHtml("gunshot", "Самопал")}<span>Самопал x${Number(bd.gunshot_count)}</span></span>`);
+      if (Number(bd.knife_count || 0) > 0) chips.push(`<span class="combo-cost-chip">${_comboIconHtml("knife", "Финка")}<span>Финка x${Number(bd.knife_count)}</span></span>`);
+      if (Number(bd.melee_resets_count || 0) > 0) chips.push(`<span class="combo-cost-chip">${_comboMeleeResetSvg()}<span>Сброс КД x${Number(bd.melee_resets_count)}</span></span>`);
+    }
+    const conflictHtml = isConflict ? '<div class="combo-confirm-conflict">В чате есть расхождение по комбинации</div>' : "";
+    return `
+      <div class="combo-confirm-details">
+        <div class="combo-confirm-title-line">${bossTitle}</div>
+        <div class="combo-confirm-cost-line">Твои затраты: <strong>${rub}</strong> ${_comboIconHtml("rubles", "руб.")}${savedHtml}</div>
+        ${chips.length ? `<div class="combo-confirm-chips">${chips.join("")}</div>` : ""}
+        ${conflictHtml}
+      </div>
+    `;
+  }
+
   container.querySelectorAll(".btn-combo-execute").forEach((btn) => {
+    if (_comboExecuting) {
+      btn.disabled = true;
+      const curKey = `${btn.getAttribute("data-boss-id")}:${btn.getAttribute("data-cmode")}`;
+      btn.textContent = curKey === _comboExecutingKey ? "Выполняется..." : "Идет запуск...";
+    }
     btn.addEventListener("click", async () => {
+      if (_comboExecuting) return;
       const bossId = Number(btn.getAttribute("data-boss-id"));
       const cmode = btn.getAttribute("data-cmode");
       const cost = Number(btn.getAttribute("data-cost") || 0);
@@ -452,15 +552,10 @@ function renderComboDailyList() {
 
       const needConfirm = isConflict || !_isComboConfirmSkipped();
       if (needConfirm && typeof showInAppConfirm === "function") {
-        const subParts = [];
-        if (item?.boss_name) subParts.push(String(item.boss_name));
-        subParts.push(COMBO_MODE_NAMES_RU[cmode] || cmode);
-        if (cost > 0) subParts.push(`затраты ${cost} руб.`);
-        if (isConflict) subParts.push("в чате есть расхождение");
         const ans = await showInAppConfirm({
           title: "Подтверждение",
           message: "Начать новый бой?",
-          subtitle: subParts.join(" · "),
+          subtitleHtml: _buildComboConfirmDetailsHtml(item, cmode, cost, isConflict),
           confirmText: "Начать бой",
           cancelText: "Отмена",
           showDontAskCheckbox: !isConflict,
@@ -474,7 +569,9 @@ function renderComboDailyList() {
           _saveLocalComboConfirmSkip(true);
         }
       }
-      btn.disabled = true;
+      _comboExecuting = true;
+      _comboExecutingKey = `${bossId}:${cmode}`;
+      _setAllComboButtonsLocked(true, btn);
       try {
         const res = await apiFetch("/combo/execute", {
           method: "POST",
@@ -488,7 +585,7 @@ function renderComboDailyList() {
         });
         if (res && res.success) {
           showToast(`Комбо выполнено (${res.executed_steps || 0} шагов)`, "success");
-          loadComboDaily();
+          await loadComboDaily();
           if (typeof loadBoss === "function") loadBoss(true);
         } else if (typeof showActionFeedbackToast === "function") {
           showActionFeedbackToast(res, "Не удалось выполнить комбо");
@@ -499,7 +596,9 @@ function renderComboDailyList() {
       } catch (e) {
         showToast((e && e.message) || "Ошибка выполнения комбо", "error");
       } finally {
-        btn.disabled = false;
+        _comboExecuting = false;
+        _comboExecutingKey = "";
+        _setAllComboButtonsLocked(false, btn);
       }
     });
   });

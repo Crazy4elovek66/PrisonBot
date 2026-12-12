@@ -81,6 +81,11 @@ html[data-season="winter"] .combo-personal-cost .combo-cost-val.is-saved {
   color: #6ee7b7;
 }
 
+html[data-season="winter"] .combo-reward-tattoo-btn {
+  background: rgba(125, 180, 212, 0.14);
+  border-color: rgba(168, 206, 236, 0.38);
+}
+
 /* Карточки и модалки: холодный бетон + легкий ледяной блик по верхней кромке */
 html[data-season="winter"] .card,
 html[data-season="winter"] .modal-card,

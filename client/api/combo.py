@@ -611,13 +611,24 @@ def extract_active_battle_info(payload: Optional[Dict[str, Any]]) -> Dict[str, A
         combo_mode = "pacansky"
 
     last_out = str(combo_st.get("lastOutcome") or sess_combo.get("lastOutcome") or "").strip().lower()
+    st_str = str(combo_st.get("status") or sess_combo.get("status") or "").strip().lower()
+    cur_step = int(combo_st.get("currentStep") or sess_combo.get("currentStep") or 0)
+    tot_steps = int(combo_st.get("totalSteps") or sess_combo.get("totalSteps") or 0)
     combo_completed = bool(
         combo_st.get("completed")
         or combo_st.get("isCompleted")
+        or combo_st.get("finished")
+        or combo_st.get("isFinished")
+        or combo_st.get("rewardClaimed")
         or sess_combo.get("completed")
         or sess_combo.get("isCompleted")
+        or sess_combo.get("finished")
+        or sess_combo.get("isFinished")
+        or sess_combo.get("rewardClaimed")
+        or st_str in ("completed", "finished", "done")
         or last_out == "completed"
         or (req_hits > 0 and revealed_count >= req_hits)
+        or (tot_steps > 0 and cur_step >= tot_steps)
     )
 
     return {
@@ -697,6 +708,192 @@ def calculate_personal_combo_cost(
         "weapons_missing": weapons_missing,
         "remaining_steps": len(eff_seq),
     }
+
+
+def _norm_set_label(raw: Any) -> str:
+    s = str(raw or "").strip().lower()
+    for prefix in ("комплект", "набор", "сет"):
+        if s.startswith(prefix):
+            s = s[len(prefix):].strip()
+    return s.strip(' "\'«»„“')
+
+
+def normalize_combo_rewards(
+    raw_rewards: Optional[Dict[str, Any]],
+    *,
+    boss_id: int = 0,
+    boss_name: str = "",
+    owned_tattoos: Optional[Any] = None,
+    tattoo_catalog: Optional[List[Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
+    """Нормализует награды комбо: ресурсы, ключи с босса, сеты наколок с owned/total и шмот."""
+    base = dict(raw_rewards) if isinstance(raw_rewards, dict) else {}
+    owned_set = {int(x) for x in (owned_tattoos or []) if str(x).isdigit()}
+
+    # 1. Ключи с босса
+    keys_out: List[Dict[str, Any]] = []
+    seen_key_bids: set = set()
+
+    def _add_key(k_bid: Any, k_bname: Any, k_cnt: Any, k_icon: Any = None) -> None:
+        cnt = _extract_int_val(k_cnt)
+        if not cnt or cnt <= 0:
+            return
+        bid_int = int(k_bid or boss_id or 0)
+        if bid_int in seen_key_bids:
+            return
+        seen_key_bids.add(bid_int)
+        bname_str = str(k_bname or boss_name or (f"Босс #{bid_int}" if bid_int else "Босс")).strip()
+        keys_out.append({
+            "boss_id": bid_int,
+            "boss_name": bname_str,
+            "count": cnt,
+            "icon": str(k_icon or "assets/icons/keys.webp"),
+        })
+
+    raw_keys = base.get("keys")
+    if isinstance(raw_keys, list):
+        for ke in raw_keys:
+            if isinstance(ke, dict):
+                _add_key(
+                    ke.get("boss_id") or ke.get("bossId") or ke.get("keyBossId"),
+                    ke.get("boss_name") or ke.get("bossName") or ke.get("keyBossName") or ke.get("name"),
+                    ke.get("count") or ke.get("amount") or ke.get("quantity") or 1,
+                    ke.get("icon") or ke.get("iconUrl"),
+                )
+    elif isinstance(raw_keys, dict):
+        _add_key(
+            raw_keys.get("boss_id") or raw_keys.get("bossId") or raw_keys.get("keyBossId"),
+            raw_keys.get("boss_name") or raw_keys.get("bossName") or raw_keys.get("keyBossName") or raw_keys.get("name"),
+            raw_keys.get("count") or raw_keys.get("amount") or raw_keys.get("quantity") or 1,
+            raw_keys.get("icon") or raw_keys.get("iconUrl"),
+        )
+    elif isinstance(raw_keys, (int, float)) and int(raw_keys) > 0:
+        _add_key(
+            base.get("keyBossId") or boss_id,
+            base.get("keyBossName") or boss_name,
+            int(raw_keys),
+        )
+
+    for k_alias in ("key", "bossKey", "bossKeys"):
+        rk = base.get(k_alias)
+        if isinstance(rk, dict):
+            _add_key(
+                rk.get("boss_id") or rk.get("bossId") or rk.get("keyBossId"),
+                rk.get("boss_name") or rk.get("bossName") or rk.get("keyBossName") or rk.get("name"),
+                rk.get("count") or rk.get("amount") or 1,
+                rk.get("icon") or rk.get("iconUrl"),
+            )
+        elif isinstance(rk, list):
+            for ke in rk:
+                if isinstance(ke, dict):
+                    _add_key(
+                        ke.get("boss_id") or ke.get("bossId") or ke.get("keyBossId"),
+                        ke.get("boss_name") or ke.get("bossName") or ke.get("keyBossName") or ke.get("name"),
+                        ke.get("count") or ke.get("amount") or 1,
+                        ke.get("icon") or ke.get("iconUrl"),
+                    )
+
+    for c_entry in (base.get("currencyChoice") or base.get("currencies") or []):
+        if isinstance(c_entry, dict) and str(c_entry.get("type") or c_entry.get("currency") or "").lower() in ("keys", "key"):
+            _add_key(
+                c_entry.get("boss_id") or c_entry.get("bossId") or c_entry.get("keyBossId") or boss_id,
+                c_entry.get("boss_name") or c_entry.get("bossName") or c_entry.get("keyBossName") or boss_name,
+                c_entry.get("amount") or c_entry.get("count") or 1,
+            )
+
+    # Индекс каталога татуировок по нормализованному имени сета
+    sets_by_norm: Dict[str, List[Dict[str, Any]]] = {}
+    if tattoo_catalog is None:
+        try:
+            from core.catalog_cache import get_tattoo_clothing_cache
+            tattoo_catalog = (get_tattoo_clothing_cache() or {}).get("tattoos") or []
+        except Exception:
+            tattoo_catalog = []
+    for t_row in (tattoo_catalog or []):
+        if not isinstance(t_row, dict):
+            continue
+        sn = _norm_set_label(t_row.get("setName"))
+        if sn:
+            sets_by_norm.setdefault(sn, []).append(t_row)
+
+    # 2. Сеты наколок и 3. Шмот/предметы
+    tattoo_sets_out: List[Dict[str, Any]] = []
+    seen_set_names: set = set()
+    items_out: List[Dict[str, Any]] = []
+
+    def _add_tattoo_set(raw_s: Dict[str, Any]) -> None:
+        raw_name = str(raw_s.get("setName") or raw_s.get("name") or raw_s.get("title") or "").strip()
+        norm_name = _norm_set_label(raw_name)
+        sid = str(raw_s.get("setId") or raw_s.get("tattooSetId") or raw_s.get("id") or raw_name or "set")
+        dedup_key = norm_name or sid
+        if not dedup_key or dedup_key in seen_set_names:
+            return
+        seen_set_names.add(dedup_key)
+
+        matched_rows = sets_by_norm.get(norm_name, []) if norm_name else []
+        total_cnt = int(raw_s.get("totalCount") or raw_s.get("total") or raw_s.get("setTotalCount") or len(matched_rows) or 0)
+        if matched_rows:
+            owned_cnt = sum(1 for r in matched_rows if int(r.get("id") or 0) in owned_set)
+            if total_cnt <= 0:
+                total_cnt = len(matched_rows)
+            sample = matched_rows[0]
+            bonus = str(raw_s.get("bonusText") or raw_s.get("bonus") or raw_s.get("setDescription") or sample.get("setDescription") or "")
+            icon = str(raw_s.get("icon") or raw_s.get("previewUrl") or raw_s.get("imageUrl") or sample.get("cardPreviewUrl") or sample.get("rewardPreviewUrl") or "")
+            display_name = raw_name or str(sample.get("setName") or sid)
+        else:
+            owned_cnt = int(raw_s.get("owned") or raw_s.get("ownedCount") or 0)
+            bonus = str(raw_s.get("bonusText") or raw_s.get("bonus") or raw_s.get("setDescription") or "")
+            icon = str(raw_s.get("icon") or raw_s.get("previewUrl") or raw_s.get("imageUrl") or "")
+            display_name = raw_name or sid
+
+        tattoo_sets_out.append({
+            "id": sid,
+            "name": display_name,
+            "owned": owned_cnt,
+            "total": total_cnt,
+            "icon": icon or "assets/PrisonV3/Tattoos/kolsik.png",
+            "bonus": bonus,
+        })
+
+    for s_key in ("tattoo_sets", "tattooSets", "tattooSet", "tattoo_pool", "tattooPool", "set"):
+        sv = base.get(s_key)
+        if isinstance(sv, dict):
+            _add_tattoo_set(sv)
+        elif isinstance(sv, list):
+            for se in sv:
+                if isinstance(se, dict):
+                    _add_tattoo_set(se)
+
+    for it_key in ("items", "loot", "drops"):
+        raw_items = base.get(it_key)
+        if not isinstance(raw_items, list):
+            continue
+        for it in raw_items:
+            if not isinstance(it, dict):
+                continue
+            kind = str(it.get("kind") or it.get("type") or "").strip().lower()
+            if kind in ("keys", "key", "boss_key"):
+                _add_key(
+                    it.get("boss_id") or it.get("bossId") or it.get("keyBossId"),
+                    it.get("boss_name") or it.get("bossName") or it.get("name"),
+                    it.get("count") or it.get("amount") or 1,
+                    it.get("icon") or it.get("iconUrl"),
+                )
+            elif kind in ("tattoo_pool", "tattoo_set", "tattooset", "set") or it.get("tattooSetId") or it.get("setId"):
+                _add_tattoo_set(it)
+            else:
+                items_out.append({
+                    "kind": kind or "item",
+                    "id": it.get("id") or it.get("itemId") or it.get("clothingId") or it.get("cameraId"),
+                    "name": str(it.get("name") or it.get("title") or it.get("setName") or "Предмет"),
+                    "count": max(1, int(it.get("count") or it.get("amount") or 1)),
+                    "icon": str(it.get("icon") or it.get("previewUrl") or it.get("imageUrl") or ""),
+                })
+
+    base["keys"] = keys_out
+    base["tattoo_sets"] = tattoo_sets_out
+    base["items"] = items_out
+    return base
 
 
 def compute_combo_execution_check(
@@ -865,7 +1062,7 @@ def compute_combo_execution_check(
             blocking_message = f"Сейчас идет бой с боссом «{active_bname}»"
     elif is_same_battle and combo_completed:
         blocking_reason = "combo_already_completed"
-        blocking_message = "Комбо в текущем бое уже выполнено"
+        blocking_message = "Комбо в текущем бое уже пробито"
     elif not is_same_battle and daily_limit > 0 and daily_wins >= daily_limit:
         blocking_reason = "daily_limit_reached"
         blocking_message = f"Суточный лимит побед ({daily_wins}/{daily_limit})"

@@ -19,9 +19,10 @@ from client.api.combo import (
     compute_combo_execution_check,
     execute_combo_sequence,
     extract_active_battle_info,
+    normalize_combo_rewards,
     sync_daily_combos_from_game,
 )
-from core.database import get_engine
+from core.database import get_engine, save_player_snapshot
 from core.db.combo_repo import current_msk_date, get_daily_combos, seconds_until_msk_midnight
 from core.db.config_repo import get_skip_combo_confirm, set_skip_combo_confirm
 from core.runtime_registry import get_lifecycle_manager
@@ -113,9 +114,15 @@ def invalidate_combo_user_context(account_id: int) -> None:
     )
 
 
-def _enrich_combo_items(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+def _enrich_combo_items(
+    rows: List[Dict[str, Any]],
+    user_context: Optional[Dict[str, Any]] = None,
+) -> List[Dict[str, Any]]:
     catalog = _load_bosses_catalog()
     by_id = {int(b.get("id") or 0): b for b in catalog if b.get("id") is not None}
+    ctx = user_context if isinstance(user_context, dict) else {}
+    owned_tattoos = ctx.get("owned_tattoos") or []
+    live_combos = ctx.get("live_boss_combos") if isinstance(ctx.get("live_boss_combos"), dict) else {}
     out: List[Dict[str, Any]] = []
     for r in rows:
         bid = int(r.get("boss_id") or 0)
@@ -128,11 +135,21 @@ def _enrich_combo_items(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
             }
             for st in seq
         ]
-        rewards = r.get("rewards") or ((b_meta.get("combos") or {}).get(r.get("combo_mode")) or {})
+        c_mode = str(r.get("combo_mode") or "").strip().lower()
+        live_mode_rewards = ((live_combos.get(str(bid)) or {}).get(c_mode) if isinstance(live_combos.get(str(bid)), dict) else None)
+        cat_mode_rewards = ((b_meta.get("combos") or {}).get(c_mode)) if isinstance(b_meta.get("combos"), dict) else None
+        raw_rewards = live_mode_rewards or r.get("rewards") or cat_mode_rewards or {}
+        boss_name = r.get("boss_name") or b_meta.get("name") or f"Босс #{bid}"
+        rewards = normalize_combo_rewards(
+            raw_rewards,
+            boss_id=bid,
+            boss_name=boss_name,
+            owned_tattoos=owned_tattoos,
+        )
         out.append(
             {
                 **r,
-                "boss_name": r.get("boss_name") or b_meta.get("name") or f"Босс #{bid}",
+                "boss_name": boss_name,
                 "category_id": b_meta.get("categoryId"),
                 "category_name": b_meta.get("categoryName") or "",
                 "rewards": rewards,
@@ -167,6 +184,8 @@ async def _build_combo_user_context(account_id: int) -> Dict[str, Any]:
             "context_ready": False,
             "rubles": None,
             "weapons": {},
+            "owned_tattoos": [],
+            "live_boss_combos": {},
             "melee_cooldowns": {"punchChest": 0, "kickBalls": 0, "pokeEyes": 0, "kneeEar": 0},
             "active_battle": {
                 "boss_id": 0,
@@ -210,6 +229,9 @@ async def _build_combo_user_context(account_id: int) -> Dict[str, Any]:
                     parsed_entry = _extract_boss_ctx_entry(b_item, hub_keys_map, require_owned=True)
                     if parsed_entry is not None:
                         ctx["bosses"][str(bid)] = parsed_entry
+                    b_combos = b_item.get("combos") if isinstance(b_item.get("combos"), dict) else b_item.get("comboModes")
+                    if isinstance(b_combos, dict) and b_combos:
+                        ctx["live_boss_combos"][str(bid)] = b_combos
 
             rt = get_runtime(aid)
             need_rubles = ctx["rubles"] is None
@@ -243,13 +265,28 @@ async def _build_combo_user_context(account_id: int) -> Dict[str, Any]:
                         return None
                     return await _flight_cache.get_or_set(f"boss_list:{aid}", 60.0, lambda: rt.boss_api.get_all_bosses())
 
-                p_res, w_res, boot_res, bosses_res = await asyncio.gather(
+                async def _get_wardrobe_inv_safe():
+                    if not (rt.player_api and hasattr(rt.player_api, "get_wardrobe_inventory")):
+                        return None
+                    try:
+                        return await _flight_cache.get_or_set(
+                            f"wardrobe_inv:{aid}",
+                            600.0,
+                            lambda: rt.player_api.get_wardrobe_inventory(),
+                        )
+                    except Exception:
+                        return None
+
+                p_res, w_res, boot_res, bosses_res, wardrobe_res = await asyncio.gather(
                     _get_player_safe(),
                     _get_weapons_safe(),
                     _get_boot_safe(),
                     _get_all_bosses_safe(),
+                    _get_wardrobe_inv_safe(),
                     return_exceptions=True,
                 )
+                if isinstance(wardrobe_res, dict):
+                    ctx["owned_tattoos"] = [int(x) for x in (wardrobe_res.get("ownedTattoos") or []) if str(x).isdigit()]
 
                 for part_name, part_val in (
                     ("player_me", p_res),
@@ -319,6 +356,9 @@ async def _build_combo_user_context(account_id: int) -> Dict[str, Any]:
                         parsed_entry = _extract_boss_ctx_entry(b_item, eval_keys_map, require_owned=False)
                         if parsed_entry is not None:
                             ctx["bosses"][str(bid)] = parsed_entry
+                        b_combos = b_item.get("combos") if isinstance(b_item.get("combos"), dict) else b_item.get("comboModes")
+                        if isinstance(b_combos, dict) and b_combos:
+                            ctx["live_boss_combos"][str(bid)] = b_combos
                 elif isinstance(boot_res, dict):
                     p_stats = boot_res.get("playerStats") if isinstance(boot_res.get("playerStats"), dict) else None
                     if isinstance(p_stats, dict):
@@ -392,7 +432,7 @@ async def get_combo_daily(
         rows = await get_daily_combos(engine, day_msk=today_msk)
 
     user_context = await _build_combo_user_context(account_id)
-    items = _enrich_combo_items(rows)
+    items = _enrich_combo_items(rows, user_context=user_context)
     for it in items:
         ec = compute_combo_execution_check(it, user_context)
         it["execution_check"] = ec
@@ -439,7 +479,7 @@ async def post_combo_refresh(account_id: int = 1) -> Dict[str, Any]:
     rows = await get_daily_combos(engine, day_msk=today_msk)
     invalidate_combo_user_context(account_id)
     user_context = await _build_combo_user_context(account_id)
-    items = _enrich_combo_items(rows)
+    items = _enrich_combo_items(rows, user_context=user_context)
     for it in items:
         ec = compute_combo_execution_check(it, user_context)
         it["execution_check"] = ec
@@ -522,7 +562,32 @@ async def post_combo_execute(
                 await set_skip_combo_confirm(account_id, True, engine=get_engine())
             except Exception as pref_err:
                 logger.debug("[COMBO] Не удалось сохранить skip_combo_confirm: %s", pref_err)
-        invalidate_subcaches(account_id, "boss_catalog_full", "boss_list", "boss_weapons")
+        invalidate_combo_user_context(account_id)
+        invalidate_subcaches(account_id, "boss_catalog_full", "boss_list", "boss_weapons", "combo_boot", "combo_player", "state")
+        if rt.player_api and hasattr(rt.player_api, "get_me"):
+            try:
+                me_data = await rt.player_api.get_me()
+                if isinstance(me_data, dict) and me_data:
+                    eng = getattr(rt, "db_engine", None) or get_engine()
+                    if eng is not None:
+                        await save_player_snapshot(eng, account_id, me_data)
+                    hub = _get_hub(account_id)
+                    tag = _hub_source_tag(account_id)
+                    prof_slice = hub.get_slice(account_id, "profile", max_age_seconds=3600.0, source_tag=tag)
+                    if prof_slice is not None and isinstance(prof_slice.data, dict):
+                        updated_prof = dict(prof_slice.data)
+                        updated_prof["weapons"] = {
+                            "poisonCount": int(me_data.get("poisonCount") or 0),
+                            "gunshotCount": int(me_data.get("gunshotCount") or 0),
+                            "knifeCount": int(me_data.get("knifeCount") or 0),
+                        }
+                        if me_data.get("rubles") is not None:
+                            res_d = dict(updated_prof.get("resources") or {})
+                            res_d["rubles"] = int(me_data.get("rubles") or 0)
+                            updated_prof["resources"] = res_d
+                        hub.update_slice(account_id, "profile", updated_prof, source_tag=tag)
+            except Exception as prof_err:
+                logger.debug("[COMBO] Не удалось сразу обновить профиль после комбо (account_id=%s): %s", account_id, prof_err)
         _schedule_hub_refresh(account_id, "boss")
         _schedule_hub_refresh(account_id, "profile")
         return {"success": True, **res}
