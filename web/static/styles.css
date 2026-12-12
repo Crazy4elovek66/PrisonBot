@@ -7082,6 +7082,33 @@ svg.ui-svg-icon {
   font-size: 12px;
   color: var(--muted-foreground, #94a3b8);
 }
+.combo-cost-section + .combo-cost-section {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--border, rgba(148, 163, 184, 0.2));
+}
+.combo-personal-cost .combo-cost-val {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.combo-personal-cost .combo-cost-val.is-saved {
+  color: #34d399;
+}
+.combo-saved-badge {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 9999px;
+  background: rgba(16, 185, 129, 0.16);
+  border: 1px solid rgba(16, 185, 129, 0.38);
+  color: #34d399;
+}
+.combo-cost-chip-missing {
+  border-color: rgba(239, 68, 68, 0.45);
+  color: #fca5a5;
+}
 .combo-item-body {
   display: grid;
   grid-template-columns: 1.5fr 1fr 0.9fr;

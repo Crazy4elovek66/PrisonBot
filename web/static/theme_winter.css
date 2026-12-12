@@ -77,6 +77,10 @@ html[data-season="winter"] .combo-active-battle-banner {
   box-shadow: inset 0 1px 0 rgba(168, 206, 236, 0.14);
 }
 
+html[data-season="winter"] .combo-personal-cost .combo-cost-val.is-saved {
+  color: #6ee7b7;
+}
+
 /* Карточки и модалки: холодный бетон + легкий ледяной блик по верхней кромке */
 html[data-season="winter"] .card,
 html[data-season="winter"] .modal-card,

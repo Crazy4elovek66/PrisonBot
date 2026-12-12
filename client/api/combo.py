@@ -550,29 +550,66 @@ def extract_active_battle_info(payload: Optional[Dict[str, Any]]) -> Dict[str, A
     boss_name = str(sess.get("title") or sess.get("bossName") or sess.get("name") or "")
     mode_raw = str(sess.get("mode") or "").strip().lower() or None
 
+    # Уровень 1: явное поле режима комбо в API
     raw_cm = (
         combo_st.get("selectedComboType")
         or combo_st.get("selectedType")
         or combo_st.get("comboMode")
         or combo_st.get("mode")
+        or combo_st.get("difficulty")
         or sess_combo.get("selectedComboType")
         or sess_combo.get("selectedType")
         or sess_combo.get("comboMode")
         or sess_combo.get("mode")
+        or sess_combo.get("difficulty")
         or sess.get("comboMode")
         or sess.get("selectedComboType")
         or payload.get("comboMode")
     )
     combo_mode = normalize_combo_mode(raw_cm)
+    if combo_mode is None and isinstance(raw_cm, int) and raw_cm in (1, 2, 3):
+        combo_mode = {1: "pacansky", 2: "blotnoy", 3: "avtoritetny"}[raw_cm]
 
     revealed = combo_st.get("revealed") if isinstance(combo_st.get("revealed"), list) else sess_combo.get("revealed")
     revealed_count = len(revealed) if isinstance(revealed, list) else int(combo_st.get("revealedCount") or 0)
     req_hits = int(
-        payload.get("comboRequiredHits")
+        combo_st.get("total")
+        or sess_combo.get("total")
+        or payload.get("comboRequiredHits")
         or combo_st.get("required")
         or sess_combo.get("required")
         or 0
     )
+
+    # Уровень 2: детерминированное сопоставление по длине combo.total / наградам для данного boss_id
+    b_meta = None
+    if boss_id > 0:
+        from client.api.boss import _load_bosses_catalog
+        b_meta = next((b for b in _load_bosses_catalog() if int(b.get("id") or 0) == boss_id), None)
+
+    combos_meta = (b_meta or {}).get("combos") if isinstance((b_meta or {}).get("combos"), dict) else None
+    if combo_mode is None and combos_meta:
+        if req_hits > 0:
+            for mk, mv in combos_meta.items():
+                if isinstance(mv, dict) and int(mv.get("length") or 0) == req_hits:
+                    combo_mode = normalize_combo_mode(mk)
+                    break
+        if combo_mode is None:
+            rew_auth = int(
+                (combo_st.get("rewards") or {}).get("authority")
+                if isinstance(combo_st.get("rewards"), dict)
+                else (combo_st.get("authority") or 0)
+            )
+            if rew_auth > 0:
+                for mk, mv in combos_meta.items():
+                    if isinstance(mv, dict) and int(mv.get("authority") or 0) == rew_auth:
+                        combo_mode = normalize_combo_mode(mk)
+                        break
+
+    # Уровень 3: игровой дефолт "pacansky" для 11 комбо-боссов (в игре нельзя снять галочку комбо)
+    if combo_mode is None and boss_id > 0 and combos_meta:
+        combo_mode = "pacansky"
+
     last_out = str(combo_st.get("lastOutcome") or sess_combo.get("lastOutcome") or "").strip().lower()
     combo_completed = bool(
         combo_st.get("completed")
@@ -591,6 +628,74 @@ def extract_active_battle_info(payload: Optional[Dict[str, Any]]) -> Dict[str, A
         "combo_completed": combo_completed,
         "combo_revealed_count": revealed_count,
         "has_pending_reward": bool(payload.get("hasReward", False)),
+    }
+
+
+def calculate_personal_combo_cost(
+    sequence: List[Any],
+    user_context: Optional[Dict[str, Any]],
+    *,
+    revealed_count: int = 0,
+) -> Dict[str, Any]:
+    """Рассчитывает индивидуальные затраты пользователя с учетом инвентаря оружия, КД рукопашки и остатка шагов."""
+    seq = [normalize_combo_step(x) for x in (sequence or []) if str(x or "").strip()]
+    ctx = user_context if isinstance(user_context, dict) else {}
+    melee_cds = ctx.get("melee_cooldowns") if isinstance(ctx.get("melee_cooldowns"), dict) else None
+    base_rubles = int(calculate_combo_cost_rubles(seq, melee_cooldowns=melee_cds).get("total_rubles") or 0)
+
+    rev = max(0, int(revealed_count or 0))
+    eff_seq = seq[rev:] if (rev > 0 and rev <= len(seq)) else ([] if rev > len(seq) else seq)
+    rem_bd = calculate_combo_cost_rubles(eff_seq, melee_cooldowns=melee_cds).get("breakdown") or {}
+
+    need = {
+        "poison": int(rem_bd.get("poison_count") or 0),
+        "gunshot": int(rem_bd.get("gunshot_count") or 0),
+        "knife": int(rem_bd.get("knife_count") or 0),
+    }
+    melee_resets = int(rem_bd.get("melee_resets_count") or 0)
+    melee_reset_rubles = melee_resets * COMBO_MELEE_RESET_COST
+
+    if ctx.get("context_ready") is False or not ctx:
+        return {
+            "available": False,
+            "base_rubles": base_rubles,
+            "personal_rubles": base_rubles,
+            "melee_reset_rubles": melee_reset_rubles,
+            "missing_weapons_rubles": 0,
+            "saved_rubles": 0,
+            "melee_resets": melee_resets,
+            "weapons_to_spend": {"poison": 0, "gunshot": 0, "knife": 0},
+            "weapons_missing": {"poison": 0, "gunshot": 0, "knife": 0},
+            "remaining_steps": len(eff_seq),
+        }
+
+    weapons = ctx.get("weapons") if isinstance(ctx.get("weapons"), dict) else {}
+    weapons_to_spend: Dict[str, int] = {}
+    weapons_missing: Dict[str, int] = {}
+    missing_weapons_rubles = 0
+
+    for w in ("poison", "gunshot", "knife"):
+        owned = max(0, int(weapons.get(w) or 0))
+        nw = need[w]
+        weapons_to_spend[w] = min(owned, nw)
+        miss = max(0, nw - owned)
+        weapons_missing[w] = miss
+        missing_weapons_rubles += miss * COMBO_WEAPON_COSTS[w]
+
+    personal_rubles = melee_reset_rubles + missing_weapons_rubles
+    saved_rubles = max(0, base_rubles - personal_rubles)
+
+    return {
+        "available": True,
+        "base_rubles": base_rubles,
+        "personal_rubles": personal_rubles,
+        "melee_reset_rubles": melee_reset_rubles,
+        "missing_weapons_rubles": missing_weapons_rubles,
+        "saved_rubles": saved_rubles,
+        "melee_resets": melee_resets,
+        "weapons_to_spend": weapons_to_spend,
+        "weapons_missing": weapons_missing,
+        "remaining_steps": len(eff_seq),
     }
 
 
@@ -673,9 +778,16 @@ def compute_combo_execution_check(
     keys_required = 0 if is_same_battle else total_keys_need
     keys_owned = int(owned_keys_raw or 0) if owned_keys_raw is not None else 0
 
+    personal_cost = calculate_personal_combo_cost(
+        seq,
+        ctx,
+        revealed_count=(revealed_cnt if is_same_battle else 0),
+    )
+
     if context_ready is False:
         return {
             "required": required,
+            "personal_cost": personal_cost,
             "missing_resources": [],
             "has_enough_resources": False,
             "has_enough_keys": False,
@@ -758,6 +870,7 @@ def compute_combo_execution_check(
 
     return {
         "required": required,
+        "personal_cost": personal_cost,
         "missing_resources": missing_resources,
         "has_enough_resources": has_enough_resources,
         "has_enough_keys": has_enough_keys,

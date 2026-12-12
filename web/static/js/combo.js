@@ -177,9 +177,67 @@ function _renderComboCostHtml(item) {
   if (bd.gunshot_count) chips.push(`<span class="combo-cost-chip" title="Самопал">${_comboIconHtml("gunshot", "Самопал")}<span>x${Number(bd.gunshot_count)}</span></span>`);
   if (bd.knife_count) chips.push(`<span class="combo-cost-chip" title="Финка">${_comboIconHtml("knife", "Финка")}<span>x${Number(bd.knife_count)}</span></span>`);
   if (bd.melee_resets_count) chips.push(`<span class="combo-cost-chip" title="Сброс перезарядки рукопашки (3 руб. за удар)" aria-label="Сброс перезарядки рукопашки">${_comboMeleeResetSvg()}<span>x${Number(bd.melee_resets_count)}</span></span>`);
+
+  const baseHtml = `
+    <div class="combo-cost-section">
+      <div class="combo-col-label">Базовые затраты</div>
+      <div class="combo-cost-val" title="Теоретическая базовая стоимость с нуля">${total} ${_comboIconHtml("rubles", "руб.")}</div>
+      ${chips.length ? `<div class="combo-cost-sub">${chips.join("")}</div>` : ""}
+    </div>
+  `;
+
+  const ec = (item.execution_check && typeof item.execution_check === "object") ? item.execution_check : {};
+  const pc = (item.personal_cost && typeof item.personal_cost === "object") ? item.personal_cost : ec.personal_cost;
+  if (!pc || pc.available !== true) {
+    return baseHtml;
+  }
+
+  const totalSteps = (Array.isArray(item.steps_labeled) && item.steps_labeled.length)
+    ? item.steps_labeled.length
+    : Number((item.rewards && item.rewards.length) || 0);
+  const isSameActive = ec.is_same_active_battle === true || ec.is_same_battle === true;
+  const remSteps = Number(pc.remaining_steps ?? totalSteps);
+  const personalTitle = (isSameActive && totalSteps > 0 && remSteps < totalSteps)
+    ? "Твои затраты (остаток)"
+    : "Твои затраты";
+  const pRub = Number(pc.personal_rubles || 0);
+  const savedRub = Number(pc.saved_rubles || 0);
+  const savedBadge = savedRub > 0
+    ? `<span class="combo-saved-badge" title="Экономия за счет оружия в наличии">-${savedRub} руб.</span>`
+    : "";
+
+  const pChips = [];
+  const toSpend = pc.weapons_to_spend || {};
+  const missing = pc.weapons_missing || {};
+  if (Number(toSpend.poison || 0) > 0) {
+    pChips.push(`<span class="combo-cost-chip" title="Яд из инвентаря">${_comboIconHtml("poison", "Яд")}<span>x${Number(toSpend.poison)}</span></span>`);
+  }
+  if (Number(toSpend.gunshot || 0) > 0) {
+    pChips.push(`<span class="combo-cost-chip" title="Самопал из инвентаря">${_comboIconHtml("gunshot", "Самопал")}<span>x${Number(toSpend.gunshot)}</span></span>`);
+  }
+  if (Number(toSpend.knife || 0) > 0) {
+    pChips.push(`<span class="combo-cost-chip" title="Финка из инвентаря">${_comboIconHtml("knife", "Финка")}<span>x${Number(toSpend.knife)}</span></span>`);
+  }
+  if (Number(pc.melee_resets || 0) > 0) {
+    pChips.push(`<span class="combo-cost-chip" title="Сбросы перезарядки рукопашки">${_comboMeleeResetSvg()}<span>x${Number(pc.melee_resets)}</span></span>`);
+  }
+  for (const [wk, wLabel] of [["poison", "Яд"], ["gunshot", "Самопал"], ["knife", "Финка"]]) {
+    const missN = Number(missing[wk] || 0);
+    if (missN > 0) {
+      pChips.push(`<span class="combo-cost-chip combo-cost-chip-missing" title="Не хватает в инвентаре">${_comboIconHtml(wk, wLabel)}<span>не хватает x${missN}</span></span>`);
+    }
+  }
+
   return `
-    <div class="combo-cost-val" title="Итого затрат в рублях">${total} ${_comboIconHtml("rubles", "руб.")}</div>
-    ${chips.length ? `<div class="combo-cost-sub">${chips.join("")}</div>` : ""}
+    ${baseHtml}
+    <div class="combo-cost-section combo-personal-cost">
+      <div class="combo-col-label">${personalTitle}</div>
+      <div class="combo-cost-val ${savedRub > 0 ? "is-saved" : ""}" title="Реальные затраты в рублях для этого аккаунта">
+        <span>${pRub} ${_comboIconHtml("rubles", "руб.")}</span>
+        ${savedBadge}
+      </div>
+      ${pChips.length ? `<div class="combo-cost-sub">${pChips.join("")}</div>` : ""}
+    </div>
   `;
 }
 
@@ -366,7 +424,6 @@ function renderComboDailyList() {
               <div class="combo-rewards-wrap">${_renderComboRewardsHtml(it.rewards)}</div>
             </div>
             <div class="combo-col">
-              <div class="combo-col-label">Затраты</div>
               ${_renderComboCostHtml(it)}
             </div>
           </div>

@@ -372,7 +372,9 @@ async def get_combo_daily(
     user_context = await _build_combo_user_context(account_id)
     items = _enrich_combo_items(rows)
     for it in items:
-        it["execution_check"] = compute_combo_execution_check(it, user_context)
+        ec = compute_combo_execution_check(it, user_context)
+        it["execution_check"] = ec
+        it["personal_cost"] = ec.get("personal_cost")
     if only_solved:
         items = [it for it in items if it.get("is_solved")]
 
@@ -417,7 +419,9 @@ async def post_combo_refresh(account_id: int = 1) -> Dict[str, Any]:
     user_context = await _build_combo_user_context(account_id)
     items = _enrich_combo_items(rows)
     for it in items:
-        it["execution_check"] = compute_combo_execution_check(it, user_context)
+        ec = compute_combo_execution_check(it, user_context)
+        it["execution_check"] = ec
+        it["personal_cost"] = ec.get("personal_cost")
     return {
         "success": bool(res.get("success", True)),
         "day_msk": today_msk,

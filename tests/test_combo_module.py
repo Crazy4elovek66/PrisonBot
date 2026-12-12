@@ -1841,4 +1841,177 @@ async def test_combo_real_weapons_and_melee_cooldowns_parsing(monkeypatch):
     combo_router.invalidate_combo_user_context(109)
 
 
+def test_extract_active_battle_combo_mode_levels_and_default():
+    """Проверяет 3-уровневое определение combo_mode в extract_active_battle_info() и разблокировку ровно 1 карточки Пресса."""
+    from client.api.combo import compute_combo_execution_check, extract_active_battle_info
+
+    # Уровень 1: явное поле
+    ab_exp = extract_active_battle_info({
+        "session": {"bossId": 25, "title": "Пресс", "mode": "pacansky"},
+        "combo": {"selectedComboType": "avtoritetny", "revealed": ["poison"]},
+    })
+    assert ab_exp["combo_mode"] == "avtoritetny"
+    assert ab_exp["combo_revealed_count"] == 1
+
+    # Уровень 2: по длине combo.total для Пресса (14=pacansky, 18=blotnoy, 25=avtoritetny)
+    assert extract_active_battle_info({"session": {"bossId": 25, "title": "Пресс"}, "combo": {"total": 14, "revealed": []}})["combo_mode"] == "pacansky"
+    assert extract_active_battle_info({"session": {"bossId": 25, "title": "Пресс"}, "combo": {"total": 18, "revealed": []}})["combo_mode"] == "blotnoy"
+    assert extract_active_battle_info({"session": {"bossId": 25, "title": "Пресс"}, "combo": {"total": 25, "revealed": []}})["combo_mode"] == "avtoritetny"
+
+    # Уровень 3: дефолт "pacansky" для комбо-босса (id=25 Пресс), когда ни явного поля, ни total нет
+    ab_def = extract_active_battle_info({"session": {"bossId": 25, "title": "Пресс", "mode": "pacansky"}, "hasReward": False})
+    assert ab_def["combo_mode"] == "pacansky"
+
+    # Обычный босс без комбо (например id=1 Кирпич) -> combo_mode остается None
+    ab_plain = extract_active_battle_info({"session": {"bossId": 1, "title": "Кирпич", "mode": "pacansky"}})
+    assert ab_plain["combo_mode"] is None
+
+    # При активном бое с Прессом ровно 1 из 3 карточек имеет is_same_active_battle=True
+    ctx = {
+        "context_ready": True,
+        "rubles": 100,
+        "weapons": {"poison": 56, "gunshot": 122, "knife": 25},
+        "active_battle": ab_def,
+        "bosses": {"25": {"owned_keys": 5, "required_keys": 1, "daily_wins": 0, "daily_limit": 7}},
+    }
+    matches = [
+        compute_combo_execution_check({"boss_id": 25, "boss_name": "Пресс", "combo_mode": m, "sequence": ["poison"]}, ctx)["is_same_active_battle"]
+        for m in ("pacansky", "blotnoy", "avtoritetny")
+    ]
+    assert matches == [True, False, False]
+
+
+def test_calculate_personal_combo_cost_and_rubles_check():
+    """Проверяет динамический расчет personal_cost, экономию и проверку рублей <= melee_reset_rubles."""
+    from client.api.combo import calculate_personal_combo_cost, compute_combo_execution_check
+
+    # Пресс Авторитетный: Яд x2 (36), Самопал x4 (20), Финка x4 (16), Сброс КД x11 (33) -> base=105
+    seq = (
+        ["poison", "poison", "gunshot", "gunshot", "gunshot", "gunshot", "knife", "knife", "knife", "knife"]
+        + ["punchChest"] * 12  # 1-й бесплатно + 11 сбросов = 33 руб.
+    )
+
+    # 1. Все оружие есть в наличии -> personal_rubles == 33, saved_rubles == 72, rubles=33 хватает!
+    ctx_full = {
+        "context_ready": True,
+        "rubles": 33,
+        "weapons": {"poison": 56, "gunshot": 122, "knife": 25},
+        "melee_cooldowns": {"punchChest": 0, "kickBalls": 0, "pokeEyes": 0, "kneeEar": 0},
+        "active_battle": {"boss_id": 0, "combo_mode": None, "has_pending_reward": False},
+        "bosses": {"25": {"owned_keys": 5, "required_keys": 1, "required_combo_keys": {"avtoritetny": 1}, "daily_wins": 0, "daily_limit": 7}},
+    }
+    pc_full = calculate_personal_combo_cost(seq, ctx_full)
+    assert pc_full["available"] is True
+    assert pc_full["base_rubles"] == 105
+    assert pc_full["personal_rubles"] == 33
+    assert pc_full["melee_reset_rubles"] == 33
+    assert pc_full["missing_weapons_rubles"] == 0
+    assert pc_full["saved_rubles"] == 72
+    assert pc_full["weapons_to_spend"] == {"poison": 2, "gunshot": 4, "knife": 4}
+    assert pc_full["weapons_missing"] == {"poison": 0, "gunshot": 0, "knife": 0}
+
+    ec_full = compute_combo_execution_check({"boss_id": 25, "boss_name": "Пресс", "combo_mode": "avtoritetny", "sequence": seq}, ctx_full)
+    assert ec_full["has_enough_resources"] is True
+    assert ec_full["can_execute"] is True
+    assert ec_full["personal_cost"]["personal_rubles"] == 33
+
+    # 2. Частичное наличие оружия (1 Яд из 2) -> weapons_to_spend.poison=1, missing.poison=1, +18 руб.
+    ctx_part = {**ctx_full, "weapons": {"poison": 1, "gunshot": 4, "knife": 4}}
+    pc_part = calculate_personal_combo_cost(seq, ctx_part)
+    assert pc_part["weapons_to_spend"]["poison"] == 1
+    assert pc_part["weapons_missing"]["poison"] == 1
+    assert pc_part["missing_weapons_rubles"] == 18
+    assert pc_part["personal_rubles"] == 33 + 18
+
+    # 3. Совпадающий активный бой с revealed=6 -> считаются только оставшиеся шаги sequence[6:]
+    pc_rem = calculate_personal_combo_cost(seq, ctx_full, revealed_count=6)
+    assert pc_rem["remaining_steps"] == len(seq) - 6
+    assert pc_rem["weapons_to_spend"] == {"poison": 0, "gunshot": 0, "knife": 4}
+
+
+def test_combo_ui_renders_base_and_personal_costs(tmp_path):
+    """Проверяет рендер блоков 'Базовые затраты' и 'Твои затраты' в combo.js."""
+    import shutil
+    import subprocess
+    from pathlib import Path
+
+    node_bin = shutil.which("node")
+    if not node_bin:
+        pytest.skip("node not found")
+
+    root = Path(__file__).resolve().parents[1]
+    probe_code = f'''
+const fs = require("fs");
+const vm = require("vm");
+const comboCode = fs.readFileSync({str(root / "web" / "static" / "js" / "combo.js")!r}, "utf8");
+function makeEl(id) {{
+  const cls = new Set(id === "sec-combo" ? ["active"] : []);
+  return {{
+    id, innerHTML: "", textContent: "", value: "", checked: false, disabled: false,
+    style: {{ display: "none" }}, dataset: {{}},
+    classList: {{ add: (c) => cls.add(c), remove: (c) => cls.delete(c), contains: (c) => cls.has(c) }},
+    addEventListener(){{}}, querySelectorAll(){{ return []; }}, getAttribute(){{ return null; }},
+  }};
+}}
+const dom = {{
+  "combo-active-battle-banner": makeEl("combo-active-battle-banner"),
+  "combo-daily-list": makeEl("combo-daily-list"),
+  "combo-day-title": makeEl("combo-day-title"),
+  "sec-combo": makeEl("sec-combo"),
+}};
+const sandbox = {{
+  document: {{ readyState: "complete", getElementById: (id) => dom[id] || makeEl(id), querySelectorAll: () => [], addEventListener(){{}} }},
+  localStorage: {{ getItem: () => null, setItem(){{}} }},
+  escapeHtml: (s) => String(s ?? ""),
+  formatNum: (n) => String(n),
+  showToast(){{}},
+  setInterval: () => 1, clearInterval(){{}}, setTimeout: () => 1, clearTimeout(){{}},
+  apiFetch: async () => ({{
+    success: true,
+    day_msk: "2026-12-12",
+    seconds_until_reset: 1200,
+    user_context: {{ account_id: 1, context_ready: true, active_battle: {{ boss_id: 0 }} }},
+    items: [{{
+      boss_id: 25,
+      boss_name: "Пресс",
+      combo_mode: "avtoritetny",
+      is_solved: true,
+      cost_rubles: 105,
+      cost_breakdown: {{ poison_count: 2, gunshot_count: 4, knife_count: 4, melee_resets_count: 11 }},
+      rewards: {{ authority: 15000, length: 25 }},
+      steps_labeled: [{{ step: "poison", label: "Яд" }}],
+      personal_cost: {{
+        available: true,
+        base_rubles: 105,
+        personal_rubles: 33,
+        saved_rubles: 72,
+        melee_resets: 11,
+        weapons_to_spend: {{ poison: 2, gunshot: 4, knife: 4 }},
+        weapons_missing: {{ poison: 0, gunshot: 0, knife: 0 }},
+        remaining_steps: 25,
+      }},
+      execution_check: {{ blocking_reason: null, can_execute: true }},
+    }}],
+  }}),
+  console,
+}};
+(async () => {{
+  vm.runInNewContext(comboCode, sandbox);
+  await sandbox.loadComboDaily();
+  const out = dom["combo-daily-list"].innerHTML;
+  if (!out.includes("Базовые затраты") || !out.includes("Твои затраты")) {{
+    throw new Error("Expected both Базовые затраты and Твои затраты, got: " + out);
+  }}
+  if (!out.includes("33") || !out.includes("-72 руб.")) {{
+    throw new Error("Expected personal rubles 33 and savings -72, got: " + out);
+  }}
+}})().catch((e) => {{ console.error(e); process.exit(1); }});
+'''
+    probe_file = tmp_path / "combo_personal_cost_probe.js"
+    probe_file.write_text(probe_code, encoding="utf-8")
+    proc = subprocess.run([node_bin, str(probe_file)], capture_output=True, text=True, encoding="utf-8")
+    assert proc.returncode == 0, f"combo personal cost probe failed: {proc.stderr}\n{proc.stdout}"
+
+
+
 
