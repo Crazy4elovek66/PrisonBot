@@ -4186,3 +4186,243 @@ async def test_boss_bootstrap_single_flight_and_short_ttl():
     r3 = await api.get_bootstrap(force=True)
     assert calls == 2
     assert r3["calls"] == 2
+
+
+@pytest.mark.asyncio
+async def test_boss_preset_pending_reward_claims_and_retries_once():
+    """При 400 PENDING_REWARD на шаге пресета воркер забирает награду и повторяет призыв босса 1 раз без зацикливания."""
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from core.database import init_db, get_session
+    from core.models import BossPreset, BotConfig
+    from workers.boss_worker import BossWorker
+
+    engine = await create_test_pg_engine()
+    await init_db(engine)
+    await ensure_test_account(engine, 1)
+
+    try:
+        async with get_session(engine) as session:
+            session.add(BotConfig(account_id=1, auto_boss_enabled=False))
+            session.add(
+                BossPreset(
+                    account_id=1,
+                    name="Тч",
+                    is_running=True,
+                    daily_enabled=False,
+                    items=[{"bossId": 1, "bossName": "Кирпич", "mode": "pacansky", "count": 1}],
+                    current_step_index=0,
+                )
+            )
+            await session.commit()
+
+        start_calls = 0
+        claim_calls = 0
+
+        async def _start_battle(boss_id, mode="pacansky", **kwargs):
+            nonlocal start_calls
+            start_calls += 1
+            if start_calls == 1:
+                req = httpx.Request("POST", "https://game.test/api/boss/start-attack")
+                resp = httpx.Response(
+                    400,
+                    json={"success": False, "code": "PENDING_REWARD", "message": "Reward not claimed"},
+                    request=req,
+                )
+                raise httpx.HTTPStatusError("400 PENDING_REWARD", request=req, response=resp)
+            return {"success": True, "session": {"bossId": boss_id, "mode": mode, "currentHp": 1000, "maxHp": 1000}}
+
+        async def _get_bootstrap(force=False):
+            if force and claim_calls == 0:
+                return {
+                    "state": "reward",
+                    "unclaimedRewards": [{"claimId": "cid_pending_1", "bossId": 1}],
+                    "playerStats": {"dailyWins": {}},
+                }
+            return {"state": "idle", "playerStats": {"dailyWins": {}}}
+
+        async def _claim_reward(cid=None):
+            nonlocal claim_calls
+            claim_calls += 1
+            return {"success": True, "victory": True, "rewards": []}
+
+        boss_api = SimpleNamespace(
+            get_bootstrap=AsyncMock(side_effect=_get_bootstrap),
+            get_all_bosses=AsyncMock(return_value=[{"id": 1, "name": "Кирпич", "dailyLimit": 7, "modes": {"pacansky": {"hp": 1000}}}]),
+            get_weapons=AsyncMock(return_value={}),
+            claim_reward=AsyncMock(side_effect=_claim_reward),
+            start_battle=AsyncMock(side_effect=_start_battle),
+        )
+        worker = BossWorker(
+            account_id=1,
+            boss_api=boss_api,
+            player_api=SimpleNamespace(init_player=AsyncMock(return_value={"currencies": {}})),
+            db_engine=engine,
+            enable_jitter=False,
+        )
+        res = await worker.run_cycle()
+        assert claim_calls >= 1
+        assert start_calls == 2
+        assert len(res["summoned_bosses"]) == 1
+        assert res["summoned_bosses"][0]["bossId"] == 1
+    finally:
+        await dispose_test_pg_engine(engine)
+
+
+@pytest.mark.asyncio
+async def test_brigade_boss_not_in_guild_cache_per_account_no_breaker_spam():
+    """Ошибка отсутствия бригады для #65 кэшируется per-account, пропускает бригадные боссы без спама и не влияет на #66."""
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from sqlalchemy import select
+    from client.api.boss import clear_account_not_in_guild, is_account_not_in_guild
+    from core.database import init_db, get_session
+    from core.models import ActionLog, BotConfig
+    from workers.boss_worker import BossWorker
+    from workers.boss.summon import _GUILD_REQUIRED_BOSS_MODES
+
+    engine = await create_test_pg_engine()
+    await init_db(engine)
+    await ensure_test_account(engine, 65)
+    await ensure_test_account(engine, 66)
+    clear_account_not_in_guild(65)
+    clear_account_not_in_guild(66)
+    _GUILD_REQUIRED_BOSS_MODES.discard((99, "pacansky"))
+
+    try:
+        async with get_session(engine) as session:
+            session.add(BotConfig(account_id=65, auto_boss_enabled=True, boss_targets=[{"bossId": 99, "mode": "pacansky", "limit": 7}]))
+            session.add(BotConfig(account_id=66, auto_boss_enabled=True, boss_targets=[{"bossId": 99, "mode": "pacansky", "limit": 7}]))
+            await session.commit()
+
+        start_65 = 0
+
+        async def _start_65(boss_id, mode="pacansky", **kwargs):
+            nonlocal start_65
+            start_65 += 1
+            req = httpx.Request("POST", "https://game.test/api/boss/start-attack")
+            resp = httpx.Response(400, json={"success": False, "message": "Для атаки этого босса нужно состоять в бригаде"}, request=req)
+            raise httpx.HTTPStatusError("400 not_in_guild", request=req, response=resp)
+
+        api_65 = SimpleNamespace(
+            get_bootstrap=AsyncMock(return_value={"state": "idle", "playerStats": {"dailyWins": {}}}),
+            get_all_bosses=AsyncMock(return_value=[{"id": 99, "name": "Бригадный Босс", "dailyLimit": 7, "modes": {"pacansky": {"hp": 1000}}}]),
+            get_weapons=AsyncMock(return_value={}),
+            start_battle=AsyncMock(side_effect=_start_65),
+        )
+        w65 = BossWorker(account_id=65, boss_api=api_65, player_api=SimpleNamespace(), db_engine=engine, enable_jitter=False)
+
+        await w65.run_cycle()
+        assert start_65 == 1
+        assert is_account_not_in_guild(65) is True
+        assert is_account_not_in_guild(66) is False
+
+        # Повторный тик #65 не делает HTTP-запрос старта боя и не пишет boss_buy_circuit_breaker
+        await w65.run_cycle()
+        assert start_65 == 1
+
+        async with get_session(engine) as session:
+            breakers = (
+                await session.execute(
+                    select(ActionLog).where(ActionLog.account_id == 65, ActionLog.action_type == "boss_buy_circuit_breaker")
+                )
+            ).scalars().all()
+            assert breakers == []
+
+        # Аккаунт #66 в бригаде не затронут кэшем #65 и спокойно запускает бой
+        api_66 = SimpleNamespace(
+            get_bootstrap=AsyncMock(return_value={"state": "idle", "playerStats": {"dailyWins": {}}}),
+            get_all_bosses=AsyncMock(return_value=[{"id": 99, "name": "Бригадный Босс", "dailyLimit": 7, "modes": {"pacansky": {"hp": 1000}}}]),
+            get_weapons=AsyncMock(return_value={}),
+            start_battle=AsyncMock(return_value={"success": True, "session": {"bossId": 99, "mode": "pacansky", "currentHp": 1000, "maxHp": 1000}}),
+        )
+        w66 = BossWorker(account_id=66, boss_api=api_66, player_api=SimpleNamespace(), db_engine=engine, enable_jitter=False)
+        res66 = await w66.run_cycle()
+        assert len(res66["summoned_bosses"]) == 1
+    finally:
+        clear_account_not_in_guild(65)
+        clear_account_not_in_guild(66)
+        _GUILD_REQUIRED_BOSS_MODES.discard((99, "pacansky"))
+        await dispose_test_pg_engine(engine)
+
+
+@pytest.mark.asyncio
+async def test_manual_boss_start_inflight_lock_and_wardrobe_error_message(monkeypatch):
+    """Проверка per-account блокировки дабл-клика ручного старта боя и реальной причины ошибки в wardrobe_equip_tattoo_set."""
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from sqlalchemy import select
+    from core.database import init_db, get_session
+    from core.models import ActionLog
+    import web.routers.bosses as bosses_router
+    import web.routers.wardrobe as wardrobe_router
+
+    engine = await create_test_pg_engine()
+    await init_db(engine)
+    await ensure_test_account(engine, 88)
+
+    bosses_router._MANUAL_BOSS_START_INFLIGHT.clear()
+    bosses_router._MANUAL_BOSS_START_LAST_TS.clear()
+
+    try:
+        start_calls = 0
+
+        async def _slow_start(boss_id, mode="pacansky", **kwargs):
+            nonlocal start_calls
+            start_calls += 1
+            await asyncio.sleep(0.05)
+            return {"success": True, "session": {"bossId": boss_id}}
+
+        rt_boss = SimpleNamespace(
+            boss_api=SimpleNamespace(start_battle=AsyncMock(side_effect=_slow_start)),
+            player_api=SimpleNamespace(
+                equip_tattoo_set=AsyncMock(return_value={"success": False, "message": "Наколка не найдена в гардеробе"})
+            ),
+            db_engine=engine,
+            boss_worker=None,
+            scheduler_controller=None,
+        )
+        logged_actions = []
+
+        async def _fake_log_action(acc_id, action_type, endpoint, status_code, success, details):
+            logged_actions.append({
+                "account_id": acc_id,
+                "action_type": action_type,
+                "endpoint": endpoint,
+                "status_code": status_code,
+                "success": success,
+                "details": details,
+            })
+
+        monkeypatch.setattr(bosses_router, "get_runtime", lambda acc_id: rt_boss)
+        monkeypatch.setattr(wardrobe_router, "get_runtime", lambda acc_id: rt_boss)
+        monkeypatch.setattr(wardrobe_router, "_log_action", _fake_log_action)
+
+        r1, r2 = await asyncio.gather(
+            bosses_router.action_boss_start({"bossId": 1, "mode": "pacansky"}, account_id=88),
+            bosses_router.action_boss_start({"bossId": 1, "mode": "pacansky"}, account_id=88),
+        )
+        assert start_calls == 1
+        assert {r1.get("success"), r2.get("success")} == {True, False}
+        assert (r1.get("code") == "start_in_progress") or (r2.get("code") == "start_in_progress")
+
+        res_w = await wardrobe_router.action_wardrobe_equip(
+            {
+                "kind": "tattoo_set",
+                "action": "equip",
+                "zonesMap": {"1": {"tattooId": 77, "imageUrl": "https://img/77.png"}},
+            },
+            account_id=88,
+        )
+        assert res_w["success"] is False
+        assert "Наколка не найдена" in res_w["message"]
+
+        w_logs = [x for x in logged_actions if x["action_type"] == "wardrobe_equip_tattoo_set"]
+        assert len(w_logs) >= 1
+        assert w_logs[-1]["details"].get("error") == "Наколка не найдена в гардеробе"
+    finally:
+        bosses_router._MANUAL_BOSS_START_INFLIGHT.clear()
+        bosses_router._MANUAL_BOSS_START_LAST_TS.clear()
+        await dispose_test_pg_engine(engine)
+

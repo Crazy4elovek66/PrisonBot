@@ -824,6 +824,17 @@ def register_pending_auth_cleanup_job(scheduler: AsyncIOScheduler, db_engine: An
     return job_id
 
 
+def compute_midnight_auto_interactions_slot(account_id: int) -> tuple[int, int]:
+    """Возвращает (minute, second) в окне 00:00:15..00:03:55 МСК для плавного старта авто-взаимодействий."""
+    offset_sec = 15 + ((int(account_id) * 11) % 221)
+    return offset_sec // 60, offset_sec % 60
+
+
+def compute_midnight_account_second(account_id: int, salt: int = 0) -> int:
+    """Возвращает детерминированную секунду (0..59) для разброса полуночных задач по account_id."""
+    return (int(account_id) * 7 + int(salt)) % 60
+
+
 def register_account_jobs(
     scheduler: AsyncIOScheduler,
     *,
@@ -935,11 +946,13 @@ def register_account_jobs(
     )
 
     msk_tz = timezone(timedelta(hours=3))
-    tp_sec = (acc_id * 3) % 45
+    tp_sec = compute_midnight_account_second(acc_id, salt=2)
+    podogrev_sec = compute_midnight_account_second(acc_id, salt=3)
+    ai_min, ai_sec = compute_midnight_auto_interactions_slot(acc_id)
     for cron_id, fn, h, m, s, cname in (
         (f"acc_{acc_id}_daily_toilet_paper_msk", routine_worker.claim_daily_toilet_paper_if_ready, 0, 1, tp_sec, "Daily Toilet Paper 00:01 MSK"),
-        (f"acc_{acc_id}_daily_podogrev_send_msk", routine_worker.send_podogrev_if_ready, 0, 0, 5 + (acc_id % 15), "Daily Podogrev Send 00:00:05 MSK"),
-        (f"acc_{acc_id}_daily_auto_interactions_msk", routine_worker.process_auto_interactions, 0, 0, 10 + (acc_id % 15), "Daily Auto Interactions 00:00:10 MSK"),
+        (f"acc_{acc_id}_daily_podogrev_send_msk", routine_worker.send_podogrev_if_ready, 0, 0, podogrev_sec, "Daily Podogrev Send 00:00 MSK"),
+        (f"acc_{acc_id}_daily_auto_interactions_msk", routine_worker.process_auto_interactions, 0, ai_min, ai_sec, f"Daily Auto Interactions 00:{ai_min:02d}:{ai_sec:02d} MSK"),
     ):
         scheduler.add_job(
             fn,

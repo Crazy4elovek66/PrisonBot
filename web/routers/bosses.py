@@ -9,6 +9,7 @@ import time
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, status
+import httpx
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel
 from sqlalchemy import delete, func, select, update
@@ -849,6 +850,23 @@ async def action_boss_hit(payload: Dict[str, Any] = Body(...), account_id: int =
         _schedule_hub_refresh(account_id, "boss", "profile")
 
 
+_MANUAL_BOSS_START_INFLIGHT: set[int] = set()
+_MANUAL_BOSS_START_LAST_TS: Dict[int, float] = {}
+MANUAL_BOSS_START_COOLDOWN_SEC = 2.0
+
+
+def _is_session_already_active_error(err_or_res: Any) -> bool:
+    """Распознает ошибку сервера о том, что бой с боссом уже активен."""
+    if isinstance(err_or_res, dict):
+        msg = str(err_or_res.get("message") or err_or_res.get("error") or err_or_res.get("detail") or "").lower()
+        code = str(err_or_res.get("code") or "").lower()
+        return "session already active" in msg or "already active" in msg or code == "session_already_active"
+    resp = getattr(err_or_res, "response", None)
+    body = str(getattr(resp, "text", "") or "") if resp is not None else ""
+    combined = f"{err_or_res} {body}".lower()
+    return "session already active" in combined or "already active" in combined
+
+
 @router.post("/actions/boss/start")
 async def action_boss_start(payload: Dict[str, Any] = Body(...), account_id: int = 1) -> Dict[str, Any]:
     """Ручной призыв / запуск боя с боссом."""
@@ -880,11 +898,32 @@ async def action_boss_start(payload: Dict[str, Any] = Body(...), account_id: int
         reason = b_meta.get("unlockReason") or "Босс временно заблокирован"
         raise HTTPException(status_code=400, detail=reason)
 
+    now_m = time.monotonic()
+    if account_id in _MANUAL_BOSS_START_INFLIGHT or (now_m - _MANUAL_BOSS_START_LAST_TS.get(account_id, 0.0)) < MANUAL_BOSS_START_COOLDOWN_SEC:
+        return {
+            "success": False,
+            "code": "start_in_progress",
+            "already_in_progress": True,
+            "message": "Запуск боя уже выполняется, подождите 2 сек.",
+        }
+
+    _MANUAL_BOSS_START_INFLIGHT.add(account_id)
     try:
         if combo_mode:
             res = await boss_api.start_battle(int(boss_id), str(mode), combo_mode=combo_mode)
         else:
             res = await boss_api.start_battle(int(boss_id), str(mode))
+        if isinstance(res, dict) and res.get("success") is False:
+            if _is_session_already_active_error(res):
+                await _log_action(account_id, "manual_boss_start", "/api/boss/start-attack", 400, False, {
+                    "bossId": boss_id, "mode": mode, "error": "Бой уже идет", "raw": res
+                })
+                return {"success": False, "code": "session_already_active", "message": "Бой уже идет"}
+            err_text = str(res.get("message") or res.get("error") or "Не удалось запустить бой")
+            await _log_action(account_id, "manual_boss_start", "/api/boss/start-attack", 400, False, {
+                "bossId": boss_id, "mode": mode, "error": err_text
+            })
+            return {"success": False, "message": err_text, "result": res}
         await _log_action(account_id, "manual_boss_start", "/api/boss/start-attack", 200, True, {
             "bossId": boss_id, "mode": mode, "comboMode": combo_mode, "result": res
         })
@@ -901,11 +940,19 @@ async def action_boss_start(payload: Dict[str, Any] = Body(...), account_id: int
                 asyncio.create_task(get_runtime(account_id).boss_worker.trigger_auto_melee())
         return {"success": True, "result": res}
     except Exception as e:
-        await _log_action(account_id, "manual_boss_start", "/api/boss/start-attack", 500, False, {
+        if _is_session_already_active_error(e):
+            await _log_action(account_id, "manual_boss_start", "/api/boss/start-attack", 400, False, {
+                "bossId": boss_id, "mode": mode, "error": "Бой уже идет"
+            })
+            return {"success": False, "code": "session_already_active", "message": "Бой уже идет"}
+        status_code = getattr(getattr(e, "response", None), "status_code", None) if isinstance(e, httpx.HTTPStatusError) else None
+        await _log_action(account_id, "manual_boss_start", "/api/boss/start-attack", int(status_code or 500), False, {
             "bossId": boss_id, "mode": mode, "error": str(e)
         })
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=int(status_code or 500), detail=str(e))
     finally:
+        _MANUAL_BOSS_START_INFLIGHT.discard(account_id)
+        _MANUAL_BOSS_START_LAST_TS[account_id] = time.monotonic()
         _flight_cache.invalidate(f"boss:{account_id}", f"boss_bootstrap:{account_id}", f"boss_weapons:{account_id}", f"boss_list:{account_id}", f"boss_catalog_full:{account_id}", f"combo_user_context:{account_id}", f"combo_boot:{account_id}")
         invalidate_subcaches(account_id, "boss_list", "boss_weapons", "boss_catalog_full", "combo_user_context", "combo_boot", "combo_player")
         _schedule_hub_refresh(account_id, "boss", "profile")

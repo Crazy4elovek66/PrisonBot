@@ -129,6 +129,8 @@ class BossRewardsMixin:
         elif has_reward:
             cid = bootstrap.get("claimId") or battle.get("claimId") or (bootstrap.get("reward") or {}).get("claimId")
             claim_ids.append(str(cid) if cid else None)
+        elif isinstance(bootstrap.get("pendingClaim"), dict) and (bootstrap["pendingClaim"].get("claimId") or bootstrap["pendingClaim"].get("id")):
+            claim_ids.append(str(bootstrap["pendingClaim"].get("claimId") or bootstrap["pendingClaim"].get("id")))
 
         claimed_here = 0
         for cid in claim_ids:

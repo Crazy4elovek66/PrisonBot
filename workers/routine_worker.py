@@ -2,6 +2,7 @@ import random
 import asyncio
 import logging
 import time
+import weakref
 from datetime import datetime, timedelta, timezone
 from typing import Callable, Dict, Any, List, Optional
 import httpx
@@ -17,6 +18,17 @@ logger = logging.getLogger(__name__)
 
 
 MSK_TZ = timezone(timedelta(hours=3))
+_AUTO_INTERACTIONS_SEMAPHORES: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore]" = weakref.WeakKeyDictionary()
+
+
+def _get_auto_interactions_semaphore(limit: int = 3) -> asyncio.Semaphore:
+    """Возвращает общий asyncio.Semaphore(limit) для текущего event loop."""
+    loop = asyncio.get_running_loop()
+    sem = _AUTO_INTERACTIONS_SEMAPHORES.get(loop)
+    if sem is None:
+        sem = asyncio.Semaphore(max(1, int(limit)))
+        _AUTO_INTERACTIONS_SEMAPHORES[loop] = sem
+    return sem
 
 NEGATIVE_QUEST_ACTIONS: Dict[str, Dict[str, Any]] = {
     "StressVictim": {
@@ -485,6 +497,24 @@ class RoutineWorker:
         if all(act in limit_hit_today for _, act, _, _ in enabled):
             return {"status": "limit_reached", "day": msk_today}
 
+        async with _get_auto_interactions_semaphore(3):
+            return await self._process_auto_interactions_impl(
+                enabled=enabled,
+                msk_today=msk_today,
+                done_today=done_today,
+                limit_hit_today=limit_hit_today,
+                player_data=player_data,
+            )
+
+    async def _process_auto_interactions_impl(
+        self,
+        *,
+        enabled: List[tuple],
+        msk_today: str,
+        done_today: Dict[str, set],
+        limit_hit_today: set,
+        player_data: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
         db_groups = await self._load_daily_interaction_groups(msk_today)
         for grp in ("biceps", "negative"):
             done_today.setdefault(grp, set()).update(db_groups.get(grp, set()))
@@ -512,19 +542,23 @@ class RoutineWorker:
 
         limit_markers = ("лимит", "limit", "исчерпан", "больше нельзя", "максимум")
         already_markers = ("уже", "already", "использовано", "недоступ", "негатив", "этому игроку")
+        rate_limited = False
 
         async def _execute_for_targets(action_type: str, title: str, action_group: str, target_list: List[int]) -> tuple:
-            if action_type in limit_hit_today:
-                return 0, True
+            nonlocal rate_limited
+            if rate_limited or action_type in limit_hit_today:
+                return 0, (action_type in limit_hit_today)
             acted_set = done_today.setdefault(action_group, set())
             done_cnt = 0
             hit_limit = False
+            consecutive_429 = 0
 
             for uid in target_list:
                 if uid in acted_set:
                     continue
                 try:
                     res = await self.social_api.perform_interaction(from_user_id, uid, action_type)
+                    consecutive_429 = 0
                     ok = bool(res.get("success", True)) if isinstance(res, dict) else True
                     msg = str((res.get("message") or res.get("error") or "") if isinstance(res, dict) else "").lower()
                     if ok:
@@ -545,10 +579,18 @@ class RoutineWorker:
                 except httpx.HTTPStatusError as err:
                     status_code = getattr(getattr(err, "response", None), "status_code", 0)
                     err_txt = (err.response.text or "").lower() if getattr(err, "response", None) is not None else ""
-                    if any(m in err_txt for m in already_markers):
-                        acted_set.add(uid)
-                        await self._record_daily_interaction_target(msk_today, action_group, uid, action_type)
+                    if status_code == 429:
+                        consecutive_429 += 1
+                        if consecutive_429 >= 3:
+                            rate_limited = True
+                            logger.warning(
+                                "Авто-действие '%s' остановлено до следующего прогона после %d подряд HTTP 429",
+                                title,
+                                consecutive_429,
+                            )
+                            break
                     elif status_code == 400 or any(m in err_txt for m in limit_markers):
+                        consecutive_429 = 0
                         hit_limit = True
                         limit_hit_today.add(action_type)
                         logger.info(
@@ -558,11 +600,14 @@ class RoutineWorker:
                             err_txt[:180],
                         )
                         break
+                    else:
+                        consecutive_429 = 0
                 except Exception as e:
+                    consecutive_429 = 0
                     logger.debug(f"auto_interactions ({action_type} -> {uid}): {e}")
 
                 if self.enable_jitter:
-                    await asyncio.sleep(random.uniform(0.3, 0.55))
+                    await asyncio.sleep(random.uniform(0.25, 0.35))
 
             return done_cnt, hit_limit
 

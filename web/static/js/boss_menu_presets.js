@@ -1076,8 +1076,16 @@ document.getElementById("modal-single-boss-attack")?.addEventListener("click", (
   if (e.target.id === "modal-single-boss-attack") closeSingleBossAttackModal();
 });
 
+let singleBossStartInFlight = false;
 document.getElementById("btn-execute-single-boss-attack")?.addEventListener("click", async () => {
-  if (!selectedSingleBossId) return;
+  if (!selectedSingleBossId || singleBossStartInFlight) return;
+  const btn = document.getElementById("btn-execute-single-boss-attack");
+  const prevText = btn ? btn.textContent : "";
+  singleBossStartInFlight = true;
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "Запуск...";
+  }
   try {
     const res = await apiFetch("/actions/boss/start", {
       method: "POST",
@@ -1092,9 +1100,23 @@ document.getElementById("btn-execute-single-boss-attack")?.addEventListener("cli
       closeSingleBossAttackModal();
       loadBoss(true);
       refreshState();
+    } else {
+      const msg = res.message || "Не удалось запустить бой";
+      showToast(msg, res.code === "session_already_active" || res.code === "start_in_progress" ? "info" : "error");
+      if (res.code === "session_already_active") {
+        closeSingleBossAttackModal();
+        loadBoss(true);
+        refreshState();
+      }
     }
   } catch (err) {
     showToast(`Ошибка запуска боя: ${err.message}`, "error");
+  } finally {
+    singleBossStartInFlight = false;
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = prevText || "Начать бой";
+    }
   }
 });
 

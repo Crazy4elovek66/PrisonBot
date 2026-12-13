@@ -712,8 +712,12 @@ async def action_wardrobe_equip(
         _flight_cache.invalidate(f"profile:{account_id}")
 
         if isinstance(res, dict) and res.get("success") is False:
-            err_msg = res.get("message") or res.get("error") or "Сервер игры отклонил изменение гардероба"
-            await _log_action(account_id, f"wardrobe_{action}_{kind}", f"/api/{kind}/{action}", 200, False, res)
+            fallback_err = "Не удалось применить комплект наколок" if kind == "tattoo_set" else "Сервер игры отклонил изменение гардероба"
+            err_msg = str(res.get("message") or res.get("error") or res.get("detail") or fallback_err)
+            log_details = dict(res)
+            log_details.setdefault("error", err_msg)
+            log_details.setdefault("message", err_msg)
+            await _log_action(account_id, f"wardrobe_{action}_{kind}", f"/api/{kind}/{action}", 200, False, log_details)
             return {
                 "ok": False,
                 "success": False,
@@ -837,7 +841,15 @@ async def action_wardrobe_equip(
         except Exception as hub_err:
             logger.debug("Wardrobe StateHub emit_change error: %s", hub_err)
 
-        await _log_action(account_id, f"wardrobe_{action}_{kind}", f"/api/{kind}/{action}", 200, ok, res)
+        log_details = dict(res) if isinstance(res, dict) else {"result": res}
+        if not ok:
+            fallback_err = "Не удалось применить комплект наколок" if kind == "tattoo_set" else "Не удалось обновить гардероб"
+            raw_reason = (
+                (res.get("message") or res.get("error") or res.get("detail")) if isinstance(res, dict) else None
+            ) or msg or fallback_err
+            log_details["error"] = str(raw_reason)
+            log_details.setdefault("message", str(raw_reason))
+        await _log_action(account_id, f"wardrobe_{action}_{kind}", f"/api/{kind}/{action}", 200, ok, log_details)
         return {
             "ok": ok,
             "success": ok,

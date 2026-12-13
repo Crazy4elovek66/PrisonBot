@@ -14,6 +14,10 @@ from client.api.boss import (
     BossAPI,
     _load_bosses_catalog,
     check_boss_attack_eligibility,
+    is_account_not_in_guild,
+    is_brigade_boss_meta,
+    is_not_in_guild_error,
+    mark_account_not_in_guild,
     resolve_boss_battle_metadata,
 )
 from core.config import MSK_TZ, settings
@@ -35,6 +39,7 @@ logger = logging.getLogger("workers.boss_worker")
 
 _TEMP_BUY_COOLDOWN: Dict[Tuple[int, int], float] = {}
 TEMP_BUY_COOLDOWN_SEC = 90.0
+_GUILD_REQUIRED_BOSS_MODES: Set[Tuple[int, str]] = set()
 
 
 class BossSummonMixin:
@@ -143,7 +148,12 @@ class BossSummonMixin:
             logger.debug(f"Fallback на локальный каталог боссов (get_all_bosses={e})")
 
         eval_list = list(by_id.values())
-        BossAPI.evaluate_bosses_availability(eval_list, bootstrap=bootstrap, prisons_data=prisons_data)
+        BossAPI.evaluate_bosses_availability(
+            eval_list,
+            bootstrap=bootstrap,
+            prisons_data=prisons_data,
+            account_id=getattr(self, "account_id", None),
+        )
 
         for b in eval_list:
             if b.pop("_explicitLocked", False):
@@ -469,6 +479,17 @@ class BossSummonMixin:
 
 
     @staticmethod
+    def _is_pending_reward_error(err_or_res: Any) -> bool:
+        """Определяет ошибку незабранной награды (PENDING_REWARD / Reward not claimed)."""
+        if isinstance(err_or_res, dict):
+            code = str(err_or_res.get("code") or "").strip().upper()
+            msg = str(err_or_res.get("message") or err_or_res.get("error") or "").lower()
+            return code == "PENDING_REWARD" or "reward not claimed" in msg or "pending_reward" in msg
+        err_body = str(getattr(getattr(err_or_res, "response", None), "text", "") or "")
+        combined = f"{err_or_res} {err_body}".lower()
+        return "pending_reward" in combined or "reward not claimed" in combined
+
+    @staticmethod
     def _is_transient_buy_error(err: Exception) -> bool:
         if isinstance(err, (asyncio.TimeoutError, httpx.TimeoutException, httpx.ConnectError)):
             return True
@@ -583,6 +604,11 @@ class BossSummonMixin:
             logger.warning(f"Автодокуп ключей заблокирован: {reason}")
             return _fail(reason)
 
+        if is_account_not_in_guild(self.account_id) and (
+            is_brigade_boss_meta(b_meta, mode_key) or (target_boss_id, mode_key) in _GUILD_REQUIRED_BOSS_MODES
+        ):
+            return _fail("not_in_guild")
+
         selected_ids = self._parse_auto_buy_keys_ids(getattr(config, "boss_auto_buy_keys_ids", "[]"))
         if target_boss_id not in selected_ids:
             return _fail(
@@ -696,6 +722,17 @@ class BossSummonMixin:
                             )
                             buy_err_reason = "reward_not_claimed_retry_later"
                             break
+                        if is_not_in_guild_error(buy_err_reason):
+                            mark_account_not_in_guild(self.account_id)
+                            _GUILD_REQUIRED_BOSS_MODES.add((target_boss_id, mode_key))
+                            logger.info(
+                                "Автодокуп ключей (босс ID=%s %s): аккаунт #%s не состоит в бригаде - кэшировано без блок-листа.",
+                                target_boss_id,
+                                spec["name"],
+                                self.account_id,
+                            )
+                            buy_err_reason = "not_in_guild"
+                            break
                         await self._log_action(
                             "buy_boss_key",
                             "/api/boss/buy-keys",
@@ -745,6 +782,18 @@ class BossSummonMixin:
                             status_code,
                         )
                         buy_err_reason = "reward_not_claimed_retry_later"
+                        break
+                    if is_not_in_guild_error(err):
+                        mark_account_not_in_guild(self.account_id)
+                        _GUILD_REQUIRED_BOSS_MODES.add((target_boss_id, mode_key))
+                        logger.info(
+                            "Автодокуп ключей (босс ID=%s %s): аккаунт #%s не состоит в бригаде (HTTP %s) - кэшировано без блок-листа.",
+                            target_boss_id,
+                            spec["name"],
+                            self.account_id,
+                            status_code,
+                        )
+                        buy_err_reason = "not_in_guild"
                         break
                     await self._log_action(
                         "buy_boss_key",
@@ -853,11 +902,39 @@ class BossSummonMixin:
 
         # Приоритет A: Активный пресет боссов
         if active_preset:
+            if isinstance(bootstrap, dict) and (
+                bootstrap.get("pendingClaim")
+                or bootstrap.get("pending_reward")
+                or bootstrap.get("hasReward")
+            ):
+                claimed_pre, _ = await self._claim_pending_rewards(
+                    bootstrap, results, None, [], set()
+                )
+                if claimed_pre > 0:
+                    bootstrap = await self._fetch_bootstrap_ready()
+                    eval_by_id = await self._fetch_evaluated_bosses(bootstrap, prisons_data)
+
             while active_preset and active_preset.current_step_index < len(preset_steps):
                 step = preset_steps[active_preset.current_step_index]
                 b_id_int = step["bossId"]
                 b_meta = eval_by_id.get(b_id_int, {})
                 b_mode = step["mode"]
+                b_mode_key = str(b_mode or "pacansky").strip().lower()
+
+                if is_account_not_in_guild(self.account_id) and (
+                    is_brigade_boss_meta(b_meta, b_mode_key) or (b_id_int, b_mode_key) in _GUILD_REQUIRED_BOSS_MODES
+                ):
+                    block_reason = "Для атаки этого босса нужно состоять в бригаде"
+                    logger.info(
+                        f"Пресет '{active_preset.name}': пропуск шага {active_preset.current_step_index + 1}/{len(preset_steps)} "
+                        f"(Босс ID={b_id_int} {step['bossName']}, режим {b_mode}): {block_reason}"
+                    )
+                    active_preset = await self._advance_preset_step(
+                        active_preset.id,
+                        preset_steps,
+                        status_note=f"Шаг {active_preset.current_step_index + 1} пропущен ({block_reason})",
+                    )
+                    continue
 
                 mode_access = (b_meta.get("modesAccess") or {}).get(b_mode, {})
                 now_msk = datetime.now(MSK_TZ)
@@ -922,56 +999,114 @@ class BossSummonMixin:
                 if is_conveyor_transition:
                     await self._transition_pause()
 
-                try:
-                    step_combo_mode = step.get("combo_mode") or step.get("comboMode") or None
-                    logger.info(f"Пресет '{active_preset.name}': призыв босса ID={b_id_int} {step['bossName']} (режим {b_mode}, комбо {step_combo_mode})...")
-                    if step_combo_mode:
-                        summon_res = await self.api.start_battle(boss_id=b_id_int, mode=b_mode, combo_mode=step_combo_mode)
-                    else:
-                        summon_res = await self.api.start_battle(boss_id=b_id_int, mode=b_mode)
-                    if summon_res.get("success") is not False:
-                        sess_obj = (summon_res.get("session") or summon_res) if isinstance(summon_res, dict) else {}
-                        await self._save_active_boss_context(
-                            boss_id=b_id_int,
-                            boss_key=b_meta.get("key") or b_meta.get("bossKey"),
-                            boss_name=step.get("bossName") or b_meta.get("name"),
-                            mode=b_mode,
-                            session_id=sess_obj.get("sessionId") or sess_obj.get("id") if isinstance(sess_obj, dict) else None,
-                            started_at=datetime.now(timezone.utc).isoformat(),
+                preset_summoned = False
+                preset_err: Optional[Exception] = None
+                preset_reject_msg = ""
+                for _attempt in range(2):
+                    try:
+                        step_combo_mode = step.get("combo_mode") or step.get("comboMode") or None
+                        logger.info(f"Пресет '{active_preset.name}': призыв босса ID={b_id_int} {step['bossName']} (режим {b_mode}, комбо {step_combo_mode})...")
+                        if step_combo_mode:
+                            summon_res = await self.api.start_battle(boss_id=b_id_int, mode=b_mode, combo_mode=step_combo_mode)
+                        else:
+                            summon_res = await self.api.start_battle(boss_id=b_id_int, mode=b_mode)
+                        if summon_res.get("success") is not False:
+                            sess_obj = (summon_res.get("session") or summon_res) if isinstance(summon_res, dict) else {}
+                            await self._save_active_boss_context(
+                                boss_id=b_id_int,
+                                boss_key=b_meta.get("key") or b_meta.get("bossKey"),
+                                boss_name=step.get("bossName") or b_meta.get("name"),
+                                mode=b_mode,
+                                session_id=sess_obj.get("sessionId") or sess_obj.get("id") if isinstance(sess_obj, dict) else None,
+                                started_at=datetime.now(timezone.utc).isoformat(),
+                            )
+                            results["summoned_bosses"].append({"bossId": b_id_int, "mode": b_mode, "source": "preset"})
+                            await self._log_action(
+                                "boss_preset_step_summon",
+                                "/api/boss/start-attack",
+                                200,
+                                True,
+                                {
+                                    "preset_id": active_preset.id,
+                                    "step_index": active_preset.current_step_index,
+                                    "boss_id": b_id_int,
+                                    "boss_name": step["bossName"],
+                                    "mode": b_mode,
+                                },
+                            )
+                            if self.db_engine:
+                                async with get_session(self.db_engine) as db_sess:
+                                    p_obj = await db_sess.get(BossPreset, active_preset.id)
+                                    if p_obj:
+                                        p_obj.last_status = f"Выполняется: шаг {p_obj.current_step_index + 1}/{len(preset_steps)} ({step['bossName']})"
+                                        db_sess.add(p_obj)
+                                        await db_sess.commit()
+                            await self._publish_presets_slice()
+                            self._daily_limit_cache = None
+                            refreshed = await self._fetch_bootstrap_ready()
+                            return True, refreshed, active_preset
+
+                        if self._is_pending_reward_error(summon_res) and _attempt == 0:
+                            boot_now = await self.api.get_bootstrap(force=True)
+                            claimed_now = 0
+                            if isinstance(boot_now, dict):
+                                claimed_now, _ = await self._claim_pending_rewards(
+                                    boot_now, results, None, [], set()
+                                )
+                            if claimed_now > 0:
+                                logger.info(
+                                    "Пресет '%s': собрана награда (PENDING_REWARD), повторный запуск шага (босс ID=%s).",
+                                    active_preset.name if active_preset else "?",
+                                    b_id_int,
+                                )
+                                continue
+                        preset_reject_msg = str((summon_res or {}).get("message") or (summon_res or {}).get("error") or "preset_start_rejected")
+                        break
+                    except Exception as err:
+                        if self._is_pending_reward_error(err) and _attempt == 0:
+                            try:
+                                boot_now = await self.api.get_bootstrap(force=True)
+                                claimed_now = 0
+                                if isinstance(boot_now, dict):
+                                    claimed_now, _ = await self._claim_pending_rewards(
+                                        boot_now, results, None, [], set()
+                                    )
+                                if claimed_now > 0:
+                                    logger.info(
+                                        "Пресет '%s': собрана награда (PENDING_REWARD), повторный запуск шага (босс ID=%s).",
+                                        active_preset.name if active_preset else "?",
+                                        b_id_int,
+                                    )
+                                    continue
+                            except Exception as claim_exc:
+                                logger.debug("Ошибка добора PENDING_REWARD в пресете: %s", claim_exc)
+                        preset_err = err
+                        break
+
+                if not preset_summoned:
+                    if preset_err is None:
+                        if is_not_in_guild_error(preset_reject_msg):
+                            mark_account_not_in_guild(self.account_id)
+                            _GUILD_REQUIRED_BOSS_MODES.add((b_id_int, b_mode_key))
+                        elif not self._is_pending_reward_error(preset_reject_msg):
+                            await self._record_daily_buy_block(
+                                config,
+                                b_id_int,
+                                b_mode,
+                                preset_reject_msg,
+                            )
+                        active_preset = await self._advance_preset_step(
+                            active_preset.id,
+                            preset_steps,
+                            status_note=f"Шаг {active_preset.current_step_index + 1} пропущен ({preset_reject_msg})",
                         )
-                        results["summoned_bosses"].append({"bossId": b_id_int, "mode": b_mode, "source": "preset"})
-                        await self._log_action(
-                            "boss_preset_step_summon",
-                            "/api/boss/start-attack",
-                            200,
-                            True,
-                            {
-                                "preset_id": active_preset.id,
-                                "step_index": active_preset.current_step_index,
-                                "boss_id": b_id_int,
-                                "boss_name": step["bossName"],
-                                "mode": b_mode,
-                            },
-                        )
-                        if self.db_engine:
-                            async with get_session(self.db_engine) as db_sess:
-                                p_obj = await db_sess.get(BossPreset, active_preset.id)
-                                if p_obj:
-                                    p_obj.last_status = f"Выполняется: шаг {p_obj.current_step_index + 1}/{len(preset_steps)} ({step['bossName']})"
-                                    db_sess.add(p_obj)
-                                    await db_sess.commit()
-                        await self._publish_presets_slice()
-                        self._daily_limit_cache = None
-                        refreshed = await self._fetch_bootstrap_ready()
-                        return True, refreshed, active_preset
-                    await self._record_daily_buy_block(
-                        config,
-                        b_id_int,
-                        b_mode,
-                        str((summon_res or {}).get("message") or (summon_res or {}).get("error") or "preset_start_rejected"),
-                    )
-                except Exception as err:
-                    if self._is_business_start_rejection(err):
+                        continue
+                    err = preset_err
+                    if is_not_in_guild_error(err):
+                        mark_account_not_in_guild(self.account_id)
+                        _GUILD_REQUIRED_BOSS_MODES.add((b_id_int, b_mode_key))
+                        logger.info(f"Пресет '{active_preset.name}': пропуск бригадного шага (ID={b_id_int}) без блок-листа.")
+                    elif self._is_business_start_rejection(err) and not self._is_pending_reward_error(err):
                         logger.info(f"Пресет '{active_preset.name}': штатный пропуск шага (ID={b_id_int}): {err}")
                         from core.admin_snapshot import format_http_error_short
                         await self._record_daily_buy_block(config, b_id_int, b_mode, format_http_error_short(err))
@@ -1122,6 +1257,20 @@ class BossSummonMixin:
                         restart_selection = True
                         break
 
+                b_mode_key = str(b_mode or "pacansky").strip().lower()
+                if is_account_not_in_guild(self.account_id) and (
+                    is_brigade_boss_meta(b_meta, b_mode_key) or (b_id_int, b_mode_key) in _GUILD_REQUIRED_BOSS_MODES
+                ):
+                    logger.debug(
+                        "Пропуск бригадного босса #%s ID=%s (%s): аккаунт #%s не состоит в бригаде (кэш).",
+                        q_idx + 1,
+                        b_id_int,
+                        b_name,
+                        self.account_id,
+                    )
+                    skip_reasons.append("not_in_guild")
+                    continue
+
                 # Шаг Б/В: Just-in-Time докупка ключей строго перед атакой подтверждённого доступного босса
                 bought_in_step = False
                 if int(b_meta.get("missingKeysCount") or 0) > 0:
@@ -1248,6 +1397,17 @@ class BossSummonMixin:
                         refreshed = await self._fetch_bootstrap_ready()
                         return True, refreshed, active_preset
                     err_msg_s = str((summon_res or {}).get("message") or (summon_res or {}).get("error") or "start_battle_rejected")
+                    if is_not_in_guild_error(err_msg_s):
+                        mark_account_not_in_guild(self.account_id)
+                        _GUILD_REQUIRED_BOSS_MODES.add((b_id_int, b_mode_key))
+                        logger.info(
+                            "Босс ID=%s (%s) требует бригаду - аккаунт #%s кэширован (not_in_guild) без блок-листа.",
+                            b_id_int,
+                            b_name,
+                            self.account_id,
+                        )
+                        skip_reasons.append("not_in_guild")
+                        continue
                     if "reward not claimed" in err_msg_s.lower():
                         logger.info("Призыв босса %s отложен (Reward not claimed) - пропуск без блок-листа.", b_id_int)
                         try:
@@ -1265,6 +1425,17 @@ class BossSummonMixin:
                     )
                 except Exception as err:
                     err_body_s = str(getattr(getattr(err, "response", None), "text", "") or "")
+                    if is_not_in_guild_error(err):
+                        mark_account_not_in_guild(self.account_id)
+                        _GUILD_REQUIRED_BOSS_MODES.add((b_id_int, b_mode_key))
+                        logger.info(
+                            "Босс ID=%s (%s) требует бригаду - аккаунт #%s кэширован (not_in_guild) без блок-листа.",
+                            b_id_int,
+                            b_name,
+                            self.account_id,
+                        )
+                        skip_reasons.append("not_in_guild")
+                        continue
                     if "reward not claimed" in f"{err} {err_body_s}".lower():
                         logger.info("Призыв босса %s отложен (Reward not claimed) - пропуск без блок-листа.", b_id_int)
                         try:

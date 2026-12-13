@@ -524,3 +524,94 @@ async def test_interaction_perform_400_logs_debug_not_warning(caplog):
     finally:
         await http.aclose()
 
+
+def test_midnight_cron_jitter_distribution():
+    """Проверяет равномерный детерминированный разброс Daily Auto Interactions (00:00:15..00:03:55 МСК) и полночных задач."""
+    from core.scheduler import compute_midnight_account_second, compute_midnight_auto_interactions_slot
+
+    slots = [compute_midnight_auto_interactions_slot(acc_id) for acc_id in range(1, 22)]
+    assert len(set(slots)) == 21
+    for m, s in slots:
+        total_sec = m * 60 + s
+        assert 15 <= total_sec <= 235
+        assert 0 <= s <= 59
+    assert len({m for m, _ in slots}) >= 3
+
+    secs = [compute_midnight_account_second(acc_id, salt=2) for acc_id in range(1, 22)]
+    assert all(0 <= sec <= 59 for sec in secs)
+    assert len(set(secs)) == 21
+
+
+@pytest.mark.asyncio
+async def test_auto_interactions_fail_fast_on_400_and_429_series():
+    """Цикл /api/interaction/perform останавливается на первом HTTP 400 и прерывается после 3 подряд HTTP 429."""
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from workers.routine_worker import RoutineWorker
+
+    calls_400 = []
+
+    async def _perform_400(from_uid, to_uid, action_type):
+        calls_400.append((to_uid, action_type))
+        req = httpx.Request("POST", "https://game.test/api/interaction/perform")
+        resp = httpx.Response(
+            400,
+            json={"success": False, "message": "Лимит негативных действий уже исчерпан"},
+            request=req,
+        )
+        raise httpx.HTTPStatusError("400 Bad Request", request=req, response=resp)
+
+    social_400 = SimpleNamespace(
+        get_all_friend_profiles=AsyncMock(return_value=[{"userId": i} for i in range(101, 115)]),
+        get_weekly_top=AsyncMock(return_value={"top": []}),
+        perform_interaction=AsyncMock(side_effect=_perform_400),
+    )
+    rw_400 = RoutineWorker(
+        account_id=501,
+        player_api=SimpleNamespace(),
+        social_api=social_400,
+        db_engine=None,
+        enable_jitter=False,
+    )
+    cfg_400 = SimpleNamespace(
+        is_paused=False,
+        sleep_mode_enabled=False,
+        auto_biceps=True,
+        auto_spit_balanda=False,
+        auto_throw_yeast=False,
+    )
+    res_400 = await rw_400.process_auto_interactions(config=cfg_400, player_data={"userId": 9001})
+    assert len(calls_400) == 1
+    assert res_400["actions"]["UpgradeBiceps"]["limit_reached"] is True
+
+    calls_429 = []
+
+    async def _perform_429(from_uid, to_uid, action_type):
+        calls_429.append((to_uid, action_type))
+        req = httpx.Request("POST", "https://game.test/api/interaction/perform")
+        resp = httpx.Response(429, json={"message": "Too many requests. Slow down."}, request=req)
+        raise httpx.HTTPStatusError("429 Too Many Requests", request=req, response=resp)
+
+    social_429 = SimpleNamespace(
+        get_all_friend_profiles=AsyncMock(return_value=[{"userId": i} for i in range(201, 220)]),
+        get_weekly_top=AsyncMock(return_value={"top": []}),
+        perform_interaction=AsyncMock(side_effect=_perform_429),
+    )
+    rw_429 = RoutineWorker(
+        account_id=502,
+        player_api=SimpleNamespace(),
+        social_api=social_429,
+        db_engine=None,
+        enable_jitter=False,
+    )
+    cfg_429 = SimpleNamespace(
+        is_paused=False,
+        sleep_mode_enabled=False,
+        auto_biceps=True,
+        auto_spit_balanda=True,
+        auto_throw_yeast=False,
+    )
+    await rw_429.process_auto_interactions(config=cfg_429, player_data={"userId": 9002})
+    assert len(calls_429) == 3
+
+

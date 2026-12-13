@@ -23,6 +23,70 @@ _LIVE_BOSS_OVERLAY: Dict[int, Dict[str, Any]] = {}
 _NOT_IN_GUILD_BUFF_UNTIL: Dict[int, float] = {}
 _NOT_IN_GUILD_COOLDOWN_SEC = 2700.0
 
+
+def is_account_not_in_guild(account_id: int) -> bool:
+    """Проверяет, активен ли per-account TTL-кэш отсутствия бригады."""
+    if not account_id:
+        return False
+    return _NOT_IN_GUILD_BUFF_UNTIL.get(int(account_id), 0.0) > time.monotonic()
+
+
+def mark_account_not_in_guild(account_id: int, ttl_sec: float = _NOT_IN_GUILD_COOLDOWN_SEC) -> None:
+    """Записывает per-account флаг отсутствия бригады в TTL-кэш (по умолчанию 45 мин)."""
+    if not account_id:
+        return
+    _NOT_IN_GUILD_BUFF_UNTIL[int(account_id)] = time.monotonic() + max(60.0, float(ttl_sec))
+
+
+def clear_account_not_in_guild(account_id: int) -> None:
+    """Снимает per-account флаг отсутствия бригады при появлении guildId."""
+    if not account_id:
+        return
+    _NOT_IN_GUILD_BUFF_UNTIL.pop(int(account_id), None)
+
+
+def is_not_in_guild_error(err_or_msg: Any) -> bool:
+    """Распознает ошибку сервера о том, что игрок не состоит в бригаде."""
+    if err_or_msg is None:
+        return False
+    parts = [str(err_or_msg)]
+    resp = getattr(err_or_msg, "response", None)
+    if resp is not None:
+        parts.append(str(getattr(resp, "text", "") or ""))
+    low = " ".join(parts).lower()
+    return any(
+        tok in low
+        for tok in (
+            "not_in_guild",
+            "нужно состоять в бригаде",
+            "не состоите в бригаде",
+            "не состоите",
+            "только участникам бригады",
+            "состоять в бригаде",
+        )
+    )
+
+
+def is_brigade_boss_meta(boss_meta: Dict[str, Any], mode: Optional[str] = None) -> bool:
+    """Определяет, требует ли босс (или выбранный режим) членства в бригаде."""
+    if not isinstance(boss_meta, dict):
+        return str(mode or "").strip().lower() == "brigade"
+    mode_key = str(mode or "").strip().lower()
+    if mode_key == "brigade":
+        return True
+    if boss_meta.get("isBrigade") or boss_meta.get("guildOnly") or boss_meta.get("requiresGuild"):
+        return True
+    if str(boss_meta.get("category") or "").strip().lower() in ("brigade", "guild", "бригада"):
+        return True
+    acc = boss_meta.get("access") if isinstance(boss_meta.get("access"), dict) else {}
+    if acc.get("unavailableReason") == "not_in_guild":
+        return True
+    b_modes = [str(x).strip().lower() for x in (boss_meta.get("battleModes") or []) if x]
+    raw_modes = [str(k).strip().lower() for k in (boss_meta.get("modes") or {}).keys()] if isinstance(boss_meta.get("modes"), dict) else []
+    if b_modes == ["brigade"] or raw_modes == ["brigade"]:
+        return True
+    return False
+
 BOSS_MODE_LABELS = {
     "pacansky": "Пацанский",
     "blotnoy": "Блатной",
@@ -427,6 +491,7 @@ class BossAPI:
         player_init: Optional[Dict[str, Any]] = None,
         arrivals_data: Optional[Dict[str, Any]] = None,
         guild_status: Optional[Dict[str, Any]] = None,
+        account_id: Optional[int] = None,
     ) -> List[Dict[str, Any]]:
         """
         Точная серверная оценка доступности и блокировок для всех 58 боссов игры и каждого режима боя.
@@ -515,8 +580,19 @@ class BossAPI:
                         pass
 
         # Гильдия / бригада
+        acc_key = int(account_id or 0)
         g_data = guild_status or bootstrap.get("guild") or player_init.get("guild") or {}
-        in_guild = bool(g_data.get("inGuild", False) or g_data.get("guildId"))
+        has_guild_id = bool(g_data.get("inGuild", False) or g_data.get("guildId") or player_init.get("guildId"))
+        if has_guild_id:
+            in_guild = True
+            if acc_key:
+                clear_account_not_in_guild(acc_key)
+        else:
+            in_guild = False
+            if acc_key and player_init and ("guildId" in player_init or isinstance(guild_status, dict)):
+                mark_account_not_in_guild(acc_key)
+            elif acc_key and is_account_not_in_guild(acc_key):
+                in_guild = False
 
         for boss in bosses:
             b_id = int(boss.get("id") or 0)
@@ -571,6 +647,10 @@ class BossAPI:
                         is_locked = True
                 elif acc.get("available") is True:
                     is_locked = False
+
+            if not is_locked and not in_guild and is_brigade_boss_meta(boss):
+                is_locked = True
+                unlock_reason = "Для атаки этого босса нужно состоять в бригаде"
 
             # Б. Локальные требования по тюрьмам (requiredPrisonId) из каталога устарели:
             # сервер открыл боссов напрямую через /api/boss/list (access=null), поэтому
@@ -781,15 +861,14 @@ class BossAPI:
     async def get_guild_buffs(self) -> Dict[str, Any]:
         """Получение баффов гильдии / бригады с per-account кулдауном при not_in_guild."""
         acc_key = int(getattr(getattr(self.http, "auth_provider", None), "account_id", None) or id(self))
-        now_m = time.monotonic()
-        if _NOT_IN_GUILD_BUFF_UNTIL.get(acc_key, 0.0) > now_m:
+        if is_account_not_in_guild(acc_key):
             return {"buffs": [], "not_in_guild": True, "cached": True}
 
         resp = await self.http.get("/api/guild/buff", quiet_statuses=(400, 403))
         if getattr(resp, "status_code", 200) in (400, 403):
             low_txt = str(getattr(resp, "text", "") or "").lower()
-            if "not_in_guild" in low_txt or "не состоите" in low_txt or resp.status_code == 403:
-                _NOT_IN_GUILD_BUFF_UNTIL[acc_key] = now_m + _NOT_IN_GUILD_COOLDOWN_SEC
+            if is_not_in_guild_error(low_txt) or resp.status_code == 403:
+                mark_account_not_in_guild(acc_key)
                 logger.info("Аккаунт #%s не состоит в бригаде (not_in_guild) - /api/guild/buff кэширован на 45 мин.", acc_key)
                 return {"buffs": [], "not_in_guild": True}
         resp.raise_for_status()
