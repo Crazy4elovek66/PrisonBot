@@ -59,8 +59,8 @@ MELEE_CONFIG = {
 
 _MELEE_CANONICAL_BY_LOWER: Dict[str, str] = {k.lower(): k for k in MELEE_CONFIG}
 
-# Per-account кэш серверного КД рукопашки: (account_id, weapon_key.lower()) -> ready_at_utc_ts
-_MELEE_COOLDOWN_BY_ACCOUNT: Dict[Tuple[int, str], float] = {}
+# Per-account & per-session кэш серверного КД рукопашки: (account_id, session_key, weapon_key.lower()) -> ready_at_utc_ts
+_MELEE_COOLDOWN_BY_ACCOUNT: Dict[Tuple[int, str, str], float] = {}
 
 
 def normalize_melee_weapon_key(weapon: Optional[str]) -> str:
@@ -135,13 +135,19 @@ def _extract_fight_started_at(
             or session_data.get("fightDurationSeconds")
             or session_data.get("duration")
         )
+        if raw_dur is None:
+            return None
         try:
-            dur_sec = float(raw_dur) if raw_dur is not None else 28800.0
+            dur_sec = float(raw_dur)
         except (TypeError, ValueError):
-            dur_sec = 28800.0
+            return None
         if dur_sec <= 0:
-            dur_sec = 28800.0
-        return end_dt - timedelta(seconds=dur_sec)
+            return None
+        candidate_start = end_dt - timedelta(seconds=dur_sec)
+        ref_now = now_utc or datetime.now(timezone.utc)
+        if candidate_start > ref_now + timedelta(seconds=5):
+            return None
+        return candidate_start
     return None
 
 
@@ -205,7 +211,7 @@ def compute_melee_weapon_cooldowns(
         if last_dt is None:
             cooldowns[w] = 0.0
             continue
-        if fight_started_at is not None and last_dt < (fight_started_at - timedelta(seconds=5)):
+        if fight_started_at is not None and fight_started_at <= (now_ref + timedelta(seconds=5)) and last_dt < (fight_started_at - timedelta(seconds=5)):
             cooldowns[w] = 0.0
             continue
 
@@ -227,6 +233,11 @@ class BossMeleeMixin:
         self._melee_reject_session_key = new_session_key
         self._melee_reject_until.clear()
         self._scheduled_melee_target_ts = None
+        acc_id = int(getattr(self, "account_id", 0) or 0)
+        keep_sess = str(new_session_key or "")
+        for cache_key in list(_MELEE_COOLDOWN_BY_ACCOUNT.keys()):
+            if cache_key[0] == acc_id and cache_key[1] != keep_sess:
+                _MELEE_COOLDOWN_BY_ACCOUNT.pop(cache_key, None)
         if new_session_key is None and self.on_melee_reschedule is not None:
             try:
                 self.on_melee_reschedule(0.0)
@@ -303,7 +314,13 @@ class BossMeleeMixin:
             results["boss_hp_remaining"] = current_hp
 
             current_session_key = _extract_fight_session_key(battle)
-            raw_sess_id = str(battle.get("sessionId") or battle.get("id") or "").strip() if isinstance(battle, dict) else ""
+            raw_sess_id = str(
+                battle.get("sessionId")
+                or battle.get("fightId")
+                or battle.get("battleId")
+                or battle.get("id")
+                or ""
+            ).strip() if isinstance(battle, dict) else ""
             exec_lookup_id = raw_sess_id or (str(current_session_key) if current_session_key else "")
             if getattr(self, "db_engine", None) is not None and exec_lookup_id:
                 try:
@@ -371,10 +388,11 @@ class BossMeleeMixin:
                 else 0.0
             )
             rem_reject = max(0.0, reject_until_mono - now_mono) if reject_until_mono > now_mono else 0.0
+            sess_cache_key = str(current_session_key or "")
             local_ready_ts = max(
                 float(self.melee_ready_at.get(w, 0.0) or 0.0),
                 float(self.melee_ready_at.get(w_low, 0.0) or 0.0),
-                float(_MELEE_COOLDOWN_BY_ACCOUNT.get((acc_id, w_low), 0.0) or 0.0),
+                float(_MELEE_COOLDOWN_BY_ACCOUNT.get((acc_id, sess_cache_key, w_low), 0.0) or 0.0),
             )
             rem_local = max(0.0, local_ready_ts - now_ts) if local_ready_ts > now_ts else 0.0
 
@@ -431,14 +449,15 @@ class BossMeleeMixin:
                     rej_ts = rej_dt.timestamp()
                     self.melee_ready_at[weapon_name] = max(self.melee_ready_at.get(weapon_name, 0.0), rej_ts)
                     if msg_cd > 0:
-                        _MELEE_COOLDOWN_BY_ACCOUNT[(acc_id, weapon_name.lower())] = max(
-                            _MELEE_COOLDOWN_BY_ACCOUNT.get((acc_id, weapon_name.lower()), 0.0),
+                        sess_cache_key = str(current_session_key or "")
+                        _MELEE_COOLDOWN_BY_ACCOUNT[(acc_id, sess_cache_key, weapon_name.lower())] = max(
+                            _MELEE_COOLDOWN_BY_ACCOUNT.get((acc_id, sess_cache_key, weapon_name.lower()), 0.0),
                             rej_ts,
                         )
                         parsed_target = _extract_melee_cooldown_target(err_msg)
                         if parsed_target:
-                            _MELEE_COOLDOWN_BY_ACCOUNT[(acc_id, parsed_target)] = max(
-                                _MELEE_COOLDOWN_BY_ACCOUNT.get((acc_id, parsed_target), 0.0),
+                            _MELEE_COOLDOWN_BY_ACCOUNT[(acc_id, sess_cache_key, parsed_target)] = max(
+                                _MELEE_COOLDOWN_BY_ACCOUNT.get((acc_id, sess_cache_key, parsed_target), 0.0),
                                 rej_ts,
                             )
                     continue

@@ -15,6 +15,7 @@ from core.server_health import GameMaintenanceError, server_health_monitor
 from workers.boss import (
     MELEE_CONFIG,
     MODE_ALIASES,
+    BossAutoComboMixin,
     BossMeleeMixin,
     BossRewardsMixin,
     BossSummonMixin,
@@ -33,7 +34,7 @@ from workers.routine_worker import parse_iso_utc
 logger = logging.getLogger(__name__)
 
 
-class BossWorker(BossWatcherMixin, BossMeleeMixin, BossRewardsMixin, BossSummonMixin):
+class BossWorker(BossAutoComboMixin, BossWatcherMixin, BossMeleeMixin, BossRewardsMixin, BossSummonMixin):
     """
     Воркер автоматического мониторинга и непрерывного конвейерного ведения боя с боссами:
     1. Сбор наград за поверженных боссов (state == 'reward', hasReward, unclaimedRewards, currentHp <= 0).
@@ -548,80 +549,6 @@ class BossWorker(BossWatcherMixin, BossMeleeMixin, BossRewardsMixin, BossSummonM
 
             logger.info(f"=== [Аккаунт {self.account_id}] Цикл проверки боссов завершен ===")
             return results
-
-    async def _run_or_resume_auto_combo(
-        self,
-        *,
-        bootstrap: Dict[str, Any],
-        battle: Dict[str, Any],
-        config: Any,
-        results: Dict[str, Any],
-    ) -> Optional[str]:
-        """Выполняет или возобновляет пошаговое Авто-комбо для активного боя."""
-        if not self.db_engine or not isinstance(battle, dict):
-            return None
-        sess_id = str(battle.get("sessionId") or battle.get("id") or "").strip()
-        if not sess_id:
-            return None
-        try:
-            from client.api.combo import run_auto_combo_execution
-            from core.db.combo_repo import get_execution_by_session
-            from core.feature_flags import is_feature_enabled_for_account_id
-
-            if not await is_feature_enabled_for_account_id("auto_combo", self.account_id, engine=self.db_engine):
-                return None
-
-            exec_row = await get_execution_by_session(self.db_engine, self.account_id, sess_id)
-            if not exec_row:
-                return None
-            if exec_row.get("status") in ("done", "failed", "aborted"):
-                return exec_row.get("status")
-
-            step_delay = 0.35 if getattr(self, "enable_jitter", True) else 0.0
-            retry_delay = 2.0 if getattr(self, "enable_jitter", True) else 0.0
-            res = await run_auto_combo_execution(
-                account_id=self.account_id,
-                session_id=sess_id,
-                boss_id=int(exec_row.get("boss_id") or battle.get("bossId") or 0),
-                boss_mode=str(exec_row.get("boss_mode") or battle.get("mode") or "avtoritetny"),
-                combo_mode=str(exec_row.get("combo_mode") or "avtoritetny"),
-                boss_api=self.api,
-                db_engine=self.db_engine,
-                bootstrap=bootstrap,
-                allow_paid_resets=True,
-                step_delay_sec=step_delay,
-                retry_delay_sec=retry_delay,
-                day_msk=exec_row.get("date_msk"),
-            )
-            status = res.get("status")
-            if int(res.get("executed_steps") or 0) > 0:
-                self.invalidate_bootstrap_cache()
-            if status == "done" and int(res.get("executed_steps") or 0) > 0:
-                b_name = self._resolve_boss_name(battle, bootstrap, fallback_id=exec_row.get("boss_id"))
-                try:
-                    from bot.notifier import dispatch_notification
-                    await dispatch_notification(
-                        self.account_id,
-                        {
-                            "category": "boss",
-                            "event_type": "auto_combo_done",
-                            "title": f"Авто-комбо выполнено: {b_name}",
-                            "body": f"Режим комбо: {exec_row.get('combo_mode')}",
-                            "meta_json": {"boss_id": exec_row.get("boss_id"), "combo_mode": exec_row.get("combo_mode"), "session_id": sess_id},
-                        },
-                        db_engine=self.db_engine,
-                        notifier=self.notifier,
-                        state_hub=self.state_hub,
-                        tg_text=f"<b>Авто-комбо выполнено!</b>\nБосс: {b_name} ({exec_row.get('combo_mode')})",
-                        config=config,
-                    )
-                except Exception as n_err:
-                    logger.debug("Ошибка уведомления auto_combo_done: %s", n_err)
-            return status
-        except Exception as exc:
-            logger.debug("Ошибка _run_or_resume_auto_combo: %s", exc)
-            return None
-
 
 __all__ = [
     "BossWorker",

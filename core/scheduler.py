@@ -771,9 +771,12 @@ def register_global_combo_sync_job(scheduler: AsyncIOScheduler, db_engine: Any) 
                 db_engine,
                 lifecycle_manager=get_lifecycle_manager(),
             )
+        except Exception as exc:
+            logger.warning("Ошибка синхронизации комбо из игры (сканер чата продолжит работу): %s", exc)
+        try:
             await scan_combo_chat_today(db_engine)
         except Exception as exc:
-            logger.debug("Ошибка плановой синхронизации комбо: %s", exc)
+            logger.warning("Ошибка планового сканирования комбо из чата: %s", exc)
 
     scheduler.add_job(
         _run_combo_sync,

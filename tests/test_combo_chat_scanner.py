@@ -433,3 +433,333 @@ def test_parse_combo_footer_variations_headers_and_strict_rejects():
 
     # Вопрос -> None
     assert parse_combo_message_text("Шайба пацанский есть?") is None
+
+
+from pathlib import Path
+from telegram import combo_chat_scanner as scanner
+from client.api.boss import BossAPI
+from client.api.player import PlayerAPI
+from client.auth_provider import AuthProvider
+from client.http_client import GameHttpClient
+from core.db.combo_repo import save_auto_combo_settings
+from core.feature_flags import invalidate_feature_flags_cache, save_feature_flags_config
+from core.models import Account, BotConfig, SessionData
+from tests._db_helpers import ensure_test_account
+from tests.sandbox import FakePrisonGameServer, make_mock_jwt
+from workers.boss_worker import BossWorker
+
+class _ScannerTestMsg:
+    def __init__(
+        self,
+        msg_id: int,
+        text: str,
+        *,
+        sender_id: int = 777001,
+        sender_name: str = "combo_helper",
+        date: datetime | None = None,
+        edit_date: datetime | None = None,
+        raw_text_only: bool = False,
+    ) -> None:
+        self.id = msg_id
+        self.message = None if raw_text_only else text
+        self.raw_text = text
+        self.sender_id = sender_id
+        self._sender_name = sender_name
+        self.date = date or datetime.now(timezone.utc)
+        self.edit_date = edit_date
+        self.reply_to_msg_id = None
+
+    async def get_sender(self):
+        return SimpleNamespace(username=self._sender_name, first_name=self._sender_name, last_name=None)
+
+
+class _ScannerTestCli:
+    def __init__(self, messages, *, authorized: bool = True, fail_connect: bool = False) -> None:
+        self._messages = messages
+        self._authorized = authorized
+        self._fail_connect = fail_connect
+        self._connected = False
+
+    def is_connected(self) -> bool:
+        return self._connected
+
+    async def connect(self) -> None:
+        if self._fail_connect:
+            raise RuntimeError("Network disconnect")
+        self._connected = True
+
+    async def is_user_authorized(self) -> bool:
+        return self._authorized
+
+    async def get_entity(self, chat_id: int):
+        return SimpleNamespace(id=chat_id, title="КАПТЕРКА")
+
+    async def get_dialogs(self, limit: int = 300):
+        return []
+
+    async def iter_messages(self, entity, reply_to=None, limit: int = 120):
+        for m in self._messages:
+            yield m
+
+    async def disconnect(self) -> None:
+        self._connected = False
+
+
+def _reset_scanner_v2_state() -> None:
+    scanner._LAST_SEEN_STATE["day_msk"] = ""
+    scanner._LAST_SEEN_STATE["last_msg_id"] = 0
+    scanner._LAST_SEEN_STATE["msg_fingerprints"] = {}
+    scanner._LAST_SEEN_STATE["flood_wait_until"] = 0.0
+
+
+@pytest.mark.asyncio
+async def test_scanner_handles_edited_messages_media_caption_and_multi_combo(monkeypatch, tmp_path: Path):
+    """Отредактированные посты (msg_id <= last_msg_id), подписи к медиа и мульти-комбо посты корректно обновляют БД."""
+    _reset_scanner_v2_state()
+    sess1 = tmp_path / "acc_1.session"
+    sess1.write_text("dummy", encoding="utf-8")
+
+    engine = await create_test_pg_engine()
+    await init_db(engine)
+    await ensure_test_account(engine, 1)
+    async with get_session(engine) as session:
+        acc = await session.get(Account, 1)
+        acc.session_name = str(sess1)
+        await session.commit()
+
+    now_utc = datetime.now(timezone.utc)
+    msg_template = _ScannerTestMsg(101, "Сегодня ищем комбо...", date=now_utc)
+    fake_cli = _ScannerTestCli([msg_template])
+    monkeypatch.setattr(scanner, "get_telegram_client", lambda *a, **kw: fake_cli)
+    monkeypatch.setattr(scanner, "safe_disconnect_client", AsyncMock())
+
+    try:
+        res1 = await scanner.scan_combo_chat_today(engine)
+        assert res1["success"] is True
+        assert res1["updated_combos"] == 0
+        assert scanner._LAST_SEEN_STATE["last_msg_id"] == 101
+
+        # Тот же пост (msg_id=101) отредактирован и содержит 2 комбо (Пацанский = 10 шагов) + эмодзи + raw_text
+        edited_text = (
+            "Хирург Пацанский\n"
+            "1. 👊 Пыр\n"
+            "2. ☠️ Яд\n"
+            "3. 🔪 Финка\n"
+            "4. Самопал\n"
+            "5. Яд\n"
+            "6. Финка\n"
+            "7. Самопал\n"
+            "8. Яд\n"
+            "9. Финка\n"
+            "10. Пыр\n\n"
+            "Шайба Пацанский\n"
+            "1. Колено\n"
+            "2. Яд\n"
+            "3. Финка\n"
+            "4. Самопал\n"
+            "5. Яд\n"
+            "6. Финка\n"
+            "7. Самопал\n"
+            "8. Яд\n"
+            "9. Финка\n"
+            "10. Колено"
+        )
+        msg_edited = _ScannerTestMsg(
+            101,
+            edited_text,
+            date=now_utc,
+            edit_date=now_utc + timedelta(seconds=30),
+            raw_text_only=True,
+        )
+        fake_cli._messages = [msg_edited]
+
+        res2 = await scanner.scan_combo_chat_today(engine)
+        assert res2["success"] is True
+        assert res2["parsed_reports"] == 2
+        assert res2["updated_combos"] == 2
+
+        combos = await get_daily_combos(engine, day_msk=current_msk_date())
+        keys = {(int(c["boss_id"]), str(c["combo_mode"])) for c in combos}
+        assert (8, "pacansky") in keys
+        assert (5, "pacansky") in keys
+
+        # Повторный скан без изменений -> идемпотентность
+        res3 = await scanner.scan_combo_chat_today(engine)
+        assert res3["success"] is True
+        assert res3["scanned_messages"] == 0
+        assert res3["updated_combos"] == 0
+    finally:
+        _reset_scanner_v2_state()
+        await dispose_test_pg_engine(engine)
+
+
+@pytest.mark.asyncio
+async def test_scanner_recovers_from_flood_wait_and_session_fallback(monkeypatch, tmp_path: Path):
+    """При FloodWaitError или неавторизованной сессии #1 сканер не падает и переключается на резервную сессию."""
+    _reset_scanner_v2_state()
+    sess1 = tmp_path / "bad_1.session"
+    sess2 = tmp_path / "good_2.session"
+    sess1.write_text("dummy1", encoding="utf-8")
+    sess2.write_text("dummy2", encoding="utf-8")
+
+    engine = await create_test_pg_engine()
+    await init_db(engine)
+    await ensure_test_account(engine, 1)
+    await ensure_test_account(engine, 2)
+    async with get_session(engine) as session:
+        a1 = await session.get(Account, 1)
+        a1.session_name = str(sess1)
+        a2 = await session.get(Account, 2)
+        a2.role = "superadmin"
+        a2.status = "active"
+        a2.session_name = str(sess2)
+        await session.commit()
+
+    class _FloodWaitError(Exception):
+        def __init__(self, seconds: int) -> None:
+            self.seconds = seconds
+            super().__init__(f"FloodWait {seconds}s")
+
+    _FloodWaitError.__name__ = "FloodWaitError"
+
+    bad_cli = _ScannerTestCli([], authorized=False)
+    good_msg = _ScannerTestMsg(
+        205,
+        "Шайба Пацанский\n1. Пыр\n2. Яд\n3. Финка\n4. Самопал\n5. Яд\n6. Финка\n7. Самопал\n8. Яд\n9. Финка\n10. Пыр",
+    )
+    raise_flood = True
+
+    class _FloodThenGoodClient(_ScannerTestCli):
+        async def get_entity(self, chat_id: int):
+            nonlocal raise_flood
+            if raise_flood:
+                raise_flood = False
+                raise _FloodWaitError(10)
+            return await super().get_entity(chat_id)
+
+    flood_cli = _FloodThenGoodClient([good_msg], authorized=True)
+
+    def _cli_factory(session_arg="", *args, **kwargs):
+        if "bad_1" in str(session_arg):
+            return bad_cli
+        return flood_cli
+
+    monkeypatch.setattr(scanner, "get_telegram_client", _cli_factory)
+    monkeypatch.setattr(scanner, "safe_disconnect_client", AsyncMock())
+
+    try:
+        r1 = await scanner.scan_combo_chat_today(engine)
+        assert r1["chat_status"] == "flood_wait"
+        assert r1["session_account_id"] == 2
+
+        r2 = await scanner.scan_combo_chat_today(engine, force=True)
+        assert r2["success"] is True
+        assert r2["chat_status"] == "ok"
+        assert r2["updated_combos"] == 1
+    finally:
+        _reset_scanner_v2_state()
+        await dispose_test_pg_engine(engine)
+
+
+@pytest.mark.asyncio
+async def test_scheduler_combo_sync_isolates_game_sync_failure(monkeypatch):
+    """Падение sync_daily_combos_from_game не блокирует запуск scan_combo_chat_today в планировщике."""
+    from apscheduler.schedulers.asyncio import AsyncIOScheduler
+    import client.api.combo as combo_api_mod
+    from core.scheduler import register_global_combo_sync_job
+
+    scan_called = 0
+
+    async def _boom(*a, **kw):
+        raise RuntimeError("game sync failed")
+
+    async def _fake_scan(eng):
+        nonlocal scan_called
+        scan_called += 1
+        return {"success": True}
+
+    monkeypatch.setattr(combo_api_mod, "sync_daily_combos_from_game", _boom)
+    monkeypatch.setattr(scanner, "scan_combo_chat_today", _fake_scan)
+
+    sched = AsyncIOScheduler()
+    poll_id = "global_daily_combo_poll"
+    register_global_combo_sync_job(sched, object())
+    job = sched.get_job(poll_id)
+    assert job is not None
+    await job.func()
+    assert scan_called == 1
+
+
+@pytest.mark.asyncio
+async def test_e2e_scanner_to_postgres_to_auto_combo_worker_in_sandbox(game_sandbox: FakePrisonGameServer, monkeypatch, tmp_path: Path):
+    """E2E: Автосканер сохраняет комбо в PostgreSQL -> BossWorker в game_sandbox сразу видит его и пробивает."""
+    _reset_scanner_v2_state()
+    sess1 = tmp_path / "e2e_1.session"
+    sess1.write_text("dummy", encoding="utf-8")
+
+    engine = await create_test_pg_engine()
+    await init_db(engine)
+    invalidate_feature_flags_cache()
+    await save_feature_flags_config(beta_testers=["crazy4elovek"], feature_overrides={}, engine=engine)
+
+    st = game_sandbox.add_account(1, rubles=500, weapons={"poison": 5, "gunshot": 5, "knife": 5})
+    secret_seq = ["punchChest", "poison", "knife", "gunshot", "poison", "knife", "gunshot", "poison", "knife", "punchChest"]
+    game_sandbox.secret_combos[(8, "pacansky")] = list(secret_seq)
+
+    await ensure_test_account(engine, 1)
+    async with get_session(engine) as session:
+        acc = await session.get(Account, 1)
+        acc.owner_username = "crazy4elovek"
+        acc.session_name = str(sess1)
+        session.add(SessionData(account_id=1, access_token=make_mock_jwt(1), refresh_token="ref_sc_1"))
+        session.add(BotConfig(account_id=1, auto_boss_enabled=True, boss_auto_melee=True, boss_targets=[]))
+        await session.commit()
+
+    await save_auto_combo_settings(
+        engine,
+        1,
+        {"enabled": True, "targets": [{"boss_id": 8, "quotas": {"pacansky": 1, "blotnoy": 0, "avtoritetny": 0}}]},
+    )
+
+    client = game_sandbox.create_http_client(1)
+    auth = AuthProvider(account_id=1, http_client=client, db_engine=engine)
+    http_cli = GameHttpClient(auth_provider=auth, custom_client=client, base_url="https://oldprison-prod.luckygem.online")
+    worker = BossWorker(
+        account_id=1,
+        boss_api=BossAPI(http_client=http_cli),
+        player_api=PlayerAPI(http_client=http_cli),
+        db_engine=engine,
+        enable_jitter=False,
+    )
+
+    try:
+        # 1. До появления комбо в чате BossWorker не призывает Хирурга
+        await worker.run_cycle()
+        assert st.start_log == []
+
+        # 2. Автосканер получает сообщение с комбо Хирурга (Пацанский, 10 шагов) и пишет в PostgreSQL
+        msg = _ScannerTestMsg(
+            301,
+            "Хирург Пацанский\n1. Пыр\n2. Яд\n3. Финка\n4. Самопал\n5. Яд\n6. Финка\n7. Самопал\n8. Яд\n9. Финка\n10. Пыр",
+        )
+        monkeypatch.setattr(scanner, "get_telegram_client", lambda *a, **kw: _ScannerTestCli([msg]))
+        monkeypatch.setattr(scanner, "safe_disconnect_client", AsyncMock())
+        scan_res = await scanner.scan_combo_chat_today(engine)
+        assert scan_res["updated_combos"] == 1
+
+        # 3. На следующем тике BossWorker видит комбо из БД и пробивает его в game_sandbox
+        worker.invalidate_bootstrap_cache()
+        worker.api._bootstrap_cache = None
+        worker.api._bootstrap_cache_ts = 0.0
+        await worker.run_cycle()
+
+        assert len(st.start_log) == 1
+        assert st.start_log[0]["bossId"] == 8
+        assert st.start_log[0]["comboMode"] == "pacansky"
+        assert [h["weapon"] for h in st.hit_log[:10]] == secret_seq
+        assert st.session["comboCompleted"] is True
+    finally:
+        _reset_scanner_v2_state()
+        await client.aclose()
+        invalidate_feature_flags_cache()
+        await dispose_test_pg_engine(engine)

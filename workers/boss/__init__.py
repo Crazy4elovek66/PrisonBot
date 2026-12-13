@@ -1,3 +1,4 @@
+from workers.boss.auto_combo import BossAutoComboMixin
 from workers.boss.common import resolve_boss_worker_attr
 from workers.boss.formatting import (
     MODE_ALIASES,
@@ -29,6 +30,7 @@ __all__ = [
     "_extract_fight_started_at",
     "compute_melee_weapon_cooldowns",
     "compute_adaptive_battle_poll_interval",
+    "BossAutoComboMixin",
     "BossMeleeMixin",
     "BossWatcherMixin",
     "BossRewardsMixin",

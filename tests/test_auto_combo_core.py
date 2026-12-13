@@ -954,3 +954,34 @@ def test_auto_combo_toggle_switch_and_autosave_contract():
     assert "_acPendingSave" in combo_js
     assert "_getAcAccountKey" in combo_js
     assert "_acConfirmedSnapshot" in combo_js
+
+
+def test_melee_cooldown_iso_ms_future_end_time_and_400_persist():
+    """Регрессия: kickBalls с last=2026-12-13T22:06:45.66Z (53с назад) без startedAt и с 24ч endTime не должен считаться ГОТОВ."""
+    from datetime import datetime, timezone
+    from workers.boss.melee import _extract_fight_started_at, compute_melee_weapon_cooldowns
+
+    # Момент проверки: 2026-12-13T22:07:38Z (01:07:38 МСК), удар был 53 сек назад (22:06:45.66Z)
+    now_dt = datetime(2026, 12, 13, 22, 7, 38, tzinfo=timezone.utc)
+    session_24h_no_start = {
+        "bossId": 8,
+        "endTime": "2026-12-14T22:00:00Z",  # 24-часовой босс без startedAt!
+    }
+    # Раньше end_dt - 28800 (8ч) давало 2026-12-14T14:00:00Z (в будущем!) и сбрасывало все КД в 0.0
+    fight_started_at = _extract_fight_started_at(session_24h_no_start, now_utc=now_dt)
+    assert fight_started_at is None
+
+    weapons_data = {
+        "lastKickBallsTime": "2026-12-13T22:06:45.66Z",
+        "freeHitCooldownMinutes": 480,
+    }
+    cds = compute_melee_weapon_cooldowns(
+        weapons_data,
+        fight_started_at=fight_started_at,
+        now_utc=now_dt,
+        weapon_stats_effective={"kickBallsCooldownSec": 28800},
+        available_weapons=["kickBalls"],
+    )
+    # 8 часов = 28800с, прошло 52.34с -> осталось ~28747.66с (~07:59:07), точно не 0!
+    assert cds["kickBalls"] > 28700
+    assert cds["kickBalls"] <= 28800

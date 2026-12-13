@@ -1122,6 +1122,9 @@ class BossSummonMixin:
                         summon_res = await self.api.start_battle(boss_id=bid, mode=battle_mode, combo_mode=cmode)
                     except Exception as s_err:
                         if self._is_session_already_active_error(s_err):
+                            if hasattr(self.api, "_bootstrap_cache"):
+                                self.api._bootstrap_cache = None
+                                self.api._bootstrap_cache_ts = 0.0
                             refreshed = await self._fetch_bootstrap_ready()
                             return False, refreshed, active_preset
                         if is_not_in_guild_error(s_err):
@@ -1131,18 +1134,49 @@ class BossSummonMixin:
 
                     if isinstance(summon_res, dict) and summon_res.get("success") is False:
                         if self._is_session_already_active_error(summon_res):
+                            if hasattr(self.api, "_bootstrap_cache"):
+                                self.api._bootstrap_cache = None
+                                self.api._bootstrap_cache_ts = 0.0
                             refreshed = await self._fetch_bootstrap_ready()
                             return False, refreshed, active_preset
                         continue
 
+                    if hasattr(self.api, "_bootstrap_cache"):
+                        self.api._bootstrap_cache = None
+                        self.api._bootstrap_cache_ts = 0.0
                     refreshed = await self._fetch_bootstrap_ready()
                     sess_obj = (summon_res.get("session") or summon_res) if isinstance(summon_res, dict) else {}
                     _, ref_battle = self._extract_battle(refreshed)
                     sess_id = str(
-                        (sess_obj.get("sessionId") or sess_obj.get("id")) if isinstance(sess_obj, dict) else ""
+                        (
+                            sess_obj.get("sessionId")
+                            or sess_obj.get("fightId")
+                            or sess_obj.get("battleId")
+                            or sess_obj.get("id")
+                        )
+                        if isinstance(sess_obj, dict)
+                        else ""
                     ).strip() or str(
-                        (ref_battle.get("sessionId") or ref_battle.get("id")) if isinstance(ref_battle, dict) else ""
+                        (
+                            ref_battle.get("sessionId")
+                            or ref_battle.get("fightId")
+                            or ref_battle.get("battleId")
+                            or ref_battle.get("id")
+                        )
+                        if isinstance(ref_battle, dict)
+                        else ""
                     ).strip() or f"ac_{self.account_id}_{bid}_{int(time.time())}"
+                    logger.info(
+                        "[Аккаунт %s] [AUTO_COMBO] Перехват очереди и призыв босса: boss_id=%s (%s), battle_mode=%s, combo_mode=%s, quota=%s/%s, session=%s",
+                        self.account_id,
+                        bid,
+                        b_name,
+                        battle_mode,
+                        cmode,
+                        done_val,
+                        q_val,
+                        sess_id,
+                    )
 
                     c_hash = combo_row.get("combo_hash") or compute_combo_hash(seq)
                     await upsert_execution(

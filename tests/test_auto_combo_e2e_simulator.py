@@ -597,3 +597,100 @@ async def test_e2e_scenario_7_beta_isolation_for_regular_account(monkeypatch):
         await client.aclose()
         invalidate_feature_flags_cache()
         await dispose_test_pg_engine(engine)
+
+
+@pytest.mark.asyncio
+async def test_e2e_scenario_8_account30_two_in_one_queue_and_melee_lock():
+    """Сценарий 8 (регрессия Аккаунта #30): 2-в-1 (Хирург pacansky + комбо avtoritetny) без рукопашки до завершения комбо, квота 1/1 и возврат к Сизому."""
+    engine = await create_test_pg_engine()
+    await init_db(engine)
+    invalidate_feature_flags_cache()
+    await save_feature_flags_config(beta_testers=["acc30_beta"], feature_overrides={}, engine=engine)
+
+    server = FakePrisonGameServer()
+    server.bosses_catalog[2]["modes"]["pacansky"]["hp"] = 200
+    server.bosses_catalog[8]["modes"]["pacansky"]["hp"] = 6000
+    combo_seq = ["poison", "knife", "punchChest", "kickBalls"]
+    server.secret_combos[(8, "avtoritetny")] = list(combo_seq)
+    st = server.register_account(30, rubles=500, weapons={"poison": 2, "knife": 2})
+
+    today = current_msk_date()
+    await upsert_daily_combo(
+        engine,
+        day_msk=today,
+        boss_id=8,
+        boss_name="Хирург",
+        combo_mode="avtoritetny",
+        sequence=combo_seq,
+        rewards={},
+        cost_rubles=0,
+        cost_breakdown={},
+        source="community",
+    )
+
+    worker, client = await _build_worker_with_server(engine, server, 30, beta_enabled=False)
+    async with get_session(engine) as session:
+        acc30 = await session.get(Account, 30)
+        acc30.owner_username = "acc30_beta"
+        await session.commit()
+    try:
+        # Очередь: Сизый [Пац] (лимит 2, уже 1 победа) и Хирург [Пац] (лимит 1), плюс Авто-комбо квота 1 на Хирург avtoritetny
+        st.daily_wins["2"] = 1
+        await save_auto_combo_settings(
+            engine,
+            30,
+            {
+                "enabled": True,
+                "allow_auto_buy_weapons": False,
+                "targets": [{"boss_id": 8, "quotas": {"pacansky": 0, "blotnoy": 0, "avtoritetny": 1}}],
+            },
+        )
+        async with get_session(engine) as session:
+            session.add(
+                BotConfig(
+                    account_id=30,
+                    auto_boss_enabled=True,
+                    boss_auto_melee=True,
+                    boss_targets=[
+                        {"bossId": 2, "mode": "pacansky", "limit": 2, "enabled": True},
+                        {"bossId": 8, "mode": "pacansky", "limit": 1, "enabled": True},
+                    ],
+                )
+            )
+            await session.commit()
+
+        # Эмулируем ситуацию, когда Хирург [Пац] с comboMode=avtoritetny уже активен в bootstrap,
+        # но строки auto_combo_executions в БД еще нет (рассинхрон при старте/перехвате)
+        start_resp = await worker.api.start_battle(8, "pacansky", combo_mode="avtoritetny")
+        hirurg_sess_id = str(start_resp["session"]["sessionId"])
+        worker.api._bootstrap_cache = None
+        worker.api._bootstrap_cache_ts = 0.0
+
+        await worker.run_cycle()
+
+        # Все удары по сессии Хирурга: сначала строго combo_seq (0 лишней рукопашки до завершения комбо),
+        # и только после завершения комбо допускается рукопашка (pokeEyes / kneeEar).
+        hirurg_hits = [h for h in st.hit_log if h["sessionId"] == hirurg_sess_id]
+        assert [h["weapon"] for h in hirurg_hits[: len(combo_seq)]] == combo_seq
+        for h in hirurg_hits[len(combo_seq) :]:
+            assert h["is_melee"] is True
+
+        exec_row = await get_execution_by_session(engine, 30, hirurg_sess_id)
+        assert exec_row is not None
+        assert exec_row["status"] == "done"
+
+        counts = await get_today_combo_counts(engine, 30, date_msk=today)
+        assert counts.get((8, "avtoritetny")) == 1
+
+        # Добиваем Хирурга и забираем награду (если еще жив) -> следующий цикл должен вернуться к Сизому [Пац]
+        if st.session and not st.session.get("isCompleted"):
+            server.kill_active_boss(30)
+            await worker.run_cycle()  # заберет награду и запустит следующего босса (Сизый)
+        else:
+            await worker.run_cycle()
+
+        assert any(s["bossId"] == 2 and s["mode"] == "pacansky" for s in st.start_log)
+    finally:
+        await client.aclose()
+        invalidate_feature_flags_cache()
+        await dispose_test_pg_engine(engine)

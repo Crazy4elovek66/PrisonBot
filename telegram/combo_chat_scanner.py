@@ -8,9 +8,11 @@ Read-only Telethon-сканер и строгий парсер текстовы�
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import re
 import sqlite3
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -34,12 +36,18 @@ logger = logging.getLogger(__name__)
 MSK_TZ = timezone(timedelta(hours=3))
 
 _COMBO_TELETHON_LOCK: Optional[asyncio.Lock] = None
-_LAST_SEEN_STATE: Dict[str, Any] = {"day_msk": "", "last_msg_id": 0}
+_LAST_SEEN_STATE: Dict[str, Any] = {
+    "day_msk": "",
+    "last_msg_id": 0,
+    "msg_fingerprints": {},
+    "flood_wait_until": 0.0,
+}
 _LAST_SCAN_STATUS: Dict[str, Any] = {
     "chat_status": "idle",
     "scanned_messages": 0,
     "parsed_reports": 0,
     "updated_combos": 0,
+    "last_scan_at": None,
 }
 
 
@@ -50,8 +58,10 @@ def get_last_scan_status() -> Dict[str, Any]:
 
 def _set_last_scan_status(payload: Dict[str, Any]) -> Dict[str, Any]:
     global _LAST_SCAN_STATUS
-    _LAST_SCAN_STATUS = dict(payload)
-    return payload
+    out = dict(payload)
+    out.setdefault("last_scan_at", datetime.now(timezone.utc).isoformat())
+    _LAST_SCAN_STATUS = out
+    return out
 
 
 def _get_telethon_lock() -> asyncio.Lock:
@@ -165,16 +175,15 @@ def _extract_boss_and_mode(text: str) -> Tuple[Optional[Tuple[int, str]], Option
 
 def _resolve_hit_token(raw_step: str) -> Optional[str]:
     cleaned = _norm_ru(raw_step)
+    cleaned = re.sub(r"^[^\wа-яё]+|[^\wа-яё]+$", "", cleaned).strip()
     cleaned = re.sub(r"[.,;!()\[\]{}]+$", "", cleaned).strip()
     cleaned = re.sub(r"\s+", " ", cleaned)
     if not cleaned:
         return None
     if cleaned in _HIT_MAP:
         return _HIT_MAP[cleaned]
-    # Допускаем короткий суффикс/пояснение только если начинается с точного синонима как слова
     for syn, code in _HIT_SYNONYMS:
         if cleaned == syn or re.match(rf"^{re.escape(syn)}(?:\s|$)", cleaned):
-            # Убеждаемся, что после синонима нет второго другого удара
             rest = cleaned[len(syn):].strip()
             if not rest:
                 return code
@@ -338,6 +347,86 @@ def parse_combo_message_with_reason(
     }, None
 
 
+def _split_combo_blocks(lines: List[str]) -> List[List[str]]:
+    """Разбивает многокомбо-сообщение на отдельные блоки (по новому заголовку босса/режима или повторному '1.')."""
+    blocks: List[List[str]] = []
+    cur: List[str] = []
+    cur_has_steps = False
+    for ln in lines:
+        s = ln.replace("\u00a0", " ").replace("\t", " ").strip()
+        if not s:
+            continue
+        m_num = _NUMBERED_LINE_RE.match(s)
+        is_step_one = bool(m_num and int(m_num.group(1)) == 1)
+        is_hit = bool(m_num or _BULLET_LINE_RE.match(s) or _resolve_hit_token(s))
+        b_info, m_info = _extract_boss_and_mode(s) if not is_hit else (None, None)
+        if cur_has_steps and (is_step_one or b_info is not None or m_info is not None):
+            blocks.append(cur)
+            cur = []
+            cur_has_steps = False
+        cur.append(s)
+        if is_hit:
+            cur_has_steps = True
+    if cur:
+        blocks.append(cur)
+    return blocks
+
+
+def parse_combo_messages_with_reason(
+    text: Optional[str],
+    *,
+    reply_text: Optional[str] = None,
+) -> Tuple[List[Dict[str, Any]], Optional[str]]:
+    """
+    Парсит текстовое сообщение (включая посты с несколькими комбо) и возвращает
+    (список распознанных комбо, причина_отклонения_если_пусто).
+    """
+    if not text or not isinstance(text, str):
+        return [], "empty"
+    raw = text.replace("\u00a0", " ").replace("\t", " ").strip()
+    if not raw:
+        return [], "empty"
+
+    lines = [ln.strip() for ln in raw.splitlines() if ln.strip()]
+    if "?" in raw and len(lines) <= 2:
+        return [], "question"
+
+    blocks = _split_combo_blocks(lines)
+    if len(blocks) <= 1:
+        single, reason = parse_combo_message_with_reason(text, reply_text=reply_text)
+        return ([single], None) if single else ([], reason)
+
+    results: List[Dict[str, Any]] = []
+    last_reason: Optional[str] = None
+    shared_boss, shared_mode = _extract_boss_and_mode(raw)
+    if (not shared_boss or not shared_mode) and reply_text:
+        r_boss, r_mode = _extract_boss_and_mode(reply_text)
+        shared_boss = shared_boss or r_boss
+        shared_mode = shared_mode or r_mode
+
+    for blk in blocks:
+        blk_text = "\n".join(blk)
+        parsed, reason = parse_combo_message_with_reason(blk_text, reply_text=reply_text)
+        if parsed:
+            results.append(parsed)
+        else:
+            last_reason = reason
+            if reason == "no_boss_or_mode" and shared_boss and shared_mode:
+                steps, _, _ = _parse_steps_from_lines(blk)
+                if steps and len(steps) >= 5:
+                    results.append({
+                        "boss_id": int(shared_boss[0]),
+                        "boss_name": shared_boss[1],
+                        "combo_mode": shared_mode,
+                        "sequence": steps,
+                    })
+
+    if not results:
+        single, reason = parse_combo_message_with_reason(text, reply_text=reply_text)
+        return ([single], None) if single else ([], reason or last_reason)
+    return results, None
+
+
 def parse_combo_message_text(
     text: Optional[str],
     *,
@@ -398,6 +487,51 @@ async def _resolve_account1_session_path(
             return str(resolved)
 
     return str(getattr(settings, "TG_SESSION_PATH", "storage/user_session") or "storage/user_session")
+
+
+async def _get_candidate_session_records(engine: AsyncEngine) -> List[Tuple[int, Optional[str], Optional[str]]]:
+    """Возвращает упорядоченный список (account_id, session_name, tg_session_string): сначала #1, затем superadmin и остальные активные."""
+    out: List[Tuple[int, Optional[str], Optional[str]]] = []
+    try:
+        sname1, sstr1 = await _get_account1_session_record(engine)
+        if sname1 or sstr1:
+            out.append((1, sname1, sstr1))
+    except Exception:
+        pass
+    try:
+        async with get_session(engine) as session:
+            rows = (
+                await session.execute(
+                    select(Account).order_by(Account.id.asc())
+                )
+            ).scalars().all()
+            admins = [a for a in rows if int(a.id) != 1 and getattr(a, "role", None) == "superadmin" and getattr(a, "status", "active") == "active"]
+            others = [a for a in rows if int(a.id) != 1 and getattr(a, "role", None) != "superadmin" and getattr(a, "status", "active") == "active"]
+            for acc in admins + others:
+                sname = str(getattr(acc, "session_name", "") or "").strip() or None
+                sstr = str(getattr(acc, "tg_session_string", "") or "").strip() or None
+                if sname or sstr:
+                    out.append((int(acc.id), sname, sstr))
+    except Exception as exc:
+        logger.debug("[COMBO_CHAT] Не удалось получить список сессий из БД: %s", exc)
+    return out
+
+
+def _extract_msg_text(msg: Any) -> str:
+    """Безопасно извлекает текст или подпись к медиа из Telethon-сообщения."""
+    for attr in ("message", "raw_text", "text"):
+        val = getattr(msg, attr, None)
+        if isinstance(val, str) and val.strip():
+            return val
+    return ""
+
+
+def _msg_fingerprint(msg: Any, text: str) -> str:
+    """Строит отпечаток (edit_date + хэш текста) для детекции редактирования без лишних записей в БД."""
+    ed = getattr(msg, "edit_date", None)
+    ed_str = ed.isoformat() if isinstance(ed, datetime) else str(ed or "")
+    txt_hash = hashlib.sha256((text or "").encode("utf-8")).hexdigest()[:16]
+    return f"{ed_str}:{txt_hash}"
 
 
 def _msg_msk_dt(msg_date: Optional[datetime]) -> Optional[datetime]:
@@ -468,13 +602,34 @@ async def scan_combo_chat_today(
     if _LAST_SEEN_STATE["day_msk"] != today_msk:
         _LAST_SEEN_STATE["day_msk"] = today_msk
         _LAST_SEEN_STATE["last_msg_id"] = 0
+        _LAST_SEEN_STATE["msg_fingerprints"] = {}
+        _LAST_SEEN_STATE["flood_wait_until"] = 0.0
+
+    if not force and float(_LAST_SEEN_STATE.get("flood_wait_until") or 0.0) > time.monotonic():
+        return _set_last_scan_status({
+            "success": False,
+            "skipped": True,
+            "chat_status": "flood_wait",
+            "reason": "flood_wait_cooldown",
+            "scanned_messages": 0,
+            "parsed_reports": 0,
+            "updated_combos": 0,
+        })
 
     await purge_old_daily_combos(engine, today_msk=today_msk)
 
     checked_paths: List[str] = []
-    _, session_string = await _get_account1_session_record(engine)
-    session_path = ""
-    if not session_string:
+    candidates_spec: List[Tuple[int, Optional[str], str]] = []
+    db_cands = await _get_candidate_session_records(engine)
+    for acc_id, sname, sstr in db_cands:
+        if sstr:
+            candidates_spec.append((acc_id, sstr, ""))
+        elif sname:
+            rf = resolve_session_file_path(sname, base_dir=_PROJECT_ROOT, checked_paths=checked_paths)
+            if rf is not None:
+                candidates_spec.append((acc_id, None, str(rf)))
+
+    if not candidates_spec:
         try:
             raw_session_path = await _resolve_account1_session_path(engine, checked_paths=checked_paths)
         except TypeError:
@@ -482,7 +637,7 @@ async def scan_combo_chat_today(
         resolved_file = resolve_session_file_path(raw_session_path, base_dir=_PROJECT_ROOT, checked_paths=checked_paths)
         if resolved_file is None:
             logger.warning(
-                "[COMBO_CHAT] Файл сессии аккаунта #1 не найден (raw=%s). Проверенные пути: %s",
+                "[COMBO_CHAT] Файл сессии не найден (raw=%s). Проверенные пути: %s",
                 raw_session_path,
                 ", ".join(checked_paths) if checked_paths else raw_session_path,
             )
@@ -495,7 +650,9 @@ async def scan_combo_chat_today(
                 "parsed_reports": 0,
                 "updated_combos": 0,
             })
-        session_path = str(resolved_file)
+        candidates_spec.append((1, None, str(resolved_file)))
+
+    session_acc_id, session_string, session_path = candidates_spec[0]
 
     catalog = _load_bosses_catalog()
     boss_by_id = {int(b.get("id") or 0): b for b in catalog if b.get("id") is not None}
@@ -519,14 +676,28 @@ async def scan_combo_chat_today(
 
     async with lock:
         try:
-            client = (
-                get_telegram_client(session_string=session_string)
-                if session_string
-                else get_telegram_client(session_path)
-            )
-            await client.connect()
-            if not await client.is_user_authorized():
-                logger.warning("[COMBO_CHAT] Telethon-сессия аккаунта #1 не авторизована")
+            authorized_client = None
+            for cand_acc_id, cand_sstr, cand_spath in candidates_spec:
+                cand_cli = (
+                    get_telegram_client(session_string=cand_sstr)
+                    if cand_sstr
+                    else get_telegram_client(cand_spath)
+                )
+                try:
+                    is_conn = cand_cli.is_connected() if hasattr(cand_cli, "is_connected") else False
+                    if not is_conn:
+                        await cand_cli.connect()
+                    if await cand_cli.is_user_authorized():
+                        authorized_client = cand_cli
+                        session_acc_id, session_string, session_path = cand_acc_id, cand_sstr, cand_spath
+                        break
+                    await safe_disconnect_client(cand_cli, cand_spath)
+                except Exception as conn_err:
+                    logger.debug("[COMBO_CHAT] Сессия account_id=%s недоступна: %s", cand_acc_id, conn_err)
+                    await safe_disconnect_client(cand_cli, cand_spath)
+
+            if authorized_client is None:
+                logger.warning("[COMBO_CHAT] Нет авторизованной Telethon-сессии для сканирования комбо")
                 return _set_last_scan_status({
                     "success": False,
                     "skipped": True,
@@ -536,6 +707,7 @@ async def scan_combo_chat_today(
                     "parsed_reports": 0,
                     "updated_combos": 0,
                 })
+            client = authorized_client
 
             chat_id = int(getattr(settings, "COMBO_CHAT_ID", -1002781727919))
             topic_id = int(getattr(settings, "COMBO_TOPIC_ID", 29540))
@@ -553,25 +725,38 @@ async def scan_combo_chat_today(
                     "parsed_reports": 0,
                     "updated_combos": 0,
                 })
-            raw_msgs: List[Any] = []
+
+            # Гибридное чтение: читаем все сообщения за текущие сутки МСК (в пределах limit),
+            # чтобы не пропускать отредактированные посты (msg_id <= last_msg_id с новым edit_date/текстом).
+            today_msgs: List[Any] = []
             async for msg in client.iter_messages(entity, reply_to=topic_id, limit=limit):
                 m_dt = _msg_msk_dt(getattr(msg, "date", None))
                 if m_dt is not None and m_dt < today_start_msk:
                     break
-                if not force and _LAST_SEEN_STATE["last_msg_id"] and int(msg.id) <= int(_LAST_SEEN_STATE["last_msg_id"]):
-                    break
+                today_msgs.append(msg)
+
+            fp_map = _LAST_SEEN_STATE.setdefault("msg_fingerprints", {})
+            raw_msgs: List[Any] = []
+            for msg in today_msgs:
+                mid = int(msg.id)
+                m_text = _extract_msg_text(msg)
+                fp = _msg_fingerprint(msg, m_text)
+                if not force and _LAST_SEEN_STATE["last_msg_id"] and mid <= int(_LAST_SEEN_STATE["last_msg_id"]):
+                    if fp_map.get(mid) == fp:
+                        continue
+                fp_map[mid] = fp
                 raw_msgs.append(msg)
 
             scanned_count = len(raw_msgs)
-            if raw_msgs:
-                max_id = max(int(m.id) for m in raw_msgs)
+            if today_msgs:
+                max_id = max(int(m.id) for m in today_msgs)
                 if max_id > int(_LAST_SEEN_STATE["last_msg_id"]):
                     _LAST_SEEN_STATE["last_msg_id"] = max_id
 
-            msg_by_id = {int(m.id): m for m in raw_msgs}
+            msg_by_id = {int(m.id): m for m in today_msgs}
             # Обрабатываем от старых к новым, чтобы консенсус и latest_ts вычислялись хронологически
             for msg in reversed(raw_msgs):
-                text = getattr(msg, "message", None)
+                text = _extract_msg_text(msg)
                 if not text:
                     continue
                 reply_text = None
@@ -579,18 +764,18 @@ async def scan_combo_chat_today(
                 if rep_id and int(rep_id) != topic_id:
                     parent = msg_by_id.get(int(rep_id))
                     if parent is not None:
-                        reply_text = getattr(parent, "message", None)
+                        reply_text = _extract_msg_text(parent) or None
                     else:
                         try:
                             p_msg = await client.get_messages(entity, ids=int(rep_id))
                             p_dt = _msg_msk_dt(getattr(p_msg, "date", None)) if p_msg else None
                             if p_msg and p_dt is not None and p_dt >= today_start_msk:
-                                reply_text = getattr(p_msg, "message", None)
+                                reply_text = _extract_msg_text(p_msg) or None
                         except Exception:
                             reply_text = None
 
-                parsed, reject_reason = parse_combo_message_with_reason(text, reply_text=reply_text)
-                if not parsed:
+                parsed_items, reject_reason = parse_combo_messages_with_reason(text, reply_text=reply_text)
+                if not parsed_items:
                     if any(ch.isdigit() for ch in text) or "\n" in text:
                         logger.info(
                             "[COMBO_CHAT] Сообщение msg_id=%s отклонено парсером: reason=%s",
@@ -614,30 +799,31 @@ async def scan_combo_chat_today(
                 except Exception:
                     sender_name = str(sender_id)
 
-                parsed_count += 1
-                changed = await record_combo_report(
-                    engine,
-                    day_msk=today_msk,
-                    boss_id=parsed["boss_id"],
-                    combo_mode=parsed["combo_mode"],
-                    sender_id=sender_id,
-                    sender_name=sender_name,
-                    message_id=int(msg.id),
-                    sequence=parsed["sequence"],
-                    reported_at=getattr(msg, "date", None),
-                )
-                if changed:
-                    b_meta = boss_by_id.get(parsed["boss_id"], {})
-                    rewards = ((b_meta.get("combos") or {}).get(parsed["combo_mode"]) or {})
-                    await recompute_combo_consensus(
+                for parsed in parsed_items:
+                    parsed_count += 1
+                    changed = await record_combo_report(
                         engine,
                         day_msk=today_msk,
                         boss_id=parsed["boss_id"],
                         combo_mode=parsed["combo_mode"],
-                        boss_name=parsed["boss_name"],
-                        rewards=rewards,
+                        sender_id=sender_id,
+                        sender_name=sender_name,
+                        message_id=int(msg.id),
+                        sequence=parsed["sequence"],
+                        reported_at=getattr(msg, "edit_date", None) or getattr(msg, "date", None),
                     )
-                    updated_combos += 1
+                    if changed:
+                        b_meta = boss_by_id.get(parsed["boss_id"], {})
+                        rewards = ((b_meta.get("combos") or {}).get(parsed["combo_mode"]) or {})
+                        await recompute_combo_consensus(
+                            engine,
+                            day_msk=today_msk,
+                            boss_id=parsed["boss_id"],
+                            combo_mode=parsed["combo_mode"],
+                            boss_name=parsed["boss_name"],
+                            rewards=rewards,
+                        )
+                        updated_combos += 1
 
         except sqlite3.OperationalError as exc:
             logger.warning("[COMBO_CHAT] SQLite ошибка Telethon (%s): %s", session_path, exc)
@@ -646,6 +832,7 @@ async def scan_combo_chat_today(
                 "skipped": True,
                 "chat_status": "error",
                 "reason": f"sqlite_error: {exc}",
+                "session_account_id": session_acc_id,
                 "scanned_messages": scanned_count,
                 "parsed_reports": parsed_count,
                 "updated_combos": updated_combos,
@@ -653,12 +840,15 @@ async def scan_combo_chat_today(
         except Exception as exc:
             exc_name = type(exc).__name__
             if "FloodWait" in exc_name:
-                logger.warning("[COMBO_CHAT] Telethon FloodWait: %s", exc)
+                wait_sec = min(600.0, max(5.0, float(getattr(exc, "seconds", 60) or 60)))
+                _LAST_SEEN_STATE["flood_wait_until"] = time.monotonic() + wait_sec
+                logger.warning("[COMBO_CHAT] Telethon FloodWait (%ss): %s", int(wait_sec), exc)
                 return _set_last_scan_status({
                     "success": False,
                     "skipped": True,
                     "chat_status": "flood_wait",
                     "reason": f"flood_wait: {exc}",
+                    "session_account_id": session_acc_id,
                     "scanned_messages": scanned_count,
                     "parsed_reports": parsed_count,
                     "updated_combos": updated_combos,
@@ -669,6 +859,7 @@ async def scan_combo_chat_today(
                 "skipped": True,
                 "chat_status": "error",
                 "reason": str(exc),
+                "session_account_id": session_acc_id,
                 "scanned_messages": scanned_count,
                 "parsed_reports": parsed_count,
                 "updated_combos": updated_combos,
@@ -677,7 +868,8 @@ async def scan_combo_chat_today(
             await safe_disconnect_client(client, session_path)
 
     logger.info(
-        "[COMBO_CHAT] Сканирование КАПТЕРКИ (chat_id=%s, topic_id=%s): status=ok, scanned_messages=%s, parsed_reports=%s, updated_combos=%s",
+        "[COMBO_CHAT] Сканирование КАПТЕРКИ (acc=%s, chat_id=%s, topic_id=%s): status=ok, scanned_messages=%s, parsed_reports=%s, updated_combos=%s",
+        session_acc_id,
         chat_id,
         topic_id,
         scanned_count,
@@ -688,6 +880,7 @@ async def scan_combo_chat_today(
         "success": True,
         "chat_status": "ok",
         "day_msk": today_msk,
+        "session_account_id": session_acc_id,
         "scanned_messages": scanned_count,
         "parsed_reports": parsed_count,
         "updated_combos": updated_combos,
