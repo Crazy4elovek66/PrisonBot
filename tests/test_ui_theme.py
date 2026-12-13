@@ -662,3 +662,30 @@ def test_desktop_app_container_centered_and_not_overridden():
     # Вне @media правило .app-container не должно быть в одном списке с max-width: 100%
     assert ".app-container,\n.section-pane" not in styles_css
     assert "@media (max-width: 768px)" in styles_css
+
+
+def test_sidebar_stamp_absolute_and_header_overflow_hidden():
+    """Штамп в шапке сайдбара позиционирован абсолютно внутри контейнера с position: relative и overflow: hidden."""
+    import re
+
+    styles_css = Path("web/static/styles.css").read_text(encoding="utf-8")
+    cc_css = Path("web/static/theme_concrete_copper.css").read_text(encoding="utf-8")
+
+    m_drawer = re.search(r"\.drawer\s*\{([^}]*)\}", styles_css)
+    assert m_drawer and "overflow: hidden;" in m_drawer.group(1)
+
+    m_dh = re.search(r"\.drawer-header\s*\{([^}]*)\}", styles_css)
+    assert m_dh and "position: relative;" in m_dh.group(1) and "overflow: hidden;" in m_dh.group(1)
+
+    m_stamp = re.search(r"\.cc-header-stamp\s*\{([^}]*)\}", styles_css)
+    assert m_stamp and "position: absolute;" in m_stamp.group(1) and "pointer-events: none;" in m_stamp.group(1)
+
+    m_cc_dh = re.search(r'html\[data-theme="concrete-copper"\]\s*\.drawer-header\s*\{([^}]*)\}', cc_css)
+    assert m_cc_dh and "overflow: hidden;" in m_cc_dh.group(1) and "position: relative;" in m_cc_dh.group(1)
+
+    m_cc_brand = re.search(r'html\[data-theme="concrete-copper"\]\s*\.drawer-brand\s*\{([^}]*)\}', cc_css)
+    assert m_cc_brand and "min-width: 0;" in m_cc_brand.group(1) and "padding-right:" in m_cc_brand.group(1)
+
+    m_cc_stamp = re.search(r'html\[data-theme="concrete-copper"\]\s*\.cc-header-stamp\s*\{([^}]*)\}', cc_css)
+    assert m_cc_stamp and "position: absolute;" in m_cc_stamp.group(1) and "pointer-events: none;" in m_cc_stamp.group(1)
+

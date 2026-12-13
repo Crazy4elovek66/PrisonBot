@@ -613,4 +613,72 @@ async def test_index_and_version_no_store_cache_headers_and_stable_hash(monkeypa
     assert len(app_js_lines) < 1200
 
 
+def test_update_detector_ignores_beta_suffix_and_preserves_beta_badge():
+    """Детектор обновлений сравнивает строго frontend_hash, а SSE-срез без беты не затирает бета-версию в шапке."""
+    import subprocess
+    from pathlib import Path
+
+    root_dir = Path(__file__).resolve().parent.parent
+    pr_js = (root_dir / "web" / "static" / "js" / "profile_routine.js").read_text(encoding="utf-8")
+
+    fn_badge_start = pr_js.index("function renderAppVersionBadge(")
+    fn_badge_end = pr_js.index("function formatVersionDateMsk(")
+    fn_badge_code = pr_js[fn_badge_start:fn_badge_end]
+
+    fn_upd_start = pr_js.index("const _UI_UPDATE_RELOAD_GUARD_KEY")
+    fn_upd_end = pr_js.index("function openSleepSettings(")
+    fn_upd_code = pr_js[fn_upd_start:fn_upd_end]
+
+    script = f"""
+const bannerEl = {{ style: {{ display: 'none' }}, dataset: {{}} }};
+const badgeEl = {{ textContent: '', title: '' }};
+global.window = {{
+  __INITIAL_FRONTEND_HASH__: 'hash_abc12345',
+  sessionStorage: {{
+    _d: {{}},
+    getItem(k) {{ return this._d[k] || null; }},
+    setItem(k, v) {{ this._d[k] = String(v); }},
+  }},
+}};
+global.document = {{
+  getElementById(id) {{
+    if (id === 'ui-update-banner') return bannerEl;
+    if (id === 'app-version-badge') return badgeEl;
+    return null;
+  }},
+}};
+const ASSET_VERSION = 'v_static';
+{fn_badge_code}
+{fn_upd_code}
+
+// 1. Бета-версия из /version, затем фоновый срез /state без effective_ui_version -> бета не слетает!
+renderAppVersionBadge({{ version: '3.31.10', effective_ui_version: '3.31.10-beta.10', is_beta_tester: true }});
+if (badgeEl.textContent !== 'Автономный клиент · v3.31.10-beta.10') {{
+  throw new Error('Expected beta badge, got: ' + badgeEl.textContent);
+}}
+renderAppVersionBadge({{ version: '3.31.10' }});
+if (badgeEl.textContent !== 'Автономный клиент · v3.31.10-beta.10') {{
+  throw new Error('Beta badge was overwritten by plain version: ' + badgeEl.textContent);
+}}
+
+// 2. Тот же frontend_hash при разнице 3.31.10 vs 3.31.10-beta.10 -> плашка не всплывает!
+checkUiAssetVersion('v_static', 'hash_abc12345', '3.31.10-beta.10');
+checkUiAssetVersion('v_static', 'hash_abc12345', '3.31.10');
+if (bannerEl.style.display !== 'none') {{
+  throw new Error('Banner should stay hidden when frontend_hash matches');
+}}
+
+// 3. Реальная смена frontend_hash -> плашка всплывает!
+checkUiAssetVersion('v_static', 'hash_new99999');
+if (bannerEl.style.display !== 'flex') {{
+  throw new Error('Banner should show when frontend_hash changes');
+}}
+console.log('UPDATE_DETECTOR_OK');
+"""
+    res = subprocess.run(["node"], input=script, capture_output=True, text=True, encoding="utf-8")
+    assert res.returncode == 0, res.stderr or res.stdout
+    assert "UPDATE_DETECTOR_OK" in res.stdout
+
+
+
 

@@ -304,7 +304,13 @@ html[data-theme="concrete-copper"] .drawer-header {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  overflow: visible;
+  overflow: hidden;
+}
+
+html[data-theme="concrete-copper"] .drawer-brand {
+  min-width: 0;
+  flex: 1 1 auto;
+  padding-right: 74px;
 }
 
 html[data-theme="concrete-copper"] .drawer-header::before {
@@ -341,21 +347,28 @@ html[data-theme="concrete-copper"] .sidebar-version-pill {
   padding: 0;
   margin-top: 3px;
   color: var(--cc-text-muted);
-  font-size: 11px;
+  font-size: 10.5px;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
+  display: block;
   text-align: left;
   box-shadow: none;
 }
 
 html[data-theme="concrete-copper"] .cc-header-stamp {
-  width: 68px;
+  position: absolute;
+  top: 10px;
+  right: 12px;
+  width: 64px;
   height: auto;
   transform: rotate(-6deg);
   flex-shrink: 0;
   opacity: 0.85;
   pointer-events: none;
-  margin-left: auto;
-  margin-right: 4px;
+  margin: 0;
+  z-index: 2;
 }
 
 html[data-theme="concrete-copper"] .cc-stamp-img {
@@ -385,8 +398,8 @@ html[data-theme="concrete-copper"] .cc-barbed-wire {
   position: absolute;
   left: 0;
   right: 0;
-  bottom: -12px;
-  height: 24px;
+  bottom: 0;
+  height: 16px;
   z-index: 3;
   pointer-events: none;
   filter: drop-shadow(0 3px 4px rgba(0, 0, 0, 0.78));

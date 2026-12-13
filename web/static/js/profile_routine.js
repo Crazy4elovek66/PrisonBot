@@ -5,16 +5,30 @@
 // --- 4.1 Base State & Config ---
 function renderAppVersionBadge(verInfo) {
   if (!verInfo || typeof verInfo !== "object") return;
-  if (typeof window.setFeatureContext === "function" && (verInfo.features || verInfo.is_beta_tester !== undefined)) {
-    window.setFeatureContext(verInfo);
+  const prevInfo = window._lastAppVersionInfo && typeof window._lastAppVersionInfo === "object"
+    ? window._lastAppVersionInfo
+    : null;
+  let mergedInfo = verInfo;
+  const hasExplicitBeta = Boolean(verInfo.effective_ui_version) || verInfo.is_beta_tester !== undefined;
+  if (!hasExplicitBeta && prevInfo && prevInfo.effective_ui_version && String(prevInfo.version || "") === String(verInfo.version || "")) {
+    mergedInfo = {
+      ...verInfo,
+      effective_ui_version: prevInfo.effective_ui_version,
+      is_beta_tester: prevInfo.is_beta_tester,
+      beta_build: prevInfo.beta_build,
+      features: prevInfo.features,
+    };
+  }
+  if (typeof window.setFeatureContext === "function" && (mergedInfo.features || mergedInfo.is_beta_tester !== undefined)) {
+    window.setFeatureContext(mergedInfo);
   }
   const badge = document.getElementById("app-version-badge");
   if (!badge) return;
-  const ver = String(verInfo.effective_ui_version || verInfo.version || "3.0.0");
-  const sha = verInfo.git_sha ? ` · #${String(verInfo.git_sha).slice(0, 7)}` : "";
+  const ver = String(mergedInfo.effective_ui_version || mergedInfo.version || "3.0.0");
+  const sha = mergedInfo.git_sha ? ` · #${String(mergedInfo.git_sha).slice(0, 7)}` : "";
   badge.textContent = `Автономный клиент · v${ver}`;
-  badge.title = `Версия v${ver}${sha}${verInfo.deployed_at ? " (" + verInfo.deployed_at + ")" : ""}`;
-  window._lastAppVersionInfo = verInfo;
+  badge.title = `Версия v${ver}${sha}${mergedInfo.deployed_at ? " (" + mergedInfo.deployed_at + ")" : ""}`;
+  window._lastAppVersionInfo = mergedInfo;
 }
 
 function formatVersionDateMsk(isoString) {
@@ -329,9 +343,8 @@ function applyStateData(data) {
 
   const notifRev = data && data.domain_revisions ? data.domain_revisions.notifications : undefined;
   updateNotificationCounts(data.counts || {}, { revision: notifRev });
-  if (data.asset_version || data.frontend_hash || data.effective_ui_version || (data.app_version && data.app_version.effective_ui_version)) {
-    const effUiVer = data.effective_ui_version || (data.app_version && data.app_version.effective_ui_version) || (data.app_version && data.app_version.version) || "";
-    checkUiAssetVersion(data.asset_version, data.frontend_hash, effUiVer);
+  if (data.asset_version || data.frontend_hash) {
+    checkUiAssetVersion(data.asset_version, data.frontend_hash);
   }
   syncAllVisibleCounters(data);
   if (typeof window !== "undefined" && typeof CustomEvent === "function") {
@@ -360,77 +373,53 @@ function _readUiReloadGuard() {
   }
 }
 
-function _writeUiReloadGuard(buildId, effVer) {
+function _writeUiReloadGuard(buildId) {
   try {
     if (typeof window === "undefined" || !window.sessionStorage) return;
     window.sessionStorage.setItem(
       _UI_UPDATE_RELOAD_GUARD_KEY,
       JSON.stringify({
         buildId: String(buildId || "").trim(),
-        eff: String(effVer || "").trim(),
         ts: Date.now(),
       })
     );
   } catch (_) {}
 }
 
-function _isUiReloadGuarded(buildId, effVer) {
+function _isUiReloadGuarded(buildId) {
   const guard = _readUiReloadGuard();
   if (!guard) return false;
   if (Date.now() - (Number(guard.ts) || 0) > 600000) return false;
   const b = String(buildId || "").trim();
-  const e = String(effVer || "").trim();
   if (b && guard.buildId && guard.buildId === b) return true;
-  if (e && guard.eff && guard.eff === e) return true;
   return false;
 }
 
-function checkUiAssetVersion(serverAssetVersion, serverFrontendHash, serverEffectiveUiVersion) {
+function checkUiAssetVersion(serverAssetVersion, serverFrontendHash) {
   const srv = String(serverAssetVersion || "").trim();
   const srvHash = String(serverFrontendHash || "").trim();
-  const srvEff = String(serverEffectiveUiVersion || "").trim();
   const banner = typeof document !== "undefined" ? document.getElementById("ui-update-banner") : null;
   if (!banner) return;
-
-  const primaryBuildId = srvHash || srv;
-
-  if (srvEff) {
-    if (!_initialEffectiveUiVersion) {
-      _initialEffectiveUiVersion = srvEff;
-    } else if (
-      srvEff !== _initialEffectiveUiVersion &&
-      _dismissedEffectiveUiVersion !== srvEff &&
-      !_isUiReloadGuarded(primaryBuildId, srvEff)
-    ) {
-      banner.dataset.serverEffectiveUiVersion = srvEff;
-      if (srvHash) banner.dataset.serverFrontendHash = srvHash;
-      if (srv) banner.dataset.serverAssetVersion = srv;
-      banner.style.display = "flex";
-      return;
-    }
-  }
 
   if (srvHash) {
     if (!_initialFrontendHash) {
       _initialFrontendHash = srvHash;
     }
-    if (srvHash === _initialFrontendHash || _dismissedFrontendHash === srvHash || _isUiReloadGuarded(srvHash, srvEff)) {
+    if (srvHash === _initialFrontendHash || _dismissedFrontendHash === srvHash || _isUiReloadGuarded(srvHash)) {
       banner.style.display = "none";
       return;
     }
     banner.dataset.serverFrontendHash = srvHash;
-    if (srvEff) banner.dataset.serverEffectiveUiVersion = srvEff;
     if (srv) banner.dataset.serverAssetVersion = srv;
     banner.style.display = "flex";
     return;
   }
 
-  if (!srv || srv === ASSET_VERSION || _dismissedAssetVersion === srv || _isUiReloadGuarded(srv, srvEff)) {
+  if (!srv || srv === ASSET_VERSION || _dismissedAssetVersion === srv || _isUiReloadGuarded(srv)) {
     banner.style.display = "none";
     return;
   }
   banner.dataset.serverAssetVersion = srv;
-  if (srvEff) banner.dataset.serverEffectiveUiVersion = srvEff;
   banner.style.display = "flex";
 }
 
@@ -442,8 +431,7 @@ async function applyUiUpdateNow() {
     (banner && (banner.dataset?.serverFrontendHash || banner.dataset?.serverAssetVersion)) ||
     _initialFrontendHash ||
     "";
-  const targetEffVer = (banner && banner.dataset?.serverEffectiveUiVersion) || "";
-  _writeUiReloadGuard(targetBuildId, targetEffVer);
+  _writeUiReloadGuard(targetBuildId);
 
   try {
     if ("serviceWorker" in navigator) {
@@ -479,7 +467,7 @@ async function applyUiUpdateNow() {
   try {
     if (typeof window !== "undefined" && window.location && window.location.href) {
       const nextUrl = new URL(window.location.href);
-      const bustVal = String(targetBuildId || targetEffVer || Date.now());
+      const bustVal = String(targetBuildId || Date.now());
       nextUrl.searchParams.set("_v", bustVal);
       window.location.replace(nextUrl.toString());
       return;
