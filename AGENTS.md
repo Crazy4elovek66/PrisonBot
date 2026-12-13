@@ -26,3 +26,18 @@
 - Работа в браузере выполняется **строго READ-ONLY**: инспектировать ответы сети, `GET`-запросы (`/api/boss/bootstrap`, `/api/boss/list` и т.д.) и клиентский код, не выполняя ударов, атак, покупок, сбора наград или любых мутирующих `POST`-запросов.
 - После завершения проверки агент **обязательно закрывает** открытые отладочные вкладки и запущенный им процесс `chrome-tg-debug` строго по фильтру командной строки (`Get-CimInstance Win32_Process -Filter "Name='chrome.exe'" | Where-Object { $_.CommandLine -like '*chrome-tg-debug*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }`), не трогая обычные окна Chrome пользователя (`Stop-Process -Name chrome` запрещен).
 
+## Локальная песочница игрового сервера (`tests/sandbox/`)
+- **Назначение:** `tests/sandbox/` (`FakePrisonGameServer`, `FakeAccountState`) обеспечивает выборочное E2E-тестирование сложной серверной механики, трат ресурсов, гонок между аккаунтами и сетевых аварий поверх реальной PostgreSQL 18 без реального трафика к игре и Telegram.
+- **Когда использовать:** при добавлении или изменении воркеров, механик траты рублей/оружия/ключей, ивентов и многошаговых сценариев. Боевой код (`core/`, `workers/`, `client/`, `web/`) никогда не импортирует `tests/sandbox/`.
+- **Пример использования:**
+  ```python
+  async def test_feature_e2e(game_sandbox):
+      game_sandbox.add_account(1, rubles=500)
+      game_sandbox.register_route("POST", "/api/event/action", lambda acc, req, body: {"ok": True})
+      game_sandbox.inject_429("/api/event/action", count=1, account_id=1)
+      game_sandbox.inject_timeout("/api/event/action", applied_on_server=True, count=1, account_id=1)
+      async with game_sandbox.create_http_client(1) as client:
+          ...
+  ```
+
+

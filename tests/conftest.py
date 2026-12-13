@@ -79,3 +79,12 @@ def pytest_sessionstart(session) -> None:
 
 def pytest_sessionfinish(session, exitstatus) -> None:
     _run_cleanup_safely()
+
+
+@pytest.fixture
+def game_sandbox():
+    """Создает свежий изолированный экземпляр FakePrisonGameServer для E2E-тестов без реального трафика."""
+    from tests.sandbox import FakePrisonGameServer
+
+    return FakePrisonGameServer()
+
