@@ -303,6 +303,23 @@ class BossMeleeMixin:
             results["boss_hp_remaining"] = current_hp
 
             current_session_key = _extract_fight_session_key(battle)
+            raw_sess_id = str(battle.get("sessionId") or battle.get("id") or "").strip() if isinstance(battle, dict) else ""
+            exec_lookup_id = raw_sess_id or (str(current_session_key) if current_session_key else "")
+            if getattr(self, "db_engine", None) is not None and exec_lookup_id:
+                try:
+                    from core.db.combo_repo import get_execution_by_session
+                    combo_exec = await get_execution_by_session(self.db_engine, self.account_id, exec_lookup_id)
+                    if combo_exec and combo_exec.get("status") in ("in_progress", "paused_waiting_fix"):
+                        logger.debug(
+                            "Авто-рукопашка заблокирована Авто-комбо (status=%s, session=%s).",
+                            combo_exec.get("status"),
+                            exec_lookup_id,
+                        )
+                        results["auto_combo_locked"] = True
+                        return results
+                except Exception as combo_lock_err:
+                    logger.debug("Ошибка проверки замка Авто-комбо в melee: %s", combo_lock_err)
+
             if current_session_key != self._active_melee_session_key:
                 self._reset_melee_fight_state(current_session_key)
             if self._melee_reject_session_key != current_session_key:

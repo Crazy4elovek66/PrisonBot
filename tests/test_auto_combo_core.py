@@ -1,0 +1,481 @@
+"""Комплексные тесты Этапа 1: Ядро Авто-комбо, бронь лимитов, пошаговый движок и коллективный предохранитель."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import httpx
+import pytest
+from fastapi import HTTPException
+
+from client.api.combo import resolve_auto_combo_battle_mode, run_auto_combo_execution
+from core.database import init_db, get_session
+from core.db.combo_repo import (
+    compute_combo_hash,
+    current_msk_date,
+    get_daily_combos,
+    get_execution_by_session,
+    save_auto_combo_settings,
+    upsert_daily_combo,
+    upsert_execution,
+)
+from core.models import BossPreset, BotConfig
+from tests._db_helpers import create_test_pg_engine, dispose_test_pg_engine, ensure_test_account
+from workers.boss_worker import BossWorker
+
+
+def test_resolve_auto_combo_battle_mode_two_in_one():
+    """Режим боя выбирается строго по приоритету: пресет -> автоатака -> avtoritetny."""
+    assert (
+        resolve_auto_combo_battle_mode(
+            8,
+            preset_steps=[{"bossId": 8, "mode": "blotnoy"}],
+            preset_step_index=0,
+            boss_targets=[{"bossId": 8, "mode": "pacansky", "enabled": True}],
+        )
+        == "blotnoy"
+    )
+    assert (
+        resolve_auto_combo_battle_mode(
+            8,
+            preset_steps=[{"bossId": 1, "mode": "pacansky"}],
+            preset_step_index=0,
+            boss_targets=[
+                {"bossId": 8, "mode": "pacansky", "enabled": True},
+                {"bossId": 8, "mode": "blotnoy", "enabled": True},
+            ],
+        )
+        == "blotnoy"
+    )
+    assert resolve_auto_combo_battle_mode(8, preset_steps=[], boss_targets=[]) == "avtoritetny"
+
+
+@pytest.mark.asyncio
+async def test_auto_combo_limit_reservation_for_autoatack_and_presets():
+    """Бронь лимита удерживает квоту Авто-комбо от сжигания обычной автоатакой и пресетами."""
+    engine = await create_test_pg_engine()
+    await init_db(engine)
+    await ensure_test_account(engine, 101)
+
+    try:
+        # Квота 7 на Хирурга (id=8) и квота 3 на Шайбу (id=5), разгадок еще нет
+        await save_auto_combo_settings(
+            engine,
+            101,
+            {
+                "enabled": True,
+                "targets": [
+                    {"boss_id": 8, "quotas": {"pacansky": 0, "blotnoy": 0, "avtoritetny": 7}},
+                    {"boss_id": 5, "quotas": {"pacansky": 0, "blotnoy": 0, "avtoritetny": 3}},
+                ],
+            },
+        )
+        async with get_session(engine) as session:
+            session.add(
+                BotConfig(
+                    account_id=101,
+                    auto_boss_enabled=True,
+                    boss_targets=[
+                        {"bossId": 8, "mode": "pacansky", "limit": 7, "enabled": True},
+                        {"bossId": 5, "mode": "pacansky", "limit": 7, "enabled": True},
+                        {"bossId": 2, "mode": "pacansky", "limit": 7, "enabled": True},
+                    ],
+                )
+            )
+            await session.commit()
+
+        started: list[int] = []
+
+        async def _start_battle(boss_id, mode="pacansky", **kwargs):
+            started.append(boss_id)
+            return {"success": True, "session": {"bossId": boss_id, "mode": mode, "currentHp": 1000, "maxHp": 1000}}
+
+        # У Шайбы уже 4 победы (остаток 3 == бронь 3 -> пропускается!), у Хирурга 0 (бронь 7 -> пропускается!), бьет Сизого (2)
+        boss_api = SimpleNamespace(
+            get_bootstrap=AsyncMock(
+                return_value={"state": "idle", "playerStats": {"dailyWins": {"8": 0, "5": 4, "2": 0}, "wins": {"1": 1}}}
+            ),
+            get_all_bosses=AsyncMock(
+                return_value=[
+                    {"id": 8, "name": "Хирург", "dailyLimit": 7, "modes": {"pacansky": {"hp": 1000}}},
+                    {"id": 5, "name": "Шайба", "dailyLimit": 7, "modes": {"pacansky": {"hp": 1000}}},
+                    {"id": 2, "name": "Сизый", "dailyLimit": 7, "modes": {"pacansky": {"hp": 1000}}},
+                ]
+            ),
+            get_weapons=AsyncMock(return_value={}),
+            start_battle=AsyncMock(side_effect=_start_battle),
+        )
+        worker = BossWorker(account_id=101, boss_api=boss_api, player_api=SimpleNamespace(), db_engine=engine, enable_jitter=False)
+        await worker.run_cycle()
+        assert started == [2]
+
+        # Проверяем пресет на Хирурга при брони 7 -> шаг пресета пропускает Хирурга
+        started.clear()
+        async with get_session(engine) as session:
+            session.add(
+                BossPreset(
+                    account_id=101,
+                    name="Тест бронь",
+                    is_running=True,
+                    daily_enabled=False,
+                    items=[
+                        {"bossId": 8, "bossName": "Хирург", "mode": "pacansky", "count": 1},
+                        {"bossId": 2, "bossName": "Сизый", "mode": "pacansky", "count": 1},
+                    ],
+                    current_step_index=0,
+                )
+            )
+            await session.commit()
+        await worker.run_cycle()
+        assert started == [2]
+    finally:
+        await dispose_test_pg_engine(engine)
+
+
+@pytest.mark.asyncio
+async def test_auto_combo_melee_double_lock_and_unlock_on_done():
+    """Пока статус комбо in_progress или paused_waiting_fix, авто-рукопашка молчит; после done добивает удары."""
+    engine = await create_test_pg_engine()
+    await init_db(engine)
+    await ensure_test_account(engine, 102)
+    today_msk = current_msk_date()
+
+    try:
+        async with get_session(engine) as session:
+            session.add(BotConfig(account_id=102, boss_auto_melee=True, auto_boss_enabled=False))
+            await session.commit()
+
+        hits_called: list[str] = []
+
+        async def _hit_boss(weapon, count=1):
+            hits_called.append(weapon)
+            return {"success": True, "currentHp": 500}
+
+        boss_api = SimpleNamespace(
+            get_bootstrap=AsyncMock(
+                return_value={
+                    "state": "active",
+                    "session": {"sessionId": "sess_lock_1", "bossId": 1, "mode": "pacansky", "currentHp": 800, "maxHp": 1000},
+                    "playerStats": {"dailyWins": {}},
+                }
+            ),
+            get_weapons=AsyncMock(return_value={"equippedSlots": [{"type": "punchChest"}]}),
+            hit_boss=AsyncMock(side_effect=_hit_boss),
+        )
+        worker = BossWorker(account_id=102, boss_api=boss_api, player_api=SimpleNamespace(), db_engine=engine, enable_jitter=False)
+
+        await upsert_execution(
+            engine,
+            account_id=102,
+            session_id="sess_lock_1",
+            date_msk=today_msk,
+            boss_id=1,
+            boss_mode="pacansky",
+            combo_mode="avtoritetny",
+            combo_hash="h_lock",
+            status="paused_waiting_fix",
+            current_step=1,
+            applied_steps=["punchChest"],
+        )
+        res_locked = await worker.trigger_auto_melee()
+        assert res_locked.get("auto_combo_locked") is True
+        assert hits_called == []
+
+        await upsert_execution(engine, account_id=102, session_id="sess_lock_1", status="done")
+        res_unlocked = await worker.trigger_auto_melee()
+        assert res_unlocked.get("auto_combo_locked") is None
+        assert len(hits_called) >= 1
+    finally:
+        await dispose_test_pg_engine(engine)
+
+
+@pytest.mark.asyncio
+async def test_auto_combo_step_429_and_timeout_recovery():
+    """При 429 и TimeoutException на шаге 2 бот сверяет статус игры и никогда не сбрасывает на шаг 0."""
+    engine = await create_test_pg_engine()
+    await init_db(engine)
+    await ensure_test_account(engine, 103)
+    today_msk = current_msk_date()
+
+    try:
+        seq = ["punchChest", "kickBalls", "poison", "knife"]
+        await upsert_daily_combo(
+            engine,
+            day_msk=today_msk,
+            boss_id=8,
+            boss_name="Хирург",
+            combo_mode="avtoritetny",
+            sequence=seq,
+            rewards={},
+            cost_rubles=22,
+            cost_breakdown={},
+            source="community",
+        )
+
+        # Сценарий A: 429 на шаге index=2 (poison) -> повторяет именно poison (не 0)
+        hit_seq: list[str] = []
+        poison_calls = 0
+
+        async def _hit_429(weapon, count=1):
+            nonlocal poison_calls
+            hit_seq.append(weapon)
+            if weapon == "poison":
+                poison_calls += 1
+                if poison_calls == 1:
+                    req = httpx.Request("POST", "https://game.test/api/boss/use-weapon")
+                    resp = httpx.Response(429, json={"message": "Too many requests"}, request=req)
+                    raise httpx.HTTPStatusError("429", request=req, response=resp)
+            return {"success": True}
+
+        api_429 = SimpleNamespace(
+            get_weapons=AsyncMock(return_value={"cooldowns": {}}),
+            hit_boss=AsyncMock(side_effect=_hit_429),
+            get_bootstrap=AsyncMock(return_value={"state": "active", "session": {"bossId": 8}}),
+        )
+        res_429 = await run_auto_combo_execution(
+            account_id=103,
+            session_id="sess_429",
+            boss_id=8,
+            boss_mode="avtoritetny",
+            combo_mode="avtoritetny",
+            boss_api=api_429,
+            db_engine=engine,
+            step_delay_sec=0.0,
+            retry_delay_sec=0.0,
+            day_msk=today_msk,
+        )
+        assert res_429["status"] == "done"
+        assert hit_seq == ["punchChest", "kickBalls", "poison", "poison", "knife"]
+
+        # Сценарий B: TimeoutException на шаге index=2 (poison), но игра уже засчитала poison -> сразу knife (индекс 3)
+        hit_to: list[str] = []
+
+        async def _hit_timeout(weapon, count=1):
+            hit_to.append(weapon)
+            if weapon == "poison":
+                raise httpx.ReadTimeout("timeout")
+            return {"success": True}
+
+        api_to = SimpleNamespace(
+            get_weapons=AsyncMock(return_value={"cooldowns": {}}),
+            hit_boss=AsyncMock(side_effect=_hit_timeout),
+            get_bootstrap=AsyncMock(
+                return_value={
+                    "state": "active",
+                    "session": {"bossId": 8},
+                    "combo": {"revealed": ["punchChest", "kickBalls", "poison"]},
+                }
+            ),
+        )
+        res_to = await run_auto_combo_execution(
+            account_id=103,
+            session_id="sess_to",
+            boss_id=8,
+            boss_mode="avtoritetny",
+            combo_mode="avtoritetny",
+            boss_api=api_to,
+            db_engine=engine,
+            step_delay_sec=0.0,
+            retry_delay_sec=0.0,
+            day_msk=today_msk,
+        )
+        assert res_to["status"] == "done"
+        assert hit_to == ["punchChest", "kickBalls", "poison", "knife"]
+    finally:
+        await dispose_test_pg_engine(engine)
+
+
+@pytest.mark.asyncio
+async def test_collective_fuse_two_accounts_fix_and_abort():
+    """Коллективный предохранитель: X ловит брак на шаге 2 -> U встает на паузу -> фикс (совпадающий префикс -> done / другой -> aborted)."""
+    engine = await create_test_pg_engine()
+    await init_db(engine)
+    await ensure_test_account(engine, 201)  # X
+    await ensure_test_account(engine, 202)  # U
+    today_msk = current_msk_date()
+
+    try:
+        bad_seq = ["punchChest", "kickBalls", "poison", "knife"]
+        await upsert_daily_combo(
+            engine,
+            day_msk=today_msk,
+            boss_id=8,
+            boss_name="Хирург",
+            combo_mode="avtoritetny",
+            sequence=bad_seq,
+            rewards={},
+            cost_rubles=22,
+            cost_breakdown={},
+            source="community",
+        )
+
+        async def _hit_x(weapon, count=1):
+            if weapon == "poison":
+                return {"success": False, "message": "Неверный удар, комбо сбито"}
+            return {"success": True}
+
+        api_x = SimpleNamespace(get_weapons=AsyncMock(return_value={"cooldowns": {}}), hit_boss=AsyncMock(side_effect=_hit_x))
+        res_x = await run_auto_combo_execution(
+            account_id=201,
+            session_id="sess_x",
+            boss_id=8,
+            boss_mode="avtoritetny",
+            combo_mode="avtoritetny",
+            boss_api=api_x,
+            db_engine=engine,
+            step_delay_sec=0.0,
+            retry_delay_sec=0.0,
+            day_msk=today_msk,
+        )
+        assert res_x["status"] == "failed"
+        assert res_x["broken_at_step"] == 2
+
+        rows_after_x = await get_daily_combos(engine, day_msk=today_msk, boss_id=8, combo_mode="avtoritetny")
+        assert rows_after_x[0]["broken_at_step"] == 2
+
+        # Аккаунт U уже прошел шаги 0, 1 -> доходя до шага 2, переходит в paused_waiting_fix
+        await upsert_execution(
+            engine,
+            account_id=202,
+            session_id="sess_u1",
+            date_msk=today_msk,
+            boss_id=8,
+            boss_mode="avtoritetny",
+            combo_mode="avtoritetny",
+            combo_hash=compute_combo_hash(bad_seq),
+            status="in_progress",
+            current_step=2,
+            applied_steps=["punchChest", "kickBalls"],
+        )
+        u_hits: list[str] = []
+        api_u = SimpleNamespace(
+            get_weapons=AsyncMock(return_value={"cooldowns": {}}),
+            hit_boss=AsyncMock(side_effect=lambda w, count=1: u_hits.append(w) or {"success": True}),
+        )
+        res_u_pause = await run_auto_combo_execution(
+            account_id=202,
+            session_id="sess_u1",
+            boss_id=8,
+            boss_mode="avtoritetny",
+            combo_mode="avtoritetny",
+            boss_api=api_u,
+            db_engine=engine,
+            step_delay_sec=0.0,
+            retry_delay_sec=0.0,
+            day_msk=today_msk,
+        )
+        assert res_u_pause["status"] == "paused_waiting_fix"
+        assert u_hits == []
+
+        # Пришел фикс с совпадающим префиксом (шаг 2 изменен на gunshot) -> U продолжает с шага 2!
+        good_seq = ["punchChest", "kickBalls", "gunshot", "knife"]
+        await upsert_daily_combo(
+            engine,
+            day_msk=today_msk,
+            boss_id=8,
+            boss_name="Хирург",
+            combo_mode="avtoritetny",
+            sequence=good_seq,
+            rewards={},
+            cost_rubles=9,
+            cost_breakdown={},
+            source="community",
+            allow_overwrite_by_consensus=True,
+        )
+        res_u_resume = await run_auto_combo_execution(
+            account_id=202,
+            session_id="sess_u1",
+            boss_id=8,
+            boss_mode="avtoritetny",
+            combo_mode="avtoritetny",
+            boss_api=api_u,
+            db_engine=engine,
+            step_delay_sec=0.0,
+            retry_delay_sec=0.0,
+            day_msk=today_msk,
+        )
+        assert res_u_resume["status"] == "done"
+        assert u_hits == ["gunshot", "knife"]
+
+        # Если префикс не совпадает -> aborted без траты оружия
+        await upsert_execution(
+            engine,
+            account_id=202,
+            session_id="sess_u2",
+            date_msk=today_msk,
+            boss_id=8,
+            boss_mode="avtoritetny",
+            combo_mode="avtoritetny",
+            combo_hash=compute_combo_hash(bad_seq),
+            status="paused_waiting_fix",
+            current_step=2,
+            applied_steps=["punchChest", "pokeEyes"],
+        )
+        u_hits.clear()
+        res_u_abort = await run_auto_combo_execution(
+            account_id=202,
+            session_id="sess_u2",
+            boss_id=8,
+            boss_mode="avtoritetny",
+            combo_mode="avtoritetny",
+            boss_api=api_u,
+            db_engine=engine,
+            step_delay_sec=0.0,
+            retry_delay_sec=0.0,
+            day_msk=today_msk,
+        )
+        assert res_u_abort["status"] == "aborted"
+        assert u_hits == []
+    finally:
+        await dispose_test_pg_engine(engine)
+
+
+@pytest.mark.asyncio
+async def test_auto_combo_settings_api_and_boss_menu_cleanup(monkeypatch):
+    """Проверка GET/POST /api/v1/combo/auto-settings, валидации квот и чистки меню боссов."""
+    import web.routers.combo as combo_router
+
+    engine = await create_test_pg_engine()
+    await init_db(engine)
+    await ensure_test_account(engine, 301)
+
+    try:
+        monkeypatch.setattr(combo_router, "get_engine", lambda: engine)
+        monkeypatch.setattr(combo_router, "get_runtime", lambda acc_id: None)
+
+        # Превышение дневного лимита -> 400
+        with pytest.raises(HTTPException) as exc_info:
+            await combo_router.post_combo_auto_settings(
+                {"enabled": True, "targets": [{"boss_id": 8, "quotas": {"pacansky": 5, "blotnoy": 3, "avtoritetny": 0}}]},
+                account_id=301,
+            )
+        assert exc_info.value.status_code == 400
+
+        saved = await combo_router.post_combo_auto_settings(
+            {
+                "enabled": True,
+                "max_rubles_per_combo": 25,
+                "allow_auto_buy_weapons": True,
+                "allow_auto_buy_keys": False,
+                "targets": [{"boss_id": 8, "quotas": {"pacansky": 0, "blotnoy": 2, "avtoritetny": 3}}],
+            },
+            account_id=301,
+        )
+        assert saved["enabled"] is True
+        assert saved["reserved_by_boss"]["8"] == 5
+        assert saved["items"][0]["battle_mode"] == "avtoritetny"
+
+        fetched = await combo_router.get_combo_auto_settings(account_id=301)
+        assert fetched["enabled"] is True
+        assert fetched["max_rubles_per_combo"] == 25
+
+        # В boss_menu_presets.js больше нет сломанного селектора "Режим комбо: Без комбо"
+        js_path = Path(__file__).resolve().parent.parent / "web" / "static" / "js" / "boss_menu_presets.js"
+        js_text = js_path.read_text(encoding="utf-8")
+        assert "boss-combo-mode-select" not in js_text
+        assert "Режим комбо:" not in js_text
+        assert "auto-combo-reserve-badge" in js_text
+    finally:
+        await dispose_test_pg_engine(engine)

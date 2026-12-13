@@ -6,13 +6,13 @@ import hashlib
 import json
 import logging
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from core.db.engine import get_session
-from core.models import DailyBossCombo, DailyComboReport
+from core.models import AutoComboSettings, ComboExecution, DailyBossCombo, DailyComboReport
 
 logger = logging.getLogger(__name__)
 MSK_TZ = timezone(timedelta(hours=3))
@@ -38,6 +38,15 @@ def _format_dt_msk_hm(dt_val: Optional[datetime]) -> Optional[str]:
     return dt_val.astimezone(MSK_TZ).strftime("%H:%M")
 
 
+def compute_combo_hash(sequence: List[Any]) -> str:
+    """Вычисляет детерминированный SHA-256 хэш последовательности ударов комбо."""
+    norm = [str(s).strip() for s in (sequence or []) if str(s).strip()]
+    if not norm:
+        return ""
+    raw = json.dumps(norm, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:32]
+
+
 def _row_to_dict(row: DailyBossCombo) -> Dict[str, Any]:
     try:
         seq = json.loads(row.sequence_json or "[]")
@@ -61,6 +70,8 @@ def _row_to_dict(row: DailyBossCombo) -> Dict[str, Any]:
     v_status = getattr(row, "verification_status", None) or ("solved_live" if row.source == "solved_live" else "unverified")
     created_dt = getattr(row, "created_at", None)
     updated_dt = getattr(row, "updated_at", None)
+    broken_dt = getattr(row, "broken_at", None)
+    combo_hash_val = getattr(row, "combo_hash", None) or (compute_combo_hash(seq) if seq else None)
     return {
         "id": row.id,
         "day_msk": row.day_msk,
@@ -69,6 +80,9 @@ def _row_to_dict(row: DailyBossCombo) -> Dict[str, Any]:
         "combo_mode": row.combo_mode,
         "sequence": seq,
         "is_solved": len(seq) > 0,
+        "combo_hash": combo_hash_val,
+        "broken_at_step": getattr(row, "broken_at_step", None),
+        "broken_at": broken_dt.isoformat() if broken_dt else None,
         "rewards": rewards,
         "cost_rubles": int(row.cost_rubles or 0),
         "cost_breakdown": breakdown,
@@ -155,6 +169,7 @@ async def upsert_daily_combo(
         )
         existing = (await session.execute(stmt)).scalar_one_or_none()
         if existing is None:
+            new_hash = compute_combo_hash(seq_clean) if seq_clean else None
             row = DailyBossCombo(
                 day_msk=day_msk,
                 boss_id=int(boss_id),
@@ -169,6 +184,9 @@ async def upsert_daily_combo(
                 verification_status=v_status,
                 confirmations_count=int(confirmations_count if confirmations_count is not None else (1 if seq_clean else 0)),
                 conflict_variants_count=int(conflict_variants_count or 0),
+                combo_hash=new_hash,
+                broken_at_step=None,
+                broken_at=None,
                 created_at=(first_added_at or now_utc) if seq_clean else None,
                 updated_at=now_utc,
             )
@@ -191,9 +209,17 @@ async def upsert_daily_combo(
             return _row_to_dict(existing)
 
         if seq_clean and (not is_locked_live or source == "solved_live" or allow_overwrite_by_consensus):
+            new_hash = compute_combo_hash(seq_clean)
+            old_hash = getattr(existing, "combo_hash", None) or ""
             if getattr(existing, "created_at", None) is None:
                 existing.created_at = first_added_at or now_utc
             existing.sequence_json = json.dumps(seq_clean, ensure_ascii=False)
+            if new_hash and new_hash != old_hash:
+                existing.combo_hash = new_hash
+                existing.broken_at_step = None
+                existing.broken_at = None
+            elif new_hash and not old_hash:
+                existing.combo_hash = new_hash
             existing.cost_rubles = int(cost_rubles or 0)
             existing.cost_breakdown_json = json.dumps(cost_breakdown or {}, ensure_ascii=False)
             existing.source = source or "solved_live"
@@ -379,3 +405,304 @@ async def recompute_combo_consensus(
         allow_overwrite_by_consensus=True,
         first_added_at=earliest_reported_at,
     )
+
+
+def _normalize_auto_combo_targets(raw_targets: Any) -> List[Dict[str, Any]]:
+    if not isinstance(raw_targets, list):
+        return []
+    merged: Dict[int, Dict[str, int]] = {}
+    for item in raw_targets:
+        if not isinstance(item, dict):
+            continue
+        try:
+            bid = int(item.get("boss_id") if item.get("boss_id") is not None else item.get("bossId"))
+        except (TypeError, ValueError):
+            continue
+        if bid <= 0:
+            continue
+        q_raw = item.get("quotas") if isinstance(item.get("quotas"), dict) else {}
+        q_norm = {
+            "pacansky": max(0, int(q_raw.get("pacansky") or 0)),
+            "blotnoy": max(0, int(q_raw.get("blotnoy") or 0)),
+            "avtoritetny": max(0, int(q_raw.get("avtoritetny") or 0)),
+        }
+        if bid not in merged:
+            merged[bid] = q_norm
+        else:
+            for m in ("pacansky", "blotnoy", "avtoritetny"):
+                merged[bid][m] += q_norm[m]
+    return [{"boss_id": bid, "quotas": qs} for bid, qs in merged.items()]
+
+
+def _auto_settings_to_dict(row: Optional[AutoComboSettings], account_id: int) -> Dict[str, Any]:
+    if row is None:
+        return {
+            "account_id": int(account_id),
+            "enabled": False,
+            "max_rubles_per_combo": None,
+            "allow_auto_buy_weapons": True,
+            "allow_auto_buy_keys": False,
+            "targets": [],
+            "updated_at": None,
+        }
+    try:
+        targets = _normalize_auto_combo_targets(json.loads(row.targets_json or "[]"))
+    except Exception:
+        targets = []
+    return {
+        "account_id": int(row.account_id),
+        "enabled": bool(row.enabled),
+        "max_rubles_per_combo": int(row.max_rubles_per_combo) if row.max_rubles_per_combo is not None else None,
+        "allow_auto_buy_weapons": bool(row.allow_auto_buy_weapons),
+        "allow_auto_buy_keys": bool(row.allow_auto_buy_keys),
+        "targets": targets,
+        "updated_at": row.updated_at.isoformat() if row.updated_at else None,
+    }
+
+
+async def get_auto_combo_settings(engine: AsyncEngine, account_id: int) -> Dict[str, Any]:
+    """Возвращает per-account настройки Авто-комбо."""
+    async with get_session(engine) as session:
+        row = await session.get(AutoComboSettings, int(account_id))
+        return _auto_settings_to_dict(row, account_id)
+
+
+async def save_auto_combo_settings(
+    engine: AsyncEngine,
+    account_id: int,
+    payload: Dict[str, Any],
+) -> Dict[str, Any]:
+    """Сохраняет per-account настройки Авто-комбо."""
+    now_utc = datetime.now(timezone.utc)
+    enabled = bool(payload.get("enabled", False))
+    raw_max_rub = payload.get("max_rubles_per_combo")
+    max_rub: Optional[int] = None
+    if raw_max_rub is not None and str(raw_max_rub).strip() != "":
+        max_rub = max(0, int(raw_max_rub))
+    allow_weapons = bool(payload.get("allow_auto_buy_weapons", True))
+    allow_keys = bool(payload.get("allow_auto_buy_keys", False))
+    targets = _normalize_auto_combo_targets(payload.get("targets") or [])
+
+    async with get_session(engine) as session:
+        row = await session.get(AutoComboSettings, int(account_id))
+        if row is None:
+            row = AutoComboSettings(
+                account_id=int(account_id),
+                enabled=enabled,
+                max_rubles_per_combo=max_rub,
+                allow_auto_buy_weapons=allow_weapons,
+                allow_auto_buy_keys=allow_keys,
+                targets_json=json.dumps(targets, ensure_ascii=False),
+                updated_at=now_utc,
+            )
+            session.add(row)
+        else:
+            row.enabled = enabled
+            row.max_rubles_per_combo = max_rub
+            row.allow_auto_buy_weapons = allow_weapons
+            row.allow_auto_buy_keys = allow_keys
+            row.targets_json = json.dumps(targets, ensure_ascii=False)
+            row.updated_at = now_utc
+        await session.commit()
+        await session.refresh(row)
+        return _auto_settings_to_dict(row, account_id)
+
+
+def _execution_to_dict(row: ComboExecution) -> Dict[str, Any]:
+    try:
+        applied = json.loads(row.applied_steps_json or "[]")
+        if not isinstance(applied, list):
+            applied = []
+    except Exception:
+        applied = []
+    return {
+        "id": row.id,
+        "account_id": int(row.account_id),
+        "session_id": str(row.session_id),
+        "date_msk": row.date_msk,
+        "boss_id": int(row.boss_id),
+        "boss_mode": row.boss_mode,
+        "combo_mode": row.combo_mode,
+        "combo_hash": row.combo_hash or "",
+        "status": row.status,
+        "current_step": int(row.current_step or 0),
+        "applied_steps": applied,
+        "error_reason": row.error_reason,
+        "created_at": row.created_at.isoformat() if row.created_at else None,
+        "updated_at": row.updated_at.isoformat() if row.updated_at else None,
+    }
+
+
+async def get_today_combo_counts(
+    engine: AsyncEngine,
+    account_id: int,
+    date_msk: Optional[str] = None,
+) -> Dict[Tuple[int, str], int]:
+    """Подсчет закрытых (done) сегодня комбо по (boss_id, combo_mode) для аккаунта."""
+    target_day = date_msk or current_msk_date()
+    async with get_session(engine) as session:
+        stmt = (
+            select(ComboExecution.boss_id, ComboExecution.combo_mode, func.count(ComboExecution.id))
+            .where(
+                ComboExecution.account_id == int(account_id),
+                ComboExecution.date_msk == target_day,
+                ComboExecution.status == "done",
+            )
+            .group_by(ComboExecution.boss_id, ComboExecution.combo_mode)
+        )
+        rows = (await session.execute(stmt)).all()
+        return {(int(bid), str(cmode).lower()): int(cnt) for bid, cmode, cnt in rows}
+
+
+async def get_execution_by_session(
+    engine: AsyncEngine,
+    account_id: int,
+    session_id: str,
+) -> Optional[Dict[str, Any]]:
+    """Возвращает пошаговую запись combo_executions по (account_id, session_id)."""
+    if not session_id:
+        return None
+    async with get_session(engine) as session:
+        stmt = select(ComboExecution).where(
+            ComboExecution.account_id == int(account_id),
+            ComboExecution.session_id == str(session_id),
+        )
+        row = (await session.execute(stmt)).scalar_one_or_none()
+        return _execution_to_dict(row) if row is not None else None
+
+
+async def upsert_execution(
+    engine: AsyncEngine,
+    *,
+    account_id: int,
+    session_id: str,
+    date_msk: Optional[str] = None,
+    boss_id: Optional[int] = None,
+    boss_mode: Optional[str] = None,
+    combo_mode: Optional[str] = None,
+    combo_hash: Optional[str] = None,
+    status: Optional[str] = None,
+    current_step: Optional[int] = None,
+    applied_steps: Optional[List[str]] = None,
+    error_reason: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Создает или обновляет пошаговую запись исполнения комбо для (account_id, session_id)."""
+    now_utc = datetime.now(timezone.utc)
+    target_day = date_msk or current_msk_date()
+    async with get_session(engine) as session:
+        stmt = select(ComboExecution).where(
+            ComboExecution.account_id == int(account_id),
+            ComboExecution.session_id == str(session_id),
+        )
+        row = (await session.execute(stmt)).scalar_one_or_none()
+        if row is None:
+            row = ComboExecution(
+                account_id=int(account_id),
+                session_id=str(session_id),
+                date_msk=target_day,
+                boss_id=int(boss_id or 0),
+                boss_mode=str(boss_mode or "avtoritetny"),
+                combo_mode=str(combo_mode or "avtoritetny"),
+                combo_hash=str(combo_hash or ""),
+                status=str(status or "in_progress"),
+                current_step=int(current_step or 0),
+                applied_steps_json=json.dumps(list(applied_steps or []), ensure_ascii=False),
+                error_reason=error_reason,
+                created_at=now_utc,
+                updated_at=now_utc,
+            )
+            session.add(row)
+        else:
+            if boss_id is not None:
+                row.boss_id = int(boss_id)
+            if boss_mode is not None:
+                row.boss_mode = str(boss_mode)
+            if combo_mode is not None:
+                row.combo_mode = str(combo_mode)
+            if combo_hash is not None:
+                row.combo_hash = str(combo_hash)
+            if status is not None:
+                row.status = str(status)
+            if current_step is not None:
+                row.current_step = int(current_step)
+            if applied_steps is not None:
+                row.applied_steps_json = json.dumps(list(applied_steps), ensure_ascii=False)
+            if error_reason is not None:
+                row.error_reason = error_reason
+            row.updated_at = now_utc
+        await session.commit()
+        await session.refresh(row)
+        return _execution_to_dict(row)
+
+
+async def mark_combo_broken(
+    engine: AsyncEngine,
+    *,
+    boss_id: int,
+    combo_mode: str,
+    day_msk: Optional[str] = None,
+    combo_hash: str,
+    step_index: int,
+) -> bool:
+    """Коллективный предохранитель: помечает комбинацию с данным combo_hash как бракованную на шаге step_index."""
+    target_day = day_msk or current_msk_date()
+    mode_norm = str(combo_mode or "").strip().lower()
+    now_utc = datetime.now(timezone.utc)
+    async with get_session(engine) as session:
+        stmt = select(DailyBossCombo).where(
+            DailyBossCombo.day_msk == target_day,
+            DailyBossCombo.boss_id == int(boss_id),
+            DailyBossCombo.combo_mode == mode_norm,
+        )
+        row = (await session.execute(stmt)).scalar_one_or_none()
+        if row is None:
+            return False
+        cur_hash = row.combo_hash or compute_combo_hash(json.loads(row.sequence_json or "[]"))
+        if combo_hash and cur_hash and cur_hash != combo_hash:
+            return False
+        row.combo_hash = cur_hash or combo_hash
+        if row.broken_at_step is None or int(step_index) < int(row.broken_at_step):
+            row.broken_at_step = int(step_index)
+        row.broken_at = now_utc
+        row.updated_at = now_utc
+        await session.commit()
+        return True
+
+
+def compute_reserved_wins_from_data(
+    settings_dict: Dict[str, Any],
+    counts_map: Dict[Tuple[int, str], int],
+) -> Dict[int, int]:
+    """Чистый расчет забронированных побед на боссов из настроек Авто-комбо и выполненных сегодня комбо."""
+    if not settings_dict or not settings_dict.get("enabled"):
+        return {}
+    reserved: Dict[int, int] = {}
+    for tgt in settings_dict.get("targets") or []:
+        try:
+            bid = int(tgt.get("boss_id") or 0)
+        except (TypeError, ValueError):
+            continue
+        if bid <= 0:
+            continue
+        quotas = tgt.get("quotas") or {}
+        rem_total = 0
+        for cmode in ("pacansky", "blotnoy", "avtoritetny"):
+            q_val = max(0, int(quotas.get(cmode) or 0))
+            done_val = max(0, int(counts_map.get((bid, cmode), 0)))
+            rem_total += max(0, q_val - done_val)
+        if rem_total > 0:
+            reserved[bid] = rem_total
+    return reserved
+
+
+async def compute_boss_reserved_wins(
+    engine: AsyncEngine,
+    account_id: int,
+    date_msk: Optional[str] = None,
+) -> Dict[int, int]:
+    """Возвращает словарь {boss_id: reserved_wins} для незакрытых суточных квот Авто-комбо."""
+    settings_dict = await get_auto_combo_settings(engine, account_id)
+    if not settings_dict.get("enabled"):
+        return {}
+    counts_map = await get_today_combo_counts(engine, account_id, date_msk=date_msk)
+    return compute_reserved_wins_from_data(settings_dict, counts_map)

@@ -185,13 +185,53 @@ def _enrich_boss_mode_rewards(
 @router.get("/bosses/catalog")
 async def get_bosses_catalog(account_id: int = 1) -> Dict[str, Any]:
     """Прямой эндпоинт получения каталога всех боссов и статистики игрока (per-account TTL-кэш 45с)."""
+    from core.db.combo_repo import (
+        compute_reserved_wins_from_data,
+        current_msk_date,
+        get_auto_combo_settings,
+        get_today_combo_counts,
+    )
     from web.routers.profile import _build_catalogs_uncached
 
-    return await _flight_cache.get_or_set(
+    data = await _flight_cache.get_or_set(
         f"boss_catalog_full:{account_id}",
         45.0,
         lambda: _build_catalogs_uncached(account_id),
     )
+    if isinstance(data, dict) and isinstance(data.get("bosses"), list):
+        try:
+            engine = get_engine()
+            ac_cfg = await get_auto_combo_settings(engine, account_id)
+            enabled = bool(ac_cfg.get("enabled"))
+            counts_map = await get_today_combo_counts(engine, account_id, date_msk=current_msk_date()) if enabled else {}
+            reserved_map = compute_reserved_wins_from_data(ac_cfg, counts_map) if enabled else {}
+            quota_by_boss: Dict[int, Dict[str, int]] = {}
+            if enabled:
+                for tgt in ac_cfg.get("targets") or []:
+                    bid = int(tgt.get("boss_id") or 0)
+                    if bid <= 0:
+                        continue
+                    qs = tgt.get("quotas") or {}
+                    q_tot = sum(max(0, int(qs.get(m) or 0)) for m in ("pacansky", "blotnoy", "avtoritetny"))
+                    d_tot = sum(max(0, int(counts_map.get((bid, m), 0))) for m in ("pacansky", "blotnoy", "avtoritetny"))
+                    quota_by_boss[bid] = {"quota": q_tot, "done": min(q_tot, d_tot), "reserved": int(reserved_map.get(bid, 0))}
+            enriched_bosses = []
+            for b in data["bosses"]:
+                if isinstance(b, dict):
+                    b_copy = dict(b)
+                    bid = int(b_copy.get("id") or 0)
+                    q_info = quota_by_boss.get(bid)
+                    if enabled and q_info and q_info["quota"] > 0:
+                        b_copy["auto_combo_badge"] = {"enabled": True, **q_info}
+                    else:
+                        b_copy["auto_combo_badge"] = None
+                    enriched_bosses.append(b_copy)
+                else:
+                    enriched_bosses.append(b)
+            return {**data, "bosses": enriched_bosses}
+        except Exception:
+            pass
+    return data
 
 
 

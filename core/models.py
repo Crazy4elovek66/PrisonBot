@@ -660,6 +660,9 @@ class DailyBossCombo(Base):
     verification_status = Column(String(24), nullable=False, default="unverified")  # "solved_live" | "verified" | "unverified" | "conflict"
     confirmations_count = Column(Integer, nullable=False, default=0)
     conflict_variants_count = Column(Integer, nullable=False, default=0)
+    combo_hash = Column(String(64), nullable=True)
+    broken_at_step = Column(Integer, nullable=True)
+    broken_at = Column(DateTime(timezone=True), nullable=True)
     created_at = Column(DateTime(timezone=True), nullable=True)
     updated_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False)
 
@@ -685,6 +688,43 @@ class DailyComboReport(Base):
 
     __table_args__ = (
         UniqueConstraint("day_msk", "boss_id", "combo_mode", "sender_id", name="uq_daily_combo_reports_day_boss_mode_sender"),
+    )
+
+
+class AutoComboSettings(Base):
+    """Per-account настройки Авто-комбо и суточные квоты по боссам и режимам комбо."""
+    __tablename__ = "auto_combo_settings"
+
+    account_id = Column(Integer, ForeignKey("accounts.id", ondelete="CASCADE"), primary_key=True)
+    enabled = Column(Boolean, default=False, nullable=False)
+    max_rubles_per_combo = Column(Integer, nullable=True)
+    allow_auto_buy_weapons = Column(Boolean, default=True, nullable=False)
+    allow_auto_buy_keys = Column(Boolean, default=False, nullable=False)
+    targets_json = Column(Text, default="[]", nullable=False)
+    updated_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False)
+
+
+class ComboExecution(Base):
+    """Пошаговый трекер исполнения Авто-комбо строго на 1 бой (account_id, session_id)."""
+    __tablename__ = "combo_executions"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    account_id = Column(Integer, ForeignKey("accounts.id", ondelete="CASCADE"), nullable=False, index=True)
+    session_id = Column(String(128), nullable=False)
+    date_msk = Column(String(10), nullable=False, index=True)
+    boss_id = Column(Integer, nullable=False, index=True)
+    boss_mode = Column(String(32), nullable=False, default="avtoritetny")
+    combo_mode = Column(String(32), nullable=False, default="avtoritetny")
+    combo_hash = Column(String(64), nullable=False, default="")
+    status = Column(String(32), nullable=False, default="in_progress")
+    current_step = Column(Integer, nullable=False, default=0)
+    applied_steps_json = Column(Text, nullable=False, default="[]")
+    error_reason = Column(Text, nullable=True)
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False)
+    updated_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False)
+
+    __table_args__ = (
+        UniqueConstraint("account_id", "session_id", name="uq_combo_executions_acc_session"),
     )
 
 

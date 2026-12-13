@@ -1473,3 +1473,443 @@ async def execute_combo_sequence(
             "cost_rubles": cost_info["total_rubles"],
             "cost_breakdown": cost_info["breakdown"],
         }
+
+
+AUTO_COMBO_BATTLE_MODE_PRIORITY: Dict[str, int] = {
+    "avtoritetny": 4,
+    "vorovskoy": 3,
+    "blotnoy": 2,
+    "pacansky": 1,
+    "odin": 0,
+}
+
+
+def resolve_auto_combo_battle_mode(
+    boss_id: int,
+    *,
+    preset_steps: Optional[List[Dict[str, Any]]] = None,
+    preset_step_index: int = 0,
+    boss_targets: Optional[List[Dict[str, Any]]] = None,
+) -> str:
+    """
+    Определяет режим боя '2 в 1' для Авто-комбо:
+    1) режим незавершенного шага активного пресета (если босс есть в пресете);
+    2) режим из очереди обычной автоатаки (с приоритетом avtoritetny -> blotnoy -> pacansky);
+    3) иначе 'avtoritetny' по умолчанию.
+    """
+    from client.api.boss import VALID_BOSS_MODES
+
+    bid = int(boss_id)
+    if preset_steps:
+        start_i = max(0, int(preset_step_index or 0))
+        for st in preset_steps[start_i:]:
+            if not isinstance(st, dict):
+                continue
+            try:
+                st_bid = int(st.get("bossId") if st.get("bossId") is not None else (st.get("boss_id") or 0))
+            except (TypeError, ValueError):
+                continue
+            if st_bid == bid:
+                mode = str(st.get("mode") or "avtoritetny").strip().lower()
+                if mode in VALID_BOSS_MODES:
+                    return mode
+
+    if boss_targets:
+        matched_modes: List[str] = []
+        for t in boss_targets:
+            if not isinstance(t, dict) or not t.get("enabled", True):
+                continue
+            try:
+                t_bid = int(t.get("bossId") if t.get("bossId") is not None else (t.get("boss_id") or t.get("id") or 0))
+            except (TypeError, ValueError):
+                continue
+            if t_bid == bid:
+                m = str(t.get("mode") or "avtoritetny").strip().lower()
+                if m in VALID_BOSS_MODES:
+                    matched_modes.append(m)
+        if matched_modes:
+            matched_modes.sort(key=lambda m: AUTO_COMBO_BATTLE_MODE_PRIORITY.get(m, 0), reverse=True)
+            return matched_modes[0]
+
+    return "avtoritetny"
+
+
+def is_combo_wrong_hit_error(err_or_res: Any) -> bool:
+    """Распознает ошибку неверного удара / сбоя комбинации (в отличие от нехватки оружия, КД или 429)."""
+    if isinstance(err_or_res, dict):
+        code = str(err_or_res.get("code") or err_or_res.get("error") or "").lower()
+        msg = str(err_or_res.get("message") or "").lower()
+        combo_obj = err_or_res.get("combo") if isinstance(err_or_res.get("combo"), dict) else {}
+        outcome = str(combo_obj.get("lastOutcome") or err_or_res.get("lastOutcome") or "").lower()
+        text = f"{code} {msg} {outcome}"
+    else:
+        resp = getattr(err_or_res, "response", None)
+        body = str(getattr(resp, "text", "") or "") if resp is not None else ""
+        text = f"{err_or_res} {body}".lower()
+
+    if any(skip in text for skip in ("not_enough", "insufficient", "не хватает", "cooldown", "кулдаун", "session", "too many requests")):
+        return False
+    return any(
+        tok in text
+        for tok in (
+            "wrong",
+            "неверн",
+            "неправильн",
+            "сбит",
+            "broken",
+            "mismatch",
+            "invalid_combo",
+            "combo_failed",
+            "combo_broken",
+            "fail",
+        )
+    )
+
+
+async def run_auto_combo_execution(
+    *,
+    account_id: int,
+    session_id: str,
+    boss_id: int,
+    boss_mode: str,
+    combo_mode: str,
+    boss_api: Any,
+    db_engine: Any,
+    weapons_state: Optional[Dict[str, Any]] = None,
+    bootstrap: Optional[Dict[str, Any]] = None,
+    allow_paid_resets: bool = True,
+    step_delay_sec: float = 0.35,
+    retry_delay_sec: float = 2.0,
+    day_msk: Optional[str] = None,
+) -> Dict[str, Any]:
+    """
+    Пошаговый движок Авто-комбо с сохранением каждого шага в combo_executions,
+    защитой от таймаута (сверка статуса у игры без сброса на шаг 0) и коллективным предохранителем.
+    """
+    from core.db.combo_repo import (
+        compute_combo_hash,
+        current_msk_date,
+        get_daily_combos,
+        get_execution_by_session,
+        mark_combo_broken,
+        upsert_execution,
+    )
+
+    target_day = day_msk or current_msk_date()
+    cmode_norm = normalize_combo_mode(combo_mode) or "avtoritetny"
+    sess_str = str(session_id)
+
+    async def _load_combo_row() -> Optional[Dict[str, Any]]:
+        rows = await get_daily_combos(db_engine, day_msk=target_day, boss_id=int(boss_id), combo_mode=cmode_norm)
+        return rows[0] if rows else None
+
+    execution = await get_execution_by_session(db_engine, account_id, sess_str)
+    if execution and execution.get("status") in ("done", "failed", "aborted"):
+        return {"status": execution["status"], "execution": execution, "executed_steps": 0}
+
+    combo_row = await _load_combo_row()
+    seq_raw = (combo_row or {}).get("sequence") or []
+    steps = [normalize_combo_step(s) for s in seq_raw if normalize_combo_step(s)]
+    combo_hash = (combo_row or {}).get("combo_hash") or compute_combo_hash(steps)
+    broken_at = (combo_row or {}).get("broken_at_step")
+
+    if execution and execution.get("status") == "paused_waiting_fix":
+        cur_step = int(execution.get("current_step") or 0)
+        old_hash = execution.get("combo_hash") or ""
+        if not steps or not combo_hash or combo_hash == old_hash or (broken_at is not None and cur_step >= int(broken_at)):
+            return {"status": "paused_waiting_fix", "execution": execution, "executed_steps": 0}
+        applied = [normalize_combo_step(s) for s in (execution.get("applied_steps") or [])]
+        if len(steps) >= cur_step and steps[:cur_step] == applied[:cur_step]:
+            execution = await upsert_execution(
+                db_engine,
+                account_id=account_id,
+                session_id=sess_str,
+                date_msk=target_day,
+                boss_id=int(boss_id),
+                boss_mode=boss_mode,
+                combo_mode=cmode_norm,
+                combo_hash=combo_hash,
+                status="in_progress",
+                current_step=cur_step,
+                applied_steps=applied,
+                error_reason="",
+            )
+        else:
+            execution = await upsert_execution(
+                db_engine,
+                account_id=account_id,
+                session_id=sess_str,
+                status="aborted",
+                error_reason="combo_prefix_mismatch",
+            )
+            return {"status": "aborted", "execution": execution, "executed_steps": 0}
+
+    if not steps:
+        return {"status": "waiting_solution", "execution": execution, "executed_steps": 0}
+
+    if execution is None:
+        battle_info = extract_active_battle_info(bootstrap) if isinstance(bootstrap, dict) else {}
+        init_step = max(0, int(battle_info.get("combo_revealed_count") or 0))
+        init_step = min(init_step, len(steps))
+        execution = await upsert_execution(
+            db_engine,
+            account_id=account_id,
+            session_id=sess_str,
+            date_msk=target_day,
+            boss_id=int(boss_id),
+            boss_mode=boss_mode,
+            combo_mode=cmode_norm,
+            combo_hash=combo_hash,
+            status="in_progress",
+            current_step=init_step,
+            applied_steps=steps[:init_step],
+        )
+
+    step_idx = int(execution.get("current_step") or 0)
+    applied_steps: List[str] = [normalize_combo_step(s) for s in (execution.get("applied_steps") or [])]
+    while len(applied_steps) < step_idx and len(applied_steps) < len(steps):
+        applied_steps.append(steps[len(applied_steps)])
+
+    if weapons_state is None and hasattr(boss_api, "get_weapons"):
+        try:
+            weapons_state = await boss_api.get_weapons()
+        except Exception:
+            weapons_state = {}
+
+    cd_map = (weapons_state or {}).get("cooldowns") or (weapons_state or {}).get("meleeCooldowns") or {}
+    melee_used_counts: Dict[str, int] = {}
+    for prev_s in applied_steps[:step_idx]:
+        if prev_s in COMBO_MELEE_KEYS:
+            melee_used_counts[prev_s] = melee_used_counts.get(prev_s, 0) + 1
+
+    executed_now = 0
+
+    while step_idx < len(steps):
+        # Коллективный предохранитель перед каждым шагом
+        fresh_row = await _load_combo_row()
+        if fresh_row:
+            fresh_broken = fresh_row.get("broken_at_step")
+            if fresh_broken is not None and step_idx >= int(fresh_broken):
+                execution = await upsert_execution(
+                    db_engine,
+                    account_id=account_id,
+                    session_id=sess_str,
+                    status="paused_waiting_fix",
+                    current_step=step_idx,
+                    applied_steps=applied_steps,
+                    error_reason=f"broken_at_step_{fresh_broken}",
+                )
+                return {"status": "paused_waiting_fix", "execution": execution, "executed_steps": executed_now}
+
+        step = steps[step_idx]
+
+        # Проверка КД рукопашки внутри комбо (если удар уже на КД или повторно в этом бою)
+        if step in COMBO_MELEE_KEYS:
+            on_cd = bool(cd_map.get(step)) or melee_used_counts.get(step, 0) >= 1
+            if on_cd:
+                if not allow_paid_resets:
+                    execution = await upsert_execution(
+                        db_engine,
+                        account_id=account_id,
+                        session_id=sess_str,
+                        status="failed",
+                        current_step=step_idx,
+                        applied_steps=applied_steps,
+                        error_reason="paid_reset_not_allowed",
+                    )
+                    return {"status": "failed", "execution": execution, "executed_steps": executed_now}
+                pascal_name = COMBO_STEP_PASCAL.get(step, step)
+                try:
+                    reset_resp = await boss_api.http.post("/api/boss/restore-free-hit", json={"weaponType": pascal_name})
+                    reset_resp.raise_for_status()
+                except Exception as reset_exc:
+                    execution = await upsert_execution(
+                        db_engine,
+                        account_id=account_id,
+                        session_id=sess_str,
+                        status="in_progress",
+                        current_step=step_idx,
+                        applied_steps=applied_steps,
+                        error_reason=f"restore_hit_error:{reset_exc}",
+                    )
+                    return {"status": "in_progress", "execution": execution, "executed_steps": executed_now}
+
+        # Отправка удара с защитой от 429 и таймаута
+        step_succeeded = False
+        for attempt in range(3):
+            try:
+                use_resp = await boss_api.hit_boss(step, count=1)
+                if isinstance(use_resp, dict) and use_resp.get("success") is False:
+                    if is_combo_wrong_hit_error(use_resp):
+                        err_msg = str(use_resp.get("message") or use_resp.get("error") or "combo_wrong_hit")
+                        execution = await upsert_execution(
+                            db_engine,
+                            account_id=account_id,
+                            session_id=sess_str,
+                            status="failed",
+                            current_step=step_idx,
+                            applied_steps=applied_steps,
+                            error_reason=err_msg,
+                        )
+                        await mark_combo_broken(
+                            db_engine,
+                            boss_id=int(boss_id),
+                            combo_mode=cmode_norm,
+                            day_msk=target_day,
+                            combo_hash=combo_hash,
+                            step_index=step_idx,
+                        )
+                        return {"status": "failed", "execution": execution, "executed_steps": executed_now, "broken_at_step": step_idx}
+                    execution = await upsert_execution(
+                        db_engine,
+                        account_id=account_id,
+                        session_id=sess_str,
+                        status="in_progress",
+                        current_step=step_idx,
+                        applied_steps=applied_steps,
+                        error_reason=str(use_resp.get("message") or use_resp.get("error") or "hit_rejected"),
+                    )
+                    return {"status": "in_progress", "execution": execution, "executed_steps": executed_now}
+
+                if isinstance(use_resp, dict) and is_combo_wrong_hit_error(use_resp):
+                    err_msg = str(use_resp.get("message") or "combo_broken_outcome")
+                    execution = await upsert_execution(
+                        db_engine,
+                        account_id=account_id,
+                        session_id=sess_str,
+                        status="failed",
+                        current_step=step_idx,
+                        applied_steps=applied_steps,
+                        error_reason=err_msg,
+                    )
+                    await mark_combo_broken(
+                        db_engine,
+                        boss_id=int(boss_id),
+                        combo_mode=cmode_norm,
+                        day_msk=target_day,
+                        combo_hash=combo_hash,
+                        step_index=step_idx,
+                    )
+                    return {"status": "failed", "execution": execution, "executed_steps": executed_now, "broken_at_step": step_idx}
+
+                step_succeeded = True
+                break
+            except (httpx.TimeoutException, asyncio.TimeoutError):
+                # Таймаут: обязательно сверяем реальный статус боя/комбо у игры, не сбрасывая на шаг 0
+                try:
+                    fresh_boot = await boss_api.get_bootstrap(force=True)
+                    fresh_info = extract_active_battle_info(fresh_boot)
+                    fresh_rev_cnt = int(fresh_info.get("combo_revealed_count") or 0)
+                    if fresh_rev_cnt > step_idx:
+                        step_succeeded = True
+                        break
+                    if int(fresh_info.get("boss_id") or 0) > 0 and attempt < 2:
+                        if retry_delay_sec > 0:
+                            await asyncio.sleep(min(retry_delay_sec, 1.0))
+                        continue
+                except Exception:
+                    pass
+                execution = await upsert_execution(
+                    db_engine,
+                    account_id=account_id,
+                    session_id=sess_str,
+                    status="in_progress",
+                    current_step=step_idx,
+                    applied_steps=applied_steps,
+                    error_reason="timeout_status_unclear",
+                )
+                return {"status": "in_progress", "execution": execution, "executed_steps": executed_now}
+            except httpx.HTTPStatusError as http_exc:
+                sc = http_exc.response.status_code if http_exc.response is not None else 0
+                if sc == 429:
+                    if attempt < 2:
+                        if retry_delay_sec > 0:
+                            await asyncio.sleep(retry_delay_sec)
+                        continue
+                    execution = await upsert_execution(
+                        db_engine,
+                        account_id=account_id,
+                        session_id=sess_str,
+                        status="in_progress",
+                        current_step=step_idx,
+                        applied_steps=applied_steps,
+                        error_reason="http_429_retry_later",
+                    )
+                    return {"status": "in_progress", "execution": execution, "executed_steps": executed_now}
+                if is_combo_wrong_hit_error(http_exc):
+                    err_msg = str(getattr(http_exc.response, "text", "") or http_exc)[:240]
+                    execution = await upsert_execution(
+                        db_engine,
+                        account_id=account_id,
+                        session_id=sess_str,
+                        status="failed",
+                        current_step=step_idx,
+                        applied_steps=applied_steps,
+                        error_reason=err_msg,
+                    )
+                    await mark_combo_broken(
+                        db_engine,
+                        boss_id=int(boss_id),
+                        combo_mode=cmode_norm,
+                        day_msk=target_day,
+                        combo_hash=combo_hash,
+                        step_index=step_idx,
+                    )
+                    return {"status": "failed", "execution": execution, "executed_steps": executed_now, "broken_at_step": step_idx}
+                execution = await upsert_execution(
+                    db_engine,
+                    account_id=account_id,
+                    session_id=sess_str,
+                    status="in_progress",
+                    current_step=step_idx,
+                    applied_steps=applied_steps,
+                    error_reason=f"http_{sc}",
+                )
+                return {"status": "in_progress", "execution": execution, "executed_steps": executed_now}
+            except httpx.TransportError:
+                if attempt < 2:
+                    if retry_delay_sec > 0:
+                        await asyncio.sleep(retry_delay_sec)
+                    continue
+                execution = await upsert_execution(
+                    db_engine,
+                    account_id=account_id,
+                    session_id=sess_str,
+                    status="in_progress",
+                    current_step=step_idx,
+                    applied_steps=applied_steps,
+                    error_reason="transport_error_retry_later",
+                )
+                return {"status": "in_progress", "execution": execution, "executed_steps": executed_now}
+
+        if not step_succeeded:
+            return {"status": "in_progress", "execution": execution, "executed_steps": executed_now}
+
+        if step in COMBO_MELEE_KEYS:
+            melee_used_counts[step] = melee_used_counts.get(step, 0) + 1
+            cd_map[step] = True
+        applied_steps.append(step)
+        step_idx += 1
+        executed_now += 1
+        execution = await upsert_execution(
+            db_engine,
+            account_id=account_id,
+            session_id=sess_str,
+            status="in_progress",
+            current_step=step_idx,
+            applied_steps=applied_steps,
+        )
+        if step_delay_sec > 0 and step_idx < len(steps):
+            await asyncio.sleep(step_delay_sec)
+
+    execution = await upsert_execution(
+        db_engine,
+        account_id=account_id,
+        session_id=sess_str,
+        status="done",
+        current_step=len(steps),
+        applied_steps=applied_steps,
+        error_reason="",
+    )
+    return {"status": "done", "execution": execution, "executed_steps": executed_now}
+

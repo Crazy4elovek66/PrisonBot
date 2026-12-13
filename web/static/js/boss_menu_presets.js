@@ -602,18 +602,15 @@ function renderBossMenuList() {
         </button>
       </div>
       ${(() => {
-        const cModes = b.combos || b.comboModes;
-        if (!cModes || typeof cModes !== "object" || Object.keys(cModes).length === 0) return "";
-        const savedCm = (target && (target.combo_mode || target.comboMode)) || "";
+        const badge = b.auto_combo_badge;
+        if (!badge || !badge.enabled || !badge.quota) return "";
+        const dLim = b.dailyLimit || 7;
+        const txt = badge.reserved > 0
+          ? `Авто-комбо: бронь ${badge.reserved} из ${dLim}`
+          : `Авто-комбо: закрыто ${badge.done} из ${badge.quota}`;
         return `
-          <div style="display:flex;align-items:center;gap:6px;margin-top:6px;font-size:11px;">
-            <span style="color:var(--muted-foreground);">Режим комбо:</span>
-            <select class="boss-combo-mode-select btn btn-secondary btn-sm" data-boss-id="${b.id}" style="padding:2px 6px;font-size:11px;">
-              <option value="" ${!savedCm ? "selected" : ""}>Без комбо</option>
-              ${cModes.pacansky ? `<option value="pacansky" ${savedCm === "pacansky" ? "selected" : ""}>Пацанский</option>` : ""}
-              ${cModes.blotnoy ? `<option value="blotnoy" ${savedCm === "blotnoy" ? "selected" : ""}>Блатной</option>` : ""}
-              ${cModes.avtoritetny ? `<option value="avtoritetny" ${savedCm === "avtoritetny" ? "selected" : ""}>Авторитетный</option>` : ""}
-            </select>
+          <div style="margin-top:6px;">
+            <span class="badge auto-combo-reserve-badge" style="background: rgba(245, 158, 11, 0.16); color: #fbbf24; font-size: 11px; padding: 2px 7px;">${txt}</span>
           </div>
         `;
       })()}
@@ -699,28 +696,6 @@ function renderBossMenuList() {
         }
       });
     });
-
-    const comboSelect = item.querySelector(".boss-combo-mode-select");
-    if (comboSelect) {
-      comboSelect.addEventListener("change", () => {
-        const cmVal = comboSelect.value || null;
-        const idx = bossTargetsWorkingCopy.findIndex(t => String(t.bossId) === bIdStr);
-        if (idx !== -1) {
-          bossTargetsWorkingCopy[idx].combo_mode = cmVal;
-          scheduleBossQueueSave({ immediate: true });
-        } else if (chk.checked) {
-          bossTargetsWorkingCopy.push({
-            bossId: b.id,
-            name: b.name,
-            mode: currentMode,
-            combo_mode: cmVal,
-            limit: winLimit,
-            enabled: true,
-          });
-          scheduleBossQueueSave({ immediate: true });
-        }
-      });
-    }
 
     const limitInput = item.querySelector(".boss-limit-input");
     if (limitInput) {

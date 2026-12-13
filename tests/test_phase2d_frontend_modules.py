@@ -480,11 +480,11 @@ const sandbox = {
 
 sandbox.__testBosses = [
   { id: 4, name: "Гастролёр", categoryId: 1, sortOrder: 3, modes: { pacansky: { hp: 1000 } } },
-  { id: 5, name: "Шайба", categoryId: 1, sortOrder: 4, modes: { pacansky: { hp: 5000 } }, combos: { pacansky: { length: 10 }, blotnoy: { length: 15 } } },
-  { id: 6, name: "Бурят", categoryId: 1, sortOrder: 5, modes: { pacansky: { hp: 9000 } }, combos: { pacansky: { length: 10 } } },
+  { id: 5, name: "Шайба", categoryId: 1, sortOrder: 4, dailyLimit: 7, modes: { pacansky: { hp: 5000 } }, auto_combo_badge: { enabled: true, quota: 3, done: 0, reserved: 3 } },
+  { id: 6, name: "Бурят", categoryId: 1, sortOrder: 5, modes: { pacansky: { hp: 9000 } } },
   { id: 60, name: "Кощей", categoryId: 4, sortOrder: 59, modes: { pacansky: { hp: 50000 } } },
 ];
-sandbox.__testTargets = [{ bossId: 5, mode: "pacansky", combo_mode: "blotnoy", limit: 7, enabled: true }];
+sandbox.__testTargets = [{ bossId: 5, mode: "pacansky", limit: 7, enabled: true }];
 vm.runInNewContext(
   code + "\nbossCatalog = __testBosses; bossTargetsWorkingCopy = __testTargets; renderBossMenuList();",
   sandbox
@@ -495,8 +495,11 @@ if (renderedIds.length !== 4 || !renderedIds.includes(5) || !renderedIds.include
   throw new Error("Expected all 4 bosses rendered after Gastroler, got: " + JSON.stringify(renderedIds));
 }
 const shaybaHtml = dom["boss-menu-list"]._children[1].innerHTML;
-if (!shaybaHtml.includes("boss-combo-mode-select") || !shaybaHtml.includes('value="blotnoy" selected')) {
-  throw new Error("Expected combo_mode select with blotnoy selected for Shayba");
+if (shaybaHtml.includes("boss-combo-mode-select")) {
+  throw new Error("Old broken boss-combo-mode-select must be removed");
+}
+if (!shaybaHtml.includes("auto-combo-reserve-badge") || !shaybaHtml.includes("Авто-комбо: бронь 3 из 7")) {
+  throw new Error("Expected auto-combo-reserve-badge for Shayba");
 }
 '''
     probe_file = tmp_path / "boss_menu_probe.js"

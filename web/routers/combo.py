@@ -623,3 +623,199 @@ async def post_combo_preferences(
     skip = bool(payload.get("skip_combo_confirm", False))
     saved = await set_skip_combo_confirm(account_id, skip, engine=get_engine())
     return {"success": True, "account_id": int(account_id or 1), "skip_combo_confirm": saved}
+
+
+async def _build_auto_combo_overview(account_id: int) -> Dict[str, Any]:
+    """Собирает настройки Авто-комбо, суточный прогресс квот, режим боя 2-в-1 и статус готовности."""
+    from client.api.combo import (
+        _extract_weapons_inventory,
+        calculate_personal_combo_cost,
+        resolve_auto_combo_battle_mode,
+    )
+    from core.db.combo_repo import (
+        compute_reserved_wins_from_data,
+        current_msk_date,
+        get_auto_combo_settings,
+        get_daily_combos,
+        get_today_combo_counts,
+    )
+    from core.models import BossPreset, ComboExecution
+    from core.database import get_or_create_config, get_session
+    from sqlalchemy import select
+
+    engine = get_engine()
+    today_msk = current_msk_date()
+    ac_cfg = await get_auto_combo_settings(engine, account_id)
+    counts_map = await get_today_combo_counts(engine, account_id, date_msk=today_msk)
+    reserved_by_boss = compute_reserved_wins_from_data(ac_cfg, counts_map)
+
+    combos_rows = await get_daily_combos(engine, day_msk=today_msk)
+    combos_by_key = {(int(c["boss_id"]), str(c["combo_mode"]).lower()): c for c in combos_rows}
+
+    boss_targets: List[Dict[str, Any]] = []
+    preset_steps: List[Dict[str, Any]] = []
+    preset_step_index = 0
+    paused_boss_modes: set = set()
+
+    async with get_session(engine) as session:
+        cfg = await get_or_create_config(account_id, engine)
+        boss_targets = list(getattr(cfg, "boss_targets", None) or [])
+        p_row = (
+            await session.execute(
+                select(BossPreset)
+                .where(BossPreset.account_id == int(account_id), BossPreset.is_running == True)
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        if p_row is not None:
+            preset_steps = list(getattr(p_row, "items", None) or [])
+            preset_step_index = int(getattr(p_row, "current_step_index", 0) or 0)
+        paused_rows = (
+            await session.execute(
+                select(ComboExecution.boss_id, ComboExecution.combo_mode).where(
+                    ComboExecution.account_id == int(account_id),
+                    ComboExecution.date_msk == today_msk,
+                    ComboExecution.status == "paused_waiting_fix",
+                )
+            )
+        ).all()
+        paused_boss_modes = {(int(b), str(cm).lower()) for b, cm in paused_rows}
+
+    rt = get_runtime(account_id)
+    weapons_inv: Dict[str, int] = {}
+    rubles_have: Optional[int] = None
+    if rt and getattr(rt, "boss_api", None):
+        try:
+            w_state = await rt.boss_api.get_weapons()
+            weapons_inv = _extract_weapons_inventory(w_state)
+        except Exception:
+            weapons_inv = {}
+
+    from client.api.boss import _load_bosses_catalog, FALLBACK_BOSSES
+    catalog = _load_bosses_catalog() or FALLBACK_BOSSES
+    cat_by_id = {int(b["id"]): b for b in catalog if b.get("id") is not None}
+
+    items_out: List[Dict[str, Any]] = []
+    for tgt in ac_cfg.get("targets") or []:
+        bid = int(tgt.get("boss_id") or 0)
+        b_cat = cat_by_id.get(bid, {})
+        b_name = b_cat.get("title") or b_cat.get("name") or f"Босс #{bid}"
+        battle_mode = resolve_auto_combo_battle_mode(
+            bid,
+            preset_steps=preset_steps,
+            preset_step_index=preset_step_index,
+            boss_targets=boss_targets,
+        )
+        quotas_status: Dict[str, Any] = {}
+        for cmode in ("pacansky", "blotnoy", "avtoritetny"):
+            q_val = max(0, int((tgt.get("quotas") or {}).get(cmode) or 0))
+            done_val = max(0, int(counts_map.get((bid, cmode), 0)))
+            c_row = combos_by_key.get((bid, cmode))
+            if q_val <= 0:
+                continue
+            if done_val >= q_val:
+                st = "done"
+            elif (bid, cmode) in paused_boss_modes or (c_row and c_row.get("broken_at_step") is not None):
+                st = "paused_waiting_fix"
+            elif not c_row or not c_row.get("is_solved"):
+                st = "waiting_solution"
+            else:
+                seq = c_row.get("sequence") or []
+                pc = calculate_personal_combo_cost(seq, {"weapons": weapons_inv, "melee_cooldowns": {}, "is_active_battle": False})
+                miss_rub = int(pc.get("missing_weapons_rubles") or 0)
+                max_rub = ac_cfg.get("max_rubles_per_combo")
+                if miss_rub > 0 and not ac_cfg.get("allow_auto_buy_weapons", True):
+                    st = "insufficient_resources"
+                elif max_rub is not None and miss_rub > int(max_rub):
+                    st = "insufficient_resources"
+                elif rubles_have is not None and rubles_have < miss_rub:
+                    st = "insufficient_resources"
+                else:
+                    st = "ready"
+            quotas_status[cmode] = {
+                "quota": q_val,
+                "done_today": done_val,
+                "reserved": max(0, q_val - done_val),
+                "status": st,
+            }
+        items_out.append({
+            "boss_id": bid,
+            "boss_name": b_name,
+            "battle_mode": battle_mode,
+            "reserved_wins": int(reserved_by_boss.get(bid, 0)),
+            "quotas": quotas_status,
+        })
+
+    return {
+        "success": True,
+        "day_msk": today_msk,
+        **ac_cfg,
+        "today_counts": {f"{bid}:{cm}": cnt for (bid, cm), cnt in counts_map.items()},
+        "reserved_by_boss": {str(bid): cnt for bid, cnt in reserved_by_boss.items()},
+        "items": items_out,
+    }
+
+
+@router.get("/combo/auto-settings")
+async def get_combo_auto_settings(account_id: int = 1) -> Dict[str, Any]:
+    """Возвращает per-account настройки Авто-комбо, прогресс по квотам и статусы готовности."""
+    return await _build_auto_combo_overview(account_id)
+
+
+@router.post("/combo/auto-settings")
+async def post_combo_auto_settings(
+    payload: Dict[str, Any] = Body(...),
+    account_id: int = 1,
+) -> Dict[str, Any]:
+    """Валидирует и сохраняет per-account настройки Авто-комбо."""
+    from client.api.boss import _load_bosses_catalog, FALLBACK_BOSSES
+    from core.db.combo_repo import save_auto_combo_settings
+
+    raw_targets = payload.get("targets")
+    if raw_targets is not None and not isinstance(raw_targets, list):
+        raise HTTPException(status_code=400, detail="targets должен быть списком")
+
+    catalog = _load_bosses_catalog() or FALLBACK_BOSSES
+    cat_limits = {int(b["id"]): int(b.get("dailyLimit") or 7) for b in catalog if b.get("id") is not None}
+
+    raw_max_rub = payload.get("max_rubles_per_combo")
+    if raw_max_rub is not None and str(raw_max_rub).strip() != "":
+        try:
+            if int(raw_max_rub) < 0:
+                raise HTTPException(status_code=400, detail="max_rubles_per_combo не может быть отрицательным")
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=400, detail="Некорректный max_rubles_per_combo")
+
+    sum_by_boss: Dict[int, int] = {}
+    for tgt in (raw_targets or []):
+        if not isinstance(tgt, dict):
+            continue
+        try:
+            bid = int(tgt.get("boss_id") if tgt.get("boss_id") is not None else tgt.get("bossId"))
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=400, detail="Некорректный boss_id в targets")
+        quotas = tgt.get("quotas") or {}
+        if not isinstance(quotas, dict):
+            raise HTTPException(status_code=400, detail="quotas должен быть объектом")
+        for cmode in ("pacansky", "blotnoy", "avtoritetny"):
+            raw_q = quotas.get(cmode, 0)
+            try:
+                q_int = int(raw_q or 0)
+            except (TypeError, ValueError):
+                raise HTTPException(status_code=400, detail=f"Некорректная квота {cmode} для босса #{bid}")
+            if q_int < 0:
+                raise HTTPException(status_code=400, detail=f"Квота {cmode} не может быть отрицательной")
+            sum_by_boss[bid] = sum_by_boss.get(bid, 0) + q_int
+
+        daily_limit = cat_limits.get(bid, 7)
+        if sum_by_boss[bid] > daily_limit:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Сумма квот комбо для босса #{bid} ({sum_by_boss[bid]}) превышает дневной лимит ({daily_limit})",
+            )
+
+    engine = get_engine()
+    await save_auto_combo_settings(engine, account_id, payload)
+    _flight_cache.invalidate(f"boss_catalog_full:{account_id}", f"boss:{account_id}")
+    return await _build_auto_combo_overview(account_id)
+

@@ -438,6 +438,9 @@ def _migrate_daily_boss_combos(connection) -> None:
         ("verification_status", "VARCHAR(24) NOT NULL DEFAULT 'unverified'"),
         ("confirmations_count", "INTEGER NOT NULL DEFAULT 0"),
         ("conflict_variants_count", "INTEGER NOT NULL DEFAULT 0"),
+        ("combo_hash", "VARCHAR(64) DEFAULT NULL"),
+        ("broken_at_step", "INTEGER DEFAULT NULL"),
+        ("broken_at", created_col_def),
         ("created_at", created_col_def),
     ):
         if existing_combo_cols and col_name not in existing_combo_cols:
@@ -489,6 +492,63 @@ def _migrate_daily_boss_combos(connection) -> None:
         text(
             "CREATE UNIQUE INDEX IF NOT EXISTS uq_daily_combo_reports_day_boss_mode_sender "
             "ON daily_combo_reports (day_msk, boss_id, combo_mode, sender_id);"
+        )
+    )
+    _migrate_auto_combo(connection)
+
+
+def _migrate_auto_combo(connection) -> None:
+    """Создает таблицы auto_combo_settings и combo_executions (PostgreSQL 18 + legacy SQLite)."""
+    id_col = "SERIAL PRIMARY KEY" if _is_pg(connection) else "INTEGER PRIMARY KEY AUTOINCREMENT"
+    ts_col = "TIMESTAMPTZ DEFAULT NOW() NOT NULL" if _is_pg(connection) else "DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL"
+    bool_false = "FALSE" if _is_pg(connection) else "0"
+    bool_true = "TRUE" if _is_pg(connection) else "1"
+
+    connection.execute(
+        text(
+            f"""
+            CREATE TABLE IF NOT EXISTS auto_combo_settings (
+                account_id INTEGER PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
+                enabled BOOLEAN NOT NULL DEFAULT {bool_false},
+                max_rubles_per_combo INTEGER DEFAULT NULL,
+                allow_auto_buy_weapons BOOLEAN NOT NULL DEFAULT {bool_true},
+                allow_auto_buy_keys BOOLEAN NOT NULL DEFAULT {bool_false},
+                targets_json TEXT NOT NULL DEFAULT '[]',
+                updated_at {ts_col}
+            )
+            """
+        )
+    )
+
+    connection.execute(
+        text(
+            f"""
+            CREATE TABLE IF NOT EXISTS combo_executions (
+                id {id_col},
+                account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+                session_id VARCHAR(128) NOT NULL,
+                date_msk VARCHAR(10) NOT NULL,
+                boss_id INTEGER NOT NULL,
+                boss_mode VARCHAR(32) NOT NULL DEFAULT 'avtoritetny',
+                combo_mode VARCHAR(32) NOT NULL DEFAULT 'avtoritetny',
+                combo_hash VARCHAR(64) NOT NULL DEFAULT '',
+                status VARCHAR(32) NOT NULL DEFAULT 'in_progress',
+                current_step INTEGER NOT NULL DEFAULT 0,
+                applied_steps_json TEXT NOT NULL DEFAULT '[]',
+                error_reason TEXT DEFAULT NULL,
+                created_at {ts_col},
+                updated_at {ts_col}
+            )
+            """
+        )
+    )
+    connection.execute(text("CREATE INDEX IF NOT EXISTS ix_combo_executions_account_id ON combo_executions (account_id);"))
+    connection.execute(text("CREATE INDEX IF NOT EXISTS ix_combo_executions_date_msk ON combo_executions (date_msk);"))
+    connection.execute(text("CREATE INDEX IF NOT EXISTS ix_combo_executions_boss_id ON combo_executions (boss_id);"))
+    connection.execute(
+        text(
+            "CREATE UNIQUE INDEX IF NOT EXISTS uq_combo_executions_acc_session "
+            "ON combo_executions (account_id, session_id);"
         )
     )
 

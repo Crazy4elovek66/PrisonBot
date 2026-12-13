@@ -961,6 +961,214 @@ class BossSummonMixin:
         )
         return f"{int(is_summon)}:{int(auto_buy)}:{preset_key}:{norm}"
 
+    async def _get_auto_combo_reserved_wins(self, today_msk: str) -> Dict[int, int]:
+        """Возвращает словарь {boss_id: reserved_wins} для незакрытых квот Авто-комбо."""
+        if not self.db_engine:
+            return {}
+        try:
+            from core.db.combo_repo import compute_boss_reserved_wins
+            return await compute_boss_reserved_wins(self.db_engine, self.account_id, date_msk=today_msk)
+        except Exception as exc:
+            logger.debug("Не удалось рассчитать бронь Авто-комбо: %s", exc)
+            return {}
+
+    async def _try_summon_auto_combo_boss(
+        self,
+        *,
+        bootstrap: Dict[str, Any],
+        config: Any,
+        eval_by_id: Dict[int, Dict[str, Any]],
+        active_preset: Optional[BossPreset],
+        preset_steps: List[Dict[str, Any]],
+        results: Dict[str, Any],
+        today_msk: str,
+        cycle_bought_keys: Set[Tuple[int, str]],
+        fresh_balance_state: Dict[str, bool],
+    ) -> Tuple[bool, Dict[str, Any], Optional[BossPreset]]:
+        """Проверяет готовые задачи Авто-комбо и призывает босса при наличии разгадки, лимита и ресурсов."""
+        if not self.db_engine:
+            return False, bootstrap, active_preset
+        try:
+            from client.api.combo import (
+                _extract_weapons_inventory,
+                calculate_personal_combo_cost,
+                resolve_auto_combo_battle_mode,
+            )
+            from core.db.combo_repo import (
+                compute_combo_hash,
+                get_auto_combo_settings,
+                get_daily_combos,
+                get_today_combo_counts,
+                upsert_execution,
+            )
+
+            ac_cfg = await get_auto_combo_settings(self.db_engine, self.account_id)
+            if not ac_cfg.get("enabled") or not ac_cfg.get("targets"):
+                return False, bootstrap, active_preset
+
+            counts_map = await get_today_combo_counts(self.db_engine, self.account_id, date_msk=today_msk)
+            combos_list = await get_daily_combos(self.db_engine, day_msk=today_msk)
+            combos_by_key = {(int(c["boss_id"]), str(c["combo_mode"]).lower()): c for c in combos_list}
+
+            weapons_state: Dict[str, Any] = {}
+            if hasattr(self.api, "get_weapons"):
+                try:
+                    weapons_state = await self.api.get_weapons()
+                except Exception:
+                    weapons_state = {}
+            weapons_inv = _extract_weapons_inventory(weapons_state)
+            raw_targets = getattr(config, "boss_targets", None) or []
+            norm_targets = [t for t in (self._normalize_boss_target(x) for x in raw_targets) if t]
+
+            for tgt in ac_cfg.get("targets") or []:
+                bid = int(tgt.get("boss_id") or 0)
+                if bid <= 0:
+                    continue
+                b_meta = eval_by_id.get(bid, {})
+                b_name = b_meta.get("title") or b_meta.get("name") or f"Босс #{bid}"
+                quotas = tgt.get("quotas") or {}
+
+                for cmode in ("avtoritetny", "blotnoy", "pacansky"):
+                    q_val = max(0, int(quotas.get(cmode) or 0))
+                    if q_val <= 0:
+                        continue
+                    done_val = max(0, int(counts_map.get((bid, cmode), 0)))
+                    if done_val >= q_val:
+                        continue
+
+                    combo_row = combos_by_key.get((bid, cmode))
+                    if not combo_row or not combo_row.get("is_solved") or combo_row.get("broken_at_step") is not None:
+                        continue
+
+                    battle_mode = resolve_auto_combo_battle_mode(
+                        bid,
+                        preset_steps=preset_steps,
+                        preset_step_index=active_preset.current_step_index if active_preset else 0,
+                        boss_targets=norm_targets,
+                    )
+                    b_mode_key = str(battle_mode).lower()
+                    if is_account_not_in_guild(self.account_id) and (
+                        is_brigade_boss_meta(b_meta, b_mode_key) or (bid, b_mode_key) in _GUILD_REQUIRED_BOSS_MODES
+                    ):
+                        continue
+
+                    now_msk = datetime.now(MSK_TZ)
+                    eligible, _ = check_boss_attack_eligibility(
+                        b_meta,
+                        mode=battle_mode,
+                        now_msk=now_msk,
+                        blocked_registry=None,
+                    )
+                    if not eligible:
+                        if int(b_meta.get("missingKeysCount") or 0) > 0 and ac_cfg.get("allow_auto_buy_keys"):
+                            bought_ok = await self._maybe_auto_buy_keys_for_boss(
+                                config,
+                                b_meta,
+                                bootstrap,
+                                mode=battle_mode,
+                                cycle_bought_keys=cycle_bought_keys,
+                                fresh_balance_state=fresh_balance_state,
+                            )
+                            if not bought_ok:
+                                continue
+                        else:
+                            continue
+
+                    seq = combo_row.get("sequence") or []
+                    personal_cost = calculate_personal_combo_cost(
+                        seq,
+                        {
+                            "weapons": weapons_inv,
+                            "melee_cooldowns": {},
+                            "is_active_battle": False,
+                        },
+                    )
+                    missing_w_rub = int(personal_cost.get("missing_weapons_rubles") or 0)
+                    if missing_w_rub > 0 and not ac_cfg.get("allow_auto_buy_weapons", True):
+                        continue
+                    max_rub = ac_cfg.get("max_rubles_per_combo")
+                    if max_rub is not None and missing_w_rub > int(max_rub):
+                        continue
+                    if missing_w_rub > 0:
+                        cur_rub = self._read_fresh_hub_balance("rubles", max_age_sec=90.0)
+                        if cur_rub is None and isinstance(bootstrap, dict):
+                            b_cur = bootstrap.get("currencies") or (bootstrap.get("player") or {}).get("currencies") or {}
+                            if "rubles" in b_cur:
+                                cur_rub = int(b_cur.get("rubles") or 0)
+                        min_reserve = max(0, int(getattr(config, "boss_auto_buy_min_rubles", 0) or 0))
+                        if cur_rub is not None and (cur_rub - missing_w_rub) < min_reserve:
+                            continue
+
+                    try:
+                        summon_res = await self.api.start_battle(boss_id=bid, mode=battle_mode, combo_mode=cmode)
+                    except Exception as s_err:
+                        if self._is_session_already_active_error(s_err):
+                            refreshed = await self._fetch_bootstrap_ready()
+                            return False, refreshed, active_preset
+                        if is_not_in_guild_error(s_err):
+                            mark_account_not_in_guild(self.account_id)
+                            _GUILD_REQUIRED_BOSS_MODES.add((bid, b_mode_key))
+                        continue
+
+                    if isinstance(summon_res, dict) and summon_res.get("success") is False:
+                        if self._is_session_already_active_error(summon_res):
+                            refreshed = await self._fetch_bootstrap_ready()
+                            return False, refreshed, active_preset
+                        continue
+
+                    refreshed = await self._fetch_bootstrap_ready()
+                    sess_obj = (summon_res.get("session") or summon_res) if isinstance(summon_res, dict) else {}
+                    _, ref_battle = self._extract_battle(refreshed)
+                    sess_id = str(
+                        (sess_obj.get("sessionId") or sess_obj.get("id")) if isinstance(sess_obj, dict) else ""
+                    ).strip() or str(
+                        (ref_battle.get("sessionId") or ref_battle.get("id")) if isinstance(ref_battle, dict) else ""
+                    ).strip() or f"ac_{self.account_id}_{bid}_{int(time.time())}"
+
+                    c_hash = combo_row.get("combo_hash") or compute_combo_hash(seq)
+                    await upsert_execution(
+                        self.db_engine,
+                        account_id=self.account_id,
+                        session_id=sess_id,
+                        date_msk=today_msk,
+                        boss_id=bid,
+                        boss_mode=battle_mode,
+                        combo_mode=cmode,
+                        combo_hash=c_hash,
+                        status="in_progress",
+                        current_step=0,
+                        applied_steps=[],
+                    )
+                    if active_preset and active_preset.current_step_index < len(preset_steps):
+                        cur_step = preset_steps[active_preset.current_step_index]
+                        if int(cur_step.get("bossId") or 0) == bid:
+                            active_preset = await self._advance_preset_step(
+                                active_preset.id,
+                                preset_steps,
+                                status_note=f"Шаг {active_preset.current_step_index + 1} выполнен (Авто-комбо {cmode})",
+                            )
+
+                    await self._save_active_boss_context(
+                        boss_id=bid,
+                        boss_key=b_meta.get("key") or b_meta.get("bossKey"),
+                        boss_name=b_name,
+                        mode=battle_mode,
+                        session_id=sess_id,
+                        started_at=datetime.now(timezone.utc).isoformat(),
+                    )
+                    results["summoned_bosses"].append({
+                        "bossId": bid,
+                        "bossName": b_name,
+                        "mode": battle_mode,
+                        "comboMode": cmode,
+                        "source": "auto_combo",
+                    })
+                    self._daily_limit_cache = None
+                    return True, refreshed, active_preset
+        except Exception as exc:
+            logger.debug("Ошибка _try_summon_auto_combo_boss: %s", exc)
+        return False, bootstrap, active_preset
+
     async def _try_summon_next_boss(
         self,
         bootstrap: Dict[str, Any],
@@ -990,6 +1198,22 @@ class BossSummonMixin:
         eval_by_id = await self._fetch_evaluated_bosses(bootstrap, prisons_data)
         cycle_bought_keys: Set[Tuple[int, str]] = set()
         fresh_balance_state: Dict[str, bool] = {"checked": False}
+        reserved_by_boss = await self._get_auto_combo_reserved_wins(today_msk)
+
+        # Приоритет 0: Готовые задачи Авто-комбо (до обычной автоатаки и пресетов)
+        ac_summoned, bootstrap, active_preset = await self._try_summon_auto_combo_boss(
+            bootstrap=bootstrap,
+            config=config,
+            eval_by_id=eval_by_id,
+            active_preset=active_preset,
+            preset_steps=preset_steps,
+            results=results,
+            today_msk=today_msk,
+            cycle_bought_keys=cycle_bought_keys,
+            fresh_balance_state=fresh_balance_state,
+        )
+        if ac_summoned:
+            return True, bootstrap, active_preset
 
         # Приоритет A: Активный пресет боссов
         if active_preset:
@@ -1030,12 +1254,18 @@ class BossSummonMixin:
                 mode_access = (b_meta.get("modesAccess") or {}).get(b_mode, {})
                 now_msk = datetime.now(MSK_TZ)
                 blocked_reg = self._get_daily_buy_blocklist(config, now_msk)
+                reserved_cnt = int(reserved_by_boss.get(b_id_int, 0))
+                srv_limit = int(b_meta.get("dailyLimit") or 7)
+                preset_free_limit = max(0, srv_limit - reserved_cnt) if reserved_cnt > 0 else None
                 eligible, elig_reason = check_boss_attack_eligibility(
                     b_meta,
                     mode=b_mode,
                     now_msk=now_msk,
                     blocked_registry=blocked_reg,
+                    user_limit=preset_free_limit,
                 )
+                if not eligible and reserved_cnt > 0 and int(b_meta.get("dailyWins") or 0) >= max(0, srv_limit - reserved_cnt):
+                    elig_reason = f"Бронь Авто-комбо ({reserved_cnt} побед)"
 
                 if eligible and int(b_meta.get("missingKeysCount") or 0) > 0:
                     await self._maybe_auto_buy_keys_for_boss(
@@ -1322,12 +1552,23 @@ class BossSummonMixin:
                     missing_keys_cur = int(b_meta.get("missingKeysCount") or max(0, req_keys_cnt - owned_keys_cur))
                     b_meta["missingKeysCount"] = missing_keys_cur
 
+                reserved_cnt = int(reserved_by_boss.get(b_id_int, 0))
+                srv_limit = int(b_meta.get("dailyLimit") or b_limit or 7)
+                effective_limit = min(b_limit, max(0, srv_limit - reserved_cnt)) if reserved_cnt > 0 else b_limit
+                if reserved_cnt > 0 and daily_wins >= effective_limit:
+                    logger.info(
+                        f"Пропуск босса #{q_idx + 1} ID={b_id_int} ({b_name}, побед={daily_wins}/{srv_limit}): "
+                        f"оставшиеся победы забронированы под Авто-комбо (бронь={reserved_cnt})."
+                    )
+                    skip_reasons.append("reserved_for_auto_combo")
+                    continue
+
                 eligible, elig_reason = check_boss_attack_eligibility(
                     b_meta,
                     mode=b_mode,
                     now_msk=now_msk,
                     blocked_registry=None,
-                    user_limit=b_limit,
+                    user_limit=effective_limit,
                 )
                 if not eligible:
                     logger.info(
