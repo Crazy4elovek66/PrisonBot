@@ -1065,6 +1065,13 @@ function updateConfigUI(cfg) {
 // --- 4.2 Live Profile (Главная) ---
 function renderProfileData(data) {
   if (!data || !data.success) return;
+  const incomingTs = Number(data.server_now_ts || 0);
+  if (incomingTs > 0 && window._lastProfileFreshTs && incomingTs < window._lastProfileFreshTs - 0.5) {
+    return;
+  }
+  if (incomingTs > 0) {
+    window._lastProfileFreshTs = incomingTs;
+  }
   liveSlices.data.profile = data;
   playerProfile = data;
   if (data.characterLayers) {
@@ -1771,25 +1778,25 @@ function renderBossTalentsWidget(state) {
   const newEl = document.getElementById("boss-talents-new");
   const newBadge = document.getElementById("boss-talents-new-badge");
 
-  if (dmgFill) dmgFill.style.width = `${dmgPct}%`;
-  if (dmgNum) dmgNum.textContent = `${formatNum(curDmg)} / ${formatNum(reqDmg)}`;
-  if (totalEl) totalEl.textContent = formatNum(totalPts);
-  if (newEl) newEl.textContent = formatNum(unspentPts);
+  if (dmgFill) setWidthIfChanged(dmgFill, `${dmgPct}%`);
+  if (dmgNum) setTextIfChanged(dmgNum, `${formatNum(curDmg)} / ${formatNum(reqDmg)}`);
+  if (totalEl) setTextIfChanged(totalEl, formatNum(totalPts));
+  if (newEl) setTextIfChanged(newEl, formatNum(unspentPts));
   if (newBadge) {
     newBadge.classList.toggle("has-new", unspentPts > 0);
   }
 
-  // Idle card (when no active battle: damage progress reset to 0 / N)
+  // Idle card: keep actual progress without jumping to 0 on tab switch
   const idleDmgFill = document.getElementById("boss-talents-idle-dmg-fill");
   const idleDmgNum = document.getElementById("boss-talents-idle-dmg-numbers");
   const idleTotal = document.getElementById("boss-talents-idle-total");
   const idleNew = document.getElementById("boss-talents-idle-new");
   const idleNewBadge = document.getElementById("boss-talents-idle-new-badge");
 
-  if (idleDmgFill) idleDmgFill.style.width = "0%";
-  if (idleDmgNum) idleDmgNum.textContent = `0 / ${formatNum(reqDmg)}`;
-  if (idleTotal) idleTotal.textContent = formatNum(totalPts);
-  if (idleNew) idleNew.textContent = formatNum(unspentPts);
+  if (idleDmgFill) setWidthIfChanged(idleDmgFill, `${dmgPct}%`);
+  if (idleDmgNum) setTextIfChanged(idleDmgNum, `${formatNum(curDmg)} / ${formatNum(reqDmg)}`);
+  if (idleTotal) setTextIfChanged(idleTotal, formatNum(totalPts));
+  if (idleNew) setTextIfChanged(idleNew, formatNum(unspentPts));
   if (idleNewBadge) {
     idleNewBadge.classList.toggle("has-new", unspentPts > 0);
   }

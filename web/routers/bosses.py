@@ -950,7 +950,50 @@ async def action_boss_start(payload: Dict[str, Any] = Body(...), account_id: int
         }
 
     _MANUAL_BOSS_START_INFLIGHT.add(account_id)
+    boot_cached: Optional[Dict[str, Any]] = None
     try:
+        if hasattr(boss_api, "get_bootstrap"):
+            try:
+                boot_cached = await boss_api.get_bootstrap()
+            except Exception:
+                boot_cached = None
+
+        if isinstance(boot_cached, dict) and b_meta:
+            p_stats = boot_cached.get("playerStats") if isinstance(boot_cached.get("playerStats"), dict) else {}
+            keys_map = p_stats.get("keys") if isinstance(p_stats.get("keys"), dict) else {}
+            daily_wins_map = p_stats.get("dailyWins") if isinstance(p_stats.get("dailyWins"), dict) else {}
+            req_kbid = b_meta.get("requiredKeyBossId")
+            req_kcnt = int(b_meta.get("requiredKeysCount") or 0)
+            if req_kbid and req_kcnt > 0:
+                have_k = int(keys_map.get(str(req_kbid)) or keys_map.get(req_kbid) or 0)
+                if have_k < req_kcnt:
+                    msg = f"Не хватает ключей для атаки: требуется {req_kcnt}, в наличии {have_k}"
+                    await _log_action(account_id, "manual_boss_start", "/api/boss/start-attack", 400, False, {
+                        "bossId": boss_id, "mode": mode, "code": "insufficient_keys", "error": msg
+                    })
+                    return {
+                        "success": False,
+                        "code": "insufficient_keys",
+                        "required_keys": req_kcnt,
+                        "available_keys": have_k,
+                        "message": msg,
+                    }
+            daily_lim = int(b_meta.get("dailyLimit") or 0)
+            if daily_lim > 0:
+                dw_cnt = int(daily_wins_map.get(str(boss_id)) or daily_wins_map.get(int(boss_id)) or 0)
+                if dw_cnt >= daily_lim:
+                    msg = f"Достигнут дневной лимит побед на этого босса ({dw_cnt}/{daily_lim})"
+                    await _log_action(account_id, "manual_boss_start", "/api/boss/start-attack", 400, False, {
+                        "bossId": boss_id, "mode": mode, "code": "daily_limit_reached", "error": msg
+                    })
+                    return {
+                        "success": False,
+                        "code": "daily_limit_reached",
+                        "daily_wins": dw_cnt,
+                        "daily_limit": daily_lim,
+                        "message": msg,
+                    }
+
         if combo_mode:
             res = await boss_api.start_battle(int(boss_id), str(mode), combo_mode=combo_mode)
         else:
@@ -961,11 +1004,14 @@ async def action_boss_start(payload: Dict[str, Any] = Body(...), account_id: int
                     "bossId": boss_id, "mode": mode, "error": "Бой уже идет", "raw": res
                 })
                 return {"success": False, "code": "session_already_active", "message": "Бой уже идет"}
-            err_text = str(res.get("message") or res.get("error") or "Не удалось запустить бой")
+            from core.game_action_feedback import classify_game_action_feedback
+            fb = classify_game_action_feedback(res, action_hint="boss_start")
+            err_text = fb["message"] if fb.get("code") in ("insufficient_resources", "limit_reached") else str(res.get("message") or res.get("error") or "Не удалось запустить бой")
+            out_code = "insufficient_keys" if ("ключ" in err_text.lower()) else ("daily_limit_reached" if fb.get("code") == "limit_reached" else fb.get("code"))
             await _log_action(account_id, "manual_boss_start", "/api/boss/start-attack", 400, False, {
-                "bossId": boss_id, "mode": mode, "error": err_text
+                "bossId": boss_id, "mode": mode, "code": out_code, "error": err_text
             })
-            return {"success": False, "message": err_text, "result": res}
+            return {"success": False, "code": out_code, "message": err_text, "result": res}
         await _log_action(account_id, "manual_boss_start", "/api/boss/start-attack", 200, True, {
             "bossId": boss_id, "mode": mode, "comboMode": combo_mode, "result": res
         })
@@ -987,6 +1033,15 @@ async def action_boss_start(payload: Dict[str, Any] = Body(...), account_id: int
                 "bossId": boss_id, "mode": mode, "error": "Бой уже идет"
             })
             return {"success": False, "code": "session_already_active", "message": "Бой уже идет"}
+        from core.game_action_feedback import classify_game_action_feedback, is_expected_game_rejection
+        if is_expected_game_rejection(e):
+            fb = classify_game_action_feedback(e, action_hint="boss_start")
+            err_msg = fb["message"]
+            out_code = "insufficient_keys" if ("ключ" in err_msg.lower()) else ("daily_limit_reached" if fb.get("code") == "limit_reached" else fb.get("code"))
+            await _log_action(account_id, "manual_boss_start", "/api/boss/start-attack", 400, False, {
+                "bossId": boss_id, "mode": mode, "code": out_code, "error": err_msg
+            })
+            return {"success": False, "code": out_code, "message": err_msg}
         status_code = getattr(getattr(e, "response", None), "status_code", None) if isinstance(e, httpx.HTTPStatusError) else None
         await _log_action(account_id, "manual_boss_start", "/api/boss/start-attack", int(status_code or 500), False, {
             "bossId": boss_id, "mode": mode, "error": str(e)

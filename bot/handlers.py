@@ -128,7 +128,10 @@ async def cmd_start(message: Message) -> None:
     eng = getattr(bot_context, "db_engine", None)
 
     if eng is not None and user is not None and getattr(user, "id", None):
+        from bot.notifier import clear_blocked_chat
         from core.database import register_or_get_telegram_user
+
+        clear_blocked_chat(int(user.id))
 
         res = await register_or_get_telegram_user(
             tg_id=int(user.id),

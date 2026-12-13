@@ -708,9 +708,20 @@ class RoutineWorker:
 
         # 1. Синхронизация профиля (POST /api/player/init)
         try:
-            player_data = await self.api.init_player()
-            currencies = player_data.get("currencies", {})
-            can_claim_paper = bool(player_data.get("canClaimToiletPaper", False))
+            if getattr(config, "auto_toilet_paper", False):
+                try:
+                    player_data = await self.api.init_player(force=True)
+                except TypeError:
+                    player_data = await self.api.init_player()
+            else:
+                player_data = await self.api.init_player()
+            p_nested = player_data.get("player") if isinstance(player_data.get("player"), dict) else {}
+            currencies = player_data.get("currencies") or p_nested.get("currencies") or {}
+            can_claim_paper = bool(
+                player_data.get("canClaimToiletPaper")
+                if player_data.get("canClaimToiletPaper") is not None
+                else p_nested.get("canClaimToiletPaper", False)
+            )
 
             _, snap_inserted = await save_player_snapshot(
                 self.db_engine,
@@ -1147,8 +1158,17 @@ class RoutineWorker:
                         logger.warning(f"Не удалось получить профиль для месячного квеста {action_key}: {pe}")
                         p_data = {}
 
-                from_user_id = int(p_data.get("userId") or p_data.get("id") or 0)
-                cigs = int((p_data.get("currencies") or {}).get("cigarettes", 0))
+                p_nested = p_data.get("player") if isinstance(p_data.get("player"), dict) else {}
+                from_user_id = int(
+                    p_data.get("userId")
+                    or p_data.get("id")
+                    or p_nested.get("userId")
+                    or p_nested.get("id")
+                    or 0
+                )
+                cigs = int(
+                    (p_data.get("currencies") or p_nested.get("currencies") or {}).get("cigarettes", 0)
+                )
 
                 if cigs_cost > 0 and cigs < cigs_cost:
                     summary["skipped_reason"] = f"недостаточно папирос ({cigs} < {cigs_cost})"
@@ -1294,7 +1314,12 @@ class RoutineWorker:
                     player_data = await self.api.init_player(force=True)
                 except TypeError:
                     player_data = await self.api.init_player()
-                can_claim = bool(player_data.get("canClaimToiletPaper", False))
+                p_nested = player_data.get("player") if isinstance(player_data.get("player"), dict) else {}
+                can_claim = bool(
+                    player_data.get("canClaimToiletPaper")
+                    if player_data.get("canClaimToiletPaper") is not None
+                    else p_nested.get("canClaimToiletPaper", False)
+                )
                 if not can_claim:
                     return {"status": "already_claimed"}
 

@@ -233,6 +233,23 @@ svg.ui-svg-icon {
 .state-disabled_by_admin, .state-disabled { background: rgba(156, 148, 139, 0.14); color: #9c948b; border: 1px solid rgba(156, 148, 139, 0.3); }
 .state-error, .state-maintenance, .state-tripped { background: rgba(248, 113, 113, 0.16); color: #f87171; border: 1px solid rgba(248, 113, 113, 0.45); }
 
+.admin-rt-badge {
+  display: inline-flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 5px 9px;
+  border-radius: 8px;
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  background: rgba(148, 163, 184, 0.10);
+  color: #cbd5e1;
+  line-height: 1.25;
+}
+.admin-rt-badge.is-ok { border-color: rgba(52, 211, 153, 0.55); background: rgba(52, 211, 153, 0.12); color: #6ee7b7; }
+.admin-rt-badge.is-warn { border-color: rgba(251, 191, 36, 0.55); background: rgba(251, 191, 36, 0.12); color: #fcd34d; }
+.admin-rt-badge.is-err { border-color: rgba(248, 113, 113, 0.6); background: rgba(248, 113, 113, 0.14); color: #fca5a5; }
+.admin-rt-badge.is-idle { border-color: rgba(148, 163, 184, 0.35); background: rgba(148, 163, 184, 0.10); color: #cbd5e1; }
+.admin-rt-badge.is-beta { border-color: rgba(96, 165, 250, 0.55); background: rgba(96, 165, 250, 0.14); color: #93c5fd; }
+
 .module-meta {
   display: grid;
   grid-template-columns: 1fr 1fr;

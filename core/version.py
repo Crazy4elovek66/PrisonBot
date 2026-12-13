@@ -63,12 +63,20 @@ def normalize_version_payload(info: Dict[str, Any]) -> Dict[str, Any]:
     return out
 
 
+_TECH_RELEASE_RE = re.compile(
+    r"(?:админ|postgresql|postgres|sqlite|vps|fastapi|sqlalchemy|pytest|playwright|httpx|docker|nginx|uvicorn|"
+    r"\bsse\b|\bapi\b|\bdom\b|\bcss\b|\bhttp\b|\bjs\b|рефакторинг|воркер|планировщик|песочниц|кэш|миграц|роутер|эндпоинт|деплой|"
+    r"баз[аыуе]\s+данных|\bбд\b|\bтест(?:ов|ы|а|ирован)?\b)",
+    re.IGNORECASE,
+)
+
+
 def humanize_release_summary(
     raw_summary: str,
     version: str = "",
     changed_files: Optional[List[str]] = None,
 ) -> str:
-    """Нормализует техническое описание релиза в понятный игрокам русский текст."""
+    """Нормализует техническое описание релиза в понятный игрокам русский текст без технического жаргона."""
     clean_ver = str(version or "").lstrip("vV").strip()
     if clean_ver in KNOWN_RELEASE_SUMMARIES:
         return KNOWN_RELEASE_SUMMARIES[clean_ver]
@@ -82,6 +90,7 @@ def humanize_release_summary(
             or low.startswith("auto:")
             or low.startswith("merge ")
             or re.match(r"^(?:test|ci|chore|build)(?:\([^)]*\))?:", low)
+            or _TECH_RELEASE_RE.search(part)
         ):
             continue
         cleaned = re.sub(r"^(?:feat|feature|fix|perf|refactor|style|docs)(?:\([^)]*\))?:\s*", "", part, flags=re.I)

@@ -272,7 +272,7 @@ def ci_release(
                 beta_build = max(prev_beta + 1, commits_since_tag, 1)
                 beta_updated_at = now_iso
                 _, clean_rn = parse_release_notes_meta(raw_release_notes) if raw_release_notes else (None, "")
-                beta_note = clean_rn or humanize_release_summary(head_subject, changed_files=changed_files)
+                beta_note = humanize_release_summary(clean_rn, changed_files=changed_files) if clean_rn else humanize_release_summary(head_subject, changed_files=changed_files)
                 tag_needed = False
                 history = tag_history
                 last_bump_type_out = prev_public_bump

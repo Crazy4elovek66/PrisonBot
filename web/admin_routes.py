@@ -1757,7 +1757,7 @@ async def get_admin_logs(
     q: str = Query(""),
     limit: int = Query(200, ge=1, le=1000),
 ) -> Dict[str, Any]:
-    entries = admin_log_buffer.get_recent(level=level, q=q, limit=limit)
+    entries = await asyncio.to_thread(admin_log_buffer.get_recent, level=level, q=q, limit=limit)
     return {"success": True, "logs": entries, "total": len(entries)}
 
 

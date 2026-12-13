@@ -365,12 +365,27 @@ class ChannelSubscriptionService:
         bot: Optional[Any] = None,
         db_engine: Optional[AsyncEngine] = None,
     ) -> Literal["subscribed", "unsubscribed", "error"]:
-        uid = int(tg_user_id)
+        try:
+            uid = int(tg_user_id)
+        except (TypeError, ValueError):
+            self._set_last_error(f"Некорректный tg_user_id={tg_user_id!r}")
+            return "error"
+        if uid <= 0:
+            self._set_last_error(f"Невалидный tg_user_id={uid}")
+            return "error"
+
         if self.is_admin_exempt(tg_user_id=uid):
             return "subscribed"
 
         now_m = time.monotonic()
+        invalid_cache = getattr(self, "_invalid_uid_cache", None)
+        if invalid_cache is None:
+            invalid_cache = {}
+            self._invalid_uid_cache = invalid_cache
         if not force:
+            inv_ts = invalid_cache.get(uid)
+            if inv_ts is not None and (now_m - inv_ts) < 1800.0:
+                return "error"
             cached = self._sub_cache.get(uid)
             if cached is not None:
                 ts_m, cached_status = cached
@@ -381,67 +396,112 @@ class ChannelSubscriptionService:
         chat_id = cfg["channel_username"]
         tg_bot = self._get_bot(bot)
 
-        try:
-            if tg_bot is not None:
-                self._last_bot_source = "bot_instance"
-                member = await tg_bot.get_chat_member(chat_id=chat_id, user_id=uid)
-                raw_status = getattr(member, "status", None)
-                status_str = str(getattr(raw_status, "value", raw_status) or "").strip().lower()
-                is_member = getattr(member, "is_member", None)
-            else:
-                token = self._get_public_bot_token()
-                if not token:
-                    err_msg = "PUBLIC_BOT_TOKEN / TG_BOT_TOKEN не настроен"
-                    self._last_bot_source = "missing_token"
-                    self._set_last_error(err_msg)
-                    logger.warning("ChannelSubscriptionService: %s, fail-open", err_msg)
-                    return "error"
-                self._last_bot_source = "public_bot_token"
-                async with httpx.AsyncClient(timeout=8.0) as client:
-                    resp = await client.get(
-                        f"https://api.telegram.org/bot{token}/getChatMember",
-                        params={"chat_id": chat_id, "user_id": uid},
-                    )
-                if resp.status_code == 429 or resp.status_code >= 500:
-                    raise RuntimeError(f"Telegram Bot API HTTP {resp.status_code}")
-                data = resp.json()
-                if not isinstance(data, dict) or not data.get("ok"):
-                    err_code = (data or {}).get("error_code") or resp.status_code
-                    desc = str((data or {}).get("description") or f"HTTP {resp.status_code}")
-                    raise RuntimeError(f"Telegram API {err_code}: {desc}")
-                res = data.get("result") or {}
-                raw_status = res.get("status")
-                status_str = str(getattr(raw_status, "value", raw_status) or "").strip().lower()
-                is_member = res.get("is_member")
+        max_attempts = 2
+        for attempt in range(1, max_attempts + 1):
+            try:
+                if tg_bot is not None:
+                    self._last_bot_source = "bot_instance"
+                    member = await tg_bot.get_chat_member(chat_id=chat_id, user_id=uid)
+                    raw_status = getattr(member, "status", None)
+                    status_str = str(getattr(raw_status, "value", raw_status) or "").strip().lower()
+                    is_member = getattr(member, "is_member", None)
+                else:
+                    token = self._get_public_bot_token()
+                    if not token:
+                        err_msg = "PUBLIC_BOT_TOKEN / TG_BOT_TOKEN не настроен"
+                        self._last_bot_source = "missing_token"
+                        self._set_last_error(err_msg)
+                        logger.warning("ChannelSubscriptionService: %s, fail-open", err_msg)
+                        return "error"
+                    self._last_bot_source = "public_bot_token"
+                    async with httpx.AsyncClient(timeout=8.0) as client:
+                        resp = await client.get(
+                            f"https://api.telegram.org/bot{token}/getChatMember",
+                            params={"chat_id": chat_id, "user_id": uid},
+                        )
+                    if resp.status_code == 429 or resp.status_code >= 500:
+                        retry_after = 0.5 * attempt
+                        try:
+                            j_err = resp.json()
+                            ra = (j_err.get("parameters") or {}).get("retry_after")
+                            if ra is not None:
+                                retry_after = min(3.0, max(0.2, float(ra)))
+                        except Exception:
+                            pass
+                        if attempt < max_attempts:
+                            await asyncio.sleep(retry_after)
+                            continue
+                        raise RuntimeError(f"Telegram Bot API HTTP {resp.status_code}")
+                    data = resp.json()
+                    if not isinstance(data, dict) or not data.get("ok"):
+                        err_code = (data or {}).get("error_code") or resp.status_code
+                        desc = str((data or {}).get("description") or f"HTTP {resp.status_code}")
+                        raise RuntimeError(f"Telegram API {err_code}: {desc}")
+                    res = data.get("result") or {}
+                    raw_status = res.get("status")
+                    status_str = str(getattr(raw_status, "value", raw_status) or "").strip().lower()
+                    is_member = res.get("is_member")
 
-            if "." in status_str:
-                status_str = status_str.split(".")[-1]
+                if "." in status_str:
+                    status_str = status_str.split(".")[-1]
 
-            if status_str in ("member", "administrator", "creator"):
-                self._sub_cache[uid] = (now_m, "subscribed")
-                return "subscribed"
-            if status_str == "restricted":
-                if is_member is True:
+                invalid_cache.pop(uid, None)
+                if status_str in ("member", "administrator", "creator"):
                     self._sub_cache[uid] = (now_m, "subscribed")
                     return "subscribed"
-                self._sub_cache.pop(uid, None)
-                return "unsubscribed"
-            if status_str in ("left", "kicked"):
-                self._sub_cache.pop(uid, None)
-                return "unsubscribed"
+                if status_str == "restricted":
+                    if is_member is True:
+                        self._sub_cache[uid] = (now_m, "subscribed")
+                        return "subscribed"
+                    self._sub_cache.pop(uid, None)
+                    return "unsubscribed"
+                if status_str in ("left", "kicked"):
+                    self._sub_cache.pop(uid, None)
+                    return "unsubscribed"
 
-            err_msg = f"Неожиданный статус getChatMember={status_str!r} для user_id={uid}"
-            self._set_last_error(err_msg)
-            logger.warning("%s, fail-open", err_msg)
-            return "error"
-        except Exception as exc:
-            err_msg = str(exc) or exc.__class__.__name__
-            self._set_last_error(err_msg)
-            logger.warning("Ошибка getChatMember для chat_id=%s user_id=%s (fail-open): %s", chat_id, uid, err_msg)
-            self._notify_admin_error_once(
-                f"Ошибка проверки подписки в {chat_id}: {err_msg}. Включен fail-open (пауза не применяется)."
-            )
-            return "error"
+                err_msg = f"Неожиданный статус getChatMember={status_str!r} для user_id={uid}"
+                self._set_last_error(err_msg)
+                logger.warning("%s, fail-open", err_msg)
+                return "error"
+            except Exception as exc:
+                err_msg = str(exc) or exc.__class__.__name__
+                err_low = err_msg.lower()
+                is_invalid_participant = (
+                    "participant_id_invalid" in err_low
+                    or "user_id_invalid" in err_low
+                    or "member not found" in err_low
+                )
+                if is_invalid_participant:
+                    prev_ts = invalid_cache.get(uid)
+                    invalid_cache[uid] = now_m
+                    self._set_last_error(f"Недействительный Telegram ID {uid}: {err_msg}")
+                    if prev_ts is None or (now_m - prev_ts) >= 1800.0:
+                        logger.info(
+                            "Проверка подписки для user_id=%s в %s пропущена (fail-open): %s",
+                            uid,
+                            chat_id,
+                            err_msg,
+                        )
+                    return "error"
+
+                retry_after_attr = getattr(exc, "retry_after", None)
+                is_transient = (
+                    isinstance(exc, (TimeoutError, asyncio.TimeoutError, OSError))
+                    or retry_after_attr is not None
+                    or any(m in err_low for m in ("429", "too many requests", "timed out", "network", "server error"))
+                )
+                if is_transient and attempt < max_attempts:
+                    delay = min(3.0, max(0.3, float(retry_after_attr))) if retry_after_attr is not None else 0.5 * attempt
+                    await asyncio.sleep(delay)
+                    continue
+
+                self._set_last_error(err_msg)
+                logger.warning("Ошибка getChatMember для chat_id=%s user_id=%s (fail-open): %s", chat_id, uid, err_msg)
+                self._notify_admin_error_once(
+                    f"Ошибка проверки подписки в {chat_id}: {err_msg}. Включен fail-open (пауза не применяется)."
+                )
+                return "error"
+        return "error"
 
     def _emit_sse_subscription_status(
         self,

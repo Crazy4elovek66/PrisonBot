@@ -2,9 +2,34 @@ import asyncio
 import html
 import logging
 import re
+import time
 from typing import Any, Dict, Optional, Set
 
 logger = logging.getLogger(__name__)
+
+_BLOCKED_CHAT_COOLDOWN_SEC = 6 * 3600.0
+_BLOCKED_CHATS: Dict[int, float] = {}
+
+
+def is_chat_blocked(chat_id: int) -> bool:
+    """Проверяет, находится ли chat_id в кулдауне из-за блокировки бота пользователем."""
+    cid = int(chat_id or 0)
+    if cid <= 0:
+        return False
+    ts = _BLOCKED_CHATS.get(cid)
+    if ts is None:
+        return False
+    if (time.monotonic() - ts) >= _BLOCKED_CHAT_COOLDOWN_SEC:
+        _BLOCKED_CHATS.pop(cid, None)
+        return False
+    return True
+
+
+def clear_blocked_chat(chat_id: int) -> None:
+    """Снимает пометку блокировки при новом взаимодействии пользователя с ботом (/start или WebApp)."""
+    cid = int(chat_id or 0)
+    if cid > 0:
+        _BLOCKED_CHATS.pop(cid, None)
 
 _HTML_TAG_RE = re.compile(
     r"</?(?:b|strong|i|em|u|ins|s|strike|del|code|pre|a|tg-spoiler|blockquote|span)(?:\s+[^>]*)?>",
@@ -62,8 +87,14 @@ class TelegramNotifier:
             return False
         if self.bot is None or self.admin_id <= 0:
             logger.warning(
-                "TelegramNotifier: отправка пропущена (bot_ready=%s, admin_id=%s)",
+                "TelegramNotifier: отправка пропущена (bot_ready=%s, chat_id=%s)",
                 self.bot is not None,
+                self.admin_id,
+            )
+            return False
+        if is_chat_blocked(self.admin_id):
+            logger.debug(
+                "TelegramNotifier: отправка пропущена (chat_id=%s в кулдауне блокировки бота)",
                 self.admin_id,
             )
             return False
@@ -82,7 +113,7 @@ class TelegramNotifier:
                     kwargs["parse_mode"] = "HTML"
                 await self.bot.send_message(**kwargs)
                 logger.info(
-                    "Уведомление отправлено в Telegram (admin_id=%s, parse_mode=%s, len=%d)",
+                    "Уведомление отправлено в Telegram (chat_id=%s, parse_mode=%s, len=%d)",
                     self.admin_id,
                     "HTML" if use_html else "plain",
                     len(payload_text),
@@ -91,10 +122,32 @@ class TelegramNotifier:
             except Exception as e:
                 err_name = type(e).__name__
                 err_msg = str(e)
+                err_low = err_msg.lower()
+
+                is_permanent_blocked = (
+                    err_name == "TelegramForbiddenError"
+                    or any(
+                        marker in err_low
+                        for marker in (
+                            "bot was blocked by the user",
+                            "user is deactivated",
+                            "chat not found",
+                            "forbidden",
+                        )
+                    )
+                )
+                if is_permanent_blocked:
+                    _BLOCKED_CHATS[int(self.admin_id)] = time.monotonic()
+                    logger.warning(
+                        "Пользователь (chat_id=%s) заблокировал бота в Telegram или чат недоступен - отправка уведомлений приостановлена",
+                        self.admin_id,
+                    )
+                    return False
+
                 is_bad_request = (
                     err_name == "TelegramBadRequest"
-                    or "can't parse entities" in err_msg.lower()
-                    or "bad request" in err_msg.lower()
+                    or "can't parse entities" in err_low
+                    or "bad request" in err_low
                 )
                 if is_bad_request and use_html:
                     logger.warning(
@@ -111,7 +164,8 @@ class TelegramNotifier:
                 )
                 if is_transient and attempt < max_attempts:
                     logger.warning(
-                        "Сетевая ошибка при отправке в Telegram (попытка %d/%d): %s",
+                        "Сетевая ошибка при отправке в Telegram (chat_id=%s, попытка %d/%d): %s",
+                        self.admin_id,
                         attempt,
                         max_attempts,
                         e,
@@ -120,7 +174,7 @@ class TelegramNotifier:
                     continue
 
                 logger.error(
-                    "Не удалось отправить уведомление в Telegram (admin_id=%s, attempt=%d/%d): %s",
+                    "Не удалось отправить уведомление в Telegram (chat_id=%s, attempt=%d/%d): %s",
                     self.admin_id,
                     attempt,
                     max_attempts,

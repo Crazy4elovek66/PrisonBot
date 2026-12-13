@@ -185,13 +185,17 @@ class ModuleRegistry:
         self._runtime: Dict[str, Dict[str, Any]] = {
             d.key: {
                 "is_running": False,
+                "running_count": 0,
                 "last_run_at": None,
+                "last_started_at": None,
+                "last_finished_at": None,
                 "last_duration_ms": None,
                 "last_result": None,
                 "last_error": None,
             }
             for d in MODULE_DEFINITIONS
         }
+        self._account_runtime: Dict[Tuple[int, str], Dict[str, Any]] = {}
 
     def keys(self) -> List[str]:
         return [d.key for d in MODULE_DEFINITIONS]
@@ -199,11 +203,25 @@ class ModuleRegistry:
     def get_definition(self, module_key: str) -> Optional[ModuleDefinition]:
         return self._defs.get(str(module_key or "").strip().lower())
 
-    def get_runtime(self, module_key: str) -> Dict[str, Any]:
+    def get_runtime(self, module_key: str, account_id: Optional[int] = None) -> Dict[str, Any]:
         key = str(module_key or "").strip().lower()
+        if account_id is not None:
+            acc_key = (int(account_id), key)
+            return self._account_runtime.setdefault(acc_key, {
+                "is_running": False,
+                "last_run_at": None,
+                "last_started_at": None,
+                "last_finished_at": None,
+                "last_duration_ms": None,
+                "last_result": None,
+                "last_error": None,
+            })
         return self._runtime.setdefault(key, {
             "is_running": False,
+            "running_count": 0,
             "last_run_at": None,
+            "last_started_at": None,
+            "last_finished_at": None,
             "last_duration_ms": None,
             "last_result": None,
             "last_error": None,
@@ -240,11 +258,13 @@ class ModuleRegistry:
         **kwargs: Any,
     ) -> Any:
         key = str(module_key or "").strip().lower()
-        rt = self.get_runtime(key)
+        acc_id = int(account_id or 1)
+        rt = self.get_runtime(key, account_id=acc_id)
+        agg_rt = self.get_runtime(key)
         engine = db_engine or get_engine()
 
         try:
-            cfg = await get_or_create_config(account_id, engine)
+            cfg = await get_or_create_config(acc_id, engine)
         except Exception as exc:
             logger.debug("ModuleRegistry config load failed for %s: %s", key, exc)
             cfg = None
@@ -258,6 +278,11 @@ class ModuleRegistry:
             return {"status": "skipped", "reason": "already_running"}
 
         rt["is_running"] = True
+        now_dt = datetime.now(timezone.utc)
+        rt["last_started_at"] = now_dt
+        agg_rt["running_count"] = int(agg_rt.get("running_count") or 0) + 1
+        agg_rt["is_running"] = True
+        agg_rt["last_started_at"] = now_dt
         started_mono = time.monotonic()
         try:
             if force:
@@ -267,23 +292,40 @@ class ModuleRegistry:
                     res = await fn(*args, **kwargs)
             else:
                 res = await fn(*args, **kwargs)
-            rt["last_run_at"] = datetime.now(timezone.utc)
-            rt["last_duration_ms"] = int(round((time.monotonic() - started_mono) * 1000))
-            if isinstance(res, dict) and res.get("status"):
-                rt["last_result"] = str(res.get("reason") or res.get("status"))
-            else:
-                rt["last_result"] = "ok"
+            fin_dt = datetime.now(timezone.utc)
+            dur_ms = int(round((time.monotonic() - started_mono) * 1000))
+            last_res = str(res.get("reason") or res.get("status")) if (isinstance(res, dict) and res.get("status")) else "ok"
+            rt["last_run_at"] = fin_dt
+            rt["last_finished_at"] = fin_dt
+            rt["last_duration_ms"] = dur_ms
+            rt["last_result"] = last_res
             rt["last_error"] = None
+            agg_rt["last_run_at"] = fin_dt
+            agg_rt["last_finished_at"] = fin_dt
+            agg_rt["last_duration_ms"] = dur_ms
+            agg_rt["last_result"] = last_res
+            agg_rt["last_error"] = None
             return res
         except Exception as exc:
-            rt["last_run_at"] = datetime.now(timezone.utc)
-            rt["last_duration_ms"] = int(round((time.monotonic() - started_mono) * 1000))
+            fin_dt = datetime.now(timezone.utc)
+            dur_ms = int(round((time.monotonic() - started_mono) * 1000))
+            err_msg = str(exc)[:300]
+            rt["last_run_at"] = fin_dt
+            rt["last_finished_at"] = fin_dt
+            rt["last_duration_ms"] = dur_ms
             rt["last_result"] = "error"
-            rt["last_error"] = str(exc)[:300]
+            rt["last_error"] = err_msg
+            agg_rt["last_run_at"] = fin_dt
+            agg_rt["last_finished_at"] = fin_dt
+            agg_rt["last_duration_ms"] = dur_ms
+            agg_rt["last_result"] = "error"
+            agg_rt["last_error"] = err_msg
             logger.error("Managed job %s error: %s", key, exc, exc_info=True)
             return {"status": "error", "error": str(exc)}
         finally:
             rt["is_running"] = False
+            agg_rt["running_count"] = max(0, int(agg_rt.get("running_count") or 1) - 1)
+            agg_rt["is_running"] = agg_rt["running_count"] > 0
 
     async def get_modules_snapshot(
         self,
@@ -319,7 +361,7 @@ class ModuleRegistry:
 
         result: List[Dict[str, Any]] = []
         for d in MODULE_DEFINITIONS:
-            rt = self.get_runtime(d.key)
+            rt = self.get_runtime(d.key, account_id=account_id)
             admin_enabled = is_module_admin_enabled(cfg, d.key)
             config_enabled = any(bool(getattr(cfg, f, False)) for f in d.config_fields) if d.config_fields else True
 

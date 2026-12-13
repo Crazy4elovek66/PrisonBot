@@ -56,8 +56,17 @@ function renderBossData(data) {
       }
     }
 
-    const curHp = session.currentHp || 0;
-    const maxHp = session.maxHp || 1;
+    const sessKey = String(session.sessionId || session.bossId || "");
+    let curHp = Number(session.currentHp || 0);
+    const maxHp = Math.max(1, Number(session.maxHp || 1));
+    if (sessKey && window._lastBossHpGuard && window._lastBossHpGuard.key === sessKey) {
+      if (curHp > window._lastBossHpGuard.hp) {
+        curHp = window._lastBossHpGuard.hp;
+      }
+    }
+    if (sessKey) {
+      window._lastBossHpGuard = { key: sessKey, hp: curHp };
+    }
     const hpPct = Math.max(0, Math.min(100, Math.round((curHp / maxHp) * 100)));
 
     setTextIfChanged(document.getElementById("boss-hp-numbers"), `${formatNum(curHp)} / ${formatNum(maxHp)}`);
@@ -72,6 +81,7 @@ function renderBossData(data) {
     if (activeCard) activeCard.style.display = "none";
     if (idleTalentsCard) idleTalentsCard.style.display = "block";
     window._bossBattleActive = false;
+    window._lastBossHpGuard = null;
     const bossTitleTextEl = document.getElementById("boss-title-text");
     if (bossTitleTextEl) setTextIfChanged(bossTitleTextEl, "Поиск активного рейда...");
     if (manualAttackCard && slotTop && manualAttackCard.parentElement !== slotTop) {

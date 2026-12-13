@@ -14,6 +14,10 @@ let _lastStatsData = null;
 let _telemetryTimerId = null;
 let _logEventSource = null;
 let _logEntries = [];
+let _pendingLogAppend = [];
+let _logAppendRafId = null;
+let _logRenderToken = 0;
+let _logSearchTimer = null;
 let _activeAdminTab = "modules";
 let _autoRefreshTimerId = null;
 let _autoRefreshInFlight = false;
@@ -1091,7 +1095,10 @@ function initAdminUi() {
   document.getElementById("audit-user-filter")?.addEventListener("change", loadUserActionsAudit);
   document.getElementById("audit-cat-filter")?.addEventListener("change", loadUserActionsAudit);
   document.getElementById("btn-audit-user-refresh")?.addEventListener("click", loadUserActionsAudit);
-  document.getElementById("admin-log-search")?.addEventListener("input", renderLogConsole);
+  document.getElementById("admin-log-search")?.addEventListener("input", () => {
+    if (_logSearchTimer) clearTimeout(_logSearchTimer);
+    _logSearchTimer = setTimeout(renderLogConsole, 120);
+  });
   document.getElementById("btn-log-clear")?.addEventListener("click", () => {
     _logEntries = [];
     renderLogConsole();
@@ -1392,17 +1399,26 @@ function stopTelemetryTimer() {
   }
 }
 
+function _matchesLogFilter(e, lvl, q) {
+  if (lvl !== "ALL" && e.level !== lvl) return false;
+  if (q) {
+    const hay = `${e.logger || ""} ${e.message || ""}`.toLowerCase();
+    if (!hay.includes(q)) return false;
+  }
+  return true;
+}
+
+function _buildLogLineEl(e) {
+  const div = document.createElement("div");
+  div.className = `admin-log-line admin-log-${e.level || "INFO"}`;
+  div.textContent = `[${fmtMsk(e.ts)}] [${e.level}] ${e.logger}: ${e.message}`;
+  return div;
+}
+
 function getFilteredLogEntries() {
   const lvl = (document.getElementById("admin-log-level")?.value || "ALL").toUpperCase();
   const q = (document.getElementById("admin-log-search")?.value || "").trim().toLowerCase();
-  return _logEntries.filter((e) => {
-    if (lvl !== "ALL" && e.level !== lvl) return false;
-    if (q) {
-      const hay = `${e.logger || ""} ${e.message || ""}`.toLowerCase();
-      if (!hay.includes(q)) return false;
-    }
-    return true;
-  });
+  return _logEntries.filter((e) => _matchesLogFilter(e, lvl, q));
 }
 
 function renderLogConsole() {
@@ -1411,17 +1427,67 @@ function renderLogConsole() {
   const items = getFilteredLogEntries();
   if (cnt) cnt.textContent = `${items.length} строк`;
   if (!box) return;
+  _logRenderToken += 1;
+  const myToken = _logRenderToken;
+  _pendingLogAppend = [];
+  if (_logAppendRafId) {
+    cancelAnimationFrame(_logAppendRafId);
+    _logAppendRafId = null;
+  }
   box.textContent = "";
+  const total = items.length;
+  if (!total) return;
+  const CHUNK = 200;
+  let offset = 0;
+  const _step = () => {
+    if (myToken !== _logRenderToken) return;
+    const end = Math.min(total, offset + CHUNK);
+    const frag = document.createDocumentFragment();
+    for (let i = offset; i < end; i++) {
+      frag.appendChild(_buildLogLineEl(items[i]));
+    }
+    box.appendChild(frag);
+    offset = end;
+    if (offset < total) {
+      requestAnimationFrame(_step);
+    } else if (document.getElementById("admin-log-autoscroll")?.checked) {
+      box.scrollTop = box.scrollHeight;
+    }
+  };
+  if (total <= CHUNK) {
+    _step();
+  } else {
+    requestAnimationFrame(_step);
+  }
+}
+
+function _flushPendingLogAppend() {
+  _logAppendRafId = null;
+  if (!_pendingLogAppend.length) return;
+  const box = document.getElementById("admin-log-console");
+  const cnt = document.getElementById("admin-log-count");
+  const batch = _pendingLogAppend.splice(0, _pendingLogAppend.length);
+  if (!box) return;
+  const lvl = (document.getElementById("admin-log-level")?.value || "ALL").toUpperCase();
+  const q = (document.getElementById("admin-log-search")?.value || "").trim().toLowerCase();
   const frag = document.createDocumentFragment();
-  items.forEach((e) => {
-    const div = document.createElement("div");
-    div.className = `admin-log-line admin-log-${e.level || "INFO"}`;
-    div.textContent = `[${fmtMsk(e.ts)}] [${e.level}] ${e.logger}: ${e.message}`;
-    frag.appendChild(div);
-  });
-  box.appendChild(frag);
-  if (document.getElementById("admin-log-autoscroll")?.checked) {
-    box.scrollTop = box.scrollHeight;
+  let added = 0;
+  for (let i = 0; i < batch.length; i++) {
+    if (_matchesLogFilter(batch[i], lvl, q)) {
+      frag.appendChild(_buildLogLineEl(batch[i]));
+      added++;
+    }
+  }
+  if (added > 0) {
+    box.appendChild(frag);
+    const maxDom = 1000;
+    while (box.childElementCount > maxDom && box.firstElementChild) {
+      box.removeChild(box.firstElementChild);
+    }
+    if (cnt) cnt.textContent = `${box.childElementCount} строк`;
+    if (document.getElementById("admin-log-autoscroll")?.checked) {
+      box.scrollTop = box.scrollHeight;
+    }
   }
 }
 
@@ -1456,7 +1522,10 @@ function connectAdminLogStream() {
       const entry = JSON.parse(ev.data || "{}");
       _logEntries.push(entry);
       if (_logEntries.length > 1000) _logEntries.shift();
-      renderLogConsole();
+      _pendingLogAppend.push(entry);
+      if (!_logAppendRafId) {
+        _logAppendRafId = requestAnimationFrame(_flushPendingLogAppend);
+      }
     } catch (e) {}
   });
   es.onerror = () => {
@@ -1728,11 +1797,21 @@ async function loadAdminAccounts() {
         const lastOpenLabel = acc.last_webapp_open_msk
           ? String(acc.last_webapp_open_msk).replace(/\s*МСК$/i, "")
           : (acc.last_webapp_open_at ? String(acc.last_webapp_open_at).slice(0, 16).replace("T", " ") : "-");
+        let rtTone = "idle";
+        if (acc.subscription_paused || ["suspended", "blocked", "error", "reauth_required", "banned"].includes(String(acc.status || "").toLowerCase())) {
+          rtTone = "err";
+        } else if (acc.is_paused || ["waitlisted", "pending_auth"].includes(String(acc.status || "").toLowerCase())) {
+          rtTone = "warn";
+        } else if (acc.status === "recovering") {
+          rtTone = "beta";
+        } else if (acc.status === "active" && acc.is_running) {
+          rtTone = "ok";
+        }
         return `
           <tr>
             <td>#${acc.id}</td>
             <td>${_escAdmin(nameParts.join(" · ") || "Без имени")}<br><small>Первый вход: ${_escAdmin(firstLoginLabel)} · Последнее открытие: ${_escAdmin(lastOpenLabel)}</small></td>
-            <td><strong>${_escAdmin(acc.status)}</strong><br><small>${_escAdmin(rtLabel)}</small></td>
+            <td><div class="admin-rt-badge is-${rtTone}"><strong>${_escAdmin(acc.status)}</strong><small>${_escAdmin(rtLabel)}</small></div></td>
             <td>
               <select class="admin-input admin-input-sm" data-tier-acc="${acc.id}">
                 <option value="free" ${acc.tier === "free" ? "selected" : ""}>free</option>
