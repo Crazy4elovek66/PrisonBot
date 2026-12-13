@@ -1108,8 +1108,14 @@ class BossSummonMixin:
                             b_cur = bootstrap.get("currencies") or (bootstrap.get("player") or {}).get("currencies") or {}
                             if "rubles" in b_cur:
                                 cur_rub = int(b_cur.get("rubles") or 0)
+                        if cur_rub is None:
+                            p_init = await self._fetch_player_init_safe(force=False)
+                            if isinstance(p_init, dict):
+                                p_cur = p_init.get("currencies") or (p_init.get("player") or {}).get("currencies") or {}
+                                if "rubles" in p_cur:
+                                    cur_rub = int(p_cur.get("rubles") or 0)
                         min_reserve = max(0, int(getattr(config, "boss_auto_buy_min_rubles", 0) or 0))
-                        if cur_rub is not None and (cur_rub - missing_w_rub) < min_reserve:
+                        if cur_rub is None or (cur_rub - missing_w_rub) < min_reserve:
                             continue
 
                     try:

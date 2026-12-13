@@ -1561,25 +1561,79 @@ def resolve_auto_combo_battle_mode(
     return "avtoritetny"
 
 
+def is_battle_ended_error(err_or_res: Any) -> bool:
+    """Определяет, что бой/сессия уже завершены (босс убит друзьями или вышло время)."""
+    if isinstance(err_or_res, dict):
+        if err_or_res.get("isCompleted") is True:
+            return True
+        sess = err_or_res.get("session") if isinstance(err_or_res.get("session"), dict) else {}
+        if sess.get("isCompleted") is True:
+            return True
+        hp = err_or_res.get("currentHp") if err_or_res.get("currentHp") is not None else sess.get("currentHp")
+        if hp is not None and int(hp) <= 0:
+            return True
+        code = str(err_or_res.get("code") or err_or_res.get("error") or "").lower()
+        msg = str(err_or_res.get("message") or "").lower()
+        text = f"{code} {msg}"
+    else:
+        resp = getattr(err_or_res, "response", None)
+        body = str(getattr(resp, "text", "") or "") if resp is not None else ""
+        text = f"{err_or_res} {body}".lower()
+    return any(
+        tok in text
+        for tok in (
+            "сессия не найдена",
+            "бой уже завершен",
+            "бой завершен",
+            "уже повержен",
+            "босс повержен",
+            "session_not_found",
+            "session not found",
+            "session_completed",
+            "battle_ended",
+            "already_defeated",
+        )
+    )
+
+
 def is_combo_wrong_hit_error(err_or_res: Any) -> bool:
-    """Распознает ошибку неверного удара / сбоя комбинации (в отличие от нехватки оружия, КД или 429)."""
+    """Распознает ошибку неверного удара / сбоя комбинации (в отличие от смерти босса, нехватки оружия, КД или 429)."""
+    if is_battle_ended_error(err_or_res):
+        return False
     if isinstance(err_or_res, dict):
         code = str(err_or_res.get("code") or err_or_res.get("error") or "").lower()
         msg = str(err_or_res.get("message") or "").lower()
         combo_obj = err_or_res.get("combo") if isinstance(err_or_res.get("combo"), dict) else {}
         outcome = str(combo_obj.get("lastOutcome") or err_or_res.get("lastOutcome") or "").lower()
+        if combo_obj.get("failed") is True or err_or_res.get("comboFailed") is True:
+            return True
         text = f"{code} {msg} {outcome}"
     else:
         resp = getattr(err_or_res, "response", None)
         body = str(getattr(resp, "text", "") or "") if resp is not None else ""
         text = f"{err_or_res} {body}".lower()
 
-    if any(skip in text for skip in ("not_enough", "insufficient", "не хватает", "cooldown", "кулдаун", "session", "too many requests")):
+    if any(
+        skip in text
+        for skip in (
+            "not_enough",
+            "insufficient",
+            "не хватает",
+            "cooldown",
+            "кулдаун",
+            "session",
+            "too many requests",
+            "завершен",
+            "не найдена",
+            "повержен",
+        )
+    ):
         return False
     return any(
         tok in text
         for tok in (
             "wrong",
+            "miss",
             "неверн",
             "неправильн",
             "сбит",
@@ -1761,12 +1815,24 @@ async def run_auto_combo_execution(
                     )
                     return {"status": "in_progress", "execution": execution, "executed_steps": executed_now}
 
-        # Отправка удара с защитой от 429 и таймаута
+        # Отправка удара с защитой от 429, смерти босса и таймаута
         step_succeeded = False
+        battle_ended_early = False
         for attempt in range(3):
             try:
                 use_resp = await boss_api.hit_boss(step, count=1)
                 if isinstance(use_resp, dict) and use_resp.get("success") is False:
+                    if is_battle_ended_error(use_resp):
+                        execution = await upsert_execution(
+                            db_engine,
+                            account_id=account_id,
+                            session_id=sess_str,
+                            status="aborted",
+                            current_step=step_idx,
+                            applied_steps=applied_steps,
+                            error_reason="battle_ended_early",
+                        )
+                        return {"status": "aborted", "execution": execution, "executed_steps": executed_now}
                     if is_combo_wrong_hit_error(use_resp):
                         err_msg = str(use_resp.get("message") or use_resp.get("error") or "combo_wrong_hit")
                         execution = await upsert_execution(
@@ -1819,6 +1885,9 @@ async def run_auto_combo_execution(
                     )
                     return {"status": "failed", "execution": execution, "executed_steps": executed_now, "broken_at_step": step_idx}
 
+                if isinstance(use_resp, dict) and is_battle_ended_error(use_resp) and (step_idx + 1) < len(steps):
+                    battle_ended_early = True
+
                 step_succeeded = True
                 break
             except (httpx.TimeoutException, asyncio.TimeoutError):
@@ -1863,6 +1932,17 @@ async def run_auto_combo_execution(
                         error_reason="http_429_retry_later",
                     )
                     return {"status": "in_progress", "execution": execution, "executed_steps": executed_now}
+                if is_battle_ended_error(http_exc):
+                    execution = await upsert_execution(
+                        db_engine,
+                        account_id=account_id,
+                        session_id=sess_str,
+                        status="aborted",
+                        current_step=step_idx,
+                        applied_steps=applied_steps,
+                        error_reason="battle_ended_early",
+                    )
+                    return {"status": "aborted", "execution": execution, "executed_steps": executed_now}
                 if is_combo_wrong_hit_error(http_exc):
                     err_msg = str(getattr(http_exc.response, "text", "") or http_exc)[:240]
                     execution = await upsert_execution(
@@ -1922,10 +2002,13 @@ async def run_auto_combo_execution(
             db_engine,
             account_id=account_id,
             session_id=sess_str,
-            status="in_progress",
+            status="aborted" if battle_ended_early else "in_progress",
             current_step=step_idx,
             applied_steps=applied_steps,
+            error_reason="battle_ended_early" if battle_ended_early else None,
         )
+        if battle_ended_early:
+            return {"status": "aborted", "execution": execution, "executed_steps": executed_now}
         if step_delay_sec > 0 and step_idx < len(steps):
             await asyncio.sleep(step_delay_sec)
 
