@@ -689,3 +689,32 @@ def test_sidebar_stamp_absolute_and_header_overflow_hidden():
     m_cc_stamp = re.search(r'html\[data-theme="concrete-copper"\]\s*\.cc-header-stamp\s*\{([^}]*)\}', cc_css)
     assert m_cc_stamp and "position: absolute;" in m_cc_stamp.group(1) and "pointer-events: none;" in m_cc_stamp.group(1)
 
+
+def test_tg_channel_icon_and_header_link():
+    """Проверяет оптимизированную webp-иконку канала с альфа-каналом и кликабельную ссылку в шапке WebApp."""
+    from PIL import Image
+
+    icon_path = Path("web/static/assets/icons/tg_channel.webp")
+    assert icon_path.exists()
+    assert icon_path.stat().st_size < 50 * 1024
+
+    im = Image.open(icon_path)
+    assert im.mode == "RGBA"
+    w, h = im.size
+    assert w == h and 64 <= w <= 160
+    assert im.getpixel((0, 0))[3] == 0
+    assert im.getpixel((w - 1, 0))[3] == 0
+    assert im.getpixel((0, h - 1))[3] == 0
+    assert im.getpixel((w - 1, h - 1))[3] == 0
+
+    html = Path("web/static/index.html").read_text(encoding="utf-8")
+    assert 'id="hud-tg-channel-link"' in html
+    assert 'href="https://t.me/obwak_channel"' in html
+    assert 'rel="noopener noreferrer"' in html
+    assert 'assets/icons/tg_channel.webp' in html
+
+    pr_js = Path("web/static/js/profile_routine.js").read_text(encoding="utf-8")
+    assert "hud-tg-channel-link" in pr_js
+    assert "openTelegramLink" in pr_js
+
+

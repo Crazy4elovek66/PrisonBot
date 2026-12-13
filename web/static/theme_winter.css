@@ -233,6 +233,7 @@ html[data-season="winter"] #btn-logout-token:hover {
 }
 
 html[data-theme="concrete-copper"][data-season="winter"] .hud-bell,
+html[data-theme="concrete-copper"][data-season="winter"] .hud-tg-link,
 html[data-theme="concrete-copper"][data-season="winter"] .hud-status-badge,
 html[data-theme="concrete-copper"][data-season="winter"] .hud-ping,
 html[data-theme="concrete-copper"][data-season="winter"] .btn-menu-toggle {
@@ -241,6 +242,7 @@ html[data-theme="concrete-copper"][data-season="winter"] .btn-menu-toggle {
 }
 
 html[data-theme="concrete-copper"][data-season="winter"] .hud-bell:hover,
+html[data-theme="concrete-copper"][data-season="winter"] .hud-tg-link:hover,
 html[data-theme="concrete-copper"][data-season="winter"] .btn-menu-toggle:hover {
   background: #171d27;
   border-color: rgba(195, 226, 255, 0.3);

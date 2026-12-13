@@ -125,6 +125,13 @@ async function openVersionChangelogModal() {
 }
 
 document.getElementById("app-version-badge")?.addEventListener("click", openVersionChangelogModal);
+document.getElementById("hud-tg-channel-link")?.addEventListener("click", (e) => {
+  const tgWa = typeof window !== "undefined" && window.Telegram && window.Telegram.WebApp;
+  if (tgWa && typeof tgWa.openTelegramLink === "function") {
+    e.preventDefault();
+    tgWa.openTelegramLink("https://t.me/obwak_channel");
+  }
+});
 document.getElementById("btn-version-modal-close")?.addEventListener("click", () => {
   const modal = document.getElementById("version-changelog-modal");
   if (modal) modal.style.display = "none";

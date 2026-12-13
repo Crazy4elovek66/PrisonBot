@@ -759,23 +759,33 @@ function _bindComboControls() {
   });
   document.getElementById("ac-enabled")?.addEventListener("change", (e) => {
     _acDraft.enabled = Boolean(e.target.checked);
-    _markAcDirty(true);
     _updateAutoComboTabBadge();
+    scheduleAutoComboSave({ delayMs: 0, immediate: true });
   });
-  document.getElementById("ac-max-rubles")?.addEventListener("input", (e) => {
+  const rubInput = document.getElementById("ac-max-rubles");
+  rubInput?.addEventListener("input", (e) => {
     const raw = String(e.target.value || "").trim();
     _acDraft.max_rubles_per_combo = raw === "" ? null : Math.max(0, parseInt(raw, 10) || 0);
-    _markAcDirty(true);
+    scheduleAutoComboSave({ delayMs: 400 });
+  });
+  rubInput?.addEventListener("change", (e) => {
+    const raw = String(e.target.value || "").trim();
+    _acDraft.max_rubles_per_combo = raw === "" ? null : Math.max(0, parseInt(raw, 10) || 0);
+    scheduleAutoComboSave({ delayMs: 0, immediate: true });
+  });
+  rubInput?.addEventListener("blur", () => {
+    if (_acSaveTimer) {
+      scheduleAutoComboSave({ delayMs: 0, immediate: true });
+    }
   });
   document.getElementById("ac-allow-weapons")?.addEventListener("change", (e) => {
     _acDraft.allow_auto_buy_weapons = Boolean(e.target.checked);
-    _markAcDirty(true);
+    scheduleAutoComboSave({ delayMs: 0, immediate: true });
   });
   document.getElementById("ac-allow-keys")?.addEventListener("change", (e) => {
     _acDraft.allow_auto_buy_keys = Boolean(e.target.checked);
-    _markAcDirty(true);
+    scheduleAutoComboSave({ delayMs: 0, immediate: true });
   });
-  document.getElementById("btn-ac-save")?.addEventListener("click", saveAutoComboSettings);
   document.getElementById("ac-search-input")?.addEventListener("input", (e) => {
     _acSearchQuery = e.target.value || "";
     renderAutoComboBossList();
@@ -806,6 +816,11 @@ let _acDirty = false;
 let _acSearchQuery = "";
 let _acFilter = "all";
 let _acSaving = false;
+let _acSaveTimer = null;
+let _acPendingSave = null;
+let _acStatusTimer = null;
+let _acConfirmedSnapshot = null;
+let _acLastAccountKey = null;
 
 const _AC_MODE_LABELS = {
   pacansky: "Пацанский",
@@ -824,13 +839,36 @@ const _AC_STATUS_META = {
   insufficient_resources: { label: "Не хватает ресурсов", cls: "ac-status--warn" },
 };
 
+function _getAcAccountKey() {
+  try {
+    if (typeof currentAccountId !== "undefined" && currentAccountId) return String(currentAccountId);
+    if (typeof window !== "undefined" && (window.currentAccountId || window.activeAccountId)) {
+      return String(window.currentAccountId || window.activeAccountId);
+    }
+  } catch (_) {}
+  return "1";
+}
+
+function _setAcSaveStatus(text, tone = "") {
+  const el = document.getElementById("ac-save-status");
+  if (!el) return;
+  if (_acStatusTimer) {
+    clearTimeout(_acStatusTimer);
+    _acStatusTimer = null;
+  }
+  el.textContent = text || "";
+  el.classList.remove("is-saving", "is-saved", "is-error");
+  if (tone) el.classList.add(`is-${tone}`);
+  if (tone === "saved") {
+    _acStatusTimer = setTimeout(() => {
+      el.textContent = "";
+      el.classList.remove("is-saved");
+    }, 1800);
+  }
+}
+
 function _markAcDirty(flag) {
   _acDirty = Boolean(flag);
-  const btn = document.getElementById("btn-ac-save");
-  if (btn) {
-    btn.classList.toggle("is-dirty", _acDirty);
-    btn.textContent = _acDirty ? "Сохранить*" : "Сохранить";
-  }
 }
 
 function _updateAutoComboTabBadge() {
@@ -918,10 +956,21 @@ async function loadAutoComboSettings() {
     _applyAutoComboFeatureVisibility();
     return;
   }
+  const accKey = _getAcAccountKey();
+  if (_acLastAccountKey !== null && _acLastAccountKey !== accKey) {
+    if (_acSaveTimer) {
+      clearTimeout(_acSaveTimer);
+      _acSaveTimer = null;
+    }
+    _acPendingSave = null;
+    _acConfirmedSnapshot = null;
+  }
+  _acLastAccountKey = accKey;
   const listEl = document.getElementById("ac-boss-list");
   try {
     const res = await apiFetch("/combo/auto-settings");
-    if (res && res.success) {
+    if (res && res.success && _getAcAccountKey() === accKey) {
+      _acConfirmedSnapshot = JSON.parse(JSON.stringify(res));
       _applyAutoComboResponse(res);
     }
   } catch (e) {
@@ -931,54 +980,100 @@ async function loadAutoComboSettings() {
   }
 }
 
-async function saveAutoComboSettings() {
+function _buildAutoComboPayload() {
+  const targets = [];
+  Object.keys(_acDraft.quotasByBoss || {}).forEach((bidStr) => {
+    const q = _acDraft.quotasByBoss[bidStr];
+    const sum = Number(q.pacansky || 0) + Number(q.blotnoy || 0) + Number(q.avtoritetny || 0);
+    if (sum > 0) {
+      targets.push({
+        boss_id: Number(bidStr),
+        quotas: {
+          pacansky: Number(q.pacansky || 0),
+          blotnoy: Number(q.blotnoy || 0),
+          avtoritetny: Number(q.avtoritetny || 0),
+        },
+      });
+    }
+  });
+  return {
+    enabled: _acDraft.enabled,
+    max_rubles_per_combo: _acDraft.max_rubles_per_combo,
+    allow_auto_buy_weapons: _acDraft.allow_auto_buy_weapons,
+    allow_auto_buy_keys: _acDraft.allow_auto_buy_keys,
+    targets,
+  };
+}
+
+function scheduleAutoComboSave(opts = {}) {
   if (!_isAutoComboFeatureEnabled()) return;
-  if (_acSaving) return;
-  _acSaving = true;
-  const btn = document.getElementById("btn-ac-save");
-  if (btn) {
-    btn.disabled = true;
-    btn.textContent = "Сохранение...";
+  const accKey = _getAcAccountKey();
+  if (_acLastAccountKey !== null && _acLastAccountKey !== accKey) {
+    if (_acSaveTimer) {
+      clearTimeout(_acSaveTimer);
+      _acSaveTimer = null;
+    }
+    _acPendingSave = null;
   }
+  _acLastAccountKey = accKey;
+  _markAcDirty(true);
+  if (_acSaveTimer) {
+    clearTimeout(_acSaveTimer);
+    _acSaveTimer = null;
+  }
+  const delayMs = opts.immediate ? 0 : Math.max(0, Number(opts.delayMs ?? 180));
+  const run = () => {
+    _acSaveTimer = null;
+    _flushAutoComboSave(accKey, _buildAutoComboPayload());
+  };
+  if (delayMs === 0) {
+    run();
+  } else {
+    _acSaveTimer = setTimeout(run, delayMs);
+  }
+}
+
+async function _flushAutoComboSave(targetAccKey, payload) {
+  if (!_isAutoComboFeatureEnabled()) return;
+  if (targetAccKey !== _getAcAccountKey()) return;
+  if (_acSaving) {
+    _acPendingSave = { accountId: targetAccKey, payload };
+    return;
+  }
+  _acSaving = true;
+  _setAcSaveStatus("Сохранение...", "saving");
   try {
-    const targets = [];
-    Object.keys(_acDraft.quotasByBoss || {}).forEach((bidStr) => {
-      const q = _acDraft.quotasByBoss[bidStr];
-      const sum = Number(q.pacansky || 0) + Number(q.blotnoy || 0) + Number(q.avtoritetny || 0);
-      if (sum > 0) {
-        targets.push({
-          boss_id: Number(bidStr),
-          quotas: {
-            pacansky: Number(q.pacansky || 0),
-            blotnoy: Number(q.blotnoy || 0),
-            avtoritetny: Number(q.avtoritetny || 0),
-          },
-        });
-      }
-    });
     const res = await apiFetch("/combo/auto-settings", {
       method: "POST",
-      body: JSON.stringify({
-        enabled: _acDraft.enabled,
-        max_rubles_per_combo: _acDraft.max_rubles_per_combo,
-        allow_auto_buy_weapons: _acDraft.allow_auto_buy_weapons,
-        allow_auto_buy_keys: _acDraft.allow_auto_buy_keys,
-        targets,
-      }),
+      body: JSON.stringify(payload),
     });
-    if (res && res.success) {
-      _applyAutoComboResponse(res);
-      if (typeof showToast === "function") showToast("Настройки Авто-комбо сохранены", "success");
+    if (res && res.success && targetAccKey === _getAcAccountKey()) {
+      _acConfirmedSnapshot = JSON.parse(JSON.stringify(res));
+      if (!_acPendingSave) {
+        _applyAutoComboResponse(res);
+      }
+      _setAcSaveStatus("Сохранено", "saved");
     }
   } catch (e) {
+    _setAcSaveStatus("Ошибка", "error");
     if (typeof showToast === "function") showToast((e && e.message) || "Ошибка сохранения Авто-комбо", "error");
+    if (_acConfirmedSnapshot && !_acPendingSave && targetAccKey === _getAcAccountKey()) {
+      _applyAutoComboResponse(_acConfirmedSnapshot);
+    }
   } finally {
     _acSaving = false;
-    if (btn) {
-      btn.disabled = false;
-      btn.textContent = _acDirty ? "Сохранить*" : "Сохранить";
+    if (_acPendingSave) {
+      const next = _acPendingSave;
+      _acPendingSave = null;
+      if (next.accountId === _getAcAccountKey()) {
+        await _flushAutoComboSave(next.accountId, next.payload);
+      }
     }
   }
+}
+
+async function saveAutoComboSettings() {
+  return _flushAutoComboSave(_getAcAccountKey(), _buildAutoComboPayload());
 }
 
 function _formatBattleModeBadgeText(b) {
@@ -999,9 +1094,9 @@ function _stepAutoComboQuota(bossId, modeKey, delta, dailyLimit) {
   if (delta > 0 && sum >= dailyLimit) return;
   if (delta < 0 && cur <= 0) return;
   q[modeKey] = Math.max(0, cur + delta);
-  _markAcDirty(true);
   _updateAutoComboTabBadge();
   renderAutoComboBossList();
+  scheduleAutoComboSave({ delayMs: 200 });
 }
 
 function renderAutoComboBossList() {

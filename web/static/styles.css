@@ -269,6 +269,34 @@ body {
   background: #2a2d30;
 }
 
+.hud-tg-link {
+  position: relative;
+  background: var(--secondary);
+  border: 1px solid var(--border);
+  width: 32px;
+  height: 32px;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  text-decoration: none;
+  transition: all 0.15s;
+}
+.hud-tg-link:hover {
+  background: #2a2d30;
+}
+.hud-tg-icon {
+  width: 22px;
+  height: 22px;
+  object-fit: contain;
+  display: block;
+}
+@media (max-width: 420px) {
+  .hud-tg-link { width: 28px; height: 28px; }
+  .hud-tg-icon { width: 19px; height: 19px; }
+}
+
 .hud-bell-badge {
   position: absolute;
   top: -4px;
@@ -7091,6 +7119,21 @@ input[type="search"].btn {
   gap: 10px;
 }
 .ac-main-toggle-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  cursor: pointer;
+}
+.ac-save-status {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted-foreground);
+  min-height: 16px;
+  transition: color 0.15s, opacity 0.15s;
+}
+.ac-save-status.is-saving { color: #fbbf24; }
+.ac-save-status.is-saved { color: #34d399; }
+.ac-save-status.is-error { color: #f87171; }
   display: inline-flex;
   align-items: center;
   gap: 10px;

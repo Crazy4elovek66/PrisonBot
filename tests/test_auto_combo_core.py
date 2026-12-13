@@ -936,3 +936,21 @@ async def test_auto_combo_feature_flag_gating_and_boss_filtering(monkeypatch):
         invalidate_feature_flags_cache()
         await dispose_test_pg_engine(engine)
 
+
+
+def test_auto_combo_toggle_switch_and_autosave_contract():
+    """Проверяет ползунок Авто-комбо, удаление кнопки Сохранить и автосохранение с защитой от гонок."""
+    from pathlib import Path
+
+    html = Path("web/static/index.html").read_text(encoding="utf-8")
+    assert 'id="btn-ac-save"' not in html
+    assert 'id="ac-save-status"' in html
+    assert '<span class="toggle-switch">' in html
+    assert '<input type="checkbox" id="ac-enabled">' in html
+
+    combo_js = Path("web/static/js/combo.js").read_text(encoding="utf-8")
+    assert "scheduleAutoComboSave" in combo_js
+    assert "_flushAutoComboSave" in combo_js
+    assert "_acPendingSave" in combo_js
+    assert "_getAcAccountKey" in combo_js
+    assert "_acConfirmedSnapshot" in combo_js

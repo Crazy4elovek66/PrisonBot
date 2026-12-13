@@ -118,6 +118,9 @@
 
     <div class="hud-right">
       <span id="hud-ping" class="hud-ping" title="Задержка API">-- мс</span>
+      <a id="hud-tg-channel-link" class="hud-tg-link" href="https://t.me/obwak_channel" target="_blank" rel="noopener noreferrer" title="Канал Общак Бот в Telegram" aria-label="Канал Общак Бот в Telegram">
+        <img src="assets/icons/tg_channel.webp" alt="Канал в Telegram" class="hud-tg-icon" width="22" height="22" loading="eager" decoding="async">
+      </a>
       <button id="btn-bell" class="hud-bell" aria-label="Уведомления" title="Центр уведомлений">
         <span class="nav-icon-stock"><svg class="ui-svg-icon hud-bell-svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg></span>
         <span class="nav-icon-metal" aria-hidden="true">
@@ -673,13 +676,13 @@
         <div class="card ac-header-card">
           <div class="ac-header-top">
             <label class="ac-main-toggle-row">
-              <span class="switch">
+              <span class="toggle-switch">
                 <input type="checkbox" id="ac-enabled">
-                <span class="slider"></span>
+                <span class="toggle-slider"></span>
               </span>
               <span class="ac-main-title">Авто-комбо</span>
             </label>
-            <button id="btn-ac-save" type="button" class="btn btn-primary btn-sm">Сохранить</button>
+            <span id="ac-save-status" class="ac-save-status" aria-live="polite"></span>
           </div>
 
           <div class="ac-safety-grid">
@@ -688,16 +691,16 @@
               <input id="ac-max-rubles" type="number" min="0" step="1" class="input input-sm ac-rubles-input" placeholder="Без лимита" autocomplete="off">
             </label>
             <label class="ac-safety-toggle">
-              <span class="switch">
+              <span class="toggle-switch toggle-switch-sm">
                 <input type="checkbox" id="ac-allow-weapons" checked>
-                <span class="slider"></span>
+                <span class="toggle-slider"></span>
               </span>
               <span>Автодокуп оружия</span>
             </label>
             <label class="ac-safety-toggle">
-              <span class="switch">
+              <span class="toggle-switch toggle-switch-sm">
                 <input type="checkbox" id="ac-allow-keys">
-                <span class="slider"></span>
+                <span class="toggle-slider"></span>
               </span>
               <span>Автодокуп ключей</span>
             </label>
