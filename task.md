@@ -1,27 +1,20 @@
-# ТЕХНИЧЕСКОЕ ЗАДАНИЕ: УСТРАНЕНИЕ ПОЛНОЧНОГО ШТОРМА `/api/interaction/perform`, ОБРАБОТКА `PENDING_REWARD` В ПРЕСЕТАХ И ЗАЩИТА ОТ СПАМА БРИГАДНЫХ БОССОВ
+# ТЕХНИЧЕСКОЕ ЗАДАНИЕ: УСТРАНЕНИЕ ПРОПУСКОВ APSCHEDULER, СПАМА `/api/player/init`, ЛОЖНОЙ БЛОКИРОВКИ КЛЮЧЕЙ НА `SESSION ALREADY ACTIVE`, `REWARD_PENDING` В ЗАРУБАХ И ЗАЩИТА БОНУСА В ФАРТОВОМ
 
-Ты выступаешь в роли Senior Principal Backend & Reliability инженера (Python 3.11 / FastAPI / APScheduler / SQLAlchemy 2.0 Async / PostgreSQL 18 / Vanilla JS / Pytest).
+Ты выступаешь в роли Senior Principal Backend & Reliability инженера (Python 3.11 / FastAPI / APScheduler / SQLAlchemy 2.0 Async / PostgreSQL 18 / Pytest).
 
-**Контекст текущего состояния (`Общак Бот`, `v3.31.8`, PostgreSQL 18.7, `750 passed`, 21 активный аккаунт на VPS 1 vCPU / 2 ГБ RAM, релиз сразу в прод `<!-- bump: patch -->`):**
-- По итогам суточного диагностического слепка (`00:03 МСК 13.12.2026`) система в целом стабильна (успешность `99.4%`, все 8 предохранителей `OK`, утечек памяти нет, поэтапный порядок автоатаки боссов работает корректно), но выявлены 4 конкретных дефекта надежности:
-  1. **Полночный шторм `00:00 МСК` (CPU `96.6%`, `449` активных задач, `427` ошибок `HTTP 400` и `148` ошибок `HTTP 429` на `/api/interaction/perform` за 3.5 минуты, плюс `12` ошибок `429` на `/api/player/init`):**
-     - У всех активных аккаунтов cron-задача `Daily Auto Interactions` стартует почти синхронно в узком 10-секундном окне (`00:00:10-00:00:19 МСК`), одновременно засыпая сервер игры запросами.
-     - Цикл авто-взаимодействий (`Качать бицуху`, `Кидать дрожжи` и т.д.) **не останавливается** при получении `HTTP 400 Bad Request` (лимит/нехватка энергии) и продолжает долбить сервер сотнями лишних запросов подряд.
-  2. **Пропуск шага пресета при `PENDING_REWARD` (`workers/boss_worker.py`):**
-     - В `00:01:31` пресет `'Тч'` попытался призвать босса до сбора награды за прошлый бой, получил `HTTP 400` (`{"success":false,"code":"PENDING_REWARD","message":"Reward not claimed"}`) и пропустил шаг пресета вместо того, чтобы сначала забрать награду и повторить призыв.
-  3. **Минутный спам бригадных боссов у аккаунтов без бригады (`workers/boss_worker.py`, `client/api/boss.py`):**
-     - На аккаунте `#65` 16 раз подряд каждую минуту (`16:44-16:57`) срабатывал `boss_buy_circuit_breaker` с ошибкой `HTTP 400: Для атаки этого босса нужно состоять в бригаде` - воркер не кэшировал отсутствие бригады для боссов и продолжал пытаться докупить ключ/начать бой.
-  4. **Защита ручного запуска босса от серии кликов и корректное сообщение ошибки `wardrobe_equip_tattoo_set` (`web/routers/bosses.py`, `web/routers/wardrobe.py`, `web/static/js/bosses.js`):**
-     - Аккаунт `#88` за 14 секунд (`21:58:41-21:58:55`) отправил серию ручных `manual_boss_start`, наловив `9` ошибок `Session already active` и `12` ошибок `HTTP 429`.
-     - В `22:41` ошибка `wardrobe_equip_tattoo_set` записалась в `ActionLog` с текстом `"HTTP 200"` (не извлечена реальная причина из JSON-ответа при `success: false`).
+**Контекст текущего состояния (`Общак Бот`, PostgreSQL 18.7, `755 passed`, 22 активных аккаунта на VPS 1 vCPU / 2 ГБ RAM, релиз сразу в прод `<!-- bump: patch -->`):**
+- По итогам утреннего диагностического слепка (`11:22 МСК 13.12.2026`, аптайм `12ч 53м`, успешность `99.5%`, `Bot RSS` стабилен на `379-389 МБ`) выявлены 5 конкретных дефектов надежности, которые нужно устранить до перехода к разработке новых бета-фич:
+  1. **Лавина пропусков задач планировщика APScheduler (> 1 100 предупреждений за 2.5 часа `09:03-11:21 МСК`):** массовые `Run time of job ... was missed by 1-4s` из-за дефолтного `misfire_grace_time=1` при кратковременных задержках event loop на 1 vCPU (Swap вырос до `1009.5 МБ`, `470` задач).
+  2. **Минутный спам `HTTP 429` на `POST /api/player/init` (`99` раз подряд с `09:02:55` до `10:42:55`):** ровно раз в минуту при проверке автодокупа ключей (`Автодокуп ключей (босс ID=3 Махно): пропуск - insufficient_funds (have=105, need=12, reserve=300)`) воркер дергает `/api/player/init` впустую и ловит `429 Too Many Requests`.
+  3. **Ложное срабатывание суточного блок-листа автодокупа ключей на `Session already active` (`workers/boss/summon.py`):** в `10:45:07` на Акк `#18` при авто-призыве Лютого запрос `start-attack` словил `429`, повторился и получил `HTTP 400: Session already active` (бой уже создался), после чего в `10:46:25` сработал `daily_blocklist_circuit_breaker` и заблокировал автодокуп ключей для Лютого до конца дня с причиной `HTTP 400: Session already active`.
+  4. **Падение `ZarubyWorker` на `{"error":"reward_pending"}` (`workers/zaruby_worker.py`):** в `11:20:45` воркер вызвал `POST /api/zaruba/start` при незабранной награде за предыдущую зарубу и получил `HTTP 400 {"error":"reward_pending"}`.
+  5. **Шквал `429` / `open_all_bonus_boxes_first` и дубль уведомления в бонусной игре «Фартовый» (`workers/fartovy_worker.py`, `client/api/fartovy.py`):** в `10:10:38-10:10:49` при открытии бонусных ящиков (`/api/slots-game/bonus/open-box`) прилетело `5` ошибок `429`, `3` ошибки `400 open_all_bonus_boxes_first`, а аккаунт `#44` получил два одинаковых уведомления `Фартовый: активен бонус Козёл!`.
 
 **Жесткие ограничения:**
-- **Никаких прокси-модулей** - решать все строго за счет архитектурного сглаживания расписания, fail-fast прерывания циклов и кэширования отказов.
-- **Многопользовательская изоляция:** джиттер расписания, кэш `not_in_guild`, lock ручного запуска босса и лимиты авто-взаимодействий строго per-account (`account_id`).
-- **Бережность к VPS (1 vCPU / 2 ГБ RAM):** не увеличивать количество фоновых задач и не плодить дополнительные HTTP-запросы к игровому серверу.
-- **Бюджет строк `web/static/app.js`:** строго `< 1200` строк.
+- **Никаких прокси-модулей** и никакого ослабления проверок безопасности.
+- **Многопользовательская изоляция:** все кэши, кулдауны `insufficient_funds`, блок-листы ключей и дедупликация уведомлений строго per-account (`account_id`).
+- **Бережность к VPS (1 vCPU / 2 ГБ RAM):** не увеличивать число задач в APScheduler и не добавлять лишние HTTP-запросы к игровому серверу.
 - В админ-панели строго **0 эмодзи** (`test_release_notes_neutral_and_admin_zero_emoji`).
-- Проверить синтаксис всех измененных JS-файлов через `node --check`.
 - Файл `version.json` **НЕ изменять**.
 - **НЕ выполнять** `git commit`, `git push` и правки на VPS.
 - В `RELEASE_NOTES.md` (`<!-- bump: patch -->`) и рекомендованном commit-сообщении использовать нейтральные русскоязычные формулировки (без технического жаргона, без слов с подстрокой «лог» и без длинного тире).
@@ -31,53 +24,56 @@
 
 ## 1. ЦЕЛЬ И БИЗНЕС-ТРЕБОВАНИЯ
 
-### 1.1. Сглаживание полночного запуска и fail-fast остановка `/api/interaction/perform` (`core/scheduler.py`, `workers/routine_worker.py`, `client/api/player.py`)
-1. **Детерминированный разброс полуночных cron-задач по `account_id` (`core/scheduler.py`):**
-   - Для `Daily Auto Interactions` расширить окно старта с 10 секунд (`00:00:10-00:00:19`) до **3-4 минут** (например, детерминированный сдвиг от `00:00:15` до `00:03:55 МСК` по формуле на базе `account_id`, вычисляя `minute` и `second` cron-триггера так, чтобы аккаунты стартовали равномерно с шагом ~10-15 секунд друг от друга).
-   - Для остальных полночных cron-задач (сбор туалетной бумаги, отправка подогревов и др., вызывающих `/api/player/init` в `00:00-00:01 МСК`) также обеспечить детерминированный per-account разброс (`0..59` секунд), чтобы убрать всплеск `HTTP 429` на `/api/player/init`.
-   - Проверить, чтобы существующий лимит параллельных тяжелых циклов (или легкий `asyncio.Semaphore`, например на `3-4` одновременных запуска `Daily Auto Interactions`) не позволял всем 20+ аккаунтам одновременно бить `/api/interaction/perform`.
-2. **Мгновенный выход при `HTTP 400` и мягкий темп в цикле авто-взаимодействий (`workers/routine_worker.py` / `client/api/player.py`):**
-   - Найти цикл отправки `POST /api/interaction/perform` (`Качать бицуху`, `Кидать дрожжи` и смежные действия).
-   - При получении **первого же `HTTP 400 Bad Request`** (достигнут лимит, нет энергии, действие недоступно) **немедленно прерывать цикл** для текущего действия (устанавливать `limit_reached = True` или корректно завершать серию), не отправляя оставшиеся сотни запросов.
-   - При получении серии `HTTP 429` (например, `>= 3` раза подряд в рамках одного цикла) аккуратно завершать текущий цикл (до следующего планового прогона), а не сжигать CPU и ретраи.
-   - Убедиться, что между запросами `/api/interaction/perform` внутри цикла есть минимальная пауза (`0.25-0.35с`), чтобы не провоцировать серверный rate-limit `Too many requests. Slow down.`.
+### 1.1. Настройка `misfire_grace_time` и `coalesce` в APScheduler (`core/scheduler.py`)
+1. Проверить инициализацию `AsyncIOScheduler` и все вызовы `add_job` в `core/scheduler.py`:
+   - Задать разумные `job_defaults`:
+     ```python
+     job_defaults = {
+         "coalesce": True,
+         "max_instances": 1,
+         "misfire_grace_time": 30,
+     }
+     ```
+   - Убедиться, что для интервальных фоновых задач (`LiveStateHub`, `Boss Worker`, `Boss Preset Scheduler`, `Fast Friend Requests Check`, `Background Profile & Obshak Enrichment`, `Status Guard Worker`, `Friend Outreach Worker`, `Prison Worker`, `Routine Worker`, `Social Worker`, `ModuleRegistry`) нигде не задается жесткий `misfire_grace_time=1`, который вызывает массовые пропуски тиков при паузе в `1-4` секунды.
+   - Для cron-задач (`00:00 МСК`) также обеспечить `misfire_grace_time >= 120` и `coalesce=True`, чтобы ни одна суточная задача не терялась при кратковременной нагрузке.
 
-### 1.2. Автосбор `PENDING_REWARD` в пресетах боссов (`workers/boss_worker.py`)
-1. Проверить логику выполнения шага пресета в `workers/boss_worker.py`:
-   - Перед вызовом `start_attack` проверять наличие несобранной награды (`pendingClaim` / `pending_reward`) из `bootstrap` и забирать ее штатным методом сбора награды (как это уже делается в основном цикле `BossWorker`).
-   - Если `POST /api/boss/start-attack` все равно вернул `HTTP 400` с кодом `PENDING_REWARD` или текстом `"Reward not claimed"`:
-     - НЕ пропускать шаг пресета сразу;
-     - запросить актуальный `bootstrap`, забрать ожидающую награду (`claim_reward`) и выполнить **ровно 1 повторную попытку** запуска этого же шага пресета;
-     - только если награды нет или повторная попытка снова не удалась - штатно пропустить шаг без зацикливания.
+### 1.2. Устранение минутного спама `POST /api/player/init` при `insufficient_funds` (`workers/boss/summon.py`, `client/api/boss.py`, `core/state_hub.py`)
+1. Найти место в `workers/boss/summon.py` (и смежных хелперах автодокупа ключей), откуда раз в минуту вызывается `POST /api/player/init` перед проверкой `insufficient_funds` (`have=105, need=12, reserve=300`).
+2. Оптимизировать получение баланса перед автодокупом:
+   - Приоритетно использовать свежий срез профиля из `LiveStateHub["profile"]` (если он моложе `60-90` секунд) или уже загруженный в текущем тике `BossWorker` профиль, не делая лишний `POST /api/player/init` на каждый тик.
+   - Если проверка автодокупа для пары `(account_id, boss_id)` завершилась отказом `insufficient_funds` - кэшировать этот отказ (per-account) на короткий TTL (например, `5` минут) либо до момента, пока баланс в `LiveStateHub["profile"]` не вырастет выше `reserve + need`, чтобы воркер не дергал `POST /api/player/init` каждую минуту впустую.
+   - При этом если у игрока реально прибавились рубли (обновился `LiveStateHub["profile"]`), автодокуп должен сработать без задержки.
 
-### 1.3. Кэширование `not_in_guild` и пропуск бригадных боссов без спама (`workers/boss_worker.py`, `client/api/boss.py`)
-1. Проверить, как в `workers/boss_worker.py` и `client/api/boss.py` обрабатывается ошибка `HTTP 400: Для атаки этого босса нужно состоять в бригаде` при авто-призыве и автодокупке ключей (`boss_buy_circuit_breaker`).
-2. Реализовать единую per-account защиту:
-   - Если у аккаунта уже известно отсутствие бригады (кэш `not_in_guild` из `/api/guild/buff` либо `guildId is None` в свежем профиле), либо сервер вернул ошибку с текстом про необходимость состоять в бригаде:
-     - записывать per-account флаг `not_in_guild` в TTL-кэш на `45-60` минут (общий с `/api/guild/buff` или синхронизированный с ним);
-     - в `boss_worker.py` помечать бригадные боссы как временно недоступные для этого аккаунта и **пропускать их до попытки докупки ключей и старта атаки**, не триггеря `boss_buy_circuit_breaker` и не засоряя `ActionLog` каждую минуту.
-   - Как только TTL истечет (или в профиле появится `guildId`), доступ к бригадным боссам восстановится автоматически.
+### 1.3. Исключение `Session already active` из суточного блок-листа автодокупа ключей (`workers/boss/summon.py`)
+1. Проверить в `workers/boss/summon.py`, при каких ошибках срабатывает `daily_blocklist_circuit_breaker` (суточная блокировка докупки ключей для босса).
+2. Гарантировать, что транзиентные ошибки гонки состояния - в частности `Session already active`, `HTTP 429 Too Many Requests`, сетевые таймауты и `PENDING_REWARD` - **НИКОГДА** не заносят босса в суточный `daily_blocklist_circuit_breaker`:
+   - При получении `Session already active` на этапе `start-attack` или автодокупа ключей корректно завершать попытку призыва как «бой уже активен» (не пробовать следующего босса вслепую и не блокировать текущего босса до конца дня).
+   - В суточный блок-лист заносить только реальные жесткие отказы покупки ключа (например, недоступность покупки ключа для данного босса/режима, постоянный отказ покупки при прочих валидных условиях).
 
-### 1.4. Защита ручного запуска босса от дабл-кликов и честная диагностика `wardrobe_equip_tattoo_set` (`web/routers/bosses.py`, `web/routers/wardrobe.py`, `web/static/js/bosses.js`)
-1. **Ручной запуск босса (`web/routers/bosses.py`, `web/static/js/bosses.js`):**
-   - Добавить per-account in-flight lock / короткий антиспам (`2` секунды) на `POST /api/v1/bosses/start` (или актуальный эндпоинт ручного старта боя): при параллельном/повторном клике возвращать аккуратный статус без отправки лишнего POST на `/api/boss/start-attack`.
-   - Если игровой сервер вернул `Session already active`, возвращать пользователю понятное сообщение (`Бой уже идет`) и сбрасывать/обновлять срез активного боя в `LiveStateHub["boss"]`, а на фронтенде (`web/static/js/bosses.js`) блокировать кнопку запуска на время выполнения запроса.
-2. **Ошибка `wardrobe_equip_tattoo_set` (`web/routers/wardrobe.py` / `client/api/player.py`):**
-   - Найти место, где при `wardrobe_equip_tattoo_set` в `ActionLog` записывалась строка `"HTTP 200"`.
-   - При `HTTP 200` и `success == False` извлекать реальный текст из `data.get("message") or data.get("error") or data.get("detail")` (с понятным fallback `"Не удалось применить комплект наколок"`), чтобы в истории действий всегда была осмысленная причина.
+### 1.4. Автосбор `reward_pending` в `ZarubyWorker` (`workers/zaruby_worker.py`, `client/api/zaruby.py`)
+1. Проверить цикл `ZarubyWorker` (`workers/zaruby_worker.py`) и API-клиент (`client/api/zaruby.py`):
+   - Перед вызовом `POST /api/zaruba/start` проверять ответ `GET /api/zaruba/state` на наличие незабранной награды (например, `rewardPending` / `canClaim` / завершенный раунд с несобранной наградой) и забирать ее штатным методом сбора награды.
+   - Если `POST /api/zaruba/start` все равно вернул `HTTP 400` с `reward_pending` (в теле ответа `error == "reward_pending"` или `code == "reward_pending"`):
+     - вызвать штатный метод сбора награды зарубы;
+     - выполнить **ровно 1 повторную попытку** `start`;
+     - при повторной ошибке аккуратно завершить тик без необработанного исключения и без зацикливания.
+
+### 1.5. Пауза между ящиками и дедупликация уведомления бонуса в «Фартовом» (`workers/fartovy_worker.py`, `client/api/fartovy.py`)
+1. Проверить обработку бонусной игры («Козёл» / открытие ящиков `/api/slots-game/bonus/open-box`) в `workers/fartovy_worker.py` и `client/api/fartovy.py`:
+   - Добавить мягкую паузу (`0.6-1.0с`) между последовательными вызовами `/api/slots-game/bonus/open-box`, чтобы не провоцировать `HTTP 429 Too Many Requests`.
+   - Корректно обрабатывать ответ `HTTP 400` с `error == "open_all_bonus_boxes_first"`: не спамить повторами, а дооткрыть оставшиеся закрытые ящики (или синхронизировать состояние бонуса из `/api/slots-game/info`) с безопасным лимитом итераций.
+   - Добавить per-account дедупликацию уведомления `Фартовый: активен бонус Козёл!` (по идентификатору/состоянию активного бонусного раунда или TTL-окну), чтобы пользователь не получал два одинаковых уведомления в одну секунду.
 
 ---
 
 ## 2. КОНФИГУРАЦИЯ
 
 ### Изменяемые файлы
-- `core/scheduler.py` - расширенный детерминированный джиттер `Daily Auto Interactions` (`00:00:15-00:03:55 МСК`) и полуночных задач по `account_id`, ограничение одновременного запуска тяжелых циклов.
-- `workers/routine_worker.py` (и при необходимости `client/api/player.py`) - немедленный выход из цикла `/api/interaction/perform` при первом `HTTP 400`, защита при серии `429`, мягкая пауза между кликами.
-- `workers/boss_worker.py` - автосбор `PENDING_REWARD` перед/при ошибке шага пресета с 1 ретраем; per-account кэширование `not_in_guild` и тихий пропуск бригадных боссов без спама `boss_buy_circuit_breaker`.
-- `client/api/boss.py` - единый per-account TTL-кэш `not_in_guild` для проверки бригадных боссов и `/api/guild/buff`.
-- `web/routers/bosses.py`, `web/static/js/bosses.js` - per-account in-flight защита ручного старта боя от дабл-кликов и `Session already active`.
-- `web/routers/wardrobe.py` (и при необходимости `client/api/player.py`) - извлечение реального текста ошибки вместо `"HTTP 200"` для `wardrobe_equip_tattoo_set`.
-- `tests/` - регрессионные тесты по всем 4 пунктам.
+- `core/scheduler.py` - `job_defaults` (`coalesce=True`, `misfire_grace_time=30`, `max_instances=1`) и проверка отсутствия жесткого `misfire_grace_time=1`.
+- `workers/boss/summon.py` (и при необходимости `client/api/boss.py`) - чтение баланса из `LiveStateHub["profile"]` + per-account TTL-кулдаун при `insufficient_funds`; исключение `Session already active` / `429` / `PENDING_REWARD` из `daily_blocklist_circuit_breaker` и штатный выход при `Session already active`.
+- `workers/zaruby_worker.py` (и при необходимости `client/api/zaruby.py`) - предпроверка и автосбор награды при `reward_pending` с 1 повтором `start`.
+- `workers/fartovy_worker.py` (и при необходимости `client/api/fartovy.py`) - пауза между `open-box`, обработка `open_all_bonus_boxes_first` и дедупликация уведомления о бонусной игре.
+- `tests/` - регрессионные тесты по всем 5 пунктам.
 - `RELEASE_NOTES.md` - нейтральная заметка (`<!-- bump: patch -->`).
 - `version.json` - НЕ изменять.
 
@@ -86,47 +82,44 @@
 ## 3. ЛОГИКА / АРХИТЕКТУРА
 
 ```text
-1. Полночный цикл Daily Auto Interactions (00:00 МСК):
-   account_id -> детерминированный старт в окне 00:00:15..00:03:55 МСК + Semaphore(3)
-     -> цикл /api/interaction/perform с паузой 0.25-0.35с
-     -> при первом HTTP 400 -> немедленный break (без 400+ холостых повторов)
-     -> при >= 3 подряд HTTP 429 -> аккуратный break до следующего прогона
+1. APScheduler:
+   job_defaults = {"coalesce": True, "max_instances": 1, "misfire_grace_time": 30}
+   -> кратковременная задержка 1-4с не вызывает пропуск тиков и спам предупреждений
 
-2. Пресет боссов + PENDING_REWARD:
-   Шаг пресета -> проверка pending_reward (если есть -> claim_reward)
-     -> POST /api/boss/start-attack
-     -> если 400 PENDING_REWARD -> claim_reward -> 1 повторный start-attack
+2. Автодокуп ключей (insufficient_funds & Session already active):
+   Проверка резерва -> LiveStateHub["profile"] (без ежеминутного POST /api/player/init)
+   insufficient_funds -> per-account TTL 5 мин (сбрасывается при росте баланса)
+   start-attack -> 400 "Session already active" -> НЕ заносить в daily_blocklist_circuit_breaker,
+                   выйти из цикла призыва (бой уже идет)
 
-3. Бригадные боссы для аккаунтов без бригады:
-   HTTP 400 ("нужно состоять в бригаде") или not_in_guild в профиле/кэше
-     -> TTL-кэш not_in_guild (45-60 мин, per-account)
-     -> пропуск бригадных боссов ДО докупки ключей и старта атаки
+3. ZarubyWorker (reward_pending):
+   /api/zaruba/state -> если есть награда -> claim()
+   /api/zaruba/start -> если 400 "reward_pending" -> claim() -> 1 повтор start()
 
-4. Ручной старт боя и Гардероб:
-   POST /api/v1/bosses/start -> per-account lock + disable кнопки на фронте
-   wardrobe_equip_tattoo_set (HTTP 200, success=false) -> извлечение message/error вместо "HTTP 200"
+4. FartovyWorker (бонус «Козёл»):
+   open-box цикл -> пауза 0.6-1.0с между ящиками + обработка open_all_bonus_boxes_first
+   Уведомление "активен бонус Козёл!" -> per-account дедупликация на активный раунд
 ```
 
 ### Обновление `RELEASE_NOTES.md`
 ```markdown
 <!-- bump: patch -->
-Сглажена полуночная нагрузка при авто-взаимодействиях, улучшена обработка незабранных наград в пресетах боссов, устранены лишние попытки запуска бригадных боссов без бригады и усилена защита ручного старта боя от повторных нажатий.
+Повышена устойчивость расписания фоновых задач, устранены лишние запросы при проверке резерва рублей для автодокупа ключей, исправлена ложная блокировка боссов при уже активном бое, добавлен автоматический сбор награды в Зарубах и сглажена работа бонусной игры в Фартовом.
 ```
 
 ---
 
 ## 4. ТЕСТИРОВАНИЕ
 
-1. **Тесты сглаживания расписания и fail-fast `/api/interaction/perform`:**
-   - Проверка, что `Daily Auto Interactions` для разных `account_id` распределяются по разным минутам/секундам в окне `00:00:15..00:03:55 МСК`.
-   - Проверка, что цикл `/api/interaction/perform` немедленно останавливается на первом `HTTP 400` (делает ровно 1 ошибочный запрос вместо всей серии) и корректно прерывается при серии `429`.
-2. **Тесты пресетов (`PENDING_REWARD`) и бригадных боссов (`not_in_guild`):**
-   - При ответе `400 PENDING_REWARD` на шаге пресета воркер вызывает `claim_reward` и успешно повторяет призыв босса (без бесконечного цикла при повторной ошибке).
-   - При ошибке `Для атаки этого босса нужно состоять в бригаде` для `account_id=65` выставляется per-account кэш `not_in_guild`, и последующие тики пропускают бригадного босса без повторных вызовов покупки ключа/старта (при этом другой аккаунт в бригаде не затрагивается).
-3. **Тесты ручного запуска босса и `wardrobe_equip_tattoo_set`:**
-   - Проверка антиспам-блокировки параллельного/повторного ручного старта и корректного извлечения текста ошибки при `HTTP 200` + `success: false` в `wardrobe_equip_tattoo_set`.
-4. **Проверка синтаксиса JS и полный прогон на PostgreSQL 18.7:**
-   - `node --check web/static/js/bosses.js` (и всех других измененных JS-файлов).
+1. **Тесты APScheduler (`tests/test_scheduler.py` или смежный файл):**
+   - Проверить, что `AsyncIOScheduler` настроен с `coalesce=True`, `max_instances=1` и `misfire_grace_time >= 30`.
+2. **Тесты автодокупа ключей и `Session already active` (`tests/test_boss_worker.py`):**
+   - При `insufficient_funds` повторный тик в пределах TTL не делает лишний вызов `player/init`, а при росте баланса выше `reserve + need` автодокуп снова срабатывает.
+   - При ошибке `HTTP 400: Session already active` босс НЕ попадает в `daily_blocklist_circuit_breaker` и цикл призыва корректно завершается без перехода к следующему боссу.
+3. **Тесты `ZarubyWorker` и `FartovyWorker` (`tests/test_zaruby.py` / `tests/test_fartovy.py` или соответствующие тесты игр):**
+   - При ответе `400 {"error":"reward_pending"}` на `/api/zaruba/start` воркер вызывает сбор награды и успешно повторяет `start` ровно 1 раз.
+   - При повторном тике активного бонуса «Козёл» уведомление отправляется ровно 1 раз (без дубля), а между `open-box` выдерживается пауза.
+4. **Полный прогон на PostgreSQL 18.7:**
    - `test_release_notes_neutral_and_admin_zero_emoji` -> `passed`.
    - `python -m pytest -q tests/` -> `0 failed`, `0 errors`.
 
@@ -134,27 +127,25 @@
 
 ## 5. ПОРЯДОК РЕАЛИЗАЦИИ ДЛЯ АГЕНТА
 
-- [ ] **Шаг 1. Расписание и цикл авто-взаимодействий (`core/scheduler.py`, `workers/routine_worker.py`, `client/api/player.py`)**:
-  - Расширить детерминированный разброс полуночных задач (`Daily Auto Interactions` в окно `00:00:15..00:03:55 МСК`, ограничить параллелизм через `Semaphore`).
-  - Обеспечить мгновенный выход из цикла `/api/interaction/perform` при первом `HTTP 400`, защиту от серии `429` и паузу `0.25-0.35с` между кликами.
-- [ ] **Шаг 2. Пресеты (`PENDING_REWARD`) и бригадные боссы (`not_in_guild`) (`workers/boss_worker.py`, `client/api/boss.py`)**:
-  - Добавить автосбор несобранной награды и 1 повторный запуск шага пресета при `PENDING_REWARD`.
-  - Ввести per-account TTL-кэш `not_in_guild` и тихий пропуск бригадных боссов без спама `boss_buy_circuit_breaker`.
-- [ ] **Шаг 3. Ручной старт босса и `wardrobe_equip_tattoo_set` (`web/routers/bosses.py`, `web/static/js/bosses.js`, `web/routers/wardrobe.py`)**:
-  - Добавить per-account in-flight защиту от дабл-кликов при ручном запуске боя (бэкенд + фронтенд).
-  - Исправить запись текста ошибки `wardrobe_equip_tattoo_set` при `HTTP 200` + `success: false`.
+- [ ] **Шаг 1. APScheduler (`core/scheduler.py`)**:
+  - Настроить `job_defaults` (`coalesce=True`, `max_instances=1`, `misfire_grace_time=30`) и проверить все `add_job` на отсутствие жесткого `misfire_grace_time=1`.
+- [ ] **Шаг 2. Автодокуп ключей и `Session already active` (`workers/boss/summon.py`, `client/api/boss.py`)**:
+  - Использовать свежий баланс из `LiveStateHub["profile"]` + per-account TTL-кулдаун при `insufficient_funds`, убрав минутный спам `POST /api/player/init`.
+  - Исключить `Session already active`, `429` и `PENDING_REWARD` из `daily_blocklist_circuit_breaker` и корректно завершать призыв при активной сессии.
+- [ ] **Шаг 3. `ZarubyWorker` и `FartovyWorker` (`workers/zaruby_worker.py`, `client/api/zaruby.py`, `workers/fartovy_worker.py`, `client/api/fartovy.py`)**:
+  - Добавить предпроверку и добор `reward_pending` с 1 повтором старта в Зарубах.
+  - Добавить паузу между `open-box`, обработку `open_all_bonus_boxes_first` и дедупликацию уведомления о бонусной игре в Фартовом.
 - [ ] **Шаг 4. Релиз-ноты, тесты и финальная верификация**:
   - Обновить `RELEASE_NOTES.md` (`<!-- bump: patch -->`), не трогая `version.json`.
-  - Добавить регрессионные тесты на все 4 исправления.
-  - Прогнать `node --check` для измененных JS-файлов, целевые тесты и полный `python -m pytest -q tests/` на PostgreSQL 18.7.
+  - Добавить регрессионные тесты по всем 5 пунктам.
+  - Прогнать целевые тесты и полный `python -m pytest -q tests/` на PostgreSQL 18.7.
   - Очистить `__pycache__` и `.pytest_cache`, проверить `git status --short` (`git commit` и `git push` НЕ делать!).
-  - В отчете указать список изменений, результаты всех проверок и рекомендованное **нейтральное русскоязычное commit-сообщение**.
+  - В отчете указать список всех изменений, результаты проверок и рекомендованное **нейтральное русскоязычное commit-сообщение**.
 
 ### Команды верификации
 
 ```bash
-node --check web/static/js/bosses.js
-python -m pytest -v tests/test_boss_worker.py tests/test_routine_worker.py tests/test_versioning.py tests/test_admin_observability.py
+python -m pytest -v tests/test_boss_worker.py tests/test_versioning.py tests/test_admin_observability.py
 python -m pytest -q tests/
 git status --short
 ```
