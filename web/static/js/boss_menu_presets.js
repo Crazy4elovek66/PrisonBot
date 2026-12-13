@@ -600,8 +600,9 @@ function renderBossMenuList() {
         </button>
       </div>
       ${(() => {
+        const acAllowed = typeof isFeatureEnabled === "function" ? Boolean(isFeatureEnabled("auto_combo")) : true;
         const badge = b.auto_combo_badge;
-        if (!badge || !badge.enabled || !badge.quota) return "";
+        if (!acAllowed || !badge || !badge.enabled || !badge.quota) return "";
         const dLim = b.dailyLimit || 7;
         const txt = badge.reserved > 0
           ? `Авто-комбо: бронь ${badge.reserved} из ${dLim}`

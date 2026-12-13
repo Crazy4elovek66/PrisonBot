@@ -966,8 +966,15 @@ class BossSummonMixin:
         if not self.db_engine:
             return {}
         try:
+            from client.api.combo import get_combo_supported_boss_ids
             from core.db.combo_repo import compute_boss_reserved_wins
-            return await compute_boss_reserved_wins(self.db_engine, self.account_id, date_msk=today_msk)
+            from core.feature_flags import is_feature_enabled_for_account_id
+
+            if not await is_feature_enabled_for_account_id("auto_combo", self.account_id, engine=self.db_engine):
+                return {}
+            raw_res = await compute_boss_reserved_wins(self.db_engine, self.account_id, date_msk=today_msk)
+            supported_ids = get_combo_supported_boss_ids()
+            return {bid: cnt for bid, cnt in raw_res.items() if bid in supported_ids}
         except Exception as exc:
             logger.debug("Не удалось рассчитать бронь Авто-комбо: %s", exc)
             return {}
@@ -992,6 +999,7 @@ class BossSummonMixin:
             from client.api.combo import (
                 _extract_weapons_inventory,
                 calculate_personal_combo_cost,
+                get_combo_supported_boss_ids,
                 resolve_auto_combo_battle_mode,
             )
             from core.db.combo_repo import (
@@ -1001,10 +1009,15 @@ class BossSummonMixin:
                 get_today_combo_counts,
                 upsert_execution,
             )
+            from core.feature_flags import is_feature_enabled_for_account_id
+
+            if not await is_feature_enabled_for_account_id("auto_combo", self.account_id, engine=self.db_engine):
+                return False, bootstrap, active_preset
 
             ac_cfg = await get_auto_combo_settings(self.db_engine, self.account_id)
             if not ac_cfg.get("enabled") or not ac_cfg.get("targets"):
                 return False, bootstrap, active_preset
+            supported_ids = get_combo_supported_boss_ids()
 
             counts_map = await get_today_combo_counts(self.db_engine, self.account_id, date_msk=today_msk)
             combos_list = await get_daily_combos(self.db_engine, day_msk=today_msk)
@@ -1022,7 +1035,7 @@ class BossSummonMixin:
 
             for tgt in ac_cfg.get("targets") or []:
                 bid = int(tgt.get("boss_id") or 0)
-                if bid <= 0:
+                if bid <= 0 or bid not in supported_ids:
                     continue
                 b_meta = eval_by_id.get(bid, {})
                 b_name = b_meta.get("title") or b_meta.get("name") or f"Босс #{bid}"

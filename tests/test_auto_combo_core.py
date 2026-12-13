@@ -58,6 +58,9 @@ async def test_auto_combo_limit_reservation_for_autoatack_and_presets():
     engine = await create_test_pg_engine()
     await init_db(engine)
     await ensure_test_account(engine, 101)
+    from core.feature_flags import invalidate_feature_flags_cache, set_feature_override
+    invalidate_feature_flags_cache()
+    await set_feature_override("auto_combo", "public", engine=engine)
 
     try:
         # Квота 7 на Хирурга (id=8) и квота 3 на Шайбу (id=5), разгадок еще нет
@@ -134,6 +137,92 @@ async def test_auto_combo_limit_reservation_for_autoatack_and_presets():
         await dispose_test_pg_engine(engine)
 
 
+
+
+
+@pytest.mark.asyncio
+async def test_auto_combo_feature_flag_gating_and_boss_filtering(monkeypatch):
+    """Бета-флаг auto_combo изолирует API/воркер для обычных аккаунтов, а список боссов содержит только боссов с комбо."""
+    import web.routers.combo as combo_router
+    from client.api.combo import get_combo_supported_boss_ids
+    from core.feature_flags import (
+        FEATURE_REGISTRY,
+        STAGE_BETA,
+        invalidate_feature_flags_cache,
+        save_feature_flags_config,
+    )
+    from core.models import Account
+
+    assert "auto_combo" in FEATURE_REGISTRY
+    assert FEATURE_REGISTRY["auto_combo"]["default_stage"] == STAGE_BETA
+
+    engine = await create_test_pg_engine()
+    await init_db(engine)
+    await ensure_test_account(engine, 401)
+    await ensure_test_account(engine, 402)
+
+    try:
+        async with get_session(engine) as session:
+            a_reg = await session.get(Account, 401)
+            a_reg.owner_username = "regular_user"
+            a_beta = await session.get(Account, 402)
+            a_beta.owner_username = "crazy4elovek"
+            session.add(
+                BotConfig(
+                    account_id=401,
+                    auto_boss_enabled=True,
+                    boss_targets=[{"bossId": 8, "mode": "pacansky", "limit": 7, "enabled": True}],
+                )
+            )
+            await session.commit()
+
+        invalidate_feature_flags_cache()
+        await save_feature_flags_config(beta_testers=["crazy4elovek"], feature_overrides={}, engine=engine)
+
+        monkeypatch.setattr(combo_router, "get_engine", lambda: engine)
+        monkeypatch.setattr(combo_router, "get_runtime", lambda acc_id: None)
+
+        # 1. Обычный аккаунт (401) -> 403 на GET/POST
+        with pytest.raises(HTTPException) as exc_get:
+            await combo_router.get_combo_auto_settings(account_id=401)
+        assert exc_get.value.status_code == 403
+
+        with pytest.raises(HTTPException) as exc_post:
+            await combo_router.post_combo_auto_settings({"enabled": True, "targets": []}, account_id=401)
+        assert exc_post.value.status_code == 403
+
+        # Даже если в БД есть настройки для 401, BossWorker не бронирует лимиты
+        await save_auto_combo_settings(
+            engine,
+            401,
+            {"enabled": True, "targets": [{"boss_id": 8, "quotas": {"pacansky": 0, "blotnoy": 0, "avtoritetny": 7}}]},
+        )
+        worker_401 = BossWorker(account_id=401, boss_api=SimpleNamespace(), player_api=SimpleNamespace(), db_engine=engine, enable_jitter=False)
+        assert await worker_401._get_auto_combo_reserved_wins(current_msk_date()) == {}
+
+        # 2. Бета-тестер (402) -> 200 и в списке только боссы с поддержкой комбо
+        res_beta = await combo_router.get_combo_auto_settings(account_id=402)
+        assert res_beta["success"] is True
+        supported_ids = get_combo_supported_boss_ids()
+        assert len(supported_ids) == 11
+        returned_ids = {b["boss_id"] for b in res_beta["bosses"]}
+        assert returned_ids == supported_ids
+        assert 2 not in returned_ids  # Сизый без комбо отсутствует
+        assert 8 in returned_ids      # Хирург с комбо присутствует
+
+        # Попытка сохранить квоту на босса без комбо (id=2 Сизый) -> 400
+        with pytest.raises(HTTPException) as exc_bad_boss:
+            await combo_router.post_combo_auto_settings(
+                {"enabled": True, "targets": [{"boss_id": 2, "quotas": {"pacansky": 1, "blotnoy": 0, "avtoritetny": 0}}]},
+                account_id=402,
+            )
+        assert exc_bad_boss.value.status_code == 400
+    finally:
+        invalidate_feature_flags_cache()
+        await dispose_test_pg_engine(engine)
+
+
+
 @pytest.mark.asyncio
 async def test_auto_combo_melee_double_lock_and_unlock_on_done():
     """Пока статус комбо in_progress или paused_waiting_fix, авто-рукопашка молчит; после done добивает удары."""
@@ -141,6 +230,9 @@ async def test_auto_combo_melee_double_lock_and_unlock_on_done():
     await init_db(engine)
     await ensure_test_account(engine, 102)
     today_msk = current_msk_date()
+    from core.feature_flags import invalidate_feature_flags_cache, set_feature_override
+    invalidate_feature_flags_cache()
+    await set_feature_override("auto_combo", "public", engine=engine)
 
     try:
         async with get_session(engine) as session:
@@ -189,6 +281,92 @@ async def test_auto_combo_melee_double_lock_and_unlock_on_done():
         assert len(hits_called) >= 1
     finally:
         await dispose_test_pg_engine(engine)
+
+
+
+
+
+@pytest.mark.asyncio
+async def test_auto_combo_feature_flag_gating_and_boss_filtering(monkeypatch):
+    """Бета-флаг auto_combo изолирует API/воркер для обычных аккаунтов, а список боссов содержит только боссов с комбо."""
+    import web.routers.combo as combo_router
+    from client.api.combo import get_combo_supported_boss_ids
+    from core.feature_flags import (
+        FEATURE_REGISTRY,
+        STAGE_BETA,
+        invalidate_feature_flags_cache,
+        save_feature_flags_config,
+    )
+    from core.models import Account
+
+    assert "auto_combo" in FEATURE_REGISTRY
+    assert FEATURE_REGISTRY["auto_combo"]["default_stage"] == STAGE_BETA
+
+    engine = await create_test_pg_engine()
+    await init_db(engine)
+    await ensure_test_account(engine, 401)
+    await ensure_test_account(engine, 402)
+
+    try:
+        async with get_session(engine) as session:
+            a_reg = await session.get(Account, 401)
+            a_reg.owner_username = "regular_user"
+            a_beta = await session.get(Account, 402)
+            a_beta.owner_username = "crazy4elovek"
+            session.add(
+                BotConfig(
+                    account_id=401,
+                    auto_boss_enabled=True,
+                    boss_targets=[{"bossId": 8, "mode": "pacansky", "limit": 7, "enabled": True}],
+                )
+            )
+            await session.commit()
+
+        invalidate_feature_flags_cache()
+        await save_feature_flags_config(beta_testers=["crazy4elovek"], feature_overrides={}, engine=engine)
+
+        monkeypatch.setattr(combo_router, "get_engine", lambda: engine)
+        monkeypatch.setattr(combo_router, "get_runtime", lambda acc_id: None)
+
+        # 1. Обычный аккаунт (401) -> 403 на GET/POST
+        with pytest.raises(HTTPException) as exc_get:
+            await combo_router.get_combo_auto_settings(account_id=401)
+        assert exc_get.value.status_code == 403
+
+        with pytest.raises(HTTPException) as exc_post:
+            await combo_router.post_combo_auto_settings({"enabled": True, "targets": []}, account_id=401)
+        assert exc_post.value.status_code == 403
+
+        # Даже если в БД есть настройки для 401, BossWorker не бронирует лимиты
+        await save_auto_combo_settings(
+            engine,
+            401,
+            {"enabled": True, "targets": [{"boss_id": 8, "quotas": {"pacansky": 0, "blotnoy": 0, "avtoritetny": 7}}]},
+        )
+        worker_401 = BossWorker(account_id=401, boss_api=SimpleNamespace(), player_api=SimpleNamespace(), db_engine=engine, enable_jitter=False)
+        assert await worker_401._get_auto_combo_reserved_wins(current_msk_date()) == {}
+
+        # 2. Бета-тестер (402) -> 200 и в списке только боссы с поддержкой комбо
+        res_beta = await combo_router.get_combo_auto_settings(account_id=402)
+        assert res_beta["success"] is True
+        supported_ids = get_combo_supported_boss_ids()
+        assert len(supported_ids) == 11
+        returned_ids = {b["boss_id"] for b in res_beta["bosses"]}
+        assert returned_ids == supported_ids
+        assert 2 not in returned_ids  # Сизый без комбо отсутствует
+        assert 8 in returned_ids      # Хирург с комбо присутствует
+
+        # Попытка сохранить квоту на босса без комбо (id=2 Сизый) -> 400
+        with pytest.raises(HTTPException) as exc_bad_boss:
+            await combo_router.post_combo_auto_settings(
+                {"enabled": True, "targets": [{"boss_id": 2, "quotas": {"pacansky": 1, "blotnoy": 0, "avtoritetny": 0}}]},
+                account_id=402,
+            )
+        assert exc_bad_boss.value.status_code == 400
+    finally:
+        invalidate_feature_flags_cache()
+        await dispose_test_pg_engine(engine)
+
 
 
 @pytest.mark.asyncio
@@ -285,6 +463,92 @@ async def test_auto_combo_step_429_and_timeout_recovery():
         assert hit_to == ["punchChest", "kickBalls", "poison", "knife"]
     finally:
         await dispose_test_pg_engine(engine)
+
+
+
+
+
+@pytest.mark.asyncio
+async def test_auto_combo_feature_flag_gating_and_boss_filtering(monkeypatch):
+    """Бета-флаг auto_combo изолирует API/воркер для обычных аккаунтов, а список боссов содержит только боссов с комбо."""
+    import web.routers.combo as combo_router
+    from client.api.combo import get_combo_supported_boss_ids
+    from core.feature_flags import (
+        FEATURE_REGISTRY,
+        STAGE_BETA,
+        invalidate_feature_flags_cache,
+        save_feature_flags_config,
+    )
+    from core.models import Account
+
+    assert "auto_combo" in FEATURE_REGISTRY
+    assert FEATURE_REGISTRY["auto_combo"]["default_stage"] == STAGE_BETA
+
+    engine = await create_test_pg_engine()
+    await init_db(engine)
+    await ensure_test_account(engine, 401)
+    await ensure_test_account(engine, 402)
+
+    try:
+        async with get_session(engine) as session:
+            a_reg = await session.get(Account, 401)
+            a_reg.owner_username = "regular_user"
+            a_beta = await session.get(Account, 402)
+            a_beta.owner_username = "crazy4elovek"
+            session.add(
+                BotConfig(
+                    account_id=401,
+                    auto_boss_enabled=True,
+                    boss_targets=[{"bossId": 8, "mode": "pacansky", "limit": 7, "enabled": True}],
+                )
+            )
+            await session.commit()
+
+        invalidate_feature_flags_cache()
+        await save_feature_flags_config(beta_testers=["crazy4elovek"], feature_overrides={}, engine=engine)
+
+        monkeypatch.setattr(combo_router, "get_engine", lambda: engine)
+        monkeypatch.setattr(combo_router, "get_runtime", lambda acc_id: None)
+
+        # 1. Обычный аккаунт (401) -> 403 на GET/POST
+        with pytest.raises(HTTPException) as exc_get:
+            await combo_router.get_combo_auto_settings(account_id=401)
+        assert exc_get.value.status_code == 403
+
+        with pytest.raises(HTTPException) as exc_post:
+            await combo_router.post_combo_auto_settings({"enabled": True, "targets": []}, account_id=401)
+        assert exc_post.value.status_code == 403
+
+        # Даже если в БД есть настройки для 401, BossWorker не бронирует лимиты
+        await save_auto_combo_settings(
+            engine,
+            401,
+            {"enabled": True, "targets": [{"boss_id": 8, "quotas": {"pacansky": 0, "blotnoy": 0, "avtoritetny": 7}}]},
+        )
+        worker_401 = BossWorker(account_id=401, boss_api=SimpleNamespace(), player_api=SimpleNamespace(), db_engine=engine, enable_jitter=False)
+        assert await worker_401._get_auto_combo_reserved_wins(current_msk_date()) == {}
+
+        # 2. Бета-тестер (402) -> 200 и в списке только боссы с поддержкой комбо
+        res_beta = await combo_router.get_combo_auto_settings(account_id=402)
+        assert res_beta["success"] is True
+        supported_ids = get_combo_supported_boss_ids()
+        assert len(supported_ids) == 11
+        returned_ids = {b["boss_id"] for b in res_beta["bosses"]}
+        assert returned_ids == supported_ids
+        assert 2 not in returned_ids  # Сизый без комбо отсутствует
+        assert 8 in returned_ids      # Хирург с комбо присутствует
+
+        # Попытка сохранить квоту на босса без комбо (id=2 Сизый) -> 400
+        with pytest.raises(HTTPException) as exc_bad_boss:
+            await combo_router.post_combo_auto_settings(
+                {"enabled": True, "targets": [{"boss_id": 2, "quotas": {"pacansky": 1, "blotnoy": 0, "avtoritetny": 0}}]},
+                account_id=402,
+            )
+        assert exc_bad_boss.value.status_code == 400
+    finally:
+        invalidate_feature_flags_cache()
+        await dispose_test_pg_engine(engine)
+
 
 
 @pytest.mark.asyncio
@@ -432,6 +696,92 @@ async def test_collective_fuse_two_accounts_fix_and_abort():
         await dispose_test_pg_engine(engine)
 
 
+
+
+
+@pytest.mark.asyncio
+async def test_auto_combo_feature_flag_gating_and_boss_filtering(monkeypatch):
+    """Бета-флаг auto_combo изолирует API/воркер для обычных аккаунтов, а список боссов содержит только боссов с комбо."""
+    import web.routers.combo as combo_router
+    from client.api.combo import get_combo_supported_boss_ids
+    from core.feature_flags import (
+        FEATURE_REGISTRY,
+        STAGE_BETA,
+        invalidate_feature_flags_cache,
+        save_feature_flags_config,
+    )
+    from core.models import Account
+
+    assert "auto_combo" in FEATURE_REGISTRY
+    assert FEATURE_REGISTRY["auto_combo"]["default_stage"] == STAGE_BETA
+
+    engine = await create_test_pg_engine()
+    await init_db(engine)
+    await ensure_test_account(engine, 401)
+    await ensure_test_account(engine, 402)
+
+    try:
+        async with get_session(engine) as session:
+            a_reg = await session.get(Account, 401)
+            a_reg.owner_username = "regular_user"
+            a_beta = await session.get(Account, 402)
+            a_beta.owner_username = "crazy4elovek"
+            session.add(
+                BotConfig(
+                    account_id=401,
+                    auto_boss_enabled=True,
+                    boss_targets=[{"bossId": 8, "mode": "pacansky", "limit": 7, "enabled": True}],
+                )
+            )
+            await session.commit()
+
+        invalidate_feature_flags_cache()
+        await save_feature_flags_config(beta_testers=["crazy4elovek"], feature_overrides={}, engine=engine)
+
+        monkeypatch.setattr(combo_router, "get_engine", lambda: engine)
+        monkeypatch.setattr(combo_router, "get_runtime", lambda acc_id: None)
+
+        # 1. Обычный аккаунт (401) -> 403 на GET/POST
+        with pytest.raises(HTTPException) as exc_get:
+            await combo_router.get_combo_auto_settings(account_id=401)
+        assert exc_get.value.status_code == 403
+
+        with pytest.raises(HTTPException) as exc_post:
+            await combo_router.post_combo_auto_settings({"enabled": True, "targets": []}, account_id=401)
+        assert exc_post.value.status_code == 403
+
+        # Даже если в БД есть настройки для 401, BossWorker не бронирует лимиты
+        await save_auto_combo_settings(
+            engine,
+            401,
+            {"enabled": True, "targets": [{"boss_id": 8, "quotas": {"pacansky": 0, "blotnoy": 0, "avtoritetny": 7}}]},
+        )
+        worker_401 = BossWorker(account_id=401, boss_api=SimpleNamespace(), player_api=SimpleNamespace(), db_engine=engine, enable_jitter=False)
+        assert await worker_401._get_auto_combo_reserved_wins(current_msk_date()) == {}
+
+        # 2. Бета-тестер (402) -> 200 и в списке только боссы с поддержкой комбо
+        res_beta = await combo_router.get_combo_auto_settings(account_id=402)
+        assert res_beta["success"] is True
+        supported_ids = get_combo_supported_boss_ids()
+        assert len(supported_ids) == 11
+        returned_ids = {b["boss_id"] for b in res_beta["bosses"]}
+        assert returned_ids == supported_ids
+        assert 2 not in returned_ids  # Сизый без комбо отсутствует
+        assert 8 in returned_ids      # Хирург с комбо присутствует
+
+        # Попытка сохранить квоту на босса без комбо (id=2 Сизый) -> 400
+        with pytest.raises(HTTPException) as exc_bad_boss:
+            await combo_router.post_combo_auto_settings(
+                {"enabled": True, "targets": [{"boss_id": 2, "quotas": {"pacansky": 1, "blotnoy": 0, "avtoritetny": 0}}]},
+                account_id=402,
+            )
+        assert exc_bad_boss.value.status_code == 400
+    finally:
+        invalidate_feature_flags_cache()
+        await dispose_test_pg_engine(engine)
+
+
+
 @pytest.mark.asyncio
 async def test_auto_combo_settings_api_and_boss_menu_cleanup(monkeypatch):
     """Проверка GET/POST /api/v1/combo/auto-settings, валидации квот и чистки меню боссов."""
@@ -440,6 +790,9 @@ async def test_auto_combo_settings_api_and_boss_menu_cleanup(monkeypatch):
     engine = await create_test_pg_engine()
     await init_db(engine)
     await ensure_test_account(engine, 301)
+    from core.feature_flags import invalidate_feature_flags_cache, set_feature_override
+    invalidate_feature_flags_cache()
+    await set_feature_override("auto_combo", "public", engine=engine)
 
     try:
         monkeypatch.setattr(combo_router, "get_engine", lambda: engine)
@@ -500,3 +853,86 @@ async def test_auto_combo_settings_api_and_boss_menu_cleanup(monkeypatch):
         assert "/combo/auto-settings" in combo_js
     finally:
         await dispose_test_pg_engine(engine)
+
+
+@pytest.mark.asyncio
+async def test_auto_combo_feature_flag_gating_and_boss_filtering(monkeypatch):
+    """Бета-флаг auto_combo изолирует API/воркер для обычных аккаунтов, а список боссов содержит только боссов с комбо."""
+    import web.routers.combo as combo_router
+    from client.api.combo import get_combo_supported_boss_ids
+    from core.feature_flags import (
+        FEATURE_REGISTRY,
+        STAGE_BETA,
+        invalidate_feature_flags_cache,
+        save_feature_flags_config,
+    )
+    from core.models import Account
+
+    assert "auto_combo" in FEATURE_REGISTRY
+    assert FEATURE_REGISTRY["auto_combo"]["default_stage"] == STAGE_BETA
+
+    engine = await create_test_pg_engine()
+    await init_db(engine)
+    await ensure_test_account(engine, 401)
+    await ensure_test_account(engine, 402)
+
+    try:
+        async with get_session(engine) as session:
+            a_reg = await session.get(Account, 401)
+            a_reg.owner_username = "regular_user"
+            a_beta = await session.get(Account, 402)
+            a_beta.owner_username = "crazy4elovek"
+            session.add(
+                BotConfig(
+                    account_id=401,
+                    auto_boss_enabled=True,
+                    boss_targets=[{"bossId": 8, "mode": "pacansky", "limit": 7, "enabled": True}],
+                )
+            )
+            await session.commit()
+
+        invalidate_feature_flags_cache()
+        await save_feature_flags_config(beta_testers=["crazy4elovek"], feature_overrides={}, engine=engine)
+
+        monkeypatch.setattr(combo_router, "get_engine", lambda: engine)
+        monkeypatch.setattr(combo_router, "get_runtime", lambda acc_id: None)
+
+        # 1. Обычный аккаунт (401) -> 403 на GET/POST
+        with pytest.raises(HTTPException) as exc_get:
+            await combo_router.get_combo_auto_settings(account_id=401)
+        assert exc_get.value.status_code == 403
+
+        with pytest.raises(HTTPException) as exc_post:
+            await combo_router.post_combo_auto_settings({"enabled": True, "targets": []}, account_id=401)
+        assert exc_post.value.status_code == 403
+
+        # Даже если в БД есть настройки для 401, BossWorker не бронирует лимиты
+        await save_auto_combo_settings(
+            engine,
+            401,
+            {"enabled": True, "targets": [{"boss_id": 8, "quotas": {"pacansky": 0, "blotnoy": 0, "avtoritetny": 7}}]},
+        )
+        worker_401 = BossWorker(account_id=401, boss_api=SimpleNamespace(), player_api=SimpleNamespace(), db_engine=engine, enable_jitter=False)
+        assert await worker_401._get_auto_combo_reserved_wins(current_msk_date()) == {}
+
+        # 2. Бета-тестер (402) -> 200 и в списке только боссы с поддержкой комбо
+        res_beta = await combo_router.get_combo_auto_settings(account_id=402)
+        assert res_beta["success"] is True
+        supported_ids = get_combo_supported_boss_ids()
+        assert len(supported_ids) == 11
+        returned_ids = {b["boss_id"] for b in res_beta["bosses"]}
+        assert returned_ids == supported_ids
+        assert 2 not in returned_ids  # Сизый без комбо отсутствует
+        assert 8 in returned_ids      # Хирург с комбо присутствует
+
+        # Попытка сохранить квоту на босса без комбо (id=2 Сизый) -> 400
+        with pytest.raises(HTTPException) as exc_bad_boss:
+            await combo_router.post_combo_auto_settings(
+                {"enabled": True, "targets": [{"boss_id": 2, "quotas": {"pacansky": 1, "blotnoy": 0, "avtoritetny": 0}}]},
+                account_id=402,
+            )
+        assert exc_bad_boss.value.status_code == 400
+    finally:
+        invalidate_feature_flags_cache()
+        await dispose_test_pg_engine(engine)
+

@@ -648,7 +648,8 @@ async function loadComboDaily(opts) {
     if (titleEl) titleEl.textContent = _formatComboDayTitle(_comboDayMsk);
     _startComboResetCountdown();
     renderComboDailyList();
-    if (!_acBosses.length && typeof apiFetch === "function") {
+    _applyAutoComboFeatureVisibility();
+    if (_isAutoComboFeatureEnabled() && !_acBosses.length && typeof apiFetch === "function") {
       loadAutoComboSettings();
     }
     if (_comboUserContext && _comboUserContext.context_ready === false) {
@@ -702,7 +703,8 @@ async function refreshComboDaily() {
     if (titleEl) titleEl.textContent = _formatComboDayTitle(_comboDayMsk);
     _startComboResetCountdown();
     renderComboDailyList();
-    if (!_acBosses.length && typeof apiFetch === "function") {
+    _applyAutoComboFeatureVisibility();
+    if (_isAutoComboFeatureEnabled() && !_acBosses.length && typeof apiFetch === "function") {
       loadAutoComboSettings();
     }
     const scanNote = _formatComboScanNote(res.chat_scan);
@@ -739,11 +741,15 @@ function _bindComboControls() {
     nav.addEventListener("click", () => {
       if (nav.getAttribute("data-sec") !== "combo") {
         _clearComboAutoRetry();
-      } else if (_comboActiveSubtab === "auto") {
-        loadAutoComboSettings();
+      } else {
+        _applyAutoComboFeatureVisibility();
+        if (_comboActiveSubtab === "auto" && _isAutoComboFeatureEnabled()) {
+          loadAutoComboSettings();
+        }
       }
     });
   });
+  _applyAutoComboFeatureVisibility();
 
   document.querySelectorAll(".combo-subtab-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -842,16 +848,35 @@ function _updateAutoComboTabBadge() {
   }
 }
 
+function _isAutoComboFeatureEnabled() {
+  return typeof isFeatureEnabled === "function" && Boolean(isFeatureEnabled("auto_combo"));
+}
+
+function _applyAutoComboFeatureVisibility() {
+  if (typeof document === "undefined") return;
+  const allowed = _isAutoComboFeatureEnabled();
+  const autoTabBtn = typeof document.querySelector === "function"
+    ? document.querySelector('.combo-subtab-btn[data-combotab="auto"]')
+    : null;
+  if (autoTabBtn) {
+    autoTabBtn.style.display = allowed ? "" : "none";
+  }
+  if (!allowed && _comboActiveSubtab === "auto") {
+    switchComboSubtab("daily");
+  }
+}
+
 function switchComboSubtab(tab) {
-  _comboActiveSubtab = tab === "auto" ? "auto" : "daily";
+  const allowed = _isAutoComboFeatureEnabled();
+  _comboActiveSubtab = (tab === "auto" && allowed) ? "auto" : "daily";
   document.querySelectorAll(".combo-subtab-btn").forEach((btn) => {
     btn.classList.toggle("active", (btn.getAttribute("data-combotab") || "daily") === _comboActiveSubtab);
   });
   const dailyPane = document.getElementById("combo-subpane-daily");
   const autoPane = document.getElementById("combo-subpane-auto");
   if (dailyPane) dailyPane.style.display = _comboActiveSubtab === "daily" ? "" : "none";
-  if (autoPane) autoPane.style.display = _comboActiveSubtab === "auto" ? "" : "none";
-  if (_comboActiveSubtab === "auto") {
+  if (autoPane) autoPane.style.display = (_comboActiveSubtab === "auto" && allowed) ? "" : "none";
+  if (_comboActiveSubtab === "auto" && allowed) {
     loadAutoComboSettings();
   }
 }
@@ -889,6 +914,10 @@ function _applyAutoComboResponse(res) {
 }
 
 async function loadAutoComboSettings() {
+  if (!_isAutoComboFeatureEnabled()) {
+    _applyAutoComboFeatureVisibility();
+    return;
+  }
   const listEl = document.getElementById("ac-boss-list");
   try {
     const res = await apiFetch("/combo/auto-settings");
@@ -903,6 +932,7 @@ async function loadAutoComboSettings() {
 }
 
 async function saveAutoComboSettings() {
+  if (!_isAutoComboFeatureEnabled()) return;
   if (_acSaving) return;
   _acSaving = true;
   const btn = document.getElementById("btn-ac-save");

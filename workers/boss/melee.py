@@ -308,15 +308,17 @@ class BossMeleeMixin:
             if getattr(self, "db_engine", None) is not None and exec_lookup_id:
                 try:
                     from core.db.combo_repo import get_execution_by_session
-                    combo_exec = await get_execution_by_session(self.db_engine, self.account_id, exec_lookup_id)
-                    if combo_exec and combo_exec.get("status") in ("in_progress", "paused_waiting_fix"):
-                        logger.debug(
-                            "Авто-рукопашка заблокирована Авто-комбо (status=%s, session=%s).",
-                            combo_exec.get("status"),
-                            exec_lookup_id,
-                        )
-                        results["auto_combo_locked"] = True
-                        return results
+                    from core.feature_flags import is_feature_enabled_for_account_id
+                    if await is_feature_enabled_for_account_id("auto_combo", self.account_id, engine=self.db_engine):
+                        combo_exec = await get_execution_by_session(self.db_engine, self.account_id, exec_lookup_id)
+                        if combo_exec and combo_exec.get("status") in ("in_progress", "paused_waiting_fix"):
+                            logger.debug(
+                                "Авто-рукопашка заблокирована Авто-комбо (status=%s, session=%s).",
+                                combo_exec.get("status"),
+                                exec_lookup_id,
+                            )
+                            results["auto_combo_locked"] = True
+                            return results
                 except Exception as combo_lock_err:
                     logger.debug("Ошибка проверки замка Авто-комбо в melee: %s", combo_lock_err)
 

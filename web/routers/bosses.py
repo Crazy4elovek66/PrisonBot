@@ -200,9 +200,11 @@ async def get_bosses_catalog(account_id: int = 1) -> Dict[str, Any]:
     )
     if isinstance(data, dict) and isinstance(data.get("bosses"), list):
         try:
+            from core.feature_flags import is_feature_enabled_for_account_id
             engine = get_engine()
-            ac_cfg = await get_auto_combo_settings(engine, account_id)
-            enabled = bool(ac_cfg.get("enabled"))
+            ac_feature_on = await is_feature_enabled_for_account_id("auto_combo", account_id, engine=engine)
+            ac_cfg = await get_auto_combo_settings(engine, account_id) if ac_feature_on else {"enabled": False}
+            enabled = bool(ac_feature_on and ac_cfg.get("enabled"))
             counts_map = await get_today_combo_counts(engine, account_id, date_msk=current_msk_date()) if enabled else {}
             reserved_map = compute_reserved_wins_from_data(ac_cfg, counts_map) if enabled else {}
             quota_by_boss: Dict[int, Dict[str, int]] = {}

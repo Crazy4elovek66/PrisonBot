@@ -35,6 +35,12 @@ FEATURE_REGISTRY: Dict[str, Dict[str, str]] = {
         "description": "Показывает компактный бейдж BETA в шапке WebApp для участников раннего тестирования.",
         "default_stage": STAGE_BETA,
     },
+    "auto_combo": {
+        "key": "auto_combo",
+        "title": "Авто-комбо",
+        "description": "Открывает подвкладку и автоматическое пробитие комбо в боях с боссами для участников раннего тестирования.",
+        "default_stage": STAGE_BETA,
+    },
 }
 
 _CACHE_TTL_SEC = 60.0
@@ -284,6 +290,28 @@ def should_run_feature_for_account(feature_key: str, account: Any) -> bool:
         tg_username=getattr(account, "owner_username", None),
         tg_id=getattr(account, "owner_tg_id", None),
     )
+
+
+async def is_feature_enabled_for_account_id(
+    feature_key: str,
+    account_id: int,
+    engine: Optional[AsyncEngine] = None,
+) -> bool:
+    """Асинхронно проверяет доступность фичи для account_id (с кэшем конфигурации)."""
+    eng = engine or get_engine()
+    await load_feature_flags_config(eng)
+    stage = get_effective_stage(feature_key)
+    if stage == STAGE_PUBLIC:
+        return True
+    if stage != STAGE_BETA or eng is None:
+        return False
+    try:
+        from core.models import Account
+        async with get_session(eng) as session:
+            acc = await session.get(Account, int(account_id))
+            return should_run_feature_for_account(feature_key, acc)
+    except Exception:
+        return False
 
 
 def list_feature_flags_admin_view() -> List[Dict[str, Any]]:

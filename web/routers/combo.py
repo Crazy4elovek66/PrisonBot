@@ -693,8 +693,10 @@ async def _build_auto_combo_overview(account_id: int) -> Dict[str, Any]:
             weapons_inv = {}
 
     from client.api.boss import CATEGORY_NAMES, _load_bosses_catalog, FALLBACK_BOSSES
+    from client.api.combo import get_combo_supported_boss_ids, is_boss_combo_supported
     catalog = _load_bosses_catalog() or FALLBACK_BOSSES
     cat_by_id = {int(b["id"]): b for b in catalog if b.get("id") is not None}
+    supported_ids = get_combo_supported_boss_ids()
 
     def _resolve_mode_with_source(bid: int) -> tuple[str, str]:
         if preset_steps:
@@ -746,6 +748,8 @@ async def _build_auto_combo_overview(account_id: int) -> Dict[str, Any]:
     items_out: List[Dict[str, Any]] = []
     for tgt in ac_cfg.get("targets") or []:
         bid = int(tgt.get("boss_id") or 0)
+        if bid not in supported_ids:
+            continue
         b_cat = cat_by_id.get(bid, {})
         b_name = b_cat.get("title") or b_cat.get("name") or f"Босс #{bid}"
         d_limit = int(b_cat.get("dailyLimit") or 7)
@@ -776,7 +780,7 @@ async def _build_auto_combo_overview(account_id: int) -> Dict[str, Any]:
 
     bosses_out: List[Dict[str, Any]] = []
     sorted_cat = sorted(
-        [b for b in catalog if b.get("id") is not None],
+        [b for b in catalog if b.get("id") is not None and is_boss_combo_supported(b)],
         key=lambda x: (int(x.get("categoryId") or 1), int(x.get("sortOrder") or 999), int(x.get("id") or 0)),
     )
     for b in sorted_cat:
@@ -832,9 +836,17 @@ async def _build_auto_combo_overview(account_id: int) -> Dict[str, Any]:
     }
 
 
+async def _require_auto_combo_feature(account_id: int) -> None:
+    """Проверяет доступность бета-флага auto_combo для account_id (403 если выключен)."""
+    from core.feature_flags import is_feature_enabled_for_account_id
+    if not await is_feature_enabled_for_account_id("auto_combo", account_id, engine=get_engine()):
+        raise HTTPException(status_code=403, detail="Функция Авто-комбо доступна только в бета-режиме")
+
+
 @router.get("/combo/auto-settings")
 async def get_combo_auto_settings(account_id: int = 1) -> Dict[str, Any]:
     """Возвращает per-account настройки Авто-комбо, прогресс по квотам и статусы готовности."""
+    await _require_auto_combo_feature(account_id)
     return await _build_auto_combo_overview(account_id)
 
 
@@ -844,7 +856,9 @@ async def post_combo_auto_settings(
     account_id: int = 1,
 ) -> Dict[str, Any]:
     """Валидирует и сохраняет per-account настройки Авто-комбо."""
+    await _require_auto_combo_feature(account_id)
     from client.api.boss import _load_bosses_catalog, FALLBACK_BOSSES
+    from client.api.combo import get_combo_supported_boss_ids
     from core.db.combo_repo import save_auto_combo_settings
 
     raw_targets = payload.get("targets")
@@ -853,6 +867,7 @@ async def post_combo_auto_settings(
 
     catalog = _load_bosses_catalog() or FALLBACK_BOSSES
     cat_limits = {int(b["id"]): int(b.get("dailyLimit") or 7) for b in catalog if b.get("id") is not None}
+    supported_ids = get_combo_supported_boss_ids()
 
     raw_max_rub = payload.get("max_rubles_per_combo")
     if raw_max_rub is not None and str(raw_max_rub).strip() != "":
@@ -870,6 +885,8 @@ async def post_combo_auto_settings(
             bid = int(tgt.get("boss_id") if tgt.get("boss_id") is not None else tgt.get("bossId"))
         except (TypeError, ValueError):
             raise HTTPException(status_code=400, detail="Некорректный boss_id в targets")
+        if bid not in supported_ids:
+            raise HTTPException(status_code=400, detail=f"У босса #{bid} отсутствует механика комбо")
         quotas = tgt.get("quotas") or {}
         if not isinstance(quotas, dict):
             raise HTTPException(status_code=400, detail="quotas должен быть объектом")

@@ -566,6 +566,10 @@ class BossWorker(BossWatcherMixin, BossMeleeMixin, BossRewardsMixin, BossSummonM
         try:
             from client.api.combo import run_auto_combo_execution
             from core.db.combo_repo import get_execution_by_session
+            from core.feature_flags import is_feature_enabled_for_account_id
+
+            if not await is_feature_enabled_for_account_id("auto_combo", self.account_id, engine=self.db_engine):
+                return None
 
             exec_row = await get_execution_by_session(self.db_engine, self.account_id, sess_id)
             if not exec_row:

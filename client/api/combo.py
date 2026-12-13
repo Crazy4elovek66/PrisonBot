@@ -101,6 +101,33 @@ def normalize_combo_mode(raw: Optional[str]) -> Optional[str]:
     return norm if norm in VALID_COMBO_MODES else None
 
 
+def is_boss_combo_supported(boss_meta: Optional[Dict[str, Any]], combo_mode: Optional[str] = None) -> bool:
+    """Проверяет по данным каталога (поле combos / comboModes), есть ли у босса механика комбо."""
+    if not isinstance(boss_meta, dict):
+        return False
+    combos_map = boss_meta.get("combos") or boss_meta.get("comboModes")
+    if not isinstance(combos_map, dict) or not combos_map:
+        return False
+    if combo_mode is not None:
+        mk = normalize_combo_mode(combo_mode)
+        return bool(mk and mk in combos_map and isinstance(combos_map.get(mk), dict))
+    return any(
+        normalize_combo_mode(k) in VALID_COMBO_MODES and isinstance(v, dict)
+        for k, v in combos_map.items()
+    )
+
+
+def get_combo_supported_boss_ids() -> set[int]:
+    """Возвращает множество boss_id, у которых в каталоге игры реально есть механика комбо."""
+    from client.api.boss import FALLBACK_BOSSES, _load_bosses_catalog
+    catalog = _load_bosses_catalog() or FALLBACK_BOSSES
+    return {
+        int(b["id"])
+        for b in catalog
+        if isinstance(b, dict) and b.get("id") is not None and is_boss_combo_supported(b)
+    }
+
+
 def calculate_combo_cost_rubles(
     sequence: List[Any],
     melee_cooldowns: Optional[Dict[str, Any]] = None,
