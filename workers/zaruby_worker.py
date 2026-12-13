@@ -61,43 +61,80 @@ class ZarubyWorker:
                 started = False
                 safe_actions_done = 0
 
+                def _is_reward_pending_err(err_or_res: Any) -> bool:
+                    if isinstance(err_or_res, dict):
+                        err_code = str(err_or_res.get("error") or err_or_res.get("code") or "").lower()
+                        msg = str(err_or_res.get("message") or "").lower()
+                        return err_code == "reward_pending" or "reward_pending" in msg
+                    resp = getattr(err_or_res, "response", None)
+                    body = str(getattr(resp, "text", "") or "") if resp is not None else ""
+                    return "reward_pending" in f"{err_or_res} {body}".lower()
+
+                async def _claim_and_refresh(cur_parsed: Dict[str, Any]) -> Dict[str, Any]:
+                    nonlocal claimed
+                    c_res = await self.zaruby_api.claim_reward()
+                    claimed = True
+                    from bot.notifier import dispatch_notification
+                    await dispatch_notification(
+                        self.account_id,
+                        {
+                            "category": "business",
+                            "event_type": "zaruby_claim",
+                            "title": "Зарубы: награда собрана",
+                            "body": f"Режим: {cur_parsed['tier_title']}",
+                            "meta_json": c_res if isinstance(c_res, dict) else {},
+                        },
+                        db_engine=self.db_engine,
+                        notifier=self.notifier,
+                        state_hub=self.state_hub,
+                        tg_text=f"<b>Зарубы: награда собрана!</b>\nРежим: {cur_parsed['tier_title']}",
+                        config=config,
+                    )
+                    fresh_raw = await self.zaruby_api.get_state()
+                    return parse_zaruby_state(fresh_raw, config=config)
+
                 # 1. Забор награды за завершенный заруб
-                if parsed.get("pending_reward") or (
-                    parsed["active"] and (parsed["finished_success"] or parsed["finished_fail"] or parsed["seconds_left"] == 0)
-                ):
+                if parsed.get("pending_reward") or parsed.get("can_claim"):
                     try:
-                        c_res = await self.zaruby_api.claim_reward()
-                        claimed = True
-                        from bot.notifier import dispatch_notification
-                        await dispatch_notification(
-                            self.account_id,
-                            {
-                                "category": "business",
-                                "event_type": "zaruby_claim",
-                                "title": "Зарубы: награда собрана",
-                                "body": f"Режим: {parsed['tier_title']}",
-                                "meta_json": c_res if isinstance(c_res, dict) else {},
-                            },
-                            db_engine=self.db_engine,
-                            notifier=self.notifier,
-                            state_hub=self.state_hub,
-                            tg_text=f"<b>Зарубы: награда собрана!</b>\nРежим: {parsed['tier_title']}",
-                            config=config,
-                        )
-                        raw_st = await self.zaruby_api.get_state()
-                        parsed = parse_zaruby_state(raw_st, config=config)
+                        parsed = await _claim_and_refresh(parsed)
                     except GameMaintenanceError:
                         raise
                     except Exception as ce:
                         logger.warning("Zaruby claim error: %s", ce)
 
-                # 2. Старт нового заруба, если активного нет
+                # 2. Старт нового заруба, если активного нет (с автодобором reward_pending и 1 повтором)
                 if not parsed["active"]:
                     tier = str(getattr(config, "auto_zaruby_tier", "pacan") or "pacan")
-                    await self.zaruby_api.start_zarub(tier=tier)
-                    started = True
-                    raw_st = await self.zaruby_api.get_state()
-                    parsed = parse_zaruby_state(raw_st, config=config)
+                    for _attempt in range(2):
+                        try:
+                            s_res = await self.zaruby_api.start_zarub(tier=tier)
+                            if isinstance(s_res, dict) and s_res.get("success") is False and _is_reward_pending_err(s_res):
+                                if _attempt == 0:
+                                    parsed = await _claim_and_refresh(parsed)
+                                    continue
+                                logger.warning("Zaruby start вернул reward_pending после сбора награды.")
+                                break
+                            started = True
+                            raw_st = await self.zaruby_api.get_state()
+                            parsed = parse_zaruby_state(raw_st, config=config)
+                            break
+                        except GameMaintenanceError:
+                            raise
+                        except Exception as se:
+                            if _is_reward_pending_err(se) and _attempt == 0:
+                                logger.info("Zaruby start вернул reward_pending - забираем награду и повторяем старт.")
+                                try:
+                                    parsed = await _claim_and_refresh(parsed)
+                                    continue
+                                except GameMaintenanceError:
+                                    raise
+                                except Exception as ce:
+                                    logger.warning("Zaruby claim при reward_pending завершился ошибкой: %s", ce)
+                                    break
+                            if _is_reward_pending_err(se):
+                                logger.warning("Zaruby start повторно вернул reward_pending после сбора награды - пропуск тика.")
+                                break
+                            raise
 
                 # 3. Выполнение только safe_auto задач (без урона, платных и конфликта энергии)
                 for task in parsed.get("tasks") or []:

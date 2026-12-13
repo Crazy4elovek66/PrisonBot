@@ -824,6 +824,21 @@ def register_pending_auth_cleanup_job(scheduler: AsyncIOScheduler, db_engine: An
     return job_id
 
 
+DEFAULT_SCHEDULER_JOB_DEFAULTS: Dict[str, Any] = {
+    "coalesce": True,
+    "max_instances": 1,
+    "misfire_grace_time": 30,
+}
+
+
+def create_configured_scheduler(**kwargs: Any) -> AsyncIOScheduler:
+    """Создает AsyncIOScheduler с защитными job_defaults (coalesce=True, max_instances=1, misfire_grace_time=30)."""
+    merged_defaults = dict(DEFAULT_SCHEDULER_JOB_DEFAULTS)
+    if isinstance(kwargs.get("job_defaults"), dict):
+        merged_defaults.update(kwargs.pop("job_defaults"))
+    return AsyncIOScheduler(job_defaults=merged_defaults, **kwargs)
+
+
 def compute_midnight_auto_interactions_slot(account_id: int) -> tuple[int, int]:
     """Возвращает (minute, second) в окне 00:00:15..00:03:55 МСК для плавного старта авто-взаимодействий."""
     offset_sec = 15 + ((int(account_id) * 11) % 221)
@@ -1109,7 +1124,7 @@ def create_scheduler(
     status_guard_interval_minutes: int = 3,
 ) -> AsyncIOScheduler:
     """Создает и настраивает AsyncIOScheduler + SchedulerController для воркеров и фонового LiveStateHub."""
-    scheduler = AsyncIOScheduler()
+    scheduler = create_configured_scheduler()
     acc_id = routine_worker.account_id
     controller = SchedulerController(
         scheduler=scheduler,

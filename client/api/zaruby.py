@@ -211,7 +211,8 @@ def parse_zaruby_state(
 
     finished_success = bool(active.get("finishedSuccess")) if active else False
     finished_fail = bool(active.get("finishedFail")) if active else False
-    can_claim = bool(raw.get("pendingReward") or (active and (finished_success or finished_fail or (end_unix > 0 and seconds_left == 0))))
+    raw_pending = bool(raw.get("pendingReward") or raw.get("rewardPending") or raw.get("reward_pending"))
+    can_claim = bool(raw_pending or raw.get("canClaim") or (active and (finished_success or finished_fail or (end_unix > 0 and seconds_left == 0))))
 
     return {
         "active": bool(active),
@@ -239,7 +240,7 @@ def parse_zaruby_state(
         "need_xp": int(progress.get("need") or 100),
         "signets": int(balances.get("signet") or 0),
         "ore_signet": int(balances.get("ore_signet") or 0),
-        "pending_reward": raw.get("pendingReward"),
+        "pending_reward": raw_pending or raw.get("pendingReward"),
         "limits": raw.get("limits") or {},
         "modes": modes_list,
     }

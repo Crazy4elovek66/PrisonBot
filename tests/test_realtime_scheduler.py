@@ -82,3 +82,18 @@ async def test_zaruby_worker_respects_maintenance(monkeypatch):
     worker = ZarubyWorker(account_id=1, zaruby_api=zaruby_api, player_api=AsyncMock(), notifier=AsyncMock())
     await worker.run_cycle()
     zaruby_api.get_state.assert_not_called()
+
+
+def test_apscheduler_job_defaults_misfire_and_coalesce():
+    """AsyncIOScheduler создается с coalesce=True, max_instances=1 и misfire_grace_time >= 30."""
+    from core.scheduler import DEFAULT_SCHEDULER_JOB_DEFAULTS, create_configured_scheduler
+
+    assert DEFAULT_SCHEDULER_JOB_DEFAULTS["coalesce"] is True
+    assert DEFAULT_SCHEDULER_JOB_DEFAULTS["max_instances"] == 1
+    assert DEFAULT_SCHEDULER_JOB_DEFAULTS["misfire_grace_time"] >= 30
+
+    sched = create_configured_scheduler()
+    assert sched._job_defaults["coalesce"] is True
+    assert sched._job_defaults["max_instances"] == 1
+    assert sched._job_defaults["misfire_grace_time"] >= 30
+

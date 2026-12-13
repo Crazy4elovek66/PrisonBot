@@ -40,6 +40,8 @@ logger = logging.getLogger("workers.boss_worker")
 _TEMP_BUY_COOLDOWN: Dict[Tuple[int, int], float] = {}
 TEMP_BUY_COOLDOWN_SEC = 90.0
 _GUILD_REQUIRED_BOSS_MODES: Set[Tuple[int, str]] = set()
+_INSUFFICIENT_FUNDS_COOLDOWN: Dict[Tuple[int, int, str], Dict[str, Any]] = {}
+INSUFFICIENT_FUNDS_COOLDOWN_SEC = 300.0
 
 
 class BossSummonMixin:
@@ -435,6 +437,14 @@ class BossSummonMixin:
         now_msk: Optional[datetime] = None,
     ) -> None:
         """Персистентно блокирует докупку ключей для (boss_id, mode) до 00:00 МСК (Circuit Breaker)."""
+        if self._is_transient_or_race_reason(reason):
+            logger.info(
+                "Пропуск daily_blocklist_circuit_breaker для босса %s (%s): транзиентная ошибка (%s)",
+                boss_id,
+                mode,
+                str(reason or "")[:120],
+            )
+            return
         from core.admin_snapshot import sanitize_guard_reason
         ref_msk = now_msk or datetime.now(MSK_TZ)
         reg = self._get_daily_buy_blocklist(config, ref_msk)
@@ -469,12 +479,49 @@ class BossSummonMixin:
 
 
     @staticmethod
-    def _is_business_start_rejection(err: Exception) -> bool:
+    def _is_session_already_active_error(err_or_res: Any) -> bool:
+        """Определяет ошибку гонки состояния о том, что бой уже активен."""
+        if isinstance(err_or_res, dict):
+            code = str(err_or_res.get("code") or "").strip().lower()
+            msg = str(err_or_res.get("message") or err_or_res.get("error") or "").lower()
+            return code == "session_already_active" or "session already active" in msg or "already active" in msg
+        err_body = str(getattr(getattr(err_or_res, "response", None), "text", "") or "")
+        combined = f"{err_or_res} {err_body}".lower()
+        return "session already active" in combined or "already active" in combined
+
+    @classmethod
+    def _is_transient_or_race_reason(cls, reason: Any) -> bool:
+        low = str(reason or "").lower()
+        return any(
+            tok in low
+            for tok in (
+                "session already active",
+                "already active",
+                "pending_reward",
+                "reward not claimed",
+                "429",
+                "too many requests",
+                "timeout",
+                "timed out",
+            )
+        )
+
+    @classmethod
+    def _is_business_start_rejection(cls, err: Exception) -> bool:
         if isinstance(err, (asyncio.TimeoutError, httpx.TimeoutException, httpx.ConnectError)):
             return False
+        if cls._is_session_already_active_error(err) or cls._is_pending_reward_error(err):
+            return False
         if isinstance(err, httpx.HTTPStatusError) and err.response is not None:
+            if err.response.status_code == 429 or err.response.status_code >= 500:
+                return False
+            err_body = str(getattr(err.response, "text", "") or "")
+            if cls._is_transient_or_race_reason(f"{err} {err_body}"):
+                return False
             return err.response.status_code in (400, 403, 404, 409, 422)
         msg = str(err).lower()
+        if cls._is_transient_or_race_reason(msg):
+            return False
         return any(tok in msg for tok in ("лимит", "limit", "недоступ", "unavail", "cooldown", "кулдаун", "заблок", "locked", "daily"))
 
 
@@ -497,6 +544,27 @@ class BossSummonMixin:
             return err.response.status_code == 429 or err.response.status_code >= 500
         msg = str(err).lower()
         return any(tok in msg for tok in ("timeout", "429", "too many requests", "bad gateway", "service unavailable"))
+
+    def _read_fresh_hub_balance(self, currency: str, max_age_sec: float = 90.0) -> Optional[int]:
+        """Читает актуальный баланс из LiveStateHub['profile'], если срез моложе max_age_sec."""
+        try:
+            from core.state_hub import state_hub as _global_hub
+            hub = getattr(self, "state_hub", None) or _global_hub
+            if hub is None or not hasattr(hub, "get_slice"):
+                return None
+            entry = hub.get_slice(self.account_id, "profile")
+            if entry is None or not isinstance(getattr(entry, "data", None), dict):
+                return None
+            upd_dt = parse_iso_utc(getattr(entry, "updated_at", None))
+            if upd_dt is None or (datetime.now(timezone.utc) - upd_dt).total_seconds() > max_age_sec:
+                return None
+            p_data = entry.data
+            cur_map = p_data.get("currencies") or (p_data.get("player") or {}).get("currencies") or {}
+            if isinstance(cur_map, dict) and currency in cur_map:
+                return int(cur_map.get(currency) or 0)
+        except Exception:
+            return None
+        return None
 
     async def _fetch_player_init_safe(self, force: bool = False) -> Optional[Dict[str, Any]]:
         if not self.player_api or not hasattr(self.player_api, "init_player"):
@@ -633,20 +701,37 @@ class BossSummonMixin:
             ),
         )
 
-        cur_balance: Optional[int] = None
-        init_data = await self._fetch_player_init_safe(force=False)
-        if isinstance(init_data, dict):
-            cur_map = init_data.get("currencies") or {}
-            if currency in cur_map:
-                cur_balance = int(cur_map.get(currency) or 0)
+        required_total = total_cost + min_reserve
+        hub_balance = self._read_fresh_hub_balance(currency, max_age_sec=90.0)
 
+        if_cd_key = (int(self.account_id), int(target_boss_id), str(currency))
+        if_cd_entry = _INSUFFICIENT_FUNDS_COOLDOWN.get(if_cd_key)
+        now_mono = time.monotonic()
+        if if_cd_entry and float(if_cd_entry.get("until") or 0.0) > now_mono:
+            prev_req = int(if_cd_entry.get("required") or 0)
+            if required_total < prev_req or (hub_balance is not None and hub_balance >= required_total):
+                _INSUFFICIENT_FUNDS_COOLDOWN.pop(if_cd_key, None)
+            else:
+                cached_have = hub_balance if hub_balance is not None else if_cd_entry.get("last_balance")
+                return _fail(
+                    f"insufficient_funds (currency={currency}, have={cached_have}, need={total_cost}, reserve={min_reserve}, cached=True)"
+                )
+
+        cur_balance: Optional[int] = hub_balance
         if cur_balance is None:
+            init_data = await self._fetch_player_init_safe(force=False)
+            if isinstance(init_data, dict):
+                cur_map = init_data.get("currencies") or {}
+                if currency in cur_map:
+                    cur_balance = int(cur_map.get(currency) or 0)
+
+        if cur_balance is None and isinstance(bootstrap, dict):
             boot_cur = bootstrap.get("currencies") or (bootstrap.get("player") or {}).get("currencies") or {}
             if currency in boot_cur:
                 cur_balance = int(boot_cur.get(currency) or 0)
 
-        # Если баланс по кэшу/bootstrap недостаточен или отсутствует - делаем 1 свежий запрос init_player(force=True)
-        needs_fresh = cur_balance is None or cur_balance < total_cost or (cur_balance - total_cost) < min_reserve
+        # Если баланс отсутствует или не хватает по кэшу без свежего среза - делаем не более 1 init_player(force=True) за цикл
+        needs_fresh = cur_balance is None or (hub_balance is None and (cur_balance < total_cost or (cur_balance - total_cost) < min_reserve))
         already_fresh = bool(fresh_balance_state and fresh_balance_state.get("checked"))
         if needs_fresh and not already_fresh and self.player_api and hasattr(self.player_api, "init_player"):
             if fresh_balance_state is not None:
@@ -661,11 +746,17 @@ class BossSummonMixin:
 
         # All-or-Nothing: если баланса не хватает на ВСЕ недостающие ключи (или нарушается резерв) - покупаем 0
         if cur_balance is None or cur_balance < total_cost or (cur_balance - total_cost) < min_reserve:
+            _INSUFFICIENT_FUNDS_COOLDOWN[if_cd_key] = {
+                "until": time.monotonic() + INSUFFICIENT_FUNDS_COOLDOWN_SEC,
+                "required": required_total,
+                "last_balance": cur_balance,
+            }
             reason = f"insufficient_funds (currency={currency}, have={cur_balance}, need={total_cost}, reserve={min_reserve})"
             logger.info(
                 f"Автодокуп ключей (босс ID={target_boss_id} {spec['name']}): пропуск - {reason}"
             )
             return _fail(reason)
+        _INSUFFICIENT_FUNDS_COOLDOWN.pop(if_cd_key, None)
 
         if cycle_bought_keys is not None:
             cycle_bought_keys.add((target_boss_id, mode_key))
@@ -1085,10 +1176,14 @@ class BossSummonMixin:
 
                 if not preset_summoned:
                     if preset_err is None:
+                        if self._is_session_already_active_error(preset_reject_msg):
+                            logger.info("Пресет '%s': бой уже активен (Session already active) - выход без блок-листа.", active_preset.name)
+                            refreshed = await self._fetch_bootstrap_ready()
+                            return False, refreshed, active_preset
                         if is_not_in_guild_error(preset_reject_msg):
                             mark_account_not_in_guild(self.account_id)
                             _GUILD_REQUIRED_BOSS_MODES.add((b_id_int, b_mode_key))
-                        elif not self._is_pending_reward_error(preset_reject_msg):
+                        elif not self._is_pending_reward_error(preset_reject_msg) and not self._is_transient_or_race_reason(preset_reject_msg):
                             await self._record_daily_buy_block(
                                 config,
                                 b_id_int,
@@ -1102,6 +1197,10 @@ class BossSummonMixin:
                         )
                         continue
                     err = preset_err
+                    if self._is_session_already_active_error(err):
+                        logger.info("Пресет '%s': бой уже активен (Session already active) - выход без блок-листа.", active_preset.name)
+                        refreshed = await self._fetch_bootstrap_ready()
+                        return False, refreshed, active_preset
                     if is_not_in_guild_error(err):
                         mark_account_not_in_guild(self.account_id)
                         _GUILD_REQUIRED_BOSS_MODES.add((b_id_int, b_mode_key))
@@ -1397,6 +1496,14 @@ class BossSummonMixin:
                         refreshed = await self._fetch_bootstrap_ready()
                         return True, refreshed, active_preset
                     err_msg_s = str((summon_res or {}).get("message") or (summon_res or {}).get("error") or "start_battle_rejected")
+                    if self._is_session_already_active_error(summon_res) or self._is_session_already_active_error(err_msg_s):
+                        logger.info(
+                            "Авто-призыв босса ID=%s (%s): бой уже активен (Session already active) - выход без блок-листа.",
+                            b_id_int,
+                            b_name,
+                        )
+                        refreshed = await self._fetch_bootstrap_ready()
+                        return False, refreshed, active_preset
                     if is_not_in_guild_error(err_msg_s):
                         mark_account_not_in_guild(self.account_id)
                         _GUILD_REQUIRED_BOSS_MODES.add((b_id_int, b_mode_key))
@@ -1425,6 +1532,14 @@ class BossSummonMixin:
                     )
                 except Exception as err:
                     err_body_s = str(getattr(getattr(err, "response", None), "text", "") or "")
+                    if self._is_session_already_active_error(err):
+                        logger.info(
+                            "Авто-призыв босса ID=%s (%s): бой уже активен (Session already active) - выход без блок-листа.",
+                            b_id_int,
+                            b_name,
+                        )
+                        refreshed = await self._fetch_bootstrap_ready()
+                        return False, refreshed, active_preset
                     if is_not_in_guild_error(err):
                         mark_account_not_in_guild(self.account_id)
                         _GUILD_REQUIRED_BOSS_MODES.add((b_id_int, b_mode_key))

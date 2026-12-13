@@ -6,6 +6,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import random
+import time
+import weakref
 import httpx
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, Optional
@@ -32,6 +35,21 @@ async def _fetch_rubles_safe(player_api: Any) -> Optional[int]:
 
 
 _MEM_GOAT_NOTIFIED: Dict[int, bool] = {}
+_MEM_GOAT_LAST_SENT: Dict[int, tuple[float, str]] = {}
+_MEM_GOAT_LOCKS: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, Dict[int, asyncio.Lock]]" = weakref.WeakKeyDictionary()
+
+
+def _get_goat_notify_lock(account_id: int) -> asyncio.Lock:
+    loop = asyncio.get_running_loop()
+    per_loop = _MEM_GOAT_LOCKS.get(loop)
+    if per_loop is None:
+        per_loop = {}
+        _MEM_GOAT_LOCKS[loop] = per_loop
+    lock = per_loop.get(account_id)
+    if lock is None:
+        lock = asyncio.Lock()
+        per_loop[account_id] = lock
+    return lock
 
 
 async def notify_fartovy_goat_bonus_if_needed(
@@ -48,6 +66,26 @@ async def notify_fartovy_goat_bonus_if_needed(
     через dispatch_notification (Telegram + WebApp). При active -> inactive сбрасывает флаг.
     Возвращает True, если уведомление было отправлено в этом вызове.
     """
+    async with _get_goat_notify_lock(account_id):
+        return await _notify_fartovy_goat_bonus_locked(
+            account_id,
+            payload,
+            db_engine=db_engine,
+            notifier=notifier,
+            state_hub=state_hub,
+            config=config,
+        )
+
+
+async def _notify_fartovy_goat_bonus_locked(
+    account_id: int,
+    payload: Any,
+    *,
+    db_engine: Optional[Any] = None,
+    notifier: Optional[Any] = None,
+    state_hub: Optional[Any] = None,
+    config: Optional[Any] = None,
+) -> bool:
     from bot.notifier import dispatch_notification, format_fartovy_goat_bonus_telegram_message
 
     active, details = is_fartovy_goat_bonus_active(payload)
@@ -70,6 +108,7 @@ async def notify_fartovy_goat_bonus_if_needed(
         was_notified = bool(getattr(config, "fartovy_goat_bonus_notified", False))
 
     if not active:
+        _MEM_GOAT_LAST_SENT.pop(account_id, None)
         if was_notified or _MEM_GOAT_NOTIFIED.get(account_id, False):
             _MEM_GOAT_NOTIFIED[account_id] = False
             if config is not None:
@@ -89,11 +128,14 @@ async def notify_fartovy_goat_bonus_if_needed(
                     pass
         return False
 
-    if was_notified:
+    bonus_id_str = str(details.get("bonus_id") or "")
+    last_sent = _MEM_GOAT_LAST_SENT.get(account_id)
+    if was_notified or (last_sent is not None and (time.monotonic() - last_sent[0]) < 60.0 and last_sent[1] == bonus_id_str):
         _MEM_GOAT_NOTIFIED[account_id] = True
         return False
 
     _MEM_GOAT_NOTIFIED[account_id] = True
+    _MEM_GOAT_LAST_SENT[account_id] = (time.monotonic(), bonus_id_str)
     if config is not None:
         try:
             config.fartovy_goat_bonus_notified = True
@@ -233,7 +275,7 @@ class FartovyWorker:
                             for bid in (st.get("unopened_bonus_box_ids") or [])
                             if int(bid) not in opened_box_ids
                         ]
-                        if not unopened_ids and st["bonus_boxes_remaining"] > 0:
+                        if not unopened_ids and (st["bonus_boxes_remaining"] > 0 or bonus_sync_retries > 0):
                             unopened_ids = [bid for bid in (1, 2, 3, 4) if bid not in opened_box_ids]
 
                         target_box_id: Optional[int] = unopened_ids[0] if unopened_ids else None
@@ -244,19 +286,27 @@ class FartovyWorker:
                             else:
                                 box_res = await self.fartovy_api.open_bonus_box(side="left", super_game=True)
                         except httpx.HTTPStatusError as box_err:
+                            sc = box_err.response.status_code if box_err.response is not None else 0
                             err_txt = str(getattr(box_err.response, "text", "") or box_err).lower()
+                            if sc == 429:
+                                logger.warning("Фартовый: HTTP 429 при открытии бонусного ящика, завершаем цикл.")
+                                break
                             if "open_all_bonus_boxes_first" in err_txt:
                                 bonus_sync_retries += 1
-                                if bonus_sync_retries <= 2:
+                                if bonus_sync_retries <= 4:
                                     logger.debug("Фартовый: нужно сначала открыть обычные коробки, перечитываем состояние.")
+                                    if self.enable_jitter:
+                                        await asyncio.sleep(random.uniform(0.6, 1.0))
                                     continue
                                 logger.debug("Фартовый: бонус-игра требует закрытия коробок (%s), завершение цикла.", err_txt[:120])
                                 break
-                            if box_err.response is not None and box_err.response.status_code == 400:
+                            if sc == 400:
                                 if target_box_id is not None:
                                     opened_box_ids.add(target_box_id)
                                     bonus_sync_retries += 1
                                     if bonus_sync_retries <= 4:
+                                        if self.enable_jitter:
+                                            await asyncio.sleep(random.uniform(0.6, 1.0))
                                         continue
                                 logger.debug("Фартовый: бонус-игра требует закрытия шага (%s), завершение цикла.", err_txt[:120])
                                 break
@@ -274,7 +324,7 @@ class FartovyWorker:
                                 send_tg=False,
                             )
                         if self.enable_jitter:
-                            await asyncio.sleep(0.8)
+                            await asyncio.sleep(random.uniform(0.6, 1.0))
                         continue
 
                     # 2. Фриспины «Колокол воли» или зеленые спички

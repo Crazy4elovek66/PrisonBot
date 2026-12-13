@@ -186,3 +186,72 @@ async def test_exchange_collection_uses_player_vparit_without_dead_404_fallback(
     assert len(posted) == 1
     assert posted[0][0] == "/api/collection/player/vparit"
     assert posted[0][1] == {"collectionId": 15, "prisonId": 4, "userId": 777123}
+
+
+@pytest.mark.asyncio
+async def test_fartovy_goat_bonus_dedup_and_open_box_pause(monkeypatch):
+    """Уведомление о бонусе Козел не дублируется при параллельных/повторных вызовах, а между open-box выдерживается пауза."""
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    import workers.fartovy_worker as fw_mod
+    from workers.fartovy_worker import FartovyWorker, _MEM_GOAT_LAST_SENT, _MEM_GOAT_NOTIFIED, notify_fartovy_goat_bonus_if_needed
+
+    _MEM_GOAT_NOTIFIED.pop(44, None)
+    _MEM_GOAT_LAST_SENT.pop(44, None)
+
+    sent_notifs = []
+
+    async def _fake_dispatch(acc_id, notif, **kwargs):
+        sent_notifs.append(notif["title"])
+
+    import bot.notifier as notifier_mod
+    monkeypatch.setattr(notifier_mod, "dispatch_notification", _fake_dispatch)
+
+    payload = {"bonusActive": True, "bonusBoxesRemaining": 2, "bonusSessionId": "goat_44"}
+    cfg = SimpleNamespace(is_paused=False, sleep_mode_enabled=False, auto_fartovy_enabled=True, fartovy_goat_bonus_notified=False)
+    r1, r2 = await asyncio.gather(
+        notify_fartovy_goat_bonus_if_needed(44, payload, config=cfg),
+        notify_fartovy_goat_bonus_if_needed(44, payload, config=cfg),
+    )
+    assert [r1, r2].count(True) == 1
+    assert len(sent_notifs) == 1
+
+    sleeps = []
+
+    async def _fake_sleep(sec):
+        sleeps.append(sec)
+
+    monkeypatch.setattr(fw_mod.asyncio, "sleep", _fake_sleep)
+    monkeypatch.setattr(fw_mod, "get_game_guard_state", AsyncMock(return_value={"guard_tripped": False}))
+
+    states = [
+        {"bonusActive": True, "bonusBoxes": [False, False, True, True], "bonusBoxesRemaining": 2, "greenMatches": 0},
+        {"bonusActive": True, "bonusBoxes": [True, False, True, True], "bonusBoxesRemaining": 1, "greenMatches": 0},
+        {"bonusActive": False, "bonusBoxes": [True, True, True, True], "bonusBoxesRemaining": 0, "greenMatches": 0},
+    ]
+    idx = 0
+
+    async def _get_state():
+        nonlocal idx
+        s = states[min(idx, len(states) - 1)]
+        idx += 1
+        return s
+
+    worker = FartovyWorker(
+        account_id=44,
+        fartovy_api=SimpleNamespace(
+            get_state=AsyncMock(side_effect=_get_state),
+            open_bonus_box=AsyncMock(return_value={"success": True, "data": {"win": 5}}),
+        ),
+        player_api=SimpleNamespace(init_player=AsyncMock(return_value={"currencies": {"rubles": 100}})),
+        enable_jitter=True,
+    )
+    res = await worker.run_cycle(config=cfg)
+    assert res["bonuses_triggered"] == 2
+    assert len(sleeps) >= 2
+    assert all(0.6 <= s <= 1.0 for s in sleeps)
+
+    _MEM_GOAT_NOTIFIED.pop(44, None)
+    _MEM_GOAT_LAST_SENT.pop(44, None)
+

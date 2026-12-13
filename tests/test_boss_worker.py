@@ -4426,3 +4426,144 @@ async def test_manual_boss_start_inflight_lock_and_wardrobe_error_message(monkey
         bosses_router._MANUAL_BOSS_START_LAST_TS.clear()
         await dispose_test_pg_engine(engine)
 
+
+@pytest.mark.asyncio
+async def test_insufficient_funds_hub_balance_and_ttl_skips_player_init():
+    """При insufficient_funds повторный тик в пределах TTL не дергает player/init, а при росте баланса в StateHub автодокуп срабатывает."""
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from core.state_hub import LiveStateHub
+    from workers.boss_worker import BossWorker
+    from workers.boss.summon import _INSUFFICIENT_FUNDS_COOLDOWN
+
+    _INSUFFICIENT_FUNDS_COOLDOWN.clear()
+    hub = LiveStateHub()
+    hub.update_slice(77, "profile", {"currencies": {"rubles": 105}})
+
+    init_calls = 0
+
+    async def _init_player(force=False):
+        nonlocal init_calls
+        init_calls += 1
+        return {"currencies": {"rubles": 105}}
+
+    buy_calls = 0
+
+    async def _buy_key(boss_id):
+        nonlocal buy_calls
+        buy_calls += 1
+        return {"success": True}
+
+    worker = BossWorker(
+        account_id=77,
+        boss_api=SimpleNamespace(buy_key=AsyncMock(side_effect=_buy_key)),
+        player_api=SimpleNamespace(init_player=AsyncMock(side_effect=_init_player)),
+        db_engine=None,
+        state_hub=hub,
+        enable_jitter=False,
+    )
+    cfg = SimpleNamespace(
+        boss_auto_buy_keys=True,
+        boss_auto_buy_keys_ids="[3]",
+        boss_auto_buy_min_rubles=300,
+        boss_auto_buy_min_paper=0,
+        boss_buy_blocklist={},
+    )
+    b_meta = {
+        "id": 3,
+        "name": "Махно",
+        "requiredKeyBossId": 2,
+        "requiredKeysCount": 1,
+        "ownedKeysCount": 0,
+        "missingKeysCount": 1,
+        "dailyLimit": 7,
+        "dailyWins": 0,
+    }
+    boot = {"playerStats": {"keys": {"2": 0}, "dailyWins": {"3": 0}}}
+
+    ok1 = await worker._maybe_auto_buy_keys_for_boss(cfg, dict(b_meta), boot, mode="pacansky")
+    assert ok1 is False
+    assert "insufficient_funds" in worker._last_buy_skip_reason
+    assert init_calls == 0  # свежий баланс взят из LiveStateHub["profile"] без player/init
+
+    ok2 = await worker._maybe_auto_buy_keys_for_boss(cfg, dict(b_meta), boot, mode="pacansky")
+    assert ok2 is False
+    assert "cached=True" in worker._last_buy_skip_reason
+    assert init_calls == 0
+    assert buy_calls == 0
+
+    # Баланс в StateHub вырос выше reserve + need -> кулдаун сбрасывается и ключ покупается
+    hub.update_slice(77, "profile", {"currencies": {"rubles": 500}})
+    ok3 = await worker._maybe_auto_buy_keys_for_boss(cfg, dict(b_meta), boot, mode="pacansky")
+    assert ok3 is True, f"skip_reason={getattr(worker, '_last_buy_skip_reason', '')}"
+    assert buy_calls == 1
+    assert init_calls == 0
+    _INSUFFICIENT_FUNDS_COOLDOWN.clear()
+
+
+@pytest.mark.asyncio
+async def test_session_already_active_does_not_trigger_daily_blocklist():
+    """Ошибка 400 Session already active при start-attack не заносит босса в daily_blocklist_circuit_breaker и завершает цикл призыва."""
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from sqlalchemy import select
+    from core.database import init_db, get_session
+    from core.models import ActionLog, BotConfig
+    from workers.boss_worker import BossWorker
+
+    engine = await create_test_pg_engine()
+    await init_db(engine)
+    await ensure_test_account(engine, 18)
+
+    try:
+        async with get_session(engine) as session:
+            session.add(
+                BotConfig(
+                    account_id=18,
+                    auto_boss_enabled=True,
+                    boss_targets=[
+                        {"bossId": 1, "mode": "pacansky", "limit": 7},
+                        {"bossId": 2, "mode": "pacansky", "limit": 7},
+                    ],
+                )
+            )
+            await session.commit()
+
+        started_ids = []
+
+        async def _start_battle(boss_id, mode="pacansky", **kwargs):
+            started_ids.append(boss_id)
+            req = httpx.Request("POST", "https://game.test/api/boss/start-attack")
+            resp = httpx.Response(400, json={"success": False, "message": "Session already active"}, request=req)
+            raise httpx.HTTPStatusError("400 Session already active", request=req, response=resp)
+
+        boss_api = SimpleNamespace(
+            get_bootstrap=AsyncMock(return_value={"state": "idle", "playerStats": {"dailyWins": {}}}),
+            get_all_bosses=AsyncMock(
+                return_value=[
+                    {"id": 1, "name": "Кирпич", "dailyLimit": 7, "modes": {"pacansky": {"hp": 1000}}},
+                    {"id": 2, "name": "Сизый", "dailyLimit": 7, "modes": {"pacansky": {"hp": 1000}}},
+                ]
+            ),
+            get_weapons=AsyncMock(return_value={}),
+            start_battle=AsyncMock(side_effect=_start_battle),
+        )
+        worker = BossWorker(account_id=18, boss_api=boss_api, player_api=SimpleNamespace(), db_engine=engine, enable_jitter=False)
+        await worker.run_cycle()
+
+        # Остановился сразу на первом запущенном боссе, не пытаясь призывать остальных
+        assert len(started_ids) == 1
+
+        async with get_session(engine) as session:
+            cfg = (await session.execute(select(BotConfig).where(BotConfig.account_id == 18))).scalar_one()
+            assert not ((cfg.boss_buy_blocklist or {}).get("blocked"))
+            breakers = (
+                await session.execute(
+                    select(ActionLog).where(ActionLog.account_id == 18, ActionLog.action_type == "boss_buy_circuit_breaker")
+                )
+            ).scalars().all()
+            assert breakers == []
+    finally:
+        await dispose_test_pg_engine(engine)
+
+

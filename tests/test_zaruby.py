@@ -178,3 +178,44 @@ console.log('ZARUBY_JS_OK');
 """
     res = subprocess.run(["node"], input=script, capture_output=True, text=True, check=True)
     assert "ZARUBY_JS_OK" in res.stdout
+
+
+@pytest.mark.asyncio
+async def test_zaruby_worker_reward_pending_claims_and_retries_once():
+    """При 400 reward_pending на /api/zaruba/start ZarubyWorker собирает награду и повторяет start ровно 1 раз."""
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    import httpx
+    from workers.zaruby_worker import ZarubyWorker
+
+    start_calls = 0
+    claim_calls = 0
+
+    async def _start_zarub(tier="pacan"):
+        nonlocal start_calls
+        start_calls += 1
+        if start_calls == 1:
+            req = httpx.Request("POST", "https://game.test/api/zaruba/start")
+            resp = httpx.Response(400, json={"error": "reward_pending"}, request=req)
+            raise httpx.HTTPStatusError("400 reward_pending", request=req, response=resp)
+        return {"success": True}
+
+    async def _claim_reward():
+        nonlocal claim_calls
+        claim_calls += 1
+        return {"success": True}
+
+    zaruby_api = SimpleNamespace(
+        get_state=AsyncMock(return_value={"active": None, "pendingReward": False, "modes": []}),
+        start_zarub=AsyncMock(side_effect=_start_zarub),
+        claim_reward=AsyncMock(side_effect=_claim_reward),
+    )
+    worker = ZarubyWorker(account_id=91, zaruby_api=zaruby_api, player_api=AsyncMock(), notifier=AsyncMock())
+    cfg = SimpleNamespace(is_paused=False, sleep_mode_enabled=False, auto_zaruby_enabled=True, auto_zaruby_tier="pacan")
+
+    res = await worker.run_cycle(config=cfg)
+    assert claim_calls == 1
+    assert start_calls == 2
+    assert res["claimed"] is True
+    assert res["started"] is True
+

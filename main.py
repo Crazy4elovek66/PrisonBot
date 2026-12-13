@@ -197,10 +197,10 @@ async def run_bot(once_mode: bool = False) -> None:
         logger.info("Одиночный прогон завершен.")
         return
 
-    from apscheduler.schedulers.asyncio import AsyncIOScheduler
+    from core.scheduler import create_configured_scheduler
     from core.module_registry import module_registry
 
-    scheduler = AsyncIOScheduler()
+    scheduler = create_configured_scheduler()
     lifecycle_manager = AccountLifecycleManager(
         scheduler=scheduler,
         db_engine=db_engine,
