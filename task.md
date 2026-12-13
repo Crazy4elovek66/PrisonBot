@@ -1,81 +1,160 @@
-# ТЕХНИЧЕСКОЕ ЗАДАНИЕ: ИСПРАВЛЕНИЕ ПАДЕНИЯ ТЕСТА `test_webapp_open_tracking_admin_format_and_inline_inputs` В CI (403 FORBIDDEN ПРИ ПУСТОМ `WEB_ADMIN_TOKEN`)
+# ТЕХНИЧЕСКОЕ ЗАДАНИЕ: УСТРАНЕНИЕ ПОЛНОЧНОГО ШТОРМА `/api/interaction/perform`, ОБРАБОТКА `PENDING_REWARD` В ПРЕСЕТАХ И ЗАЩИТА ОТ СПАМА БРИГАДНЫХ БОССОВ
 
-Ты выступаешь в роли Senior Principal Python & QA инженера (Python 3.11 / FastAPI / Pytest / PostgreSQL 18).
+Ты выступаешь в роли Senior Principal Backend & Reliability инженера (Python 3.11 / FastAPI / APScheduler / SQLAlchemy 2.0 Async / PostgreSQL 18 / Vanilla JS / Pytest).
 
-**Контекст текущего состояния (`Общак Бот`, GitHub Actions CI упал с `1 failed, 749 passed`):**
-- В GitHub Actions упал новый тест `tests/test_admin_panel.py::test_webapp_open_tracking_admin_format_and_inline_inputs` на строке `802`:
-  ```python
-  headers = {"X-Admin-Token": settings.WEB_ADMIN_TOKEN}
-  ...
-  r_acc = await client.get("/api/v1/admin/accounts", headers=headers)
-  assert r_acc.status_code == 200  # -> 403 Forbidden
-  ```
-- **Первопричина:** локально у разработчика в `.env` задан `WEB_ADMIN_TOKEN`, поэтому `headers = {"X-Admin-Token": settings.WEB_ADMIN_TOKEN}` проходил. В GitHub Actions `.env` отсутствует и `settings.WEB_ADMIN_TOKEN` пуст (или не задан), из-за чего проверка `X-Admin-Token` в админском API закономерно возвращает `403 Forbidden`.
-- Все остальные `749` тестов в CI прошли успешно.
+**Контекст текущего состояния (`Общак Бот`, `v3.31.8`, PostgreSQL 18.7, `750 passed`, 21 активный аккаунт на VPS 1 vCPU / 2 ГБ RAM, релиз сразу в прод `<!-- bump: patch -->`):**
+- По итогам суточного диагностического слепка (`00:03 МСК 13.12.2026`) система в целом стабильна (успешность `99.4%`, все 8 предохранителей `OK`, утечек памяти нет, поэтапный порядок автоатаки боссов работает корректно), но выявлены 4 конкретных дефекта надежности:
+  1. **Полночный шторм `00:00 МСК` (CPU `96.6%`, `449` активных задач, `427` ошибок `HTTP 400` и `148` ошибок `HTTP 429` на `/api/interaction/perform` за 3.5 минуты, плюс `12` ошибок `429` на `/api/player/init`):**
+     - У всех активных аккаунтов cron-задача `Daily Auto Interactions` стартует почти синхронно в узком 10-секундном окне (`00:00:10-00:00:19 МСК`), одновременно засыпая сервер игры запросами.
+     - Цикл авто-взаимодействий (`Качать бицуху`, `Кидать дрожжи` и т.д.) **не останавливается** при получении `HTTP 400 Bad Request` (лимит/нехватка энергии) и продолжает долбить сервер сотнями лишних запросов подряд.
+  2. **Пропуск шага пресета при `PENDING_REWARD` (`workers/boss_worker.py`):**
+     - В `00:01:31` пресет `'Тч'` попытался призвать босса до сбора награды за прошлый бой, получил `HTTP 400` (`{"success":false,"code":"PENDING_REWARD","message":"Reward not claimed"}`) и пропустил шаг пресета вместо того, чтобы сначала забрать награду и повторить призыв.
+  3. **Минутный спам бригадных боссов у аккаунтов без бригады (`workers/boss_worker.py`, `client/api/boss.py`):**
+     - На аккаунте `#65` 16 раз подряд каждую минуту (`16:44-16:57`) срабатывал `boss_buy_circuit_breaker` с ошибкой `HTTP 400: Для атаки этого босса нужно состоять в бригаде` - воркер не кэшировал отсутствие бригады для боссов и продолжал пытаться докупить ключ/начать бой.
+  4. **Защита ручного запуска босса от серии кликов и корректное сообщение ошибки `wardrobe_equip_tattoo_set` (`web/routers/bosses.py`, `web/routers/wardrobe.py`, `web/static/js/bosses.js`):**
+     - Аккаунт `#88` за 14 секунд (`21:58:41-21:58:55`) отправил серию ручных `manual_boss_start`, наловив `9` ошибок `Session already active` и `12` ошибок `HTTP 429`.
+     - В `22:41` ошибка `wardrobe_equip_tattoo_set` записалась в `ActionLog` с текстом `"HTTP 200"` (не извлечена реальная причина из JSON-ответа при `success: false`).
 
 **Жесткие ограничения:**
-- Исправить **только** тест `tests/test_admin_panel.py` (не ослаблять безопасность админского API в продакшн-коде!).
-- Проверить, как авторизуются остальные тесты в `tests/test_admin_panel.py` (например, временное задание `settings.WEB_ADMIN_TOKEN` в `try/finally` или `monkeypatch`, либо стандартный хелпер авторизации суперадмина) и привести `test_webapp_open_tracking_admin_format_and_inline_inputs` к тому же надежному паттерну.
-- Обязательно воспроизвести и проверить прохождение теста при **пустом** `WEB_ADMIN_TOKEN=""` в окружении (имитация GitHub Actions CI).
-- Файлы `RELEASE_NOTES.md` и `version.json` **НЕ изменять**.
+- **Никаких прокси-модулей** - решать все строго за счет архитектурного сглаживания расписания, fail-fast прерывания циклов и кэширования отказов.
+- **Многопользовательская изоляция:** джиттер расписания, кэш `not_in_guild`, lock ручного запуска босса и лимиты авто-взаимодействий строго per-account (`account_id`).
+- **Бережность к VPS (1 vCPU / 2 ГБ RAM):** не увеличивать количество фоновых задач и не плодить дополнительные HTTP-запросы к игровому серверу.
+- **Бюджет строк `web/static/app.js`:** строго `< 1200` строк.
+- В админ-панели строго **0 эмодзи** (`test_release_notes_neutral_and_admin_zero_emoji`).
+- Проверить синтаксис всех измененных JS-файлов через `node --check`.
+- Файл `version.json` **НЕ изменять**.
 - **НЕ выполнять** `git commit`, `git push` и правки на VPS.
+- В `RELEASE_NOTES.md` (`<!-- bump: patch -->`) и рекомендованном commit-сообщении использовать нейтральные русскоязычные формулировки (без технического жаргона, без слов с подстрокой «лог» и без длинного тире).
 - Во всех файлах, комментариях и текстах использовать обычный дефис `-` вместо длинного тире.
 
 ---
 
 ## 1. ЦЕЛЬ И БИЗНЕС-ТРЕБОВАНИЯ
 
-1. Открыть `tests/test_admin_panel.py` и посмотреть, как другие тесты в этом файле настраивают админскую авторизацию для `/api/v1/admin/accounts` (чтобы не зависеть от локального `.env`).
-2. Исправить `test_webapp_open_tracking_admin_format_and_inline_inputs`:
-   - Гарантировать валидную админскую авторизацию независимо от внешнего окружения (например, через временную подмену `settings.WEB_ADMIN_TOKEN = "test-admin-token-ci"` с восстановлением исходного значения в `finally`, либо через стандартный токен/сессию суперадмина из того же файла).
-   - Убедиться, что тест не оставляет после себя измененный `settings.WEB_ADMIN_TOKEN` для последующих тестов.
+### 1.1. Сглаживание полночного запуска и fail-fast остановка `/api/interaction/perform` (`core/scheduler.py`, `workers/routine_worker.py`, `client/api/player.py`)
+1. **Детерминированный разброс полуночных cron-задач по `account_id` (`core/scheduler.py`):**
+   - Для `Daily Auto Interactions` расширить окно старта с 10 секунд (`00:00:10-00:00:19`) до **3-4 минут** (например, детерминированный сдвиг от `00:00:15` до `00:03:55 МСК` по формуле на базе `account_id`, вычисляя `minute` и `second` cron-триггера так, чтобы аккаунты стартовали равномерно с шагом ~10-15 секунд друг от друга).
+   - Для остальных полночных cron-задач (сбор туалетной бумаги, отправка подогревов и др., вызывающих `/api/player/init` в `00:00-00:01 МСК`) также обеспечить детерминированный per-account разброс (`0..59` секунд), чтобы убрать всплеск `HTTP 429` на `/api/player/init`.
+   - Проверить, чтобы существующий лимит параллельных тяжелых циклов (или легкий `asyncio.Semaphore`, например на `3-4` одновременных запуска `Daily Auto Interactions`) не позволял всем 20+ аккаунтам одновременно бить `/api/interaction/perform`.
+2. **Мгновенный выход при `HTTP 400` и мягкий темп в цикле авто-взаимодействий (`workers/routine_worker.py` / `client/api/player.py`):**
+   - Найти цикл отправки `POST /api/interaction/perform` (`Качать бицуху`, `Кидать дрожжи` и смежные действия).
+   - При получении **первого же `HTTP 400 Bad Request`** (достигнут лимит, нет энергии, действие недоступно) **немедленно прерывать цикл** для текущего действия (устанавливать `limit_reached = True` или корректно завершать серию), не отправляя оставшиеся сотни запросов.
+   - При получении серии `HTTP 429` (например, `>= 3` раза подряд в рамках одного цикла) аккуратно завершать текущий цикл (до следующего планового прогона), а не сжигать CPU и ретраи.
+   - Убедиться, что между запросами `/api/interaction/perform` внутри цикла есть минимальная пауза (`0.25-0.35с`), чтобы не провоцировать серверный rate-limit `Too many requests. Slow down.`.
+
+### 1.2. Автосбор `PENDING_REWARD` в пресетах боссов (`workers/boss_worker.py`)
+1. Проверить логику выполнения шага пресета в `workers/boss_worker.py`:
+   - Перед вызовом `start_attack` проверять наличие несобранной награды (`pendingClaim` / `pending_reward`) из `bootstrap` и забирать ее штатным методом сбора награды (как это уже делается в основном цикле `BossWorker`).
+   - Если `POST /api/boss/start-attack` все равно вернул `HTTP 400` с кодом `PENDING_REWARD` или текстом `"Reward not claimed"`:
+     - НЕ пропускать шаг пресета сразу;
+     - запросить актуальный `bootstrap`, забрать ожидающую награду (`claim_reward`) и выполнить **ровно 1 повторную попытку** запуска этого же шага пресета;
+     - только если награды нет или повторная попытка снова не удалась - штатно пропустить шаг без зацикливания.
+
+### 1.3. Кэширование `not_in_guild` и пропуск бригадных боссов без спама (`workers/boss_worker.py`, `client/api/boss.py`)
+1. Проверить, как в `workers/boss_worker.py` и `client/api/boss.py` обрабатывается ошибка `HTTP 400: Для атаки этого босса нужно состоять в бригаде` при авто-призыве и автодокупке ключей (`boss_buy_circuit_breaker`).
+2. Реализовать единую per-account защиту:
+   - Если у аккаунта уже известно отсутствие бригады (кэш `not_in_guild` из `/api/guild/buff` либо `guildId is None` в свежем профиле), либо сервер вернул ошибку с текстом про необходимость состоять в бригаде:
+     - записывать per-account флаг `not_in_guild` в TTL-кэш на `45-60` минут (общий с `/api/guild/buff` или синхронизированный с ним);
+     - в `boss_worker.py` помечать бригадные боссы как временно недоступные для этого аккаунта и **пропускать их до попытки докупки ключей и старта атаки**, не триггеря `boss_buy_circuit_breaker` и не засоряя `ActionLog` каждую минуту.
+   - Как только TTL истечет (или в профиле появится `guildId`), доступ к бригадным боссам восстановится автоматически.
+
+### 1.4. Защита ручного запуска босса от дабл-кликов и честная диагностика `wardrobe_equip_tattoo_set` (`web/routers/bosses.py`, `web/routers/wardrobe.py`, `web/static/js/bosses.js`)
+1. **Ручной запуск босса (`web/routers/bosses.py`, `web/static/js/bosses.js`):**
+   - Добавить per-account in-flight lock / короткий антиспам (`2` секунды) на `POST /api/v1/bosses/start` (или актуальный эндпоинт ручного старта боя): при параллельном/повторном клике возвращать аккуратный статус без отправки лишнего POST на `/api/boss/start-attack`.
+   - Если игровой сервер вернул `Session already active`, возвращать пользователю понятное сообщение (`Бой уже идет`) и сбрасывать/обновлять срез активного боя в `LiveStateHub["boss"]`, а на фронтенде (`web/static/js/bosses.js`) блокировать кнопку запуска на время выполнения запроса.
+2. **Ошибка `wardrobe_equip_tattoo_set` (`web/routers/wardrobe.py` / `client/api/player.py`):**
+   - Найти место, где при `wardrobe_equip_tattoo_set` в `ActionLog` записывалась строка `"HTTP 200"`.
+   - При `HTTP 200` и `success == False` извлекать реальный текст из `data.get("message") or data.get("error") or data.get("detail")` (с понятным fallback `"Не удалось применить комплект наколок"`), чтобы в истории действий всегда была осмысленная причина.
 
 ---
 
 ## 2. КОНФИГУРАЦИЯ
 
 ### Изменяемые файлы
-- `tests/test_admin_panel.py` - изоляция `settings.WEB_ADMIN_TOKEN` (или стандартная админ-авторизация) в `test_webapp_open_tracking_admin_format_and_inline_inputs`.
-- `RELEASE_NOTES.md` и `version.json` - НЕ изменять.
+- `core/scheduler.py` - расширенный детерминированный джиттер `Daily Auto Interactions` (`00:00:15-00:03:55 МСК`) и полуночных задач по `account_id`, ограничение одновременного запуска тяжелых циклов.
+- `workers/routine_worker.py` (и при необходимости `client/api/player.py`) - немедленный выход из цикла `/api/interaction/perform` при первом `HTTP 400`, защита при серии `429`, мягкая пауза между кликами.
+- `workers/boss_worker.py` - автосбор `PENDING_REWARD` перед/при ошибке шага пресета с 1 ретраем; per-account кэширование `not_in_guild` и тихий пропуск бригадных боссов без спама `boss_buy_circuit_breaker`.
+- `client/api/boss.py` - единый per-account TTL-кэш `not_in_guild` для проверки бригадных боссов и `/api/guild/buff`.
+- `web/routers/bosses.py`, `web/static/js/bosses.js` - per-account in-flight защита ручного старта боя от дабл-кликов и `Session already active`.
+- `web/routers/wardrobe.py` (и при необходимости `client/api/player.py`) - извлечение реального текста ошибки вместо `"HTTP 200"` для `wardrobe_equip_tattoo_set`.
+- `tests/` - регрессионные тесты по всем 4 пунктам.
+- `RELEASE_NOTES.md` - нейтральная заметка (`<!-- bump: patch -->`).
+- `version.json` - НЕ изменять.
 
 ---
 
 ## 3. ЛОГИКА / АРХИТЕКТУРА
 
 ```text
-Локально: .env содержит WEB_ADMIN_TOKEN -> 200 OK
-В CI:     WEB_ADMIN_TOKEN="" -> X-Admin-Token: "" -> 403 Forbidden
+1. Полночный цикл Daily Auto Interactions (00:00 МСК):
+   account_id -> детерминированный старт в окне 00:00:15..00:03:55 МСК + Semaphore(3)
+     -> цикл /api/interaction/perform с паузой 0.25-0.35с
+     -> при первом HTTP 400 -> немедленный break (без 400+ холостых повторов)
+     -> при >= 3 подряд HTTP 429 -> аккуратный break до следующего прогона
 
-Фикс в тесте:
-  orig_token = settings.WEB_ADMIN_TOKEN
-  settings.WEB_ADMIN_TOKEN = "ci-test-admin-token"
-  try:
-      headers = {"X-Admin-Token": settings.WEB_ADMIN_TOKEN}
-      ...
-  finally:
-      settings.WEB_ADMIN_TOKEN = orig_token
+2. Пресет боссов + PENDING_REWARD:
+   Шаг пресета -> проверка pending_reward (если есть -> claim_reward)
+     -> POST /api/boss/start-attack
+     -> если 400 PENDING_REWARD -> claim_reward -> 1 повторный start-attack
+
+3. Бригадные боссы для аккаунтов без бригады:
+   HTTP 400 ("нужно состоять в бригаде") или not_in_guild в профиле/кэше
+     -> TTL-кэш not_in_guild (45-60 мин, per-account)
+     -> пропуск бригадных боссов ДО докупки ключей и старта атаки
+
+4. Ручной старт боя и Гардероб:
+   POST /api/v1/bosses/start -> per-account lock + disable кнопки на фронте
+   wardrobe_equip_tattoo_set (HTTP 200, success=false) -> извлечение message/error вместо "HTTP 200"
+```
+
+### Обновление `RELEASE_NOTES.md`
+```markdown
+<!-- bump: patch -->
+Сглажена полуночная нагрузка при авто-взаимодействиях, улучшена обработка незабранных наград в пресетах боссов, устранены лишние попытки запуска бригадных боссов без бригады и усилена защита ручного старта боя от повторных нажатий.
 ```
 
 ---
 
 ## 4. ТЕСТИРОВАНИЕ
 
-1. Прогнать `tests/test_admin_panel.py` с явно пустым `WEB_ADMIN_TOKEN` в переменных окружения (имитация CI).
-2. Прогнать полный набор `python -m pytest -q tests/` на PostgreSQL 18.7 -> `750 passed, 0 failed`.
+1. **Тесты сглаживания расписания и fail-fast `/api/interaction/perform`:**
+   - Проверка, что `Daily Auto Interactions` для разных `account_id` распределяются по разным минутам/секундам в окне `00:00:15..00:03:55 МСК`.
+   - Проверка, что цикл `/api/interaction/perform` немедленно останавливается на первом `HTTP 400` (делает ровно 1 ошибочный запрос вместо всей серии) и корректно прерывается при серии `429`.
+2. **Тесты пресетов (`PENDING_REWARD`) и бригадных боссов (`not_in_guild`):**
+   - При ответе `400 PENDING_REWARD` на шаге пресета воркер вызывает `claim_reward` и успешно повторяет призыв босса (без бесконечного цикла при повторной ошибке).
+   - При ошибке `Для атаки этого босса нужно состоять в бригаде` для `account_id=65` выставляется per-account кэш `not_in_guild`, и последующие тики пропускают бригадного босса без повторных вызовов покупки ключа/старта (при этом другой аккаунт в бригаде не затрагивается).
+3. **Тесты ручного запуска босса и `wardrobe_equip_tattoo_set`:**
+   - Проверка антиспам-блокировки параллельного/повторного ручного старта и корректного извлечения текста ошибки при `HTTP 200` + `success: false` в `wardrobe_equip_tattoo_set`.
+4. **Проверка синтаксиса JS и полный прогон на PostgreSQL 18.7:**
+   - `node --check web/static/js/bosses.js` (и всех других измененных JS-файлов).
+   - `test_release_notes_neutral_and_admin_zero_emoji` -> `passed`.
+   - `python -m pytest -q tests/` -> `0 failed`, `0 errors`.
 
 ---
 
 ## 5. ПОРЯДОК РЕАЛИЗАЦИИ ДЛЯ АГЕНТА
 
-- [ ] **Шаг 1.** Проверить паттерн авторизации в `tests/test_admin_panel.py` и исправить `test_webapp_open_tracking_admin_format_and_inline_inputs` так, чтобы он не зависел от `.env` и восстанавливал `settings.WEB_ADMIN_TOKEN` в `finally`.
-- [ ] **Шаг 2.** Прогнать `tests/test_admin_panel.py` (включая проверку с пустым `WEB_ADMIN_TOKEN`) и полный `python -m pytest -q tests/` на PostgreSQL 18.7.
-- [ ] **Шаг 3.** Очистить `__pycache__` и `.pytest_cache`, проверить `git status --short` (должен быть изменен только `tests/test_admin_panel.py`). `git commit` и `git push` НЕ делать. В отчете дать результаты проверок и рекомендованное **нейтральное русскоязычное commit-сообщение**.
+- [ ] **Шаг 1. Расписание и цикл авто-взаимодействий (`core/scheduler.py`, `workers/routine_worker.py`, `client/api/player.py`)**:
+  - Расширить детерминированный разброс полуночных задач (`Daily Auto Interactions` в окно `00:00:15..00:03:55 МСК`, ограничить параллелизм через `Semaphore`).
+  - Обеспечить мгновенный выход из цикла `/api/interaction/perform` при первом `HTTP 400`, защиту от серии `429` и паузу `0.25-0.35с` между кликами.
+- [ ] **Шаг 2. Пресеты (`PENDING_REWARD`) и бригадные боссы (`not_in_guild`) (`workers/boss_worker.py`, `client/api/boss.py`)**:
+  - Добавить автосбор несобранной награды и 1 повторный запуск шага пресета при `PENDING_REWARD`.
+  - Ввести per-account TTL-кэш `not_in_guild` и тихий пропуск бригадных боссов без спама `boss_buy_circuit_breaker`.
+- [ ] **Шаг 3. Ручной старт босса и `wardrobe_equip_tattoo_set` (`web/routers/bosses.py`, `web/static/js/bosses.js`, `web/routers/wardrobe.py`)**:
+  - Добавить per-account in-flight защиту от дабл-кликов при ручном запуске боя (бэкенд + фронтенд).
+  - Исправить запись текста ошибки `wardrobe_equip_tattoo_set` при `HTTP 200` + `success: false`.
+- [ ] **Шаг 4. Релиз-ноты, тесты и финальная верификация**:
+  - Обновить `RELEASE_NOTES.md` (`<!-- bump: patch -->`), не трогая `version.json`.
+  - Добавить регрессионные тесты на все 4 исправления.
+  - Прогнать `node --check` для измененных JS-файлов, целевые тесты и полный `python -m pytest -q tests/` на PostgreSQL 18.7.
+  - Очистить `__pycache__` и `.pytest_cache`, проверить `git status --short` (`git commit` и `git push` НЕ делать!).
+  - В отчете указать список изменений, результаты всех проверок и рекомендованное **нейтральное русскоязычное commit-сообщение**.
 
 ### Команды верификации
 
 ```bash
-python -m pytest -v tests/test_admin_panel.py -k test_webapp_open_tracking_admin_format_and_inline_inputs
-python -m pytest -v tests/test_admin_panel.py
+node --check web/static/js/bosses.js
+python -m pytest -v tests/test_boss_worker.py tests/test_routine_worker.py tests/test_versioning.py tests/test_admin_observability.py
 python -m pytest -q tests/
 git status --short
 ```
