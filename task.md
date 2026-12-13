@@ -1,19 +1,17 @@
-# ТЕХНИЧЕСКОЕ ЗАДАНИЕ: СТАТИЧНОЕ ПОЗИЦИОНИРОВАНИЕ ШТАМПА В ШАПКЕ САЙДБАРА И ПОЛНОЕ УСТРАНЕНИЕ СКАЧКОВ ВЕРСИИ И ЛОЖНЫХ УВЕДОМЛЕНИЙ ОБ ОБНОВЛЕНИИ
+# ТЕХНИЧЕСКОЕ ЗАДАНИЕ: ВЫДЕЛЕНИЕ ПЕРЕИСПОЛЬЗУЕМОЙ ЛОКАЛЬНОЙ ПЕСОЧНИЦЫ ИГРОВОГО СЕРВЕРА В `TESTS/SANDBOX` И ДОКУМЕНТИРОВАНИЕ В `AGENTS.MD`
 
-Ты выступаешь в роли Senior Principal Full-Stack & Frontend Layout инженера (Python 3.11 / FastAPI / Vanilla JS / CSS / Service Worker / PostgreSQL 18 / Pytest).
+Ты выступаешь в роли Senior Principal QA Automation & Backend Architect инженера (Python 3.11 / FastAPI / SQLAlchemy 2.0 Async / PostgreSQL 18 / HTTPX / Pytest).
 
-**Контекст текущего состояния (`Общак Бот`, PostgreSQL 18.7, `776 passed`, релиз в бета-среду `<!-- bump: beta -->`):**
-- После согласования бета-доступа в браузере и правки заголовков кэширования вживую проявились две связанные проблемы:
-  1. **Ползающий штамп в шапке бокового меню:** декоративный штамп в шапке сайдбара зависит от ширины строки `Автономный клиент · v3.31.10-beta.10`. При отображении более длинной бета-версии штамп сдвигается вправо, вылезает за правую границу сайдбара и даже при свернутом меню торчит у левой кромки экрана рядом с кнопкой гамбургера. Когда версия «слетает» на короткую `v3.31.10`, штамп прыгает обратно.
-  2. **Скачки версии (`v3.31.10-beta.10` <-> `v3.31.10`) и повторное появление плашки «Вышло обновление. Требуется перезагрузка страницы.» в браузере:** разные каналы данных (`index.html`, `/api/v1/version`, `/api/v1/state`, SSE `domain_sync`, а возможно и `web/static/sw.js`) отдают или сравнивают несогласованные поля версии (публичная `3.31.10` против бета-версии `3.31.10-beta.10`), из-за чего в шапке слетает бета-суффикс, а детектор обновлений снова поднимает плашку перезагрузки.
+**Контекст текущего состояния (`Общак Бот`, PostgreSQL 18.7, `774 passed`, релиз в бета-среду `<!-- bump: beta -->`):**
+- В `tests/test_auto_combo_e2e_simulator.py` успешно реализован in-memory симулятор игрового сервера `FakePrisonGameServer` на базе `httpx.MockTransport`, который позволил без единого реального запроса к игре и без траты ресурсов игроков прогнать 7 полных E2E-сценариев Авто-комбо поверх реального `BossWorker` и PostgreSQL 18.7 и выявить 2 реальных бага до выхода в прод.
+- Необходимо вынести этот симулятор в постоянный, модульный и переиспользуемый локальный пакет `tests/sandbox/`, чтобы в будущем выборочно и быстро тестировать любую сложную серверную механику (новые ивенты, воркеры, трату рублей/ресурсов, гонки между несколькими аккаунтами, сетевые аварии) локально, не затрагивая реальные аккаунты и не нагружая боевой VPS.
 
 **Жесткие ограничения:**
-- **Бюджет строк `web/static/app.js`:** строго `< 1200` строк (сейчас `1199` строк - увеличивать `web/static/app.js` строго запрещено!).
-- **Абсолютная статичность штампа:** штамп в шапке сайдбара не должен сдвигаться ни на 1 пиксель при любой длине текста версии (`v3.31.10`, `v3.31.10-beta.10`, `v3.31.10-beta.100`) и никогда не должен выходить за пределы открытого или закрытого сайдбара на любых экранах (360px, 390px, 430px, 1280px, 1920px) и в обеих темах (`default` и `winter`).
-- **Железная стабильность версии и плашки обновления:** отображаемая версия в шапке не должна мигать между `v3.31.10` и `v3.31.10-beta.10`, а плашка «Вышло обновление. Требуется перезагрузка страницы.» должна срабатывать **исключительно** при реальной смене хэша сборки на сервере (`frontend_hash`), полностью игнорируя разницу между публичной и бета-строкой версии.
+- **Нулевое влияние на прод:** весь код песочницы живет строго внутри `tests/sandbox/` (не импортируется боевыми модулями `core/`, `workers/`, `client/`, `web/` и не потребляет память/CPU на VPS).
+- **100% обратная совместимость существующих E2E-тестов:** `tests/test_auto_combo_e2e_simulator.py` должен перейти на импорт из `tests.sandbox` и сохранить все 7 сценариев в статусе `PASSED` без ослабления проверок.
+- **Строгая изоляция от реальной сети:** симулятор работает исключительно на нижнем транспортном уровне (`httpx.MockTransport`), гарантируя отсутствие реальных запросов к `oldprison-prod.luckygem.online` и Telegram API.
+- **НЕ изменять** `version.json`, `web/static/app.js` (`1199` строк, бюджет `< 1200`) и боевой код приложения (`core/`, `workers/`, `client/`, `web/`).
 - В админ-панели строго **0 эмодзи** (`test_release_notes_neutral_and_admin_zero_emoji`).
-- Проверить синтаксис всех измененных JS-файлов через `node --check`.
-- Файл `version.json` **НЕ изменять**.
 - **НЕ выполнять** `git commit`, `git push` и правки на VPS.
 - В `RELEASE_NOTES.md` (`<!-- bump: beta -->`) и рекомендованном commit-сообщении использовать нейтральные русскоязычные формулировки (без технического жаргона, без слов с подстрокой «лог» и без длинного тире).
 - Во всех файлах, комментариях и текстах использовать обычный дефис `-` вместо длинного тире.
@@ -22,90 +20,90 @@
 
 ## 1. ЦЕЛЬ И БИЗНЕС-ТРЕБОВАНИЯ
 
-### 1.1. Статичное закрепление штампа в шапке сайдбара (`web/static/styles.css`, `web/static/theme_winter.css`, `web/static/index.html`)
-1. Найти разметку и CSS-классы шапки бокового меню, текста версии (`Автономный клиент · ...`) и декоративного штампа в `web/static/index.html`, `web/static/styles.css` и `web/static/theme_winter.css`.
-2. **Вынести штамп из текстового потока:**
-   - Контейнеру шапки сайдбара задать `position: relative; overflow: hidden;` (и убедиться, что у самого сайдбара в закрытом состоянии `overflow: hidden` / корректный `transform: translateX(-100%)` без торчащих дочерних элементов).
-   - Самому штампу задать `position: absolute;` с фиксированными координатами (`top`, `right`), `pointer-events: none;`, `flex-shrink: 0;`, чтобы он всегда оставался строго внутри границ шапки сайдбара независимо от длины версии.
-3. **Защита текстового блока бренда и версии от наезда на штамп:**
-   - Блоку с названием `ОбщакБот` и строкой `Автономный клиент · v...` задать `min-width: 0;`, безопасный правый отступ `padding-right` (под ширину штампа), чтобы текст не налезал на штамп и не растягивал контейнер.
-   - При длинной бета-версии строка `Автономный клиент · v3.31.10-beta.10` должна аккуратно помещаться (за счет компактного размера шрифта / переноса версии на новую строку или `text-overflow: ellipsis` без слома верстки и без сдвига штампа).
-4. Проверить оба оформления (`web/static/styles.css` и `web/static/theme_winter.css`), чтобы в зимней теме штамп и шапка вели себя так же стабильно.
+### 1.1. Создание пакета локальной песочницы (`tests/sandbox/`)
+1. Вынести `FakePrisonGameServer` и его вспомогательные структуры данных (состояние аккаунта, активная боевая сессия, генерация mock-JWT, хранилище ключей/оружия/комбо) из `tests/test_auto_combo_e2e_simulator.py` в пакет `tests/sandbox/`:
+   - `tests/sandbox/__init__.py` - чистый публичный экспорт (`FakePrisonGameServer`, `FakeAccountState`, `SandboxRequestRecord`, `make_mock_jwt` и др.).
+   - `tests/sandbox/fake_game_server.py` - базовое ядро симулятора игрового сервера.
+2. Спроектировать `FakePrisonGameServer` так, чтобы его было удобно расширять для любых будущих модулей (ивенты, ходки, игры, социалка, рутина, боссы):
+   - **Реестр аккаунтов:** `add_account(account_id, *, user_id=..., rubles=..., cigarettes=..., sugar=..., keys=..., weapons=..., guild_id=..., daily_wins=...)` и `get_account(account_id)` со строгой изоляцией состояния по `account_id` / JWT-токену.
+   - **Модульная маршрутизация и кастомные обработчики:** встроенные обработчики для уже покрытых эндпоинтов (`/api/auth/refresh`, `/api/player/init`, `/api/player/me`, `/api/boss/bootstrap`, `/api/boss/list`, `/api/boss/weapons`, `/api/boss/start-attack`, `/api/boss/use-weapon`, `/api/boss/claim`, покупка оружия и ключей и т.д.) + метод `register_route(method, path_pattern, handler)` для быстрого добавления или переопределения любого нового игрового эндпоинта прямо из конкретного E2E-теста без раздувания базового класса.
+   - **Универсальная инъекция аварий (Fault Injection):**
+     - `inject_429(path, *, count=1, account_id=None)` - выдача `HTTP 429 Too Many Requests` на заданный эндпоинт;
+     - `inject_timeout(path, *, applied_on_server=False, count=1, account_id=None)` - эмуляция `httpx.TimeoutException` в обоих режимах (запрос не дошел до сервера / запрос успел выполниться на сервере, но ответ потерялся);
+     - `inject_error(path, *, status_code=400, payload=None, count=1, account_id=None)` - произвольная ошибка сервера игры;
+     - хелперы боевых событий (например, `kill_active_boss(account_id)` для имитации досрочного убийства босса друзьями).
+   - **Журнал запросов и ассерты песочницы:**
+     - фиксация каждого перехваченного HTTP-запроса (`method`, `path`, `account_id`, `request_json`, `status_code`, `response_json`);
+     - удобные методы инспекции: `get_requests(path=..., account_id=..., method=...)`, `count_requests(...)`, `clear_requests()`.
+   - **Простое подключение к `AsyncHTTPClient`:** хелпер `build_transport()` / `create_http_client(account_id, ...)` для быстрого подключения симулятора в любом новом E2E-тесте за 1-2 строки.
 
-### 1.2. Полное устранение скачков версии (`v3.31.10` <-> `v3.31.10-beta.10`) и ложного срабатывания плашки обновления (`web/routers/system.py`, `web/app.py`, `web/static/js/profile_routine.js`, `web/static/js/live_sse.js`, `web/static/sw.js`)
-1. **Полный аудит всех источников версии на сервере и клиенте:**
-   - Проверить все места, откуда клиент получает и куда записывает версию и хэш сборки:
-     1. Первичный рендер `index.html` (`web/app.py`: `__INITIAL_FRONTEND_HASH__` и начальная строка версии).
-     2. `GET /api/v1/version` (`web/routers/system.py`).
-     3. `GET /api/v1/state` (`web/routers/system.py`).
-     4. SSE-поток `domain_sync` / `version` (`web/routers/system.py` и `web/static/js/live_sse.js`).
-     5. Service Worker (`web/static/sw.js`) - проверить, не кэширует ли `sw.js` навигационные запросы HTML (`/`, `/prison/`, `index.html`) или старый кэш. Если кэширует HTML - перевести HTML-навигацию строго на `network-only` / без сохранения `index.html` в Cache Storage.
-2. **Единое правило для отображаемой версии (без «слетания» беты):**
-   - Во всех серверных ответах (`/api/v1/version`, `/api/v1/state`, SSE), которые отдают версию конкретному пользователю, вычислять отображаемую версию (`version` / `display_version`) через единый бета-резолвер (`resolve_request_user_identity`), либо в `SSE` / `/api/v1/state` передавать `public_version` отдельно, **не перезаписывая** в DOM уже установленную бета-версию `v3.31.10-beta.X` голой публичной версией `v3.31.10`.
-   - На клиенте (`profile_routine.js`, `live_sse.js`) ввести четкое разделение:
-     - отображаемая строка в сайдбаре обновляется только согласованной версией для текущего пользователя (и не откатывается с `-beta.X` на базовую `3.31.10` при приходе фонового `/api/v1/state` или SSE-события без бета-контекста).
-3. **Отвязка детектора обновлений от строки `version` / `-beta.X`:**
-   - Найти точную формулу, по которой сейчас строится `effectiveVersion` / проверка в `profile_routine.js` и `live_sse.js` (например, склейка `version + ":" + frontend_hash`!).
-   - **Ключевое исправление:** если раньше в ключ сравнения входила строка `version` (`3.31.10` против `3.31.10-beta.10`), то при одинаковом `frontend_hash` детектор ошибочно считал это «новым обновлением»!
-   - Перевести детектор обновлений на сравнение **исключительно** стабильного, одинакового для всех пользователей идентификатора сборки `frontend_hash` (который внедряется сервером в `index.html` и возвращается в `/api/v1/version`, `/api/v1/state` и SSE).
-   - Если `server_frontend_hash === initial_frontend_hash` - плашка «Вышло обновление. Требуется перезагрузка страницы.» **никогда** не показывается, независимо от смены бета-статуса или строки версии.
-   - Убедиться, что при реальном изменении `frontend_hash` на сервере (после нового деплоя) плашка по-прежнему появляется ровно один раз и полностью исчезает после нажатия «Перезагрузить».
+### 1.2. Перевод `tests/test_auto_combo_e2e_simulator.py` и подключение фикстуры (`tests/conftest.py`)
+1. Обновить `tests/test_auto_combo_e2e_simulator.py`:
+   - удалить дублирующую локальную реализацию `FakePrisonGameServer`;
+   - импортировать `FakePrisonGameServer` и хелперы из `tests.sandbox`;
+   - убедиться, что все 7 существующих E2E-сценариев Авто-комбо проходят без единой потери проверок.
+2. Добавить в `tests/conftest.py` переиспользуемую фикстуру `game_sandbox`, которая создает свежий изолированный экземпляр `FakePrisonGameServer` для каждого теста.
+
+### 1.3. Документирование песочницы в `AGENTS.md`
+1. Добавить в `AGENTS.md` краткий и четкий раздел **«Локальная песочница игрового сервера (`tests/sandbox/`)»**:
+   - описание назначения (выборочное E2E-тестирование сложной серверной механики, трат ресурсов, гонок между аккаунтами и сетевых аварий поверх реальной PostgreSQL 18 без реального трафика к игре);
+   - когда использовать (при добавлении/изменении воркеров, механик траты рублей/оружия/ключей, ивентов и сложных многошаговых сценариев);
+   - краткий пример использования фикстуры `game_sandbox`, `register_route` и методов инъекции аварий (`inject_429`, `inject_timeout`, `inject_error`).
 
 ---
 
 ## 2. КОНФИГУРАЦИЯ
 
-### Изменяемые файлы
-- `web/static/styles.css` и `web/static/theme_winter.css` - статичное абсолютное позиционирование штампа внутри шапки сайдбара (`position: relative; overflow: hidden;`), защита текстового блока и закрытого сайдбара от вылезания элементов.
-- `web/static/index.html` - при необходимости минимальная правка обертки шапки/штампа.
-- `web/routers/system.py` и `web/app.py` - единая и согласованная отдача `frontend_hash` и отображаемой версии во всех каналах (`index.html`, `/api/v1/version`, `/api/v1/state`, SSE).
-- `web/static/js/profile_routine.js`, `web/static/js/live_sse.js` (и `web/static/sw.js` при необходимости) - сравнение обновлений строго по `frontend_hash` без примеси строки `version`/`-beta.X`, запрет перезаписи бета-версии в шапке фоновым публичным значением.
-- `tests/` - регрессионные тесты на отсутствие ложного срабатывания плашки при разнице `3.31.10` vs `3.31.10-beta.10`, согласованность `frontend_hash` во всех каналах и CSS-фиксацию штампа.
+### Создаваемые и изменяемые файлы
+- `tests/sandbox/__init__.py` - экспорт публичного API локальной песочницы.
+- `tests/sandbox/fake_game_server.py` - переиспользуемый `FakePrisonGameServer` с реестром аккаунтов, базовыми игровыми эндпоинтами, `register_route`, инъекцией аварий и журналом запросов.
+- `tests/conftest.py` - pytest-фикстура `game_sandbox`.
+- `tests/test_auto_combo_e2e_simulator.py` - перевод на импорт из `tests.sandbox` с сохранением всех 7 E2E-сценариев.
+- `tests/test_sandbox_framework.py` - компактные тесты самого фреймворка песочницы (изоляция аккаунтов, `register_route`, `inject_429`, `inject_timeout` в обоих режимах, `inject_error`, подсчет запросов).
+- `AGENTS.md` - документация по использованию локальной песочницы.
 - `RELEASE_NOTES.md` - нейтральная заметка (`<!-- bump: beta -->`).
-- `version.json` и `web/static/app.js` - НЕ изменять (`app.js` должен остаться `<= 1199` строк).
+- `version.json` и `web/static/app.js` - НЕ изменять.
 
 ---
 
 ## 3. ЛОГИКА / АРХИТЕКТУРА
 
 ```text
-1. Верстка шапки сайдбара:
-   .sidebar-header { position: relative; overflow: hidden; }
-     ├── .brand-block { min-width: 0; padding-right: <ширина штампа + запас>; }
-     │     ├── ОбщакБот
-     │     └── Автономный клиент · v3.31.10-beta.10  (не двигает штамп!)
-     └── .sidebar-stamp { position: absolute; top: ...; right: ...; pointer-events: none; }
-   Закрытый сайдбар: overflow: hidden -> ни один пиксель штампа не виден у края экрана.
+tests/sandbox/
+  ├── __init__.py           # Публичный импорт: FakePrisonGameServer, FakeAccountState, make_mock_jwt
+  └── fake_game_server.py   # Единый in-memory симулятор игрового сервера:
+                            #   - Multi-account state (rubles, keys, weapons, sessions, combos)
+                            #   - Built-in routes (auth, player, bosses, weapons, combo)
+                            #   - register_route(method, pattern, handler) для новых модулей
+                            #   - Fault injection: inject_429 / inject_timeout / inject_error
+                            #   - Request audit: get_requests / count_requests / clear_requests
 
-2. Версия и детектор обновлений:
-   index.html       -> window.__INITIAL_FRONTEND_HASH__ = H
-   /api/v1/version  -> frontend_hash = H, version = display_version (beta-aware)
-   /api/v1/state    -> frontend_hash = H, version = display_version (beta-aware)
-   SSE domain_sync  -> frontend_hash = H (НЕ затирает бета-версию в шапке!)
+tests/conftest.py
+  └── @pytest.fixture def game_sandbox() -> FakePrisonGameServer
 
-   Детектор обновлений:
-     сравнивает ТОЛЬКО server_frontend_hash !== window.__INITIAL_FRONTEND_HASH__
-     -> смена 3.31.10 <-> 3.31.10-beta.10 больше НИКОГДА не триггерит плашку перезагрузки!
+Потребители:
+  - tests/test_auto_combo_e2e_simulator.py (7 E2E-сценариев Авто-комбо)
+  - tests/test_sandbox_framework.py (проверка самого движка песочницы)
+  - Любые будущие E2E-тесты новых модулей и ивентов
 ```
 
 ### Обновление `RELEASE_NOTES.md`
 ```markdown
 <!-- bump: beta -->
-Закреплено положение штампа в шапке бокового меню при любой длине номера версии, устранено мигание номера версии и ложное срабатывание уведомления о перезагрузке страницы.
+Внутренняя тестовая среда проверки игровых сценариев вынесена в отдельный переиспользуемый модуль для безопасного тестирования будущих обновлений без траты ресурсов игроков.
 ```
 
 ---
 
 ## 4. ТЕСТИРОВАНИЕ
 
-1. **Тесты верстки штампа (`tests/test_ui_theme.py` или `tests/test_versioning.py`):**
-   - Проверить в `web/static/styles.css`, что штамп позиционирован абсолютно (`position: absolute`) внутри контейнера шапки с `overflow: hidden` и `position: relative`, а блок бренда/версии не сдвигает его.
-2. **Тесты стабильности версии и детектора обновлений (`tests/test_versioning.py`, `tests/test_feature_flags.py`):**
-   - Проверить, что `index.html`, `/api/v1/version` и `/api/v1/state` возвращают одинаковый `frontend_hash`, а для бета-тестера (включая браузерную админ-сессию) `/api/v1/state` и `/api/v1/version` согласованно отдают бета-версию и не откатывают ее на публичную.
-   - Проверить в `web/static/js/profile_routine.js` (и `live_sse.js`), что проверка необходимости перезагрузки опирается на `frontend_hash` и не срабатывает ложно при совпадении `frontend_hash` и отличии суффикса `-beta.X`.
-3. **Проверка JS, бюджета `app.js` и полный прогон на PostgreSQL 18.7:**
-   - `node --check` для всех измененных JS-файлов (`profile_routine.js`, `live_sse.js`, `sw.js`, `app.js`).
-   - `web/static/app.js` строго `< 1200` строк.
+1. **Тесты фреймворка песочницы (`tests/test_sandbox_framework.py`):**
+   - Проверка изоляции состояния между двумя аккаунтами в одном `FakePrisonGameServer`.
+   - Проверка `register_route` (добавление кастомного эндпоинта нового модуля/ивента и переопределение существующего).
+   - Проверка `inject_429`, `inject_error` и обоих режимов `inject_timeout` (`applied_on_server=False` и `applied_on_server=True`).
+   - Проверка журнала запросов (`get_requests`, `count_requests`, `clear_requests`) и фикстуры `game_sandbox`.
+2. **Полная проверка E2E-сценариев Авто-комбо и всего набора тестов на PostgreSQL 18.7:**
+   - `python -m pytest -v tests/test_sandbox_framework.py tests/test_auto_combo_e2e_simulator.py` -> `0 failed`.
    - `test_release_notes_neutral_and_admin_zero_emoji` -> `passed`.
    - `python -m pytest -q tests/` -> `0 failed`, `0 errors`.
 
@@ -113,26 +111,25 @@
 
 ## 5. ПОРЯДОК РЕАЛИЗАЦИИ ДЛЯ АГЕНТА
 
-- [ ] **Шаг 1. Фиксация штампа в шапке сайдбара (`web/static/styles.css`, `web/static/theme_winter.css`, `web/static/index.html`)**:
-  - Найти штамп в шапке сайдбара, перевести на `position: absolute` внутри шапки с `position: relative; overflow: hidden;`, защитить текстовый блок и закрытый сайдбар от вылезания элементов в обеих темах.
-- [ ] **Шаг 2. Аудит и исправление скачков версии и ложной плашки обновления (`web/routers/system.py`, `web/app.py`, `web/static/js/profile_routine.js`, `web/static/js/live_sse.js`, `web/static/sw.js`)**:
-  - Найти точное место, где версия откатывалась с `v3.31.10-beta.10` на `v3.31.10` и где детектор обновлений сравнивал строку версии вместо чистого `frontend_hash`.
-  - Устранить рассинхрон во всех каналах (`index.html`, `/api/v1/version`, `/api/v1/state`, SSE, `sw.js`) и перевести детектор обновлений строго на `frontend_hash`.
-- [ ] **Шаг 3. Регрессионные тесты и релиз-ноты**:
-  - Добавить тесты на согласованность `frontend_hash`/бета-версии, защиту от ложной плашки и CSS-фиксацию штампа.
-  - Обновить `RELEASE_NOTES.md` (`<!-- bump: beta -->`), не трогая `version.json` и не увеличивая `web/static/app.js`.
+- [ ] **Шаг 1. Создание пакета `tests/sandbox/` (`tests/sandbox/__init__.py`, `tests/sandbox/fake_game_server.py`)**:
+  - Вынести `FakePrisonGameServer` и вспомогательные модели из `tests/test_auto_combo_e2e_simulator.py` в `tests/sandbox/fake_game_server.py`.
+  - Добавить `register_route`, универсальные методы `inject_429`, `inject_timeout`, `inject_error`, а также журнал запросов `get_requests` / `count_requests` / `clear_requests`.
+- [ ] **Шаг 2. Рефакторинг `tests/test_auto_combo_e2e_simulator.py` и фикстура в `tests/conftest.py`**:
+  - Перевести `tests/test_auto_combo_e2e_simulator.py` на импорт из `tests.sandbox` без потери ни одной проверки.
+  - Добавить фикстуру `game_sandbox` в `tests/conftest.py`.
+- [ ] **Шаг 3. Тесты песочницы и документация (`tests/test_sandbox_framework.py`, `AGENTS.md`, `RELEASE_NOTES.md`)**:
+  - Написать `tests/test_sandbox_framework.py` на ключевые возможности песочницы.
+  - Добавить в `AGENTS.md` раздел с инструкцией и примером использования `tests/sandbox/`.
+  - Обновить `RELEASE_NOTES.md` (`<!-- bump: beta -->`), не трогая `version.json` и `web/static/app.js`.
 - [ ] **Шаг 4. Финальная верификация**:
-  - Прогнать `node --check` по измененным JS-файлам, целевые тесты и полный `python -m pytest -q tests/` на PostgreSQL 18.7.
+  - Прогнать целевые тесты и полный `python -m pytest -q tests/` на PostgreSQL 18.7.
   - Очистить `__pycache__` и `.pytest_cache`, проверить `git status --short` (`git commit` и `git push` НЕ делать!).
-  - В отчете четко описать: (1) почему штамп выезжал и как закреплен, (2) какая именно строка кода вызывала скачок `v3.31.10` <-> `v3.31.10-beta.10` и ложную плашку обновления, (3) список изменений, результаты проверок и рекомендованное **нейтральное русскоязычное commit-сообщение**.
+  - В отчете указать список изменений, результаты всех проверок и рекомендованное **нейтральное русскоязычное commit-сообщение**.
 
 ### Команды верификации
 
 ```bash
-node --check web/static/js/profile_routine.js
-node --check web/static/js/live_sse.js
-node --check web/static/app.js
-python -m pytest -v tests/test_versioning.py tests/test_feature_flags.py tests/test_ui_theme.py tests/test_admin_observability.py
+python -m pytest -v tests/test_sandbox_framework.py tests/test_auto_combo_e2e_simulator.py tests/test_versioning.py tests/test_admin_observability.py
 python -m pytest -q tests/
 git status --short
 ```
