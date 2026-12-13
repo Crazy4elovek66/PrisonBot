@@ -916,6 +916,9 @@ function initConcreteCopperUi() {
         if (typeof _dismissedFrontendHash !== "undefined") {
           _dismissedFrontendHash = banner.dataset?.serverFrontendHash || null;
         }
+        if (typeof _dismissedEffectiveUiVersion !== "undefined") {
+          _dismissedEffectiveUiVersion = banner.dataset?.serverEffectiveUiVersion || null;
+        }
         banner.style.display = "none";
       }
     });

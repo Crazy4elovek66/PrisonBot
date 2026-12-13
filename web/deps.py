@@ -303,17 +303,62 @@ class TenantScopedAPIRoute(APIRoute):
         return custom_route_handler
 
 
-async def resolve_request_user_identity(request: Optional[Request]) -> Tuple[Optional[str], Optional[int]]:
-    """Safely extracts (tg_username, tg_id) from a FastAPI Request."""
-    if request is None:
+async def resolve_request_user_identity(
+    request: Optional[Request],
+    principal: Optional[Any] = None,
+) -> Tuple[Optional[str], Optional[int]]:
+    """Safely extracts (tg_username, tg_id) from a FastAPI Request (with DB fallback for browser admin sessions)."""
+    if request is None and principal is None:
         return None, None
-    try:
-        principal = await resolve_auth_principal(request)
-    except Exception:
-        principal = None
+    if principal is None and request is not None:
+        try:
+            principal = await resolve_auth_principal(request)
+        except Exception:
+            principal = None
     if principal is None:
         return None, None
-    return getattr(principal, "tg_username", None), getattr(principal, "tg_id", None)
+    tg_username = getattr(principal, "tg_username", None)
+    tg_id = getattr(principal, "tg_id", None)
+    if tg_username is not None or tg_id is not None:
+        return tg_username, tg_id
+
+    target_acc_id: Optional[int] = getattr(principal, "account_id", None)
+    if request is not None and getattr(principal, "is_superadmin", False):
+        raw_acc = request.query_params.get("account_id")
+        if raw_acc is not None and str(raw_acc).strip() != "":
+            try:
+                target_acc_id = int(raw_acc)
+            except (TypeError, ValueError):
+                pass
+    if target_acc_id is not None:
+        from core.database import get_account_by_id
+
+        rt_eng = getattr(get_account_runtime(int(target_acc_id), fallback_default=(int(target_acc_id) == 1)), "db_engine", None)
+        ctx_eng = getattr(bot_context, "db_engine", None)
+        acc = None
+        for cand_eng in (rt_eng, ctx_eng):
+            if cand_eng is None:
+                continue
+            try:
+                acc = await get_account_by_id(int(target_acc_id), engine=cand_eng)
+                if acc is not None:
+                    break
+            except Exception:
+                pass
+        if acc is None and rt_eng is None and ctx_eng is None:
+            try:
+                acc = await get_account_by_id(int(target_acc_id))
+            except Exception:
+                pass
+        if acc is not None:
+            tg_username = getattr(acc, "owner_username", None) or None
+            raw_tg_id = getattr(acc, "owner_tg_id", None)
+            tg_id = int(raw_tg_id) if raw_tg_id is not None else None
+    if tg_username is None and tg_id is None and getattr(principal, "is_superadmin", False):
+        admin_tg_id = int(getattr(settings, "ADMIN_TG_ID", 0) or 0)
+        if admin_tg_id > 0:
+            tg_id = admin_tg_id
+    return tg_username, tg_id
 
 
 def require_feature(feature_key: str):

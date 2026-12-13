@@ -9,7 +9,7 @@ import re
 import time
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, status
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Response, status
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel
 from sqlalchemy import delete, func, select, update
@@ -194,8 +194,13 @@ async def get_state(
     force: bool = Query(False),
     is_admin: bool = Depends(is_admin_request),
     request: Request = None,
+    response: Response = None,
 ) -> Dict[str, Any]:
     """Возвращает текущее состояние персонажа, конфиг, статус планировщика и счетчики уведомлений."""
+    if response is not None:
+        response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+        response.headers["Pragma"] = "no-cache"
+        response.headers["Expires"] = "0"
     hub = _get_hub(account_id)
     tag = _hub_source_tag(account_id)
     if not force:
@@ -536,8 +541,8 @@ async def get_app_version(request: Request) -> JSONResponse:
     is_sup = bool(principal and getattr(principal, "is_superadmin", False))
     tg_username = getattr(principal, "tg_username", None) if principal else None
     tg_id = getattr(principal, "tg_id", None) if principal else None
-    if principal is None:
-        tg_username, tg_id = await resolve_request_user_identity(request)
+    if tg_username is None and tg_id is None:
+        tg_username, tg_id = await resolve_request_user_identity(request, principal=principal)
 
     await load_feature_flags_config()
     snap = get_user_feature_snapshot(tg_username=tg_username, tg_id=tg_id)
@@ -576,7 +581,11 @@ async def get_app_version(request: Request) -> JSONResponse:
             "beta_build": beta_build,
             "effective_ui_version": effective_ui_version,
         },
-        headers={"Cache-Control": "no-store"},
+        headers={
+            "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
+            "Pragma": "no-cache",
+            "Expires": "0",
+        },
     )
 
 

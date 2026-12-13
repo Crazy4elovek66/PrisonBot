@@ -567,3 +567,50 @@ def test_beta_bump_and_subsequent_minor_release_lifecycle(tmp_path):
     assert res3["history"][0]["version"] == "3.3.0"
 
 
+@pytest.mark.asyncio
+async def test_index_and_version_no_store_cache_headers_and_stable_hash(monkeypatch):
+    """GET /, GET /prison/ и GET /api/v1/version отдают строгие no-store заголовки и единый frontend_hash."""
+    import json
+    import re
+    from pathlib import Path
+    import httpx
+    from core.config import settings
+    from core.version import get_frontend_hash
+    from web.app import app
+
+    monkeypatch.setattr(settings, "WEB_ADMIN_TOKEN", "test_cache_admin")
+    transport = httpx.ASGITransport(app=app)
+    expected_hash = get_frontend_hash()
+
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        for html_path in ("/", "/prison/"):
+            r_html = await client.get(html_path)
+            assert r_html.status_code == 200
+            cc = (r_html.headers.get("cache-control") or "").lower()
+            assert "no-store" in cc
+            assert "no-cache" in cc
+            assert "must-revalidate" in cc
+            assert (r_html.headers.get("pragma") or "").lower() == "no-cache"
+            assert r_html.headers.get("expires") == "0"
+            m = re.search(r"window\.__INITIAL_FRONTEND_HASH__=([^;]+);", r_html.text)
+            assert m is not None
+            assert json.loads(m.group(1)) == expected_hash
+
+        r_v1 = await client.get("/api/v1/version", headers={"X-Admin-Token": "test_cache_admin"})
+        r_v2 = await client.get("/api/v1/version", headers={"X-Admin-Token": "test_cache_admin"})
+        for r_v in (r_v1, r_v2):
+            assert r_v.status_code == 200
+            cc_v = (r_v.headers.get("cache-control") or "").lower()
+            assert "no-store" in cc_v
+            assert "no-cache" in cc_v
+            assert r_v.json().get("frontend_hash") == expected_hash
+
+    root_dir = Path(__file__).resolve().parent.parent
+    pr_js = (root_dir / "web" / "static" / "js" / "profile_routine.js").read_text(encoding="utf-8")
+    assert 'searchParams.set("_v"' in pr_js
+    assert "_UI_UPDATE_RELOAD_GUARD_KEY" in pr_js
+    app_js_lines = (root_dir / "web" / "static" / "app.js").read_text(encoding="utf-8").splitlines()
+    assert len(app_js_lines) < 1200
+
+
+

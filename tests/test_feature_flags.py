@@ -262,3 +262,68 @@ async def test_version_endpoint_effective_ui_version_isolation(monkeypatch):
 
 async def _noop_async():
     return None
+
+
+@pytest.mark.asyncio
+async def test_browser_admin_session_resolves_account_beta_identity(monkeypatch):
+    """Браузерная сессия (X-Admin-Token без Telegram initData) подтягивает owner_username/owner_tg_id целевого аккаунта."""
+    from bot.handlers import bot_context
+    from core.database import get_session
+    from core.models import Account
+    from tests._db_helpers import ensure_test_account
+    from web.deps import resolve_request_user_identity
+
+    eng = await create_test_pg_engine()
+    try:
+        await init_db(eng)
+        await ensure_test_account(eng, 1)
+        await ensure_test_account(eng, 2)
+        async with get_session(eng) as session:
+            a1 = await session.get(Account, 1)
+            a1.owner_username = "crazy4elovek"
+            a1.owner_tg_id = 111222333
+            a2 = await session.get(Account, 2)
+            a2.owner_username = "ordinary_browser_user"
+            a2.owner_tg_id = 444555666
+            await session.commit()
+
+        monkeypatch.setattr(bot_context, "db_engine", eng)
+        monkeypatch.setattr(settings, "WEB_ADMIN_TOKEN", "test_browser_beta_tok")
+        await load_feature_flags_config(engine=eng, force=True)
+
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            r_ver = await client.get("/api/v1/version", headers={"X-Admin-Token": "test_browser_beta_tok"})
+            assert r_ver.status_code == 200
+            d_ver = r_ver.json()
+            assert d_ver["is_beta_tester"] is True
+            assert d_ver["features"]["beta_sandbox_badge"] is True
+            assert d_ver["features"]["auto_combo"] is True
+
+        from starlette.requests import Request as StarletteRequest
+
+        def _make_req(acc_id: int) -> StarletteRequest:
+            scope = {
+                "type": "http",
+                "method": "GET",
+                "path": "/api/v1/state",
+                "query_string": f"account_id={acc_id}".encode("ascii"),
+                "headers": [(b"x-admin-token", b"test_browser_beta_tok")],
+            }
+            return StarletteRequest(scope)
+
+        u1, id1 = await resolve_request_user_identity(_make_req(1))
+        assert u1 == "crazy4elovek" and id1 == 111222333
+        snap1 = get_user_feature_snapshot(tg_username=u1, tg_id=id1)
+        assert snap1["is_beta_tester"] is True
+        assert snap1["features"]["beta_sandbox_badge"] is True
+
+        u2, id2 = await resolve_request_user_identity(_make_req(2))
+        assert u2 == "ordinary_browser_user" and id2 == 444555666
+        snap2 = get_user_feature_snapshot(tg_username=u2, tg_id=id2)
+        assert snap2["is_beta_tester"] is False
+        assert snap2["features"]["beta_sandbox_badge"] is False
+    finally:
+        invalidate_feature_flags_cache()
+        await dispose_test_pg_engine(eng)
+

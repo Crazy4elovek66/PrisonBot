@@ -574,14 +574,18 @@ def create_app() -> FastAPI:
         _apply_security_headers(request, response)
         return response
 
-    # Cache-Control headers: public for /static/assets/*, no-cache for HTML/JS/CSS
+    # Cache-Control headers: public for /static/assets/*, no-store for HTML, no-cache for JS/CSS
     @app.middleware("http")
     async def add_cache_control_headers(request: Request, call_next):
         response = await call_next(request)
         path = request.url.path
         if path.startswith("/static/assets/"):
             response.headers["Cache-Control"] = "public, max-age=86400"
-        elif path == "/" or path.endswith((".html", ".js", ".css")) or (path.startswith("/static/") and not path.startswith("/static/assets/")):
+        elif path in ("/", "/prison", "/prison/") or path.endswith(".html") and not path.startswith("/admin"):
+            response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+            response.headers["Pragma"] = "no-cache"
+            response.headers["Expires"] = "0"
+        elif path.endswith((".js", ".css")) or (path.startswith("/static/") and not path.startswith("/static/assets/")):
             response.headers["Cache-Control"] = "no-cache, must-revalidate"
         return response
 
@@ -675,8 +679,16 @@ def create_app() -> FastAPI:
             },
         )
 
+    _NO_STORE_HTML_HEADERS = {
+        "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
+        "Pragma": "no-cache",
+        "Expires": "0",
+    }
+
     # Dynamic index.html route with auto-versioning (?v=<mtime>) and RAM cache
     @app.get("/", response_class=HTMLResponse)
+    @app.get("/prison", response_class=HTMLResponse)
+    @app.get("/prison/", response_class=HTMLResponse)
     async def serve_index():
         index_file = static_dir / "index.html"
         if not index_file.exists():
@@ -703,7 +715,7 @@ def create_app() -> FastAPI:
                 mtimes.append(js_file.stat().st_mtime)
         max_mtime = max(mtimes)
         if _index_html_cache.get("mtime") == max_mtime and _index_html_cache.get("content"):
-            return HTMLResponse(content=_index_html_cache["content"], headers={"Cache-Control": "no-cache, must-revalidate"})
+            return HTMLResponse(content=_index_html_cache["content"], headers=dict(_NO_STORE_HTML_HEADERS))
 
         from core.version import get_frontend_hash
         content = index_file.read_text(encoding="utf-8")
@@ -718,7 +730,7 @@ def create_app() -> FastAPI:
             content = content.replace("</head>", f"  {hash_script}\n</head>", 1)
         _index_html_cache["mtime"] = max_mtime
         _index_html_cache["content"] = content
-        return HTMLResponse(content=content, headers={"Cache-Control": "no-cache, must-revalidate"})
+        return HTMLResponse(content=content, headers={"Cache-Control": "no-store"})
 
     _admin_html_cache: Dict[str, Any] = {"mtime": None, "content": None}
 
