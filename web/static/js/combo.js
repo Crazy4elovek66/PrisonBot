@@ -648,6 +648,9 @@ async function loadComboDaily(opts) {
     if (titleEl) titleEl.textContent = _formatComboDayTitle(_comboDayMsk);
     _startComboResetCountdown();
     renderComboDailyList();
+    if (!_acBosses.length && typeof apiFetch === "function") {
+      loadAutoComboSettings();
+    }
     if (_comboUserContext && _comboUserContext.context_ready === false) {
       _scheduleComboContextAutoRetry();
     } else {
@@ -699,6 +702,9 @@ async function refreshComboDaily() {
     if (titleEl) titleEl.textContent = _formatComboDayTitle(_comboDayMsk);
     _startComboResetCountdown();
     renderComboDailyList();
+    if (!_acBosses.length && typeof apiFetch === "function") {
+      loadAutoComboSettings();
+    }
     const scanNote = _formatComboScanNote(res.chat_scan);
     showToast(`Комбо обновлены: известно ${res.solved_count || 0} из ${res.total_count || 0}${scanNote}`, "success");
   } catch (e) {
@@ -733,7 +739,318 @@ function _bindComboControls() {
     nav.addEventListener("click", () => {
       if (nav.getAttribute("data-sec") !== "combo") {
         _clearComboAutoRetry();
+      } else if (_comboActiveSubtab === "auto") {
+        loadAutoComboSettings();
       }
+    });
+  });
+
+  document.querySelectorAll(".combo-subtab-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const tab = btn.getAttribute("data-combotab") || "daily";
+      switchComboSubtab(tab);
+    });
+  });
+  document.getElementById("ac-enabled")?.addEventListener("change", (e) => {
+    _acDraft.enabled = Boolean(e.target.checked);
+    _markAcDirty(true);
+    _updateAutoComboTabBadge();
+  });
+  document.getElementById("ac-max-rubles")?.addEventListener("input", (e) => {
+    const raw = String(e.target.value || "").trim();
+    _acDraft.max_rubles_per_combo = raw === "" ? null : Math.max(0, parseInt(raw, 10) || 0);
+    _markAcDirty(true);
+  });
+  document.getElementById("ac-allow-weapons")?.addEventListener("change", (e) => {
+    _acDraft.allow_auto_buy_weapons = Boolean(e.target.checked);
+    _markAcDirty(true);
+  });
+  document.getElementById("ac-allow-keys")?.addEventListener("change", (e) => {
+    _acDraft.allow_auto_buy_keys = Boolean(e.target.checked);
+    _markAcDirty(true);
+  });
+  document.getElementById("btn-ac-save")?.addEventListener("click", saveAutoComboSettings);
+  document.getElementById("ac-search-input")?.addEventListener("input", (e) => {
+    _acSearchQuery = e.target.value || "";
+    renderAutoComboBossList();
+  });
+  document.querySelectorAll("#ac-filter-pills .filter-pill").forEach((pill) => {
+    pill.addEventListener("click", () => {
+      document.querySelectorAll("#ac-filter-pills .filter-pill").forEach((p) => p.classList.remove("active"));
+      pill.classList.add("active");
+      _acFilter = pill.getAttribute("data-acfilter") || "all";
+      renderAutoComboBossList();
+    });
+  });
+}
+
+// ============================================================================
+// SUBTAB: АВТО-КОМБО
+// ============================================================================
+let _comboActiveSubtab = "daily";
+let _acBosses = [];
+let _acDraft = {
+  enabled: false,
+  max_rubles_per_combo: null,
+  allow_auto_buy_weapons: true,
+  allow_auto_buy_keys: false,
+  quotasByBoss: {},
+};
+let _acDirty = false;
+let _acSearchQuery = "";
+let _acFilter = "all";
+let _acSaving = false;
+
+const _AC_MODE_LABELS = {
+  pacansky: "Пацанский",
+  blotnoy: "Блатной",
+  avtoritetny: "Авторитетный",
+  vorovskoy: "Воровской",
+  odin: "В одного",
+};
+
+const _AC_STATUS_META = {
+  waiting_solution: { label: "Ждет разгадку", cls: "ac-status--wait" },
+  ready: { label: "Готово к запуску", cls: "ac-status--ready" },
+  in_progress: { label: "Выполняется", cls: "ac-status--progress" },
+  paused_waiting_fix: { label: "Пауза - ждем исправление", cls: "ac-status--paused" },
+  done: { label: "Закрыто сегодня", cls: "ac-status--done" },
+  insufficient_resources: { label: "Не хватает ресурсов", cls: "ac-status--warn" },
+};
+
+function _markAcDirty(flag) {
+  _acDirty = Boolean(flag);
+  const btn = document.getElementById("btn-ac-save");
+  if (btn) {
+    btn.classList.toggle("is-dirty", _acDirty);
+    btn.textContent = _acDirty ? "Сохранить*" : "Сохранить";
+  }
+}
+
+function _updateAutoComboTabBadge() {
+  const badge = document.getElementById("combo-auto-tab-badge");
+  if (!badge) return;
+  const activeCount = Object.values(_acDraft.quotasByBoss || {}).filter(
+    (q) => (Number(q.pacansky || 0) + Number(q.blotnoy || 0) + Number(q.avtoritetny || 0)) > 0
+  ).length;
+  if (_acDraft.enabled) {
+    badge.textContent = activeCount > 0 ? `ВКЛ · ${activeCount}` : "ВКЛ";
+    badge.classList.add("is-on");
+  } else {
+    badge.textContent = "ВЫКЛ";
+    badge.classList.remove("is-on");
+  }
+}
+
+function switchComboSubtab(tab) {
+  _comboActiveSubtab = tab === "auto" ? "auto" : "daily";
+  document.querySelectorAll(".combo-subtab-btn").forEach((btn) => {
+    btn.classList.toggle("active", (btn.getAttribute("data-combotab") || "daily") === _comboActiveSubtab);
+  });
+  const dailyPane = document.getElementById("combo-subpane-daily");
+  const autoPane = document.getElementById("combo-subpane-auto");
+  if (dailyPane) dailyPane.style.display = _comboActiveSubtab === "daily" ? "" : "none";
+  if (autoPane) autoPane.style.display = _comboActiveSubtab === "auto" ? "" : "none";
+  if (_comboActiveSubtab === "auto") {
+    loadAutoComboSettings();
+  }
+}
+
+function _applyAutoComboResponse(res) {
+  _acDraft.enabled = Boolean(res.enabled);
+  _acDraft.max_rubles_per_combo = res.max_rubles_per_combo !== null && res.max_rubles_per_combo !== undefined
+    ? Number(res.max_rubles_per_combo)
+    : null;
+  _acDraft.allow_auto_buy_weapons = res.allow_auto_buy_weapons !== false;
+  _acDraft.allow_auto_buy_keys = Boolean(res.allow_auto_buy_keys);
+  _acDraft.quotasByBoss = {};
+  _acBosses = Array.isArray(res.bosses) ? res.bosses : [];
+  _acBosses.forEach((b) => {
+    const q = b.quotas || {};
+    _acDraft.quotasByBoss[String(b.boss_id)] = {
+      pacansky: Math.max(0, Number(q.pacansky || 0)),
+      blotnoy: Math.max(0, Number(q.blotnoy || 0)),
+      avtoritetny: Math.max(0, Number(q.avtoritetny || 0)),
+    };
+  });
+
+  const enEl = document.getElementById("ac-enabled");
+  const rubEl = document.getElementById("ac-max-rubles");
+  const weapEl = document.getElementById("ac-allow-weapons");
+  const keysEl = document.getElementById("ac-allow-keys");
+  if (enEl) enEl.checked = _acDraft.enabled;
+  if (rubEl) rubEl.value = _acDraft.max_rubles_per_combo !== null ? String(_acDraft.max_rubles_per_combo) : "";
+  if (weapEl) weapEl.checked = _acDraft.allow_auto_buy_weapons;
+  if (keysEl) keysEl.checked = _acDraft.allow_auto_buy_keys;
+
+  _markAcDirty(false);
+  _updateAutoComboTabBadge();
+  renderAutoComboBossList();
+}
+
+async function loadAutoComboSettings() {
+  const listEl = document.getElementById("ac-boss-list");
+  try {
+    const res = await apiFetch("/combo/auto-settings");
+    if (res && res.success) {
+      _applyAutoComboResponse(res);
+    }
+  } catch (e) {
+    if (listEl && !_acBosses.length) {
+      listEl.innerHTML = `<div class="card" style="color:var(--destructive,#ef4444);">Не удалось загрузить настройки Авто-комбо</div>`;
+    }
+  }
+}
+
+async function saveAutoComboSettings() {
+  if (_acSaving) return;
+  _acSaving = true;
+  const btn = document.getElementById("btn-ac-save");
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "Сохранение...";
+  }
+  try {
+    const targets = [];
+    Object.keys(_acDraft.quotasByBoss || {}).forEach((bidStr) => {
+      const q = _acDraft.quotasByBoss[bidStr];
+      const sum = Number(q.pacansky || 0) + Number(q.blotnoy || 0) + Number(q.avtoritetny || 0);
+      if (sum > 0) {
+        targets.push({
+          boss_id: Number(bidStr),
+          quotas: {
+            pacansky: Number(q.pacansky || 0),
+            blotnoy: Number(q.blotnoy || 0),
+            avtoritetny: Number(q.avtoritetny || 0),
+          },
+        });
+      }
+    });
+    const res = await apiFetch("/combo/auto-settings", {
+      method: "POST",
+      body: JSON.stringify({
+        enabled: _acDraft.enabled,
+        max_rubles_per_combo: _acDraft.max_rubles_per_combo,
+        allow_auto_buy_weapons: _acDraft.allow_auto_buy_weapons,
+        allow_auto_buy_keys: _acDraft.allow_auto_buy_keys,
+        targets,
+      }),
+    });
+    if (res && res.success) {
+      _applyAutoComboResponse(res);
+      if (typeof showToast === "function") showToast("Настройки Авто-комбо сохранены", "success");
+    }
+  } catch (e) {
+    if (typeof showToast === "function") showToast((e && e.message) || "Ошибка сохранения Авто-комбо", "error");
+  } finally {
+    _acSaving = false;
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = _acDirty ? "Сохранить*" : "Сохранить";
+    }
+  }
+}
+
+function _formatBattleModeBadgeText(b) {
+  const mLabel = _AC_MODE_LABELS[b.resolved_battle_mode] || "Авторитетный";
+  if (b.battle_mode_source === "preset") return `Бой: ${mLabel} (пресет)`;
+  if (b.battle_mode_source === "auto_attack") return `Бой: ${mLabel} (автоатака)`;
+  return `Бой: ${mLabel}`;
+}
+
+function _stepAutoComboQuota(bossId, modeKey, delta, dailyLimit) {
+  const key = String(bossId);
+  if (!_acDraft.quotasByBoss[key]) {
+    _acDraft.quotasByBoss[key] = { pacansky: 0, blotnoy: 0, avtoritetny: 0 };
+  }
+  const q = _acDraft.quotasByBoss[key];
+  const sum = Number(q.pacansky || 0) + Number(q.blotnoy || 0) + Number(q.avtoritetny || 0);
+  const cur = Number(q[modeKey] || 0);
+  if (delta > 0 && sum >= dailyLimit) return;
+  if (delta < 0 && cur <= 0) return;
+  q[modeKey] = Math.max(0, cur + delta);
+  _markAcDirty(true);
+  _updateAutoComboTabBadge();
+  renderAutoComboBossList();
+}
+
+function renderAutoComboBossList() {
+  const listEl = document.getElementById("ac-boss-list");
+  if (!listEl) return;
+  const qLower = (_acSearchQuery || "").trim().toLowerCase();
+
+  const filtered = _acBosses.filter((b) => {
+    const nameMatch = !qLower || String(b.name || "").toLowerCase().includes(qLower);
+    if (!nameMatch) return false;
+    const draftQ = _acDraft.quotasByBoss[String(b.boss_id)] || { pacansky: 0, blotnoy: 0, avtoritetny: 0 };
+    const sumQ = Number(draftQ.pacansky || 0) + Number(draftQ.blotnoy || 0) + Number(draftQ.avtoritetny || 0);
+    if (_acFilter === "selected") return sumQ > 0;
+    if (_acFilter.startsWith("cat:")) {
+      return String(b.category_id) === _acFilter.slice(4);
+    }
+    return true;
+  });
+
+  if (!filtered.length) {
+    listEl.innerHTML = `<div class="card" style="text-align:center;color:var(--muted-foreground);">Нет боссов по выбранному фильтру</div>`;
+    return;
+  }
+
+  listEl.innerHTML = filtered.map((b) => {
+    const bid = Number(b.boss_id);
+    const dLim = Math.max(1, Number(b.daily_limit || 7));
+    const q = _acDraft.quotasByBoss[String(bid)] || { pacansky: 0, blotnoy: 0, avtoritetny: 0 };
+    const sumQ = Number(q.pacansky || 0) + Number(q.blotnoy || 0) + Number(q.avtoritetny || 0);
+    const doneMap = b.done_today || {};
+    const doneSum = Number(doneMap.pacansky || 0) + Number(doneMap.blotnoy || 0) + Number(doneMap.avtoritetny || 0);
+    const stMeta = _AC_STATUS_META[b.status] || null;
+    const modeBadge = _formatBattleModeBadgeText(b);
+
+    const steppersHtml = [
+      ["pacansky", "Пацанский"],
+      ["blotnoy", "Блатной"],
+      ["avtoritetny", "Авторитетный"],
+    ].map(([mKey, mTitle]) => {
+      const val = Number(q[mKey] || 0);
+      const doneM = Number(doneMap[mKey] || 0);
+      return `
+        <div class="ac-stepper-item">
+          <span class="ac-stepper-label">${mTitle}${val > 0 ? ` (${doneM}/${val})` : ""}</span>
+          <div class="ac-stepper-controls">
+            <button type="button" class="ac-step-btn" data-bid="${bid}" data-mode="${mKey}" data-delta="-1" data-limit="${dLim}" ${val <= 0 ? "disabled" : ""}>-</button>
+            <span class="ac-step-val">${val}</span>
+            <button type="button" class="ac-step-btn" data-bid="${bid}" data-mode="${mKey}" data-delta="1" data-limit="${dLim}" ${sumQ >= dLim ? "disabled" : ""}>+</button>
+          </div>
+        </div>
+      `;
+    }).join("");
+
+    return `
+      <div class="card ac-boss-card ${sumQ > 0 ? "is-selected" : ""}">
+        <div class="ac-boss-top">
+          <div class="ac-boss-title-wrap">
+            <div class="ac-boss-name">${escapeHtml(b.name || `Босс #${bid}`)}</div>
+            <div class="ac-boss-meta">${escapeHtml(b.category || "")} · Лимит: ${dLim}</div>
+          </div>
+          <div class="ac-boss-badges">
+            <span class="ac-battle-mode-badge">${escapeHtml(modeBadge)}</span>
+            <span class="ac-quota-pill ${sumQ > 0 ? "is-active" : ""}">Квота: ${sumQ} / ${dLim}</span>
+            ${stMeta && (sumQ > 0 || b.status === "in_progress" || b.status === "paused_waiting_fix") ? `<span class="ac-status-badge ${stMeta.cls}">${escapeHtml(stMeta.label)}</span>` : ""}
+          </div>
+        </div>
+        <div class="ac-steppers-grid">${steppersHtml}</div>
+        ${sumQ > 0 ? `<div class="ac-boss-progress">Выполнено сегодня: <b>${doneSum} / ${sumQ}</b></div>` : ""}
+      </div>
+    `;
+  }).join("");
+
+  listEl.querySelectorAll(".ac-step-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const bid = Number(btn.getAttribute("data-bid"));
+      const mKey = btn.getAttribute("data-mode");
+      const delta = Number(btn.getAttribute("data-delta"));
+      const lim = Number(btn.getAttribute("data-limit") || 7);
+      _stepAutoComboQuota(bid, mKey, delta, lim);
     });
   });
 }

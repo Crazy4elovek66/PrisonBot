@@ -155,13 +155,11 @@ function renderBossStrategyPanel(targets, movedBossId = null) {
     if (idx > 0) {
       parts.push('<span class="boss-strategy-arrow" aria-hidden="true">→</span>');
     }
-    const cmKey = t.combo_mode || t.comboMode || "";
-    const cmShort = cmKey ? `· ${cmKey === "avtoritetny" ? "Авт-комбо" : (cmKey === "blotnoy" ? "Блат-комбо" : "Пац-комбо")}` : "";
     parts.push(
       `<button type="button" class="boss-strategy-chip${isMoved ? " strategy-chip--moved" : ""}" data-boss-id="${t.bossId}" title="Перейти к боссу ${bName}">` +
       `<span class="boss-strategy-num">#${idx + 1}</span>` +
       `<span class="boss-strategy-name">${bName}</span>` +
-      `<span class="boss-strategy-mode mode-${escapeHtml(modeKey)}">[${mLabel}${cmShort ? " " + escapeHtml(cmShort) : ""}]</span>` +
+      `<span class="boss-strategy-mode mode-${escapeHtml(modeKey)}">[${mLabel}]</span>` +
       `</button>`
     );
   });
@@ -610,7 +608,7 @@ function renderBossMenuList() {
           : `Авто-комбо: закрыто ${badge.done} из ${badge.quota}`;
         return `
           <div style="margin-top:6px;">
-            <span class="badge auto-combo-reserve-badge" style="background: rgba(245, 158, 11, 0.16); color: #fbbf24; font-size: 11px; padding: 2px 7px;">${txt}</span>
+            <span class="badge auto-combo-reserve-badge">${txt}</span>
           </div>
         `;
       })()}
@@ -809,7 +807,6 @@ document.getElementById("boss-menu-search")?.addEventListener("input", (e) => {
 // ============================================================================
 let selectedSingleBossId = null;
 let selectedSingleBossMode = "pacansky";
-let selectedSingleBossComboMode = null;
 let singleBossSearchQuery = "";
 let singleBossCategoryFilter = "all";
 
@@ -971,26 +968,6 @@ function renderSingleBossAttackList() {
           <span>В одного</span>
         </button>
       </div>
-      ${(() => {
-        const cModes = b.combos || b.comboModes;
-        if (!cModes || typeof cModes !== "object" || Object.keys(cModes).length === 0) return "";
-        const activeCm = isSelected ? (selectedSingleBossComboMode || "") : "";
-        const cmReward = activeCm && cModes[activeCm] ? cModes[activeCm] : null;
-        const cmDesc = cmReward
-          ? `Награда комбо: +${cmReward.authority || 0} авт.${(cmReward.currencyChoice || []).map(c => `, +${c.amount} ${c.type}`).join("")}${cmReward.stash ? `, шмот x${cmReward.stash.count}` : ""}`
-          : "";
-        return `
-          <div class="single-combo-mode-selector" style="display:flex;gap:4px;margin-top:6px;flex-wrap:wrap;align-items:center;">
-            <span style="font-size:11px;color:var(--muted-foreground);margin-right:4px;">Комбо:</span>
-            <button type="button" class="boss-combo-pill boss-mode-pill ${!activeCm ? 'active' : ''}" data-cmode="">Без комбо</button>
-            ${cModes.pacansky ? `<button type="button" class="boss-combo-pill boss-mode-pill ${activeCm === 'pacansky' ? 'active' : ''}" data-cmode="pacansky">Пацанский</button>` : ""}
-            ${cModes.blotnoy ? `<button type="button" class="boss-combo-pill boss-mode-pill ${activeCm === 'blotnoy' ? 'active' : ''}" data-cmode="blotnoy">Блатной</button>` : ""}
-            ${cModes.avtoritetny ? `<button type="button" class="boss-combo-pill boss-mode-pill ${activeCm === 'avtoritetny' ? 'active' : ''}" data-cmode="avtoritetny">Авторитетный</button>` : ""}
-          </div>
-          ${cmDesc ? `<div style="font-size:11px;color:#fbbf24;margin-top:4px;">${escapeHtml(cmDesc)}</div>` : ""}
-        `;
-      })()}
-
       <!-- Loot Drop Section -->
       <div class="boss-drop-section" style="margin-top: 8px; border-top: 1px solid rgba(255,255,255,0.05); padding-top: 6px;">
         ${dropHtml}
@@ -1027,17 +1004,6 @@ function renderSingleBossAttackList() {
       });
     });
 
-    item.querySelectorAll(".single-combo-mode-selector .boss-combo-pill").forEach(cBtn => {
-      cBtn.addEventListener("click", (e) => {
-        e.stopPropagation();
-        if (isLocked) return;
-        const cm = cBtn.getAttribute("data-cmode") || null;
-        selectedSingleBossId = b.id;
-        selectedSingleBossComboMode = cm;
-        renderSingleBossAttackList();
-      });
-    });
-
     bindLootClickHandlers(item, b, currentMode);
     container.appendChild(item);
   });
@@ -1067,7 +1033,6 @@ document.getElementById("btn-execute-single-boss-attack")?.addEventListener("cli
       body: JSON.stringify({
         bossId: selectedSingleBossId,
         mode: selectedSingleBossMode,
-        comboMode: selectedSingleBossComboMode || null,
       }),
     });
     if (res.success) {

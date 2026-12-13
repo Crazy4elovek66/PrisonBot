@@ -670,16 +670,17 @@ async def _build_auto_combo_overview(account_id: int) -> Dict[str, Any]:
         if p_row is not None:
             preset_steps = list(getattr(p_row, "items", None) or [])
             preset_step_index = int(getattr(p_row, "current_step_index", 0) or 0)
-        paused_rows = (
+        active_exec_rows = (
             await session.execute(
-                select(ComboExecution.boss_id, ComboExecution.combo_mode).where(
+                select(ComboExecution.boss_id, ComboExecution.combo_mode, ComboExecution.status).where(
                     ComboExecution.account_id == int(account_id),
                     ComboExecution.date_msk == today_msk,
-                    ComboExecution.status == "paused_waiting_fix",
+                    ComboExecution.status.in_(("in_progress", "paused_waiting_fix")),
                 )
             )
         ).all()
-        paused_boss_modes = {(int(b), str(cm).lower()) for b, cm in paused_rows}
+        paused_boss_modes = {(int(b), str(cm).lower()) for b, cm, st in active_exec_rows if st == "paused_waiting_fix"}
+        in_progress_boss_modes = {(int(b), str(cm).lower()) for b, cm, st in active_exec_rows if st == "in_progress"}
 
     rt = get_runtime(account_id)
     weapons_inv: Dict[str, int] = {}
@@ -691,47 +692,71 @@ async def _build_auto_combo_overview(account_id: int) -> Dict[str, Any]:
         except Exception:
             weapons_inv = {}
 
-    from client.api.boss import _load_bosses_catalog, FALLBACK_BOSSES
+    from client.api.boss import CATEGORY_NAMES, _load_bosses_catalog, FALLBACK_BOSSES
     catalog = _load_bosses_catalog() or FALLBACK_BOSSES
     cat_by_id = {int(b["id"]): b for b in catalog if b.get("id") is not None}
+
+    def _resolve_mode_with_source(bid: int) -> tuple[str, str]:
+        if preset_steps:
+            for st in preset_steps[max(0, preset_step_index):]:
+                if not isinstance(st, dict):
+                    continue
+                try:
+                    st_bid = int(st.get("bossId") if st.get("bossId") is not None else (st.get("boss_id") or 0))
+                except (TypeError, ValueError):
+                    continue
+                if st_bid == bid:
+                    return str(st.get("mode") or "avtoritetny").strip().lower(), "preset"
+        for t in boss_targets:
+            if not isinstance(t, dict) or not t.get("enabled", True):
+                continue
+            try:
+                t_bid = int(t.get("bossId") if t.get("bossId") is not None else (t.get("boss_id") or t.get("id") or 0))
+            except (TypeError, ValueError):
+                continue
+            if t_bid == bid:
+                bm = resolve_auto_combo_battle_mode(bid, preset_steps=[], boss_targets=boss_targets)
+                return bm, "auto_attack"
+        return "avtoritetny", "default"
+
+    def _calc_mode_status(bid: int, cmode: str, q_val: int, done_val: int) -> str:
+        c_row = combos_by_key.get((bid, cmode))
+        if (bid, cmode) in in_progress_boss_modes:
+            return "in_progress"
+        if (bid, cmode) in paused_boss_modes or (c_row and c_row.get("broken_at_step") is not None):
+            return "paused_waiting_fix"
+        if q_val > 0 and done_val >= q_val:
+            return "done"
+        if not c_row or not c_row.get("is_solved"):
+            return "waiting_solution"
+        seq = c_row.get("sequence") or []
+        pc = calculate_personal_combo_cost(seq, {"weapons": weapons_inv, "melee_cooldowns": {}, "is_active_battle": False})
+        miss_rub = int(pc.get("missing_weapons_rubles") or 0)
+        max_rub = ac_cfg.get("max_rubles_per_combo")
+        if miss_rub > 0 and not ac_cfg.get("allow_auto_buy_weapons", True):
+            return "insufficient_resources"
+        if max_rub is not None and miss_rub > int(max_rub):
+            return "insufficient_resources"
+        if rubles_have is not None and rubles_have < miss_rub:
+            return "insufficient_resources"
+        return "ready"
+
+    targets_by_boss = {int(t.get("boss_id") or 0): t.get("quotas") or {} for t in (ac_cfg.get("targets") or []) if int(t.get("boss_id") or 0) > 0}
 
     items_out: List[Dict[str, Any]] = []
     for tgt in ac_cfg.get("targets") or []:
         bid = int(tgt.get("boss_id") or 0)
         b_cat = cat_by_id.get(bid, {})
         b_name = b_cat.get("title") or b_cat.get("name") or f"Босс #{bid}"
-        battle_mode = resolve_auto_combo_battle_mode(
-            bid,
-            preset_steps=preset_steps,
-            preset_step_index=preset_step_index,
-            boss_targets=boss_targets,
-        )
+        d_limit = int(b_cat.get("dailyLimit") or 7)
+        battle_mode, mode_source = _resolve_mode_with_source(bid)
         quotas_status: Dict[str, Any] = {}
         for cmode in ("pacansky", "blotnoy", "avtoritetny"):
             q_val = max(0, int((tgt.get("quotas") or {}).get(cmode) or 0))
-            done_val = max(0, int(counts_map.get((bid, cmode), 0)))
-            c_row = combos_by_key.get((bid, cmode))
             if q_val <= 0:
                 continue
-            if done_val >= q_val:
-                st = "done"
-            elif (bid, cmode) in paused_boss_modes or (c_row and c_row.get("broken_at_step") is not None):
-                st = "paused_waiting_fix"
-            elif not c_row or not c_row.get("is_solved"):
-                st = "waiting_solution"
-            else:
-                seq = c_row.get("sequence") or []
-                pc = calculate_personal_combo_cost(seq, {"weapons": weapons_inv, "melee_cooldowns": {}, "is_active_battle": False})
-                miss_rub = int(pc.get("missing_weapons_rubles") or 0)
-                max_rub = ac_cfg.get("max_rubles_per_combo")
-                if miss_rub > 0 and not ac_cfg.get("allow_auto_buy_weapons", True):
-                    st = "insufficient_resources"
-                elif max_rub is not None and miss_rub > int(max_rub):
-                    st = "insufficient_resources"
-                elif rubles_have is not None and rubles_have < miss_rub:
-                    st = "insufficient_resources"
-                else:
-                    st = "ready"
+            done_val = max(0, int(counts_map.get((bid, cmode), 0)))
+            st = _calc_mode_status(bid, cmode, q_val, done_val)
             quotas_status[cmode] = {
                 "quota": q_val,
                 "done_today": done_val,
@@ -741,9 +766,59 @@ async def _build_auto_combo_overview(account_id: int) -> Dict[str, Any]:
         items_out.append({
             "boss_id": bid,
             "boss_name": b_name,
+            "daily_limit": d_limit,
             "battle_mode": battle_mode,
+            "resolved_battle_mode": battle_mode,
+            "battle_mode_source": mode_source,
             "reserved_wins": int(reserved_by_boss.get(bid, 0)),
             "quotas": quotas_status,
+        })
+
+    bosses_out: List[Dict[str, Any]] = []
+    sorted_cat = sorted(
+        [b for b in catalog if b.get("id") is not None],
+        key=lambda x: (int(x.get("categoryId") or 1), int(x.get("sortOrder") or 999), int(x.get("id") or 0)),
+    )
+    for b in sorted_cat:
+        bid = int(b["id"])
+        cat_id = int(b.get("categoryId") or 1)
+        d_limit = int(b.get("dailyLimit") or 7)
+        battle_mode, mode_source = _resolve_mode_with_source(bid)
+        q_raw = targets_by_boss.get(bid) or {}
+        quotas_map = {m: max(0, int(q_raw.get(m) or 0)) for m in ("pacansky", "blotnoy", "avtoritetny")}
+        done_map = {m: max(0, int(counts_map.get((bid, m), 0))) for m in ("pacansky", "blotnoy", "avtoritetny")}
+        mode_statuses = {m: _calc_mode_status(bid, m, quotas_map[m], done_map[m]) for m in ("pacansky", "blotnoy", "avtoritetny")}
+
+        active_modes = [m for m in ("pacansky", "blotnoy", "avtoritetny") if quotas_map[m] > 0]
+        if any(mode_statuses[m] == "in_progress" for m in ("pacansky", "blotnoy", "avtoritetny")):
+            overall_status = "in_progress"
+        elif any(mode_statuses[m] == "paused_waiting_fix" for m in active_modes):
+            overall_status = "paused_waiting_fix"
+        elif active_modes:
+            if all(done_map[m] >= quotas_map[m] for m in active_modes):
+                overall_status = "done"
+            elif any(mode_statuses[m] == "ready" for m in active_modes):
+                overall_status = "ready"
+            elif any(mode_statuses[m] == "insufficient_resources" for m in active_modes):
+                overall_status = "insufficient_resources"
+            else:
+                overall_status = "waiting_solution"
+        else:
+            overall_status = "idle"
+
+        bosses_out.append({
+            "boss_id": bid,
+            "name": b.get("title") or b.get("name") or f"Босс #{bid}",
+            "category_id": cat_id,
+            "category": CATEGORY_NAMES.get(cat_id, "Боссы"),
+            "daily_limit": d_limit,
+            "resolved_battle_mode": battle_mode,
+            "battle_mode_source": mode_source,
+            "quotas": quotas_map,
+            "done_today": done_map,
+            "mode_statuses": mode_statuses,
+            "status": overall_status,
+            "reserved_wins": int(reserved_by_boss.get(bid, 0)),
         })
 
     return {
@@ -753,6 +828,7 @@ async def _build_auto_combo_overview(account_id: int) -> Dict[str, Any]:
         "today_counts": {f"{bid}:{cm}": cnt for (bid, cm), cnt in counts_map.items()},
         "reserved_by_boss": {str(bid): cnt for bid, cnt in reserved_by_boss.items()},
         "items": items_out,
+        "bosses": bosses_out,
     }
 
 

@@ -470,12 +470,33 @@ async def test_auto_combo_settings_api_and_boss_menu_cleanup(monkeypatch):
         fetched = await combo_router.get_combo_auto_settings(account_id=301)
         assert fetched["enabled"] is True
         assert fetched["max_rubles_per_combo"] == 25
+        assert isinstance(fetched.get("bosses"), list) and len(fetched["bosses"]) > 0
+        b8 = next(b for b in fetched["bosses"] if b["boss_id"] == 8)
+        assert b8["daily_limit"] >= 1
+        assert b8["resolved_battle_mode"] == "avtoritetny"
+        assert b8["battle_mode_source"] == "default"
+        assert isinstance(b8["done_today"], dict)
+        assert b8["status"] in ("waiting_solution", "ready", "done", "insufficient_resources", "paused_waiting_fix", "in_progress")
 
-        # В boss_menu_presets.js больше нет сломанного селектора "Режим комбо: Без комбо"
-        js_path = Path(__file__).resolve().parent.parent / "web" / "static" / "js" / "boss_menu_presets.js"
-        js_text = js_path.read_text(encoding="utf-8")
-        assert "boss-combo-mode-select" not in js_text
-        assert "Режим комбо:" not in js_text
-        assert "auto-combo-reserve-badge" in js_text
+        # В boss_menu_presets.js больше нет сломанных селекторов комбо в меню боссов и одиночной атаке
+        root = Path(__file__).resolve().parent.parent
+        js_bosses = (root / "web" / "static" / "js" / "boss_menu_presets.js").read_text(encoding="utf-8")
+        assert "boss-combo-mode-select" not in js_bosses
+        assert "single-combo-mode-selector" not in js_bosses
+        assert "selectedSingleBossComboMode" not in js_bosses
+        assert "Режим комбо:" not in js_bosses
+        assert "auto-combo-reserve-badge" in js_bosses
+
+        # В index.html и combo.js присутствуют подвкладки, памятка про пацанский режим и степперы квот без кнопки ↻
+        html_txt = (root / "web" / "static" / "index.html").read_text(encoding="utf-8")
+        combo_js = (root / "web" / "static" / "js" / "combo.js").read_text(encoding="utf-8")
+        assert 'data-combotab="daily"' in html_txt
+        assert 'data-combotab="auto"' in html_txt
+        assert "combo-subpane-auto" in html_txt
+        assert "Пацанский" in html_txt and "авто-бронь" not in html_txt.lower()
+        assert "бронируется автоматически" in html_txt
+        assert "↻" not in html_txt.split('id="combo-subpane-auto"')[1].split("</section>")[0]
+        assert "ac-step-btn" in combo_js
+        assert "/combo/auto-settings" in combo_js
     finally:
         await dispose_test_pg_engine(engine)

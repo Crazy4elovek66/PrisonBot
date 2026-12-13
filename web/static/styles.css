@@ -7010,6 +7010,220 @@ input[type="search"].btn {
   gap: 6px;
   flex-wrap: wrap;
 }
+
+/* --- AUTO-COMBO SUBTAB & BOSS RESERVE BADGE --- */
+.auto-combo-reserve-badge {
+  background: rgba(245, 158, 11, 0.16);
+  color: #fbbf24;
+  font-size: 11px;
+  padding: 2px 7px;
+  border: 1px solid rgba(245, 158, 11, 0.35);
+}
+.combo-subtabs {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.combo-subtab-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--secondary);
+  color: var(--muted-foreground);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+.combo-subtab-btn.active {
+  background: rgba(240, 185, 11, 0.16);
+  border-color: var(--primary);
+  color: var(--foreground);
+}
+.combo-auto-tab-badge {
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--muted-foreground);
+}
+.combo-auto-tab-badge.is-on {
+  background: rgba(52, 211, 153, 0.2);
+  color: #34d399;
+}
+.ac-header-card, .ac-info-card, .ac-filters-card {
+  margin-bottom: 10px;
+}
+.ac-header-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+}
+.ac-main-toggle-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  cursor: pointer;
+}
+.ac-main-title {
+  font-size: 15px;
+  font-weight: 700;
+}
+#btn-ac-save.is-dirty {
+  box-shadow: 0 0 0 2px rgba(240, 185, 11, 0.35);
+}
+.ac-safety-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 18px;
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid rgba(255, 255, 255, 0.07);
+  align-items: center;
+}
+.ac-safety-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+.ac-safety-label {
+  color: var(--muted-foreground);
+}
+.ac-rubles-input {
+  width: 112px;
+  text-align: center;
+}
+.ac-safety-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  cursor: pointer;
+}
+.ac-info-summary {
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.ac-info-list {
+  margin: 8px 0 0 18px;
+  padding: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--muted-foreground);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.ac-info-warn {
+  color: #fbbf24;
+}
+.ac-boss-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.ac-boss-card.is-selected {
+  border-color: rgba(240, 185, 11, 0.45);
+}
+.ac-boss-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.ac-boss-name {
+  font-size: 14px;
+  font-weight: 700;
+}
+.ac-boss-meta {
+  font-size: 11px;
+  color: var(--muted-foreground);
+  margin-top: 2px;
+}
+.ac-boss-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  align-items: center;
+}
+.ac-battle-mode-badge, .ac-quota-pill, .ac-status-badge {
+  font-size: 11px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.07);
+  color: var(--foreground);
+}
+.ac-quota-pill.is-active {
+  background: rgba(240, 185, 11, 0.16);
+  color: #fbbf24;
+}
+.ac-status--ready { background: rgba(52, 211, 153, 0.16); color: #34d399; }
+.ac-status--done { background: rgba(96, 165, 250, 0.16); color: #60a5fa; }
+.ac-status--progress { background: rgba(240, 185, 11, 0.2); color: #fbbf24; }
+.ac-status--paused, .ac-status--warn { background: rgba(248, 113, 113, 0.18); color: #f87171; }
+.ac-status--wait { background: rgba(148, 163, 184, 0.14); color: var(--muted-foreground); }
+.ac-steppers-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 10px;
+}
+@media (max-width: 520px) {
+  .ac-steppers-grid {
+    grid-template-columns: 1fr;
+  }
+}
+.ac-stepper-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+}
+.ac-stepper-label {
+  font-size: 11px;
+  color: var(--muted-foreground);
+}
+.ac-stepper-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.ac-step-btn {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--secondary);
+  color: var(--foreground);
+  font-weight: 700;
+  cursor: pointer;
+}
+.ac-step-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+.ac-step-val {
+  min-width: 16px;
+  text-align: center;
+  font-size: 12px;
+  font-weight: 700;
+}
+.ac-boss-progress {
+  margin-top: 8px;
+  font-size: 11px;
+  color: var(--muted-foreground);
+}
 .combo-only-solved-label {
   display: inline-flex;
   align-items: center;
