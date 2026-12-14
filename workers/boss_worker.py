@@ -336,6 +336,7 @@ class BossWorker(BossAutoComboMixin, BossWatcherMixin, BossMeleeMixin, BossRewar
                     if nm and nm != "Босс":
                         self._last_active_boss_name = nm
                     self._record_battle_start(battle)
+                    self._publish_boss_hp_to_hub(state, battle)
                     await self._save_live_battle_snapshot(battle, boss_name=nm)
                     b_start_iso = battle.get("startedAt") or battle.get("createdAt") or battle.get("startTime")
                     await self._save_active_boss_context(

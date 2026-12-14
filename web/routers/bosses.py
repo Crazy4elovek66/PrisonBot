@@ -119,6 +119,10 @@ def _enrich_boss_mode_rewards(
                 item["modeTotalCount"] = 1
                 item["ownedCount"] = item["modeOwnedCount"]
                 item["totalCount"] = 1
+                if not item.get("previewUrl") and item_id is not None and str(item_id).isdigit():
+                    DropParser.load_cosmetic_catalog()
+                    cam_meta = getattr(DropParser, "_camera_by_id", {}).get(int(item_id)) or {}
+                    item["previewUrl"] = cam_meta.get("imageUrl") or "/static/assets/icons/room_reward.webp"
             elif kind in ("clothing_set", "clothing", "tattoo_set", "tattoo", "tattoo_pool"):
                 pool_type = "clothing" if kind in ("clothing_set", "clothing") else "tattoo"
                 owned_pool = owned_clothing_set if pool_type == "clothing" else owned_tattoos_set
@@ -169,6 +173,8 @@ def _enrich_boss_mode_rewards(
                         enriched_parts.append(part_obj)
                     if enriched_parts:
                         item["previewParts"] = enriched_parts
+                        if not item.get("previewUrl"):
+                            item["previewUrl"] = enriched_parts[0].get("previewUrl") or enriched_parts[0].get("imageUrl") or ""
                 else:
                     is_owned = (int(item_id) in owned_pool) if item_id is not None and str(item_id).isdigit() else False
                     item["owned"] = is_owned

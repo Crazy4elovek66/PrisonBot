@@ -230,8 +230,13 @@ const liveSyncClient = (() => {
   }
 
   function handleRealtimeEvent(eventType, payload) {
-    if (payload && typeof payload === "object" && payload.server_now_ts) {
-      syncServerClock(payload.server_now_ts);
+    if (payload && typeof payload === "object") {
+      if (payload.account_id !== undefined && typeof currentAccountId !== "undefined" && Number(payload.account_id) !== Number(currentAccountId)) {
+        return;
+      }
+      if (payload.server_now_ts) {
+        syncServerClock(payload.server_now_ts);
+      }
     }
     if (eventType === "notification") {
       prependRealtimeNotification(payload);
@@ -253,17 +258,39 @@ const liveSyncClient = (() => {
     }
   }
 
+  let _lastFocusResyncAt = 0;
+  function _triggerReturnSync(minAgeMs = 1500) {
+    const nowMs = Date.now();
+    if (nowMs - _lastFocusResyncAt < minAgeMs) return;
+    _lastFocusResyncAt = nowMs;
+    flushPending();
+    if (!evtSource || evtSource.readyState === 2) {
+      connect();
+    }
+    if (typeof pollDeltaFallback === "function") pollDeltaFallback();
+    resyncActiveSection();
+  }
+
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) {
       lastHiddenAt = Date.now();
     } else {
-      flushPending();
-      if (lastHiddenAt > 0 && Date.now() - lastHiddenAt > 5000) {
-        lastHiddenAt = 0;
-        if (typeof pollDeltaFallback === "function") pollDeltaFallback();
-        resyncActiveSection();
+      const hiddenElapsed = lastHiddenAt > 0 ? (Date.now() - lastHiddenAt) : 0;
+      lastHiddenAt = 0;
+      if (hiddenElapsed >= 1000) {
+        _triggerReturnSync(1000);
+      } else {
+        flushPending();
       }
     }
+  });
+
+  window.addEventListener("focus", () => {
+    if (!document.hidden) _triggerReturnSync(2500);
+  });
+
+  window.addEventListener("pageshow", () => {
+    if (!document.hidden) _triggerReturnSync(2000);
   });
 
   function flushPending() {

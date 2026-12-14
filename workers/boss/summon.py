@@ -141,8 +141,9 @@ class BossSummonMixin:
                     bid = int(ab["id"])
                     merged = dict(by_id.get(bid, {}))
                     merged.update(ab)
-                    # Сохраняем явную блокировку из ответа API/мока, чтобы evaluate не затёр её
-                    if ab.get("isLocked") is True:
+                    # Сохраняем явную блокировку из ответа API/мока, если access.available не True
+                    ab_acc = ab.get("access") if isinstance(ab.get("access"), dict) else {}
+                    if ab.get("isLocked") is True and ab_acc.get("available") is not True:
                         merged["_explicitLocked"] = True
                         merged["_explicitUnlockReason"] = ab.get("unlockReason")
                     by_id[bid] = merged
@@ -154,6 +155,7 @@ class BossSummonMixin:
             eval_list,
             bootstrap=bootstrap,
             prisons_data=prisons_data,
+            arrivals_data=bootstrap.get("arrivals") if isinstance(bootstrap, dict) else None,
             account_id=getattr(self, "account_id", None),
         )
 

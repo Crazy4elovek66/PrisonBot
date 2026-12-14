@@ -77,6 +77,29 @@ def compute_adaptive_battle_poll_interval(
 class BossWatcherMixin:
     """BattleWatcher тики, буфер bootstrap, снимки боя и урон друзей."""
 
+    def _publish_boss_hp_to_hub(self, state: str, battle: Dict[str, Any]) -> None:
+        """Пушит свежее ХП активного босса строго в канал своего account_id в LiveStateHub."""
+        if not self.state_hub or not isinstance(battle, dict):
+            return
+        cur_hp = battle.get("currentHp")
+        max_hp = battle.get("maxHp")
+        boss_entry = self.state_hub.get_slice(self.account_id, "boss")
+        if boss_entry and isinstance(boss_entry.data, dict):
+            patched = dict(boss_entry.data)
+            sess = dict(patched.get("session") or {})
+        else:
+            patched = {"success": True}
+            sess = dict(battle)
+        sess.update({
+            "currentHp": cur_hp,
+            "maxHp": max_hp or sess.get("maxHp"),
+            "personalDamage": battle.get("personalDamage", sess.get("personalDamage")),
+            "endsAt": battle.get("endsAt", sess.get("endsAt")),
+        })
+        patched["session"] = sess
+        patched["state"] = state
+        self.state_hub.update_slice(self.account_id, "boss", patched)
+
     async def watch_active_battle_tick(self) -> Dict[str, Any]:
         """
         Легковесный тик мониторинга активного боя (под общим _cycle_lock):
@@ -117,20 +140,7 @@ class BossWatcherMixin:
                 if cur_hp is not None and int(cur_hp) <= 0:
                     return {"active": True, "needs_action": True, "current_hp": 0, "max_hp": max_hp}
 
-                if self.state_hub:
-                    boss_entry = self.state_hub.get_slice(self.account_id, "boss")
-                    if boss_entry and isinstance(boss_entry.data, dict):
-                        patched = dict(boss_entry.data)
-                        sess = dict(patched.get("session") or {})
-                        sess.update({
-                            "currentHp": cur_hp,
-                            "maxHp": max_hp or sess.get("maxHp"),
-                            "personalDamage": battle.get("personalDamage", sess.get("personalDamage")),
-                            "endsAt": battle.get("endsAt", sess.get("endsAt")),
-                        })
-                        patched["session"] = sess
-                        patched["state"] = state
-                        self.state_hub.update_slice(self.account_id, "boss", patched)
+                self._publish_boss_hp_to_hub(state, battle)
 
                 await self._save_live_battle_snapshot(battle)
 

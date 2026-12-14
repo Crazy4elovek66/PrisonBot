@@ -421,16 +421,31 @@ class BossAPI:
                     acc_obj = item.get("access") or boss_data.get("access")
                     if acc_obj:
                         target["access"] = acc_obj
-                    if "isLocked" in boss_data:
+                    if isinstance(acc_obj, dict) and acc_obj.get("available") is True:
+                        target["isLocked"] = False
+                        target["unlockReason"] = None
+                    elif isinstance(acc_obj, dict) and acc_obj.get("available") is False:
+                        target["isLocked"] = True
+                        if acc_obj.get("message") or acc_obj.get("unavailableReason"):
+                            target["unlockReason"] = str(acc_obj.get("message") or acc_obj.get("unavailableReason"))
+                    elif "isLocked" in boss_data:
                         target["isLocked"] = bool(boss_data["isLocked"])
+                        if not target["isLocked"]:
+                            target["unlockReason"] = None
                     elif "locked" in boss_data:
                         target["isLocked"] = bool(boss_data["locked"])
+                        if not target["isLocked"]:
+                            target["unlockReason"] = None
                     elif "available" in boss_data:
                         target["isLocked"] = not bool(boss_data["available"])
-                    if "unlockReason" in boss_data and boss_data["unlockReason"]:
+                        if not target["isLocked"]:
+                            target["unlockReason"] = None
+                    if "unlockReason" in boss_data and boss_data["unlockReason"] and target.get("isLocked"):
                         target["unlockReason"] = str(boss_data["unlockReason"])
-                    if "cooldownSeconds" in boss_data and boss_data["cooldownSeconds"] is not None:
-                        target["cooldownSeconds"] = int(boss_data["cooldownSeconds"])
+                    if "cooldownSeconds" in boss_data:
+                        target["cooldownSeconds"] = int(boss_data["cooldownSeconds"] or 0)
+                    else:
+                        target["cooldownSeconds"] = 0
                     if isinstance(boss_data.get("combos"), dict):
                         target["combos"] = boss_data["combos"]
                     elif isinstance(item.get("combos"), dict):

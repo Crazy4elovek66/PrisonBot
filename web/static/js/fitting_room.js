@@ -135,7 +135,10 @@ function isWardrobePreviewableReward(item, fallbackKind = "") {
 function proxyAssetUrl(url, opts = {}) {
   if (!url) return "";
   const clean = String(url).trim();
-  if (clean.startsWith("/static") || clean.includes("/assets_cache/")) {
+  if (clean.startsWith("/static")) {
+    return typeof resolveAppAssetUrl === "function" ? resolveAppAssetUrl(clean) : clean;
+  }
+  if (clean.includes("/assets_cache/")) {
     return clean;
   }
   const relPath = normalizeAssetRelPath(clean);
@@ -267,6 +270,15 @@ function getCanvasImage(url) {
     }
 
     return new Promise((resolve) => {
+      let settled = false;
+      const finish = (val) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (!val) _canvasImgCache.delete(cleanUrl);
+        resolve(val);
+      };
+      const timer = setTimeout(() => finish(null), 8000);
       const img = new Image();
       img.crossOrigin = "anonymous";
       img.onload = () => {
@@ -281,9 +293,9 @@ function getCanvasImage(url) {
             });
           }
         } catch (e) { }
-        resolve(img);
+        finish(img);
       };
-      img.onerror = () => resolve(null);
+      img.onerror = () => finish(null);
       img.src = cleanUrl;
     });
   })();
@@ -444,9 +456,13 @@ async function loadAtlas(folder, name, type) {
       const jsonPath = `${cleanRawFolder}${name}.json`;
       const configPath = `${cleanRawFolder}${name}_config.json`;
 
+      const withTimeout = (p, ms = 8000) => Promise.race([
+        p.catch(() => null),
+        new Promise((res) => setTimeout(() => res(null), ms)),
+      ]);
       const [atlasJson, configJson] = await Promise.all([
-        apiFetch(`/assets/proxy?path=${encodeURIComponent(jsonPath)}`).catch(() => null),
-        apiFetch(`/assets/proxy?path=${encodeURIComponent(configPath)}`).catch(() => null),
+        withTimeout(apiFetch(`/assets/proxy?path=${encodeURIComponent(jsonPath)}`)),
+        withTimeout(apiFetch(`/assets/proxy?path=${encodeURIComponent(configPath)}`)),
       ]);
       if (!atlasJson || !atlasJson.frames) return null;
 
@@ -1975,11 +1991,17 @@ async function drawFittingRoomStage(currentToken = null) {
     const overlay = document.getElementById("fitting-loading-overlay");
     if (overlay) overlay.style.display = "flex";
     const nextToken = ++fittingRenderToken;
-    prepareFittingRoomLayers(nextToken).then(() => {
-      if (nextToken !== fittingRenderToken) return;
-      if (overlay) overlay.style.display = "none";
-      startFittingRoomLoop();
-    });
+    prepareFittingRoomLayers(nextToken)
+      .then(() => {
+        if (nextToken !== fittingRenderToken) return;
+        startFittingRoomLoop();
+      })
+      .catch((err) => {
+        console.warn("Fitting room rotate error:", err);
+      })
+      .finally(() => {
+        if (nextToken === fittingRenderToken && overlay) overlay.style.display = "none";
+      });
   };
 
   let overlay = stage.querySelector("#fitting-loading-overlay");
@@ -1992,20 +2014,27 @@ async function drawFittingRoomStage(currentToken = null) {
     stage.appendChild(overlay);
   }
 
-  await prepareFittingRoomLayers(myToken);
-  if (myToken !== fittingRenderToken) return;
-
-  const curRoomId = fittingRoomRoomData
-    ? (Number(extractRoomFolderId(fittingRoomRoomData.url || fittingRoomRoomData.img?.src, fittingRoomRoomData.id)) || fittingRoomRoomData.id)
-    : null;
-  if (curRoomId && window.SpineRoomPlayer && window.SpineRoomPlayer.isAnimatedRoom(curRoomId)) {
-    await window.SpineRoomPlayer.preload(curRoomId);
+  try {
+    await prepareFittingRoomLayers(myToken);
     if (myToken !== fittingRenderToken) return;
-  } else if (window.SpineRoomPlayer) {
-    window.SpineRoomPlayer.stop();
-  }
 
-  if (overlay) overlay.style.display = "none";
+    const curRoomId = fittingRoomRoomData
+      ? (Number(extractRoomFolderId(fittingRoomRoomData.url || fittingRoomRoomData.img?.src, fittingRoomRoomData.id)) || fittingRoomRoomData.id)
+      : null;
+    if (curRoomId && window.SpineRoomPlayer && window.SpineRoomPlayer.isAnimatedRoom(curRoomId)) {
+      await Promise.race([
+        window.SpineRoomPlayer.preload(curRoomId),
+        new Promise((res) => setTimeout(res, 8000)),
+      ]);
+      if (myToken !== fittingRenderToken) return;
+    } else if (window.SpineRoomPlayer) {
+      window.SpineRoomPlayer.stop();
+    }
+  } catch (err) {
+    console.warn("Fitting room render error:", err);
+  } finally {
+    if (myToken === fittingRenderToken && overlay) overlay.style.display = "none";
+  }
 
   // Start rendering only after BOTH character layers and room foreground (Spine/bundle) are ready
   startFittingRoomLoop();

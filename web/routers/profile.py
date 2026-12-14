@@ -1071,7 +1071,7 @@ async def get_talents(account_id: int = 1) -> Dict[str, Any]:
             "biceps": biceps,
             "talentLevels": talent_levels,
         }
-        protected_state = _get_hub(account_id).merge_talents_state(1, state_obj, source_tag=_hub_source_tag(account_id)) or state_obj
+        protected_state = _get_hub(account_id).merge_talents_state(int(account_id), state_obj, source_tag=_hub_source_tag(account_id)) or state_obj
 
         return {
             "success": True,

@@ -437,7 +437,7 @@ function renderBossDropHtml(b, mode) {
       const checkBadge = isOwned ? '<span class="boss-loot-owned-badge"></span>' : '';
       return `
             <div class="boss-loot-item-chip ${isOwned ? 'owned' : ''} ${isPreviewable ? 'boss-loot-item-chip-clickable' : ''}" data-boss-id="${b.id}" ${isPreviewable ? `data-item-idx="${idx}"` : ''} title="${escapeHtml(detailLines)}">
-              <img src="${thumb}" class="boss-loot-item-thumb" loading="lazy" decoding="async" onerror="this.onerror=null;this.src='${fallbackIcon}'">
+              <img src="${thumb}" class="boss-loot-item-thumb" loading="lazy" decoding="async" data-fb="${escapeHtml(fallbackIcon)}" onload="if(this.naturalWidth<=1&&this.naturalHeight<=1&&this.dataset.fb&&this.src!==this.dataset.fb){this.src=this.dataset.fb;}" onerror="this.onerror=null;if(this.dataset.fb)this.src=this.dataset.fb;">
               <div class="boss-loot-item-info">
                 <span class="boss-loot-item-name">${escapeHtml(it.name || "")}</span>
                 <span class="boss-loot-item-bonus">${escapeHtml(it.bonusText || '')}</span>

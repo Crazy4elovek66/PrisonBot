@@ -1809,11 +1809,16 @@ function renderBossTalentsWidget(state) {
   }
 }
 
+let _talentsReqSeq = 0;
 async function loadTalents() {
   const container = document.getElementById("talents-list");
+  const reqSeq = ++_talentsReqSeq;
+  const reqAcc = (typeof currentAccountId !== "undefined") ? Number(currentAccountId) : 1;
   try {
     window._lastTalentsFetchTs = Date.now();
     const data = await apiFetch("/talents");
+    if (reqSeq !== _talentsReqSeq) return;
+    if (typeof currentAccountId !== "undefined" && Number(currentAccountId) !== reqAcc) return;
     const state = data.state || {};
     renderBossTalentsWidget(state);
     if (!container) return;
