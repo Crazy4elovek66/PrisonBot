@@ -148,13 +148,14 @@ async def test_auto_combo_feature_flag_gating_and_boss_filtering(monkeypatch):
     from core.feature_flags import (
         FEATURE_REGISTRY,
         STAGE_BETA,
+        STAGE_PUBLIC,
         invalidate_feature_flags_cache,
         save_feature_flags_config,
     )
     from core.models import Account
 
     assert "auto_combo" in FEATURE_REGISTRY
-    assert FEATURE_REGISTRY["auto_combo"]["default_stage"] == STAGE_BETA
+    assert FEATURE_REGISTRY["auto_combo"]["default_stage"] == STAGE_PUBLIC
 
     engine = await create_test_pg_engine()
     await init_db(engine)
@@ -177,7 +178,7 @@ async def test_auto_combo_feature_flag_gating_and_boss_filtering(monkeypatch):
             await session.commit()
 
         invalidate_feature_flags_cache()
-        await save_feature_flags_config(beta_testers=["crazy4elovek"], feature_overrides={}, engine=engine)
+        await save_feature_flags_config(beta_testers=["crazy4elovek"], feature_overrides={"auto_combo": STAGE_BETA}, engine=engine)
 
         monkeypatch.setattr(combo_router, "get_engine", lambda: engine)
         monkeypatch.setattr(combo_router, "get_runtime", lambda acc_id: None)
@@ -294,13 +295,14 @@ async def test_auto_combo_feature_flag_gating_and_boss_filtering(monkeypatch):
     from core.feature_flags import (
         FEATURE_REGISTRY,
         STAGE_BETA,
+        STAGE_PUBLIC,
         invalidate_feature_flags_cache,
         save_feature_flags_config,
     )
     from core.models import Account
 
     assert "auto_combo" in FEATURE_REGISTRY
-    assert FEATURE_REGISTRY["auto_combo"]["default_stage"] == STAGE_BETA
+    assert FEATURE_REGISTRY["auto_combo"]["default_stage"] == STAGE_PUBLIC
 
     engine = await create_test_pg_engine()
     await init_db(engine)
@@ -323,7 +325,7 @@ async def test_auto_combo_feature_flag_gating_and_boss_filtering(monkeypatch):
             await session.commit()
 
         invalidate_feature_flags_cache()
-        await save_feature_flags_config(beta_testers=["crazy4elovek"], feature_overrides={}, engine=engine)
+        await save_feature_flags_config(beta_testers=["crazy4elovek"], feature_overrides={"auto_combo": STAGE_BETA}, engine=engine)
 
         monkeypatch.setattr(combo_router, "get_engine", lambda: engine)
         monkeypatch.setattr(combo_router, "get_runtime", lambda acc_id: None)
@@ -476,13 +478,14 @@ async def test_auto_combo_feature_flag_gating_and_boss_filtering(monkeypatch):
     from core.feature_flags import (
         FEATURE_REGISTRY,
         STAGE_BETA,
+        STAGE_PUBLIC,
         invalidate_feature_flags_cache,
         save_feature_flags_config,
     )
     from core.models import Account
 
     assert "auto_combo" in FEATURE_REGISTRY
-    assert FEATURE_REGISTRY["auto_combo"]["default_stage"] == STAGE_BETA
+    assert FEATURE_REGISTRY["auto_combo"]["default_stage"] == STAGE_PUBLIC
 
     engine = await create_test_pg_engine()
     await init_db(engine)
@@ -505,7 +508,7 @@ async def test_auto_combo_feature_flag_gating_and_boss_filtering(monkeypatch):
             await session.commit()
 
         invalidate_feature_flags_cache()
-        await save_feature_flags_config(beta_testers=["crazy4elovek"], feature_overrides={}, engine=engine)
+        await save_feature_flags_config(beta_testers=["crazy4elovek"], feature_overrides={"auto_combo": STAGE_BETA}, engine=engine)
 
         monkeypatch.setattr(combo_router, "get_engine", lambda: engine)
         monkeypatch.setattr(combo_router, "get_runtime", lambda acc_id: None)
@@ -707,13 +710,14 @@ async def test_auto_combo_feature_flag_gating_and_boss_filtering(monkeypatch):
     from core.feature_flags import (
         FEATURE_REGISTRY,
         STAGE_BETA,
+        STAGE_PUBLIC,
         invalidate_feature_flags_cache,
         save_feature_flags_config,
     )
     from core.models import Account
 
     assert "auto_combo" in FEATURE_REGISTRY
-    assert FEATURE_REGISTRY["auto_combo"]["default_stage"] == STAGE_BETA
+    assert FEATURE_REGISTRY["auto_combo"]["default_stage"] == STAGE_PUBLIC
 
     engine = await create_test_pg_engine()
     await init_db(engine)
@@ -736,7 +740,7 @@ async def test_auto_combo_feature_flag_gating_and_boss_filtering(monkeypatch):
             await session.commit()
 
         invalidate_feature_flags_cache()
-        await save_feature_flags_config(beta_testers=["crazy4elovek"], feature_overrides={}, engine=engine)
+        await save_feature_flags_config(beta_testers=["crazy4elovek"], feature_overrides={"auto_combo": STAGE_BETA}, engine=engine)
 
         monkeypatch.setattr(combo_router, "get_engine", lambda: engine)
         monkeypatch.setattr(combo_router, "get_runtime", lambda acc_id: None)
@@ -863,13 +867,14 @@ async def test_auto_combo_feature_flag_gating_and_boss_filtering(monkeypatch):
     from core.feature_flags import (
         FEATURE_REGISTRY,
         STAGE_BETA,
+        STAGE_PUBLIC,
         invalidate_feature_flags_cache,
         save_feature_flags_config,
     )
     from core.models import Account
 
     assert "auto_combo" in FEATURE_REGISTRY
-    assert FEATURE_REGISTRY["auto_combo"]["default_stage"] == STAGE_BETA
+    assert FEATURE_REGISTRY["auto_combo"]["default_stage"] == STAGE_PUBLIC
 
     engine = await create_test_pg_engine()
     await init_db(engine)
@@ -892,7 +897,7 @@ async def test_auto_combo_feature_flag_gating_and_boss_filtering(monkeypatch):
             await session.commit()
 
         invalidate_feature_flags_cache()
-        await save_feature_flags_config(beta_testers=["crazy4elovek"], feature_overrides={}, engine=engine)
+        await save_feature_flags_config(beta_testers=["crazy4elovek"], feature_overrides={"auto_combo": STAGE_BETA}, engine=engine)
 
         monkeypatch.setattr(combo_router, "get_engine", lambda: engine)
         monkeypatch.setattr(combo_router, "get_runtime", lambda acc_id: None)
@@ -1251,3 +1256,73 @@ def test_collect_combo_rewards_balance_diff_and_explicit():
     assert by_cur["poison"] == 1
     assert by_cur["knife"] == 2
     assert dr == []
+
+
+@pytest.mark.asyncio
+async def test_auto_combo_public_release_and_migration_v3320():
+    """Публичный релиз v3.32.0: auto_combo открыт всем обычным аккаунтам по умолчанию, а миграция переводит beta->public."""
+    from core.db.migrations import _migrate_auto_combo
+    from core.feature_flags import (
+        STAGE_BETA,
+        STAGE_OFF,
+        STAGE_PUBLIC,
+        invalidate_feature_flags_cache,
+        is_feature_enabled_for_account_id,
+        load_feature_flags_config,
+        save_feature_flags_config,
+    )
+    from core.models import Account, GlobalSetting
+    from sqlalchemy import delete
+
+    engine = await create_test_pg_engine()
+    await init_db(engine)
+    await ensure_test_account(engine, 701)
+    async with get_session(engine) as session:
+        acc = await session.get(Account, 701)
+        acc.owner_username = "ordinary_player"
+        await session.commit()
+
+    invalidate_feature_flags_cache()
+    try:
+        # 1. Без override обычный аккаунт сразу получает доступ (default_stage = STAGE_PUBLIC)
+        assert await is_feature_enabled_for_account_id("auto_combo", 701, engine=engine) is True
+
+        # 2. Ручное отключение STAGE_OFF продолжает блокировать
+        await save_feature_flags_config(feature_overrides={"auto_combo": STAGE_OFF}, engine=engine)
+        assert await is_feature_enabled_for_account_id("auto_combo", 701, engine=engine) is False
+
+        # 3. Идемпотентная миграция v3.32.0 переводит старый override 'beta' в публичный доступ
+        await save_feature_flags_config(feature_overrides={"auto_combo": STAGE_BETA}, engine=engine)
+        async with get_session(engine) as session:
+            await session.execute(delete(GlobalSetting).where(GlobalSetting.key == "auto_combo_public_v3320_migrated"))
+            await session.commit()
+        async with engine.begin() as conn:
+            await conn.run_sync(_migrate_auto_combo)
+
+        invalidate_feature_flags_cache()
+        cfg_after = await load_feature_flags_config(engine, force=True)
+        assert cfg_after["feature_overrides"].get("auto_combo") != STAGE_BETA
+        assert await is_feature_enabled_for_account_id("auto_combo", 701, engine=engine) is True
+    finally:
+        invalidate_feature_flags_cache()
+        await dispose_test_pg_engine(engine)
+
+
+def test_auto_combo_reactive_sse_and_gold_bell_style():
+    """Проверяет SSE-обновление карточек Авто-комбо (без F5) и золотой акцент уведомления auto_combo_done."""
+    from pathlib import Path
+
+    combo_js = Path("web/static/js/combo.js").read_text(encoding="utf-8")
+    assert "refreshAutoComboProgress" in combo_js
+    assert "_acAutoSyncTimer" in combo_js
+
+    sse_js = Path("web/static/js/live_sse.js").read_text(encoding="utf-8")
+    assert "combo_updated" in sse_js
+    assert "refreshAutoComboProgress" in sse_js
+
+    notif_js = Path("web/static/js/notifications.js").read_text(encoding="utf-8")
+    assert "notif-boss-auto-combo" in notif_js
+
+    css = Path("web/static/styles.css").read_text(encoding="utf-8")
+    assert ".notif-card.notif-boss-auto-combo" in css
+    assert "#f59e0b" in css

@@ -201,6 +201,9 @@ const liveSyncClient = (() => {
     if (activeDomains.includes("routine") && !patch.routine && typeof loadRoutine === "function") {
       scheduleDomainRefetch("routine", () => loadRoutine());
     }
+    if ((activeDomains.includes("combo") || (patch && patch.combo_updated)) && typeof window.refreshAutoComboProgress === "function") {
+      scheduleDomainRefetch("combo", () => window.refreshAutoComboProgress());
+    }
   }
 
   function resyncActiveSection() {

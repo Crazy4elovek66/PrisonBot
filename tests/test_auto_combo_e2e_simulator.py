@@ -74,7 +74,7 @@ async def test_e2e_scenario_1_night_reservation_before_solution():
     engine = await create_test_pg_engine()
     await init_db(engine)
     invalidate_feature_flags_cache()
-    await save_feature_flags_config(beta_testers=["crazy4elovek"], feature_overrides={}, engine=engine)
+    await save_feature_flags_config(beta_testers=["crazy4elovek"], feature_overrides={"auto_combo": "beta"}, engine=engine)
     server = FakePrisonGameServer()
     st = server.register_account(1, rubles=500)
 
@@ -141,7 +141,7 @@ async def test_e2e_scenario_2_two_in_one_and_melee_double_lock():
     engine = await create_test_pg_engine()
     await init_db(engine)
     invalidate_feature_flags_cache()
-    await save_feature_flags_config(beta_testers=["crazy4elovek"], feature_overrides={}, engine=engine)
+    await save_feature_flags_config(beta_testers=["crazy4elovek"], feature_overrides={"auto_combo": "beta"}, engine=engine)
     server = FakePrisonGameServer()
     st = server.register_account(2, rubles=500, weapons={"poison": 1, "gunshot": 1, "knife": 1})
     secret_seq = ["punchChest", "poison", "knife"]
@@ -236,7 +236,7 @@ async def test_e2e_scenario_3_faults_429_and_both_timeouts():
     engine = await create_test_pg_engine()
     await init_db(engine)
     invalidate_feature_flags_cache()
-    await save_feature_flags_config(beta_testers=["crazy4elovek"], feature_overrides={}, engine=engine)
+    await save_feature_flags_config(beta_testers=["crazy4elovek"], feature_overrides={"auto_combo": "beta"}, engine=engine)
     server = FakePrisonGameServer()
     seq = ["punchChest", "poison", "gunshot", "knife"]
     server.secret_combos[(8, "avtoritetny")] = list(seq)
@@ -333,7 +333,7 @@ async def test_e2e_scenario_4_collective_fuse_two_accounts():
     engine = await create_test_pg_engine()
     await init_db(engine)
     invalidate_feature_flags_cache()
-    await save_feature_flags_config(beta_testers=["crazy4elovek"], feature_overrides={}, engine=engine)
+    await save_feature_flags_config(beta_testers=["crazy4elovek"], feature_overrides={"auto_combo": "beta"}, engine=engine)
     server = FakePrisonGameServer()
     server.secret_combos[(8, "avtoritetny")] = ["punchChest", "gunshot", "knife"]
     bad_seq = ["punchChest", "poison", "knife"]
@@ -429,7 +429,7 @@ async def test_e2e_scenario_5_early_boss_death_by_friends_mid_combo():
     engine = await create_test_pg_engine()
     await init_db(engine)
     invalidate_feature_flags_cache()
-    await save_feature_flags_config(beta_testers=["crazy4elovek"], feature_overrides={}, engine=engine)
+    await save_feature_flags_config(beta_testers=["crazy4elovek"], feature_overrides={"auto_combo": "beta"}, engine=engine)
     server = FakePrisonGameServer()
     seq = ["punchChest", "kickBalls", "poison", "gunshot", "knife"]
     server.secret_combos[(8, "avtoritetny")] = list(seq)
@@ -486,7 +486,7 @@ async def test_e2e_scenario_6_safety_guards_rubles_weapons_keys():
     engine = await create_test_pg_engine()
     await init_db(engine)
     invalidate_feature_flags_cache()
-    await save_feature_flags_config(beta_testers=["crazy4elovek"], feature_overrides={}, engine=engine)
+    await save_feature_flags_config(beta_testers=["crazy4elovek"], feature_overrides={"auto_combo": "beta"}, engine=engine)
     server = FakePrisonGameServer()
     seq = ["punchChest", "poison", "knife"]  # стоимость missing weapons: 18 + 4 = 22 руб.
     today = current_msk_date()
@@ -555,7 +555,7 @@ async def test_e2e_scenario_7_beta_isolation_for_regular_account(monkeypatch):
     engine = await create_test_pg_engine()
     await init_db(engine)
     invalidate_feature_flags_cache()
-    await save_feature_flags_config(beta_testers=["crazy4elovek"], feature_overrides={}, engine=engine)
+    await save_feature_flags_config(beta_testers=["crazy4elovek"], feature_overrides={"auto_combo": "beta"}, engine=engine)
     server = FakePrisonGameServer()
     st = server.register_account(71, rubles=500)
     today = current_msk_date()
@@ -706,7 +706,7 @@ async def test_e2e_scenario_9_combo_rewards_tg_and_bell_notifications():
     engine = await create_test_pg_engine()
     await init_db(engine)
     invalidate_feature_flags_cache()
-    await save_feature_flags_config(beta_testers=["crazy4elovek"], feature_overrides={}, engine=engine)
+    await save_feature_flags_config(beta_testers=["crazy4elovek"], feature_overrides={"auto_combo": "beta"}, engine=engine)
 
     server = FakePrisonGameServer()
     server.bosses_catalog[8]["modes"]["pacansky"]["hp"] = 10000
@@ -723,12 +723,20 @@ async def test_e2e_scenario_9_combo_rewards_tg_and_bell_notifications():
 
     worker, client = await _build_worker_with_server(engine, server, 91, beta_enabled=True)
     tg_sent_messages: list[str] = []
+    sse_events: list[tuple[int, list[str], dict]] = []
 
     async def _fake_tg_notify(text: str) -> bool:
         tg_sent_messages.append(text)
         return True
 
     worker.notifier = SimpleNamespace(notify=AsyncMock(side_effect=_fake_tg_notify))
+    worker.state_hub = SimpleNamespace(
+        get_slice=lambda *a, **kw: None,
+        update_slice=lambda *a, **kw: None,
+        invalidate_slice=lambda *a, **kw: None,
+        notify_mutation=lambda *a, **kw: None,
+        emit_change=lambda acc_id, domains, patch=None, reason=None: sse_events.append((acc_id, list(domains), dict(patch or {}))),
+    )
     try:
         await save_auto_combo_settings(
             engine, 91,
@@ -763,6 +771,11 @@ async def test_e2e_scenario_9_combo_rewards_tg_and_bell_notifications():
             assert n.title == "Авто-комбо выполнено: Хирург (Авторитетное)"
             assert "Комбинация пробита (2/2 ударов)" in (n.subtitle or "")
             assert any(r.get("currency") == "cigarettes" and int(r.get("amount") or 0) == 150 for r in (n.rewards or []))
+
+        assert any(
+            acc_id == 91 and "combo" in doms and "combo_updated" in p
+            for acc_id, doms, p in sse_events
+        )
     finally:
         await client.aclose()
         invalidate_feature_flags_cache()

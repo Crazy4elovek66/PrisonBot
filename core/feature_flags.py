@@ -38,8 +38,8 @@ FEATURE_REGISTRY: Dict[str, Dict[str, str]] = {
     "auto_combo": {
         "key": "auto_combo",
         "title": "Авто-комбо",
-        "description": "Открывает подвкладку и автоматическое пробитие комбо в боях с боссами для участников раннего тестирования.",
-        "default_stage": STAGE_BETA,
+        "description": "Открывает подвкладку и автоматическое пробитие комбо в боях с боссами для всех пользователей.",
+        "default_stage": STAGE_PUBLIC,
     },
 }
 

@@ -134,6 +134,13 @@ function buildNotificationCard(n) {
   } else if (meta.outcome === "defeat") {
     card.classList.add("notif-boss-defeat");
   }
+  const isAutoCombo = meta.event_type === "auto_combo_done"
+    || meta.type === "auto_combo_done"
+    || String(n.title || "").startsWith("Авто-комбо выполнено:");
+  if (isAutoCombo) {
+    card.classList.remove("notif-boss-victory", "notif-boss-defeat");
+    card.classList.add("notif-boss-auto-combo");
+  }
 
   const rawDrops = Array.isArray(n.drops) && n.drops.length > 0
     ? n.drops

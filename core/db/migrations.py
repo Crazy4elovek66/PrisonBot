@@ -552,3 +552,28 @@ def _migrate_auto_combo(connection) -> None:
         )
     )
 
+    # Одноразовая идемпотентная миграция v3.32.0: перевод auto_combo из бета-режима в публичный доступ
+    import json as _json
+    mig_key = "auto_combo_public_v3320_migrated"
+    raw_ff = connection.execute(
+        text("SELECT value_json FROM global_settings WHERE key = 'feature_flags_config'"),
+    ).scalar_one_or_none()
+    if raw_ff:
+        already = connection.execute(
+            text("SELECT value_json FROM global_settings WHERE key = :k"),
+            {"k": mig_key},
+        ).scalar_one_or_none()
+        if already is None:
+            parsed_ff = _json.loads(raw_ff)
+            if isinstance(parsed_ff, dict) and isinstance(parsed_ff.get("feature_overrides"), dict):
+                if parsed_ff["feature_overrides"].get("auto_combo") == "beta":
+                    parsed_ff["feature_overrides"].pop("auto_combo", None)
+                    connection.execute(
+                        text("UPDATE global_settings SET value_json = :v, updated_at = CURRENT_TIMESTAMP WHERE key = 'feature_flags_config'"),
+                        {"v": _json.dumps(parsed_ff, ensure_ascii=False)},
+                    )
+            connection.execute(
+                text("INSERT INTO global_settings (key, value_json, updated_at) VALUES (:k, '1', CURRENT_TIMESTAMP) ON CONFLICT (key) DO NOTHING"),
+                {"k": mig_key},
+            )
+

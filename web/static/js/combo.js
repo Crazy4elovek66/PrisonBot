@@ -1196,6 +1196,26 @@ function renderAutoComboBossList() {
   });
 }
 
+async function refreshAutoComboProgress() {
+  if (!_isAutoComboFeatureEnabled()) return;
+  if (_acDirty || _acPendingSave || _acSaveTimer !== null) return;
+  await loadAutoComboSettings();
+}
+
+if (typeof window !== "undefined") {
+  window.refreshAutoComboProgress = refreshAutoComboProgress;
+  if (!window._acAutoSyncTimer) {
+    window._acAutoSyncTimer = setInterval(() => {
+      if (typeof document === "undefined" || document.visibilityState !== "visible") return;
+      const bossesSec = document.getElementById("sec-bosses");
+      const comboView = document.getElementById("bosses-subview-combo");
+      if (bossesSec && bossesSec.classList.contains("active") && comboView && comboView.classList.contains("active")) {
+        refreshAutoComboProgress();
+      }
+    }, 25000);
+  }
+}
+
 if (typeof document !== "undefined") {
   if (document.readyState === "loading") {
     document.addEventListener("DOMContentLoaded", _bindComboControls);

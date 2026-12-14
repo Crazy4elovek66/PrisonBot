@@ -434,6 +434,19 @@ class BossAutoComboMixin:
                         config=config,
                         tg_flag="boss_auto_combo",
                     )
+                    if self.state_hub is not None and hasattr(self.state_hub, "emit_change"):
+                        self.state_hub.emit_change(
+                            self.account_id,
+                            ["combo", "boss"],
+                            patch={
+                                "combo_updated": {
+                                    "boss_id": exec_row.get("boss_id"),
+                                    "combo_mode": cmode_raw,
+                                    "session_id": sess_id,
+                                }
+                            },
+                            reason="combo_done",
+                        )
                 except Exception as n_err:
                     logger.debug("Ошибка уведомления auto_combo_done: %s", n_err)
             return status
