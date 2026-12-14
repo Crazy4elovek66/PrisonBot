@@ -1009,3 +1009,245 @@ def test_melee_cooldown_fresh_hit_25s_50s_136s_not_ready_even_with_started_at_sk
     assert cds["punchChest"] > 28770
     assert cds["kickBalls"] > 28740
     assert cds["pokeEyes"] > 28650
+
+
+@pytest.mark.asyncio
+async def test_auto_combo_notifications_format_and_empty_drops_allowed():
+    """Уведомления Авто-комбо: русский режим, 0 эмодзи в WebApp, пропуск empty_drops и тумблер boss_auto_combo."""
+    import re
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from bot.notifier import dispatch_notification, normalize_tg_notify_modules, should_send_telegram_for_notification
+    from client.api.combo import format_combo_mode_ru
+    from core.models import Notification
+    from sqlalchemy import select
+
+    assert format_combo_mode_ru("pacansky") == "Пацанское"
+    assert format_combo_mode_ru("blotnoy") == "Блатное"
+    assert format_combo_mode_ru("avtoritetny") == "Авторитетное"
+
+    mods_default = normalize_tg_notify_modules({})
+    assert mods_default["bosses"] is True
+    assert mods_default["boss_auto_combo"] is True
+
+    # Иерархия тумблеров: boss_auto_combo уважает родителя bosses и главный выключатель
+    assert should_send_telegram_for_notification(SimpleNamespace(tg_notifications_enabled=True, tg_notify_modules={"bosses": True, "boss_auto_combo": True}), category="bosses", tg_flag="boss_auto_combo") is True
+    assert should_send_telegram_for_notification(SimpleNamespace(tg_notifications_enabled=True, tg_notify_modules={"bosses": True, "boss_auto_combo": False}), category="bosses", tg_flag="boss_auto_combo") is False
+    assert should_send_telegram_for_notification(SimpleNamespace(tg_notifications_enabled=True, tg_notify_modules={"bosses": False, "boss_auto_combo": True}), category="bosses", tg_flag="boss_auto_combo") is False
+    assert should_send_telegram_for_notification(SimpleNamespace(tg_notifications_enabled=False, tg_notify_modules={"bosses": True, "boss_auto_combo": True}), category="bosses", tg_flag="boss_auto_combo") is False
+
+    engine = await create_test_pg_engine()
+    await init_db(engine)
+    await ensure_test_account(engine, 1)
+    try:
+        notifier_mock = SimpleNamespace(notify=AsyncMock(return_value=True))
+        cfg_off = SimpleNamespace(tg_notifications_enabled=True, tg_notify_modules={"bosses": True, "boss_auto_combo": False})
+        res_off = await dispatch_notification(
+            1,
+            {
+                "category": "bosses",
+                "event_type": "auto_combo_done",
+                "event_key": "ac_test_off",
+                "title": "Авто-комбо выполнено: Хирург (Авторитетное)",
+                "subtitle": "Комбинация пробита (19/19 ударов)",
+                "rewards": [],
+                "drops": [],
+                "meta_json": {
+                    "type": "auto_combo_done",
+                    "event_type": "auto_combo_done",
+                    "duration_sec": 12,
+                    "duration_formatted": "00:00:12",
+                },
+            },
+            db_engine=engine,
+            notifier=notifier_mock,
+            tg_text="👊 <b>Авто-комбо выполнено: Хирург (Авторитетное)</b>\n⏱ Серия продлилась: 00:00:12",
+            config=cfg_off,
+            tg_flag="boss_auto_combo",
+        )
+        # TG-сообщение не отправлено, но запись в колокольчик WebApp сохранена (empty_drops не отклонил!)
+        assert res_off["tg_sent"] is False
+        assert res_off["saved"] is not None
+
+        async with get_session(engine) as session:
+            n_row = (await session.execute(select(Notification).where(Notification.event_key == "ac_test_off"))).scalar_one()
+            assert "avtoritetny" not in n_row.title.lower()
+            assert "Авторитетное" in n_row.title
+            assert not re.search(r"[\U0001F300-\U0001FAFF\u2600-\u27BF]", n_row.title + " " + (n_row.subtitle or ""))
+    finally:
+        await dispose_test_pg_engine(engine)
+
+
+@pytest.mark.asyncio
+async def test_auto_combo_daily_memory_status_transitions_and_midnight_reset(monkeypatch):
+    """Суточная память: Выполнено (1/1) -> смена квоты 1->2 -> Выполняется (1/2) -> сброс в 00:00 МСК."""
+    import web.routers.combo as combo_router
+    from datetime import datetime, timedelta
+    from core.db.combo_repo import MSK_TZ, compute_combo_hash, current_msk_date, save_auto_combo_settings, upsert_daily_combo, upsert_execution
+    from core.feature_flags import invalidate_feature_flags_cache, save_feature_flags_config
+    from core.models import Account
+
+    engine = await create_test_pg_engine()
+    await init_db(engine)
+    await ensure_test_account(engine, 501)
+    async with get_session(engine) as session:
+        acc = await session.get(Account, 501)
+        acc.owner_username = "crazy4elovek"
+        await session.commit()
+
+    invalidate_feature_flags_cache()
+    await save_feature_flags_config(beta_testers=["crazy4elovek"], feature_overrides={}, engine=engine)
+    monkeypatch.setattr(combo_router, "get_engine", lambda: engine)
+    monkeypatch.setattr(combo_router, "get_runtime", lambda acc_id: None)
+
+    today = current_msk_date()
+    try:
+        seq = ["poison", "knife"]
+        await upsert_daily_combo(
+            engine, day_msk=today, boss_id=8, boss_name="Хирург", combo_mode="avtoritetny",
+            sequence=seq, rewards={}, cost_rubles=0, cost_breakdown={}, source="community",
+        )
+        await save_auto_combo_settings(
+            engine, 501, {"enabled": True, "targets": [{"boss_id": 8, "quotas": {"pacansky": 0, "blotnoy": 0, "avtoritetny": 1}}]}
+        )
+        await upsert_execution(
+            engine, account_id=501, session_id="s_done_1", date_msk=today,
+            boss_id=8, boss_mode="pacansky", combo_mode="avtoritetny",
+            combo_hash=compute_combo_hash(seq), status="done", current_step=2, applied_steps=seq,
+        )
+
+        # 1. Закрыто 1/1 -> status == "done"
+        r1 = await combo_router.get_combo_auto_settings(account_id=501)
+        b8_1 = next(b for b in r1["bosses"] if b["boss_id"] == 8)
+        assert b8_1["done_today"]["avtoritetny"] == 1
+        assert b8_1["status"] == "done"
+
+        # 2. Увеличиваем квоту 1 -> 2: память 1 сохраняется, статус уходит из done
+        await combo_router.post_combo_auto_settings(
+            {"enabled": True, "targets": [{"boss_id": 8, "quotas": {"pacansky": 0, "blotnoy": 0, "avtoritetny": 2}}]},
+            account_id=501,
+        )
+        r2 = await combo_router.get_combo_auto_settings(account_id=501)
+        b8_2 = next(b for b in r2["bosses"] if b["boss_id"] == 8)
+        assert b8_2["done_today"]["avtoritetny"] == 1
+        assert b8_2["status"] != "done"
+
+        # 3. Возвращаем Авторитетный = 1, но добавляем Пацанский = 1 -> статус снова не done
+        await combo_router.post_combo_auto_settings(
+            {"enabled": True, "targets": [{"boss_id": 8, "quotas": {"pacansky": 1, "blotnoy": 0, "avtoritetny": 1}}]},
+            account_id=501,
+        )
+        r3 = await combo_router.get_combo_auto_settings(account_id=501)
+        b8_3 = next(b for b in r3["bosses"] if b["boss_id"] == 8)
+        assert b8_3["done_today"]["avtoritetny"] == 1
+        assert b8_3["done_today"]["pacansky"] == 0
+        assert b8_3["status"] != "done"
+
+        # 4. После 00:00 МСК следующие сутки возвращают 0/N
+        import core.db.combo_repo as combo_repo_mod
+        tomorrow_msk = (datetime.now(MSK_TZ) + timedelta(days=1)).strftime("%Y-%m-%d")
+        monkeypatch.setattr(combo_repo_mod, "current_msk_date", lambda: tomorrow_msk)
+        monkeypatch.setattr(combo_router, "current_msk_date", lambda: tomorrow_msk, raising=False)
+        r4 = await combo_router.get_combo_auto_settings(account_id=501)
+        b8_4 = next(b for b in r4["bosses"] if b["boss_id"] == 8)
+        assert b8_4["done_today"]["avtoritetny"] == 0
+        assert b8_4["status"] != "done"
+    finally:
+        invalidate_feature_flags_cache()
+        await dispose_test_pg_engine(engine)
+
+
+@pytest.mark.asyncio
+async def test_daily_resource_deltas_arsenal_positive_and_negative():
+    """Проверяет суточные дельты в Боевом арсенале при расходе (-N) и приросте (+N) оружия."""
+    from datetime import datetime
+    from core.db.snapshots_repo import MSK_TZ, compute_daily_resource_deltas
+
+    engine = await create_test_pg_engine()
+    await init_db(engine)
+    await ensure_test_account(engine, 1)
+    now_msk = datetime.now(MSK_TZ)
+    try:
+        base = {
+            "cigarettes": 100, "sugar": 10, "rubles": 50, "paper": 20, "soap": 5, "stew": 1,
+            "weapon_poison": 23, "weapon_gunshot": 38, "weapon_knife": 24,
+        }
+        d0 = await compute_daily_resource_deltas(base, now_msk=now_msk, engine=engine, account_id=1)
+        assert d0["deltas"]["weapon_poison"] == 0
+
+        # Расход 2 яда -> -2
+        spent = dict(base, weapon_poison=21)
+        d_spent = await compute_daily_resource_deltas(spent, now_msk=now_msk, engine=engine, account_id=1)
+        assert d_spent["deltas"]["weapon_poison"] == -2
+
+        # Прирост за счет наград -> +1, +4, +2
+        gained = dict(base, weapon_poison=24, weapon_gunshot=42, weapon_knife=26)
+        d_gain = await compute_daily_resource_deltas(gained, now_msk=now_msk, engine=engine, account_id=1)
+        assert d_gain["deltas"]["weapon_poison"] == 1
+        assert d_gain["deltas"]["weapon_gunshot"] == 4
+        assert d_gain["deltas"]["weapon_knife"] == 2
+    finally:
+        await dispose_test_pg_engine(engine)
+
+
+def test_auto_combo_ui_toggle_and_status_badge_contract():
+    """Проверяет UI-контракты: тумблер boss_auto_combo в «Бои и боссы», бейдж Выполнено в combo.js и длительность в notifications.js."""
+    from pathlib import Path
+
+    html_txt = Path("web/static/index.html").read_text(encoding="utf-8")
+    assert 'data-module="boss_auto_combo"' in html_txt
+    assert "Уведомление о выполнении комбинации комбо" in html_txt
+
+    combo_js = Path("web/static/js/combo.js").read_text(encoding="utf-8")
+    assert 'label: "Выполнено"' in combo_js
+    assert "_resolveClientBossStatus" in combo_js
+
+    notif_js = Path("web/static/js/notifications.js").read_text(encoding="utf-8")
+    assert "Серия продлилась" in notif_js
+
+
+@pytest.mark.asyncio
+async def test_purge_old_combo_executions_retention():
+    """Проверяет плановую очистку устаревших записей исполнений Авто-комбо старше 14 дней МСК."""
+    from datetime import datetime, timedelta
+    from core.db.combo_repo import MSK_TZ, current_msk_date, get_today_combo_counts, purge_old_combo_executions, upsert_execution
+
+    engine = await create_test_pg_engine()
+    await init_db(engine)
+    await ensure_test_account(engine, 1)
+    today = current_msk_date()
+    old_day = (datetime.now(MSK_TZ) - timedelta(days=20)).strftime("%Y-%m-%d")
+    try:
+        await upsert_execution(
+            engine, account_id=1, session_id="s_old_20d", date_msk=old_day,
+            boss_id=8, boss_mode="avtoritetny", combo_mode="avtoritetny",
+            combo_hash="h_old", status="done", current_step=2, applied_steps=["poison", "knife"],
+        )
+        await upsert_execution(
+            engine, account_id=1, session_id="s_today_keep", date_msk=today,
+            boss_id=8, boss_mode="avtoritetny", combo_mode="avtoritetny",
+            combo_hash="h_new", status="done", current_step=2, applied_steps=["poison", "knife"],
+        )
+        deleted_cnt = await purge_old_combo_executions(engine, retention_days=14)
+        assert deleted_cnt >= 1
+        assert (await get_today_combo_counts(engine, 1, date_msk=old_day)) == {}
+        assert (await get_today_combo_counts(engine, 1, date_msk=today)).get((8, "avtoritetny")) == 1
+    finally:
+        await dispose_test_pg_engine(engine)
+
+
+def test_collect_combo_rewards_balance_diff_and_explicit():
+    """Проверяет парсинг наград комбо из ответа игры и положительной дельты баланса без дублирования."""
+    from workers.boss.auto_combo import _collect_combo_rewards_and_drops
+
+    rw, dr = _collect_combo_rewards_and_drops(
+        final_resp={"success": True, "comboReward": {"rewards": {"cigarettes": 200, "poison": 1}}},
+        after_bootstrap=None,
+        before_snap={"cigarettes": 100, "poison": 5, "knife": 3},
+        after_snap={"cigarettes": 300, "poison": 6, "knife": 5},
+    )
+    by_cur = {r["currency"]: int(r["amount"]) for r in rw}
+    assert by_cur["cigarettes"] == 200
+    assert by_cur["poison"] == 1
+    assert by_cur["knife"] == 2
+    assert dr == []

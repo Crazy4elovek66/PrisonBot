@@ -725,12 +725,12 @@ async def _build_auto_combo_overview(account_id: int) -> Dict[str, Any]:
 
     def _calc_mode_status(bid: int, cmode: str, q_val: int, done_val: int) -> str:
         c_row = combos_by_key.get((bid, cmode))
+        if q_val > 0 and done_val >= q_val:
+            return "done"
         if (bid, cmode) in in_progress_boss_modes:
             return "in_progress"
         if (bid, cmode) in paused_boss_modes or (c_row and c_row.get("broken_at_step") is not None):
             return "paused_waiting_fix"
-        if q_val > 0 and done_val >= q_val:
-            return "done"
         if not c_row or not c_row.get("is_solved"):
             return "waiting_solution"
         seq = c_row.get("sequence") or []
@@ -796,14 +796,14 @@ async def _build_auto_combo_overview(account_id: int) -> Dict[str, Any]:
         mode_statuses = {m: _calc_mode_status(bid, m, quotas_map[m], done_map[m]) for m in ("pacansky", "blotnoy", "avtoritetny")}
 
         active_modes = [m for m in ("pacansky", "blotnoy", "avtoritetny") if quotas_map[m] > 0]
-        if any(mode_statuses[m] == "in_progress" for m in ("pacansky", "blotnoy", "avtoritetny")):
+        if active_modes and all(done_map[m] >= quotas_map[m] for m in active_modes):
+            overall_status = "done"
+        elif any(mode_statuses[m] == "in_progress" for m in (active_modes or ("pacansky", "blotnoy", "avtoritetny"))):
             overall_status = "in_progress"
         elif any(mode_statuses[m] == "paused_waiting_fix" for m in active_modes):
             overall_status = "paused_waiting_fix"
         elif active_modes:
-            if all(done_map[m] >= quotas_map[m] for m in active_modes):
-                overall_status = "done"
-            elif any(mode_statuses[m] == "ready" for m in active_modes):
+            if any(mode_statuses[m] == "ready" for m in active_modes):
                 overall_status = "ready"
             elif any(mode_statuses[m] == "insufficient_resources" for m in active_modes):
                 overall_status = "insufficient_resources"

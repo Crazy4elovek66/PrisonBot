@@ -220,6 +220,13 @@ async def prune_old_records(
     except Exception:
         pass
 
+    deleted_combo_rows = 0
+    try:
+        from core.db.combo_repo import purge_old_combo_executions
+        deleted_combo_rows = await purge_old_combo_executions(engine, retention_days=14)
+    except Exception:
+        pass
+
     return {
         "snapshots": downsampled + deleted_old,
         "snapshots_raw_cleared": raw_cleared,
@@ -228,4 +235,5 @@ async def prune_old_records(
         "action_logs": deleted_logs,
         "stale_candidates_deleted": deleted_candidates,
         "system_metrics_deleted": deleted_metrics,
+        "combo_records_deleted": deleted_combo_rows,
     }

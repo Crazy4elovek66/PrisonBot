@@ -1,7 +1,133 @@
+import html
 import logging
-from typing import Any, Dict, Optional
+import time
+from typing import Any, Dict, List, Optional, Tuple
 
 logger = logging.getLogger(__name__)
+
+_COMBO_REWARD_LABELS: Dict[str, Tuple[str, str]] = {
+    "cigarettes": ("Папиросы", "cigarettes"),
+    "sugar": ("Сахар", "sugar"),
+    "rubles": ("Рубли", "rubles"),
+    "paper": ("Бумага", "paper"),
+    "soap": ("Мыло", "soap"),
+    "authority": ("Авторитет", "authority"),
+    "poison": ("Яд", "poison"),
+    "gunshot": ("Самопал", "gunshot"),
+    "knife": ("Финка", "knife"),
+}
+
+
+def _format_combo_duration(seconds_val: float) -> Tuple[int, str]:
+    total_s = max(1, int(round(float(seconds_val or 0.0))))
+    h = total_s // 3600
+    m = (total_s % 3600) // 60
+    s = total_s % 60
+    return total_s, f"{h:02d}:{m:02d}:{s:02d}"
+
+
+def _extract_balance_snapshot(bootstrap: Optional[Dict[str, Any]], weapons_state: Optional[Dict[str, Any]] = None) -> Dict[str, int]:
+    snap: Dict[str, int] = {}
+    if isinstance(bootstrap, dict):
+        cur = bootstrap.get("currencies")
+        if isinstance(cur, dict):
+            for k in ("cigarettes", "sugar", "rubles", "paper", "soap", "authority"):
+                if cur.get(k) is not None:
+                    try:
+                        snap[k] = int(cur[k])
+                    except (TypeError, ValueError):
+                        pass
+        ps = bootstrap.get("playerStats")
+        if isinstance(ps, dict) and ps.get("authority") is not None and "authority" not in snap:
+            try:
+                snap["authority"] = int(ps["authority"])
+            except (TypeError, ValueError):
+                pass
+    if isinstance(weapons_state, dict):
+        inv = weapons_state.get("inventory") if isinstance(weapons_state.get("inventory"), dict) else weapons_state
+        if isinstance(inv, dict):
+            for w_k, src_keys in (
+                ("poison", ("poison", "poisonCount")),
+                ("gunshot", ("gunshot", "gunshotCount")),
+                ("knife", ("knife", "knifeCount")),
+            ):
+                for sk in src_keys:
+                    if inv.get(sk) is not None:
+                        try:
+                            snap[w_k] = int(inv[sk])
+                            break
+                        except (TypeError, ValueError):
+                            pass
+    return snap
+
+
+def _collect_combo_rewards_and_drops(
+    final_resp: Optional[Dict[str, Any]],
+    after_bootstrap: Optional[Dict[str, Any]],
+    before_snap: Dict[str, int],
+    after_snap: Dict[str, int],
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """Собирает и нормализует награды/дропы за завершение комбо из ответа игры и дельты баланса."""
+    from core.drop_parser import DropParser
+
+    rewards_out: List[Dict[str, Any]] = []
+    drops_out: List[Dict[str, Any]] = []
+    seen_currencies: set[str] = set()
+
+    candidate_payloads: List[Dict[str, Any]] = []
+    for src in (final_resp, after_bootstrap):
+        if not isinstance(src, dict):
+            continue
+        for sub_key in ("comboReward", "combo_reward", "reward", "combo"):
+            sub = src.get(sub_key)
+            if isinstance(sub, dict):
+                candidate_payloads.append(sub)
+        if any(k in src for k in ("rewards", "drops", "items", "rewardItems", "currencies")):
+            candidate_payloads.append(src)
+
+    for payload in candidate_payloads:
+        try:
+            parsed = DropParser.parse_boss_drop(payload)
+            for rw in parsed.get("rewards") or []:
+                if not isinstance(rw, dict):
+                    continue
+                amt = int(rw.get("amount") or 0)
+                cur_k = str(rw.get("currency") or "").strip().lower()
+                if amt > 0 and cur_k and cur_k not in seen_currencies:
+                    seen_currencies.add(cur_k)
+                    rewards_out.append(rw)
+            for dr in parsed.get("drops") or []:
+                if isinstance(dr, dict):
+                    drops_out.append(dr)
+        except Exception:
+            pass
+
+        # Прямой разбор словаря rewards вида {"cigarettes": 100, "poison": 1}
+        raw_rw = payload.get("rewards")
+        if isinstance(raw_rw, dict):
+            for k, v in raw_rw.items():
+                k_low = str(k).strip().lower()
+                if k_low in _COMBO_REWARD_LABELS and k_low not in seen_currencies:
+                    try:
+                        amt = int(v or 0)
+                    except (TypeError, ValueError):
+                        amt = 0
+                    if amt > 0:
+                        lbl, cur_code = _COMBO_REWARD_LABELS[k_low]
+                        seen_currencies.add(k_low)
+                        rewards_out.append({"type": "currency", "currency": cur_code, "label": lbl, "amount": amt})
+
+    # Дополняем положительными дельтами баланса до/после серии, если игра начислила скрыто
+    for k_low, (lbl, cur_code) in _COMBO_REWARD_LABELS.items():
+        if k_low in seen_currencies:
+            continue
+        if k_low in before_snap and k_low in after_snap:
+            diff = int(after_snap[k_low]) - int(before_snap[k_low])
+            if diff > 0:
+                seen_currencies.add(k_low)
+                rewards_out.append({"type": "currency", "currency": cur_code, "label": lbl, "amount": diff})
+
+    return rewards_out, drops_out
 
 
 class BossAutoComboMixin:
@@ -190,6 +316,15 @@ class BossAutoComboMixin:
                 sess_id,
             )
 
+            before_weapons: Optional[Dict[str, Any]] = None
+            try:
+                if hasattr(self.api, "get_weapons"):
+                    before_weapons = await self.api.get_weapons()
+            except Exception:
+                before_weapons = None
+            before_snap = _extract_balance_snapshot(bootstrap, before_weapons)
+            started_mono = time.monotonic()
+
             step_delay = 0.35 if getattr(self, "enable_jitter", True) else 0.0
             retry_delay = 2.0 if getattr(self, "enable_jitter", True) else 0.0
             res = await run_auto_combo_execution(
@@ -221,27 +356,83 @@ class BossAutoComboMixin:
                 )
             if status == "done" and int(res.get("executed_steps") or 0) > 0:
                 b_name = self._resolve_boss_name(battle, bootstrap, fallback_id=exec_row.get("boss_id"))
+                cmode_raw = str(exec_row.get("combo_mode") or "avtoritetny")
+                from client.api.combo import format_combo_mode_ru
+                from core.drop_parser import DropParser
+
+                combo_mode_ru = format_combo_mode_ru(cmode_raw)
+                dur_sec, dur_fmt = _format_combo_duration(time.monotonic() - started_mono)
+
+                after_boot: Optional[Dict[str, Any]] = None
+                after_weapons: Optional[Dict[str, Any]] = None
+                try:
+                    if hasattr(self.api, "get_bootstrap"):
+                        after_boot = await self.api.get_bootstrap(force=True)
+                except Exception:
+                    after_boot = None
+                try:
+                    if hasattr(self.api, "get_weapons"):
+                        after_weapons = await self.api.get_weapons()
+                except Exception:
+                    after_weapons = None
+                after_snap = _extract_balance_snapshot(after_boot, after_weapons)
+                parsed_rewards, parsed_drops = _collect_combo_rewards_and_drops(
+                    res.get("final_response"),
+                    after_boot,
+                    before_snap,
+                    after_snap,
+                )
+
+                exec_obj = res.get("execution") if isinstance(res.get("execution"), dict) else {}
+                steps_total = int(res.get("steps_total") or len(exec_obj.get("applied_steps") or []) or int(res.get("executed_steps") or 0))
+                steps_done = int(res.get("steps_done") or len(exec_obj.get("applied_steps") or []) or steps_total)
+
+                tg_lines = [
+                    f"👊 <b>Авто-комбо выполнено: {html.escape(b_name, quote=False)} ({html.escape(combo_mode_ru, quote=False)})</b>"
+                ]
+                reward_inline = DropParser.format_boss_rewards_inline({"rewards": parsed_rewards, "drops": []}, include_drops=False)
+                if reward_inline:
+                    tg_lines.append(f"🔥 Награды: {html.escape(reward_inline, quote=False)}")
+                gear_inline = DropParser.format_boss_rewards_inline({"rewards": [], "drops": parsed_drops}, include_drops=True)
+                if gear_inline:
+                    tg_lines.append(f"🎒 Заныканный шмот: {html.escape(gear_inline, quote=False)}")
+                tg_lines.append(f"⏱ Серия продлилась: {dur_fmt}")
+                tg_text = "\n".join(tg_lines)
+
                 try:
                     from bot.notifier import dispatch_notification
 
                     await dispatch_notification(
                         self.account_id,
                         {
-                            "category": "boss",
+                            "category": "bosses",
                             "event_type": "auto_combo_done",
-                            "title": f"Авто-комбо выполнено: {b_name}",
-                            "body": f"Режим комбо: {exec_row.get('combo_mode')}",
+                            "event_key": f"auto_combo_done_{sess_id}",
+                            "title": f"Авто-комбо выполнено: {b_name} ({combo_mode_ru})",
+                            "subtitle": f"Комбинация пробита ({steps_done}/{steps_total} ударов)",
+                            "rewards": parsed_rewards,
+                            "drops": parsed_drops,
                             "meta_json": {
+                                "type": "auto_combo_done",
+                                "event_type": "auto_combo_done",
                                 "boss_id": exec_row.get("boss_id"),
-                                "combo_mode": exec_row.get("combo_mode"),
+                                "boss_name": b_name,
+                                "combo_mode": cmode_raw,
+                                "combo_mode_ru": combo_mode_ru,
                                 "session_id": sess_id,
+                                "steps_done": steps_done,
+                                "steps_total": steps_total,
+                                "duration_sec": dur_sec,
+                                "duration_formatted": dur_fmt,
+                                "rewards": parsed_rewards,
                             },
                         },
                         db_engine=self.db_engine,
                         notifier=self.notifier,
                         state_hub=self.state_hub,
-                        tg_text=f"<b>Авто-комбо выполнено!</b>\nБосс: {b_name} ({exec_row.get('combo_mode')})",
+                        tg_text=tg_text,
                         config=config,
+                        tg_flag="boss_auto_combo",
                     )
                 except Exception as n_err:
                     logger.debug("Ошибка уведомления auto_combo_done: %s", n_err)

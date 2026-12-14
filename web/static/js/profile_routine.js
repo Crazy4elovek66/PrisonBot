@@ -985,7 +985,7 @@ function updateConfigUI(cfg) {
     const modKey = cb.getAttribute("data-module");
     if (!modKey) return;
     cb.checked = tgMods[modKey] !== false;
-    cb.disabled = !tgEnabled;
+    cb.disabled = !tgEnabled || (modKey === "boss_auto_combo" && tgMods.bosses === false);
   });
 
   // Sync Boss Queue UI (skip if Boss Menu is actively being edited)

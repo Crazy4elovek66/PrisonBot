@@ -694,3 +694,76 @@ async def test_e2e_scenario_8_account30_two_in_one_queue_and_melee_lock():
         await client.aclose()
         invalidate_feature_flags_cache()
         await dispose_test_pg_engine(engine)
+
+
+@pytest.mark.asyncio
+async def test_e2e_scenario_9_combo_rewards_tg_and_bell_notifications():
+    """Сценарий 9: Награды за комбо парсятся из ответа сервера/дельты баланса и попадают в красивое TG-сообщение и колокольчик WebApp."""
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from core.models import Notification
+
+    engine = await create_test_pg_engine()
+    await init_db(engine)
+    invalidate_feature_flags_cache()
+    await save_feature_flags_config(beta_testers=["crazy4elovek"], feature_overrides={}, engine=engine)
+
+    server = FakePrisonGameServer()
+    server.bosses_catalog[8]["modes"]["pacansky"]["hp"] = 10000
+    combo_seq = ["poison", "knife"]
+    server.secret_combos[(8, "avtoritetny")] = list(combo_seq)
+    server.combo_rewards[(8, "avtoritetny")] = {"cigarettes": 150, "poison": 1}
+    server.register_account(91, rubles=500, cigarettes=100, weapons={"poison": 3, "knife": 3})
+
+    today = current_msk_date()
+    await upsert_daily_combo(
+        engine, day_msk=today, boss_id=8, boss_name="Хирург", combo_mode="avtoritetny",
+        sequence=combo_seq, rewards={}, cost_rubles=0, cost_breakdown={}, source="community",
+    )
+
+    worker, client = await _build_worker_with_server(engine, server, 91, beta_enabled=True)
+    tg_sent_messages: list[str] = []
+
+    async def _fake_tg_notify(text: str) -> bool:
+        tg_sent_messages.append(text)
+        return True
+
+    worker.notifier = SimpleNamespace(notify=AsyncMock(side_effect=_fake_tg_notify))
+    try:
+        await save_auto_combo_settings(
+            engine, 91,
+            {"enabled": True, "targets": [{"boss_id": 8, "quotas": {"pacansky": 0, "blotnoy": 0, "avtoritetny": 1}}]},
+        )
+        async with get_session(engine) as session:
+            session.add(
+                BotConfig(
+                    account_id=91,
+                    auto_boss_enabled=True,
+                    boss_auto_melee=True,
+                    boss_targets=[{"bossId": 8, "mode": "pacansky", "limit": 1, "enabled": True}],
+                )
+            )
+            await session.commit()
+
+        await worker.run_cycle()
+
+        assert len(tg_sent_messages) == 1
+        tg_msg = tg_sent_messages[0]
+        assert "👊" in tg_msg
+        assert "🔥 Награды:" in tg_msg
+        assert "⏱ Серия продлилась:" in tg_msg
+        assert "Хирург (Авторитетное)" in tg_msg
+        assert "avtoritetny" not in tg_msg
+
+        async with get_session(engine) as session:
+            notifs = (await session.execute(select(Notification).where(Notification.account_id == 91))).scalars().all()
+            ac_notifs = [n for n in notifs if (n.meta_json or {}).get("event_type") == "auto_combo_done"]
+            assert len(ac_notifs) == 1
+            n = ac_notifs[0]
+            assert n.title == "Авто-комбо выполнено: Хирург (Авторитетное)"
+            assert "Комбинация пробита (2/2 ударов)" in (n.subtitle or "")
+            assert any(r.get("currency") == "cigarettes" and int(r.get("amount") or 0) == 150 for r in (n.rewards or []))
+    finally:
+        await client.aclose()
+        invalidate_feature_flags_cache()
+        await dispose_test_pg_engine(engine)

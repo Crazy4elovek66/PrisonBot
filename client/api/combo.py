@@ -33,6 +33,18 @@ logger = logging.getLogger(__name__)
 
 VALID_COMBO_MODES = ("pacansky", "blotnoy", "avtoritetny")
 
+COMBO_MODE_RU_LABELS: Dict[str, str] = {
+    "pacansky": "Пацанское",
+    "blotnoy": "Блатное",
+    "avtoritetny": "Авторитетное",
+}
+
+
+def format_combo_mode_ru(mode: Optional[str]) -> str:
+    """Возвращает русское название режима комбо без сырых английских ключей."""
+    norm = str(mode or "").strip().lower()
+    return COMBO_MODE_RU_LABELS.get(norm, "Авторитетное")
+
 COMBO_WEAPON_COSTS: Dict[str, int] = {
     "poison": 18,
     "gunshot": 5,
@@ -1764,6 +1776,7 @@ async def run_auto_combo_execution(
             melee_used_counts[prev_s] = melee_used_counts.get(prev_s, 0) + 1
 
     executed_now = 0
+    last_hit_resp: Optional[Dict[str, Any]] = None
 
     while step_idx < len(steps):
         # Коллективный предохранитель перед каждым шагом
@@ -1888,6 +1901,8 @@ async def run_auto_combo_execution(
                 if isinstance(use_resp, dict) and is_battle_ended_error(use_resp) and (step_idx + 1) < len(steps):
                     battle_ended_early = True
 
+                if isinstance(use_resp, dict):
+                    last_hit_resp = use_resp
                 step_succeeded = True
                 break
             except (httpx.TimeoutException, asyncio.TimeoutError):
@@ -2021,5 +2036,12 @@ async def run_auto_combo_execution(
         applied_steps=applied_steps,
         error_reason="",
     )
-    return {"status": "done", "execution": execution, "executed_steps": executed_now}
+    return {
+        "status": "done",
+        "execution": execution,
+        "executed_steps": executed_now,
+        "steps_done": len(applied_steps),
+        "steps_total": len(steps),
+        "final_response": last_hit_resp,
+    }
 

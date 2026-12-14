@@ -1570,7 +1570,9 @@ if (tgMainSwitch) {
     const listEl = document.getElementById("tg-notify-modules-list");
     if (listEl) listEl.classList.toggle("is-collapsed", !enabled);
     document.querySelectorAll(".tg-notify-module-cb").forEach((cb) => {
-      cb.disabled = !enabled;
+      const mKey = cb.getAttribute("data-module");
+      const bossesCb = document.querySelector('.tg-notify-module-cb[data-module="bosses"]');
+      cb.disabled = !enabled || (mKey === "boss_auto_combo" && bossesCb && !bossesCb.checked);
     });
     try {
       await apiFetch("/config", {
@@ -1583,7 +1585,9 @@ if (tgMainSwitch) {
       tgMainSwitch.checked = !enabled;
       if (listEl) listEl.classList.toggle("is-collapsed", enabled);
       document.querySelectorAll(".tg-notify-module-cb").forEach((cb) => {
-        cb.disabled = enabled;
+        const mKey = cb.getAttribute("data-module");
+        const bossesCb = document.querySelector('.tg-notify-module-cb[data-module="bosses"]');
+        cb.disabled = enabled || (mKey === "boss_auto_combo" && bossesCb && !bossesCb.checked);
       });
       showToast(`Ошибка сохранения: ${e.message}`, "error");
     }
@@ -1592,6 +1596,12 @@ if (tgMainSwitch) {
 
 document.querySelectorAll(".tg-notify-module-cb").forEach((cb) => {
   cb.addEventListener("change", async () => {
+    const mainOn = tgMainSwitch ? Boolean(tgMainSwitch.checked) : true;
+    const bossesCb = document.querySelector('.tg-notify-module-cb[data-module="bosses"]');
+    const acCb = document.querySelector('.tg-notify-module-cb[data-module="boss_auto_combo"]');
+    if (acCb) {
+      acCb.disabled = !mainOn || (bossesCb && !bossesCb.checked);
+    }
     const payloadMods = {};
     document.querySelectorAll(".tg-notify-module-cb").forEach((el) => {
       const k = el.getAttribute("data-module");

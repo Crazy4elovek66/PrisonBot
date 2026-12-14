@@ -75,6 +75,7 @@ class FakePrisonGameServer:
     def __init__(self) -> None:
         self.accounts: Dict[int, FakeAccountState] = {}
         self.secret_combos: Dict[Tuple[int, str], List[str]] = {}
+        self.combo_rewards: Dict[Tuple[int, str], Dict[str, Any]] = {}
         self.bosses_catalog: Dict[int, Dict[str, Any]] = {
             1: {"id": 1, "name": "Кирпич", "categoryId": 1, "dailyLimit": 7, "baseHp": 1000, "modes": {"pacansky": {"hp": 1000}, "blotnoy": {"hp": 3000}, "avtoritetny": {"hp": 6000}}},
             2: {"id": 2, "name": "Сизый", "categoryId": 1, "dailyLimit": 7, "baseHp": 2000, "modes": {"pacansky": {"hp": 2000}, "blotnoy": {"hp": 6000}, "avtoritetny": {"hp": 12000}}},
@@ -406,6 +407,7 @@ class FakePrisonGameServer:
             st.hit_log.append({"sessionId": st.session["sessionId"], "weapon": canon, "is_melee": canon in COMBO_MELEE_KEYS})
 
             cmode = st.session.get("comboMode")
+            combo_reward_payload: Optional[Dict[str, Any]] = None
             if cmode and not st.session.get("comboCompleted") and (int(st.session["bossId"]), cmode) in self.secret_combos:
                 secret = self.secret_combos[(int(st.session["bossId"]), cmode)]
                 idx = len(st.session["comboRevealed"])
@@ -414,6 +416,18 @@ class FakePrisonGameServer:
                         st.session["comboRevealed"].append(canon)
                         if len(st.session["comboRevealed"]) == len(secret):
                             st.session["comboCompleted"] = True
+                            rw_spec = self.combo_rewards.get((int(st.session["bossId"]), cmode))
+                            if isinstance(rw_spec, dict) and rw_spec:
+                                combo_reward_payload = dict(rw_spec)
+                                if rw_spec.get("cigarettes"):
+                                    st.cigarettes += int(rw_spec["cigarettes"])
+                                if rw_spec.get("rubles"):
+                                    st.rubles += int(rw_spec["rubles"])
+                                if rw_spec.get("sugar"):
+                                    st.sugar += int(rw_spec["sugar"])
+                                for wk in ("poison", "gunshot", "knife"):
+                                    if rw_spec.get(wk):
+                                        st.weapons[wk] = int(st.weapons.get(wk) or 0) + int(rw_spec[wk])
                     elif canon not in COMBO_MELEE_KEYS or canon in secret:
                         return httpx.Response(
                             400,
@@ -441,6 +455,7 @@ class FakePrisonGameServer:
                         "revealed": list(st.session["comboRevealed"]),
                         "comboCompleted": st.session["comboCompleted"],
                     } if cmode else None,
+                    "comboReward": combo_reward_payload,
                 },
                 request=request,
             )

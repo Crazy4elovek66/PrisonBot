@@ -432,8 +432,13 @@ def validate_notification_payload(
 
     cat = str(category or "").strip().lower()
     is_defeat = meta_dict.get("type") == "boss_defeat" or "поражение" in clean_title.lower()
+    is_auto_combo = (
+        meta_dict.get("type") == "auto_combo_done"
+        or str(meta_dict.get("event_type") or "").strip().lower() == "auto_combo_done"
+        or "авто-комбо" in clean_title.lower()
+    )
 
-    if cat in _DROP_NOTIFICATION_CATEGORIES and not is_defeat:
+    if cat in _DROP_NOTIFICATION_CATEGORIES and not is_defeat and not is_auto_combo:
         has_real_reward = any(
             isinstance(r, dict) and float(r.get("amount") or 0) > 0
             for r in (rewards or [])

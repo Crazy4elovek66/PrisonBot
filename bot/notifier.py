@@ -187,6 +187,7 @@ class TelegramNotifier:
 
 DEFAULT_TG_NOTIFY_MODULES: Dict[str, bool] = {
     "bosses": True,
+    "boss_auto_combo": True,
     "events": True,
     "income": True,
     "runs": True,
@@ -210,6 +211,8 @@ def resolve_tg_notify_module(category: str = "other", tg_flag: Optional[str] = N
     """Определяет ключ пользовательского модуля TG-уведомлений по категории или tg_flag."""
     cat = str(category or "other").strip().lower()
     flag = str(tg_flag or "").strip().lower()
+    if flag == "boss_auto_combo":
+        return "boss_auto_combo"
     if cat in ("bosses", "boss", "boss_victory", "boss_defeat") or "boss" in flag:
         return "bosses"
     if cat in ("business", "income", "beard", "toilet_paper", "menyala") or any(x in flag for x in ("business", "income", "paper", "beard")):
@@ -240,7 +243,10 @@ def should_send_telegram_for_notification(
     raw_mods = getattr(config, "tg_notify_modules", None)
     if isinstance(raw_mods, dict):
         mod_key = resolve_tg_notify_module(category=category, tg_flag=tg_flag)
-        if raw_mods.get(mod_key, True) is False:
+        if mod_key == "boss_auto_combo":
+            if raw_mods.get("bosses", True) is False or raw_mods.get("boss_auto_combo", True) is False:
+                return False
+        elif raw_mods.get(mod_key, True) is False:
             return False
     return True
 

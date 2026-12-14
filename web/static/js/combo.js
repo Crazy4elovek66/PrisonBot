@@ -835,9 +835,24 @@ const _AC_STATUS_META = {
   ready: { label: "Готово к запуску", cls: "ac-status--ready" },
   in_progress: { label: "Выполняется", cls: "ac-status--progress" },
   paused_waiting_fix: { label: "Пауза - ждем исправление", cls: "ac-status--paused" },
-  done: { label: "Закрыто сегодня", cls: "ac-status--done" },
+  done: { label: "Выполнено", cls: "ac-status--done" },
   insufficient_resources: { label: "Не хватает ресурсов", cls: "ac-status--warn" },
 };
+
+function _resolveClientBossStatus(b, q, doneMap) {
+  const modes = ["pacansky", "blotnoy", "avtoritetny"];
+  const activeModes = modes.filter((m) => Number(q[m] || 0) > 0);
+  if (activeModes.length === 0) {
+    if (b.status === "in_progress" || b.status === "paused_waiting_fix") return b.status;
+    return "idle";
+  }
+  const allClosed = activeModes.every((m) => Number(doneMap[m] || 0) >= Number(q[m] || 0));
+  if (allClosed) return "done";
+  if (b.status === "paused_waiting_fix" || b.status === "insufficient_resources" || b.status === "waiting_solution" || b.status === "ready") {
+    return b.status;
+  }
+  return "in_progress";
+}
 
 function _getAcAccountKey() {
   try {
@@ -1128,7 +1143,8 @@ function renderAutoComboBossList() {
     const sumQ = Number(q.pacansky || 0) + Number(q.blotnoy || 0) + Number(q.avtoritetny || 0);
     const doneMap = b.done_today || {};
     const doneSum = Number(doneMap.pacansky || 0) + Number(doneMap.blotnoy || 0) + Number(doneMap.avtoritetny || 0);
-    const stMeta = _AC_STATUS_META[b.status] || null;
+    const effectiveStatus = _resolveClientBossStatus(b, q, doneMap);
+    const stMeta = _AC_STATUS_META[effectiveStatus] || null;
     const modeBadge = _formatBattleModeBadgeText(b);
 
     const steppersHtml = [

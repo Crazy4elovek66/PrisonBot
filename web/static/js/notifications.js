@@ -88,8 +88,11 @@ function buildNotificationCard(n) {
     && meta.duration_formatted
     && String(meta.duration_formatted).trim() !== "00:00:00"
     && (meta.duration_sec === undefined || meta.duration_sec === null || Number(meta.duration_sec) > 0);
+  const durationLabel = (meta.type === "auto_combo_done" || meta.event_type === "auto_combo_done")
+    ? "Серия продлилась"
+    : "Бой продлился";
   const durationBadgeHtml = hasValidDuration
-    ? `<div style="font-size: 10px; color: var(--muted-foreground); margin-top: 2px;">${typeof renderUiIcon === 'function' ? renderUiIcon('clock', 14) : ''} Бой продлился: ${meta.duration_formatted}</div>`
+    ? `<div style="font-size: 10px; color: var(--muted-foreground); margin-top: 2px;">${typeof renderUiIcon === 'function' ? renderUiIcon('clock', 14) : ''} ${durationLabel}: ${meta.duration_formatted}</div>`
     : "";
 
   let defeatBarHtml = "";

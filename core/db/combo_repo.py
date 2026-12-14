@@ -706,3 +706,20 @@ async def compute_boss_reserved_wins(
         return {}
     counts_map = await get_today_combo_counts(engine, account_id, date_msk=date_msk)
     return compute_reserved_wins_from_data(settings_dict, counts_map)
+
+
+async def purge_old_combo_executions(
+    engine: AsyncEngine,
+    *,
+    retention_days: int = 14,
+) -> int:
+    """Удаляет устаревшие записи исполнений Авто-комбо и суточных комбо старше retention_days (МСК)."""
+    cutoff_day = (datetime.now(MSK_TZ) - timedelta(days=max(3, int(retention_days)))).strftime("%Y-%m-%d")
+    deleted = 0
+    async with get_session(engine) as session:
+        r_exec = await session.execute(delete(ComboExecution).where(ComboExecution.date_msk < cutoff_day))
+        r_rep = await session.execute(delete(DailyComboReport).where(DailyComboReport.day_msk < cutoff_day))
+        r_day = await session.execute(delete(DailyBossCombo).where(DailyBossCombo.day_msk < cutoff_day))
+        await session.commit()
+        deleted = int(r_exec.rowcount or 0) + int(r_rep.rowcount or 0) + int(r_day.rowcount or 0)
+    return deleted
