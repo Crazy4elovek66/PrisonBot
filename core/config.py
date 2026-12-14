@@ -1,5 +1,6 @@
 from datetime import timedelta, timezone
 from typing import Dict
+from pydantic import AliasChoices, Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 try:
@@ -46,10 +47,65 @@ class Settings(BaseSettings):
 
     # Database Configuration
     DB_URL: str = "postgresql+asyncpg://postgres:postgres@127.0.0.1:5432/prisonbot"
-    DB_POOL_SIZE: int = 6
-    DB_MAX_OVERFLOW: int = 6
-    DB_POOL_RECYCLE_SEC: int = 1800
-    DB_POOL_TIMEOUT_SEC: int = 15
+    DB_POOL_SIZE: int = 10
+    DB_MAX_OVERFLOW: int = 10
+    DB_POOL_TIMEOUT: int = Field(
+        default=30,
+        validation_alias=AliasChoices("DB_POOL_TIMEOUT", "DB_POOL_TIMEOUT_SEC"),
+    )
+    DB_POOL_RECYCLE: int = Field(
+        default=1800,
+        validation_alias=AliasChoices("DB_POOL_RECYCLE", "DB_POOL_RECYCLE_SEC"),
+    )
+    DB_POOL_PRE_PING: bool = True
+
+    # Background Worker Concurrency & Scheduler Jitter
+    BOSS_WORKER_MAX_CONCURRENCY: int = 5
+    ROUTINE_WORKER_MAX_CONCURRENCY: int = 4
+    SCHEDULER_START_JITTER_MAX_SEC: int = 15
+
+    @field_validator("DB_POOL_SIZE")
+    @classmethod
+    def _validate_pool_size(cls, v: int) -> int:
+        if int(v) < 2:
+            raise ValueError("DB_POOL_SIZE must be >= 2")
+        return int(v)
+
+    @field_validator("DB_MAX_OVERFLOW")
+    @classmethod
+    def _validate_max_overflow(cls, v: int) -> int:
+        if int(v) < 0:
+            raise ValueError("DB_MAX_OVERFLOW must be >= 0")
+        return int(v)
+
+    @field_validator("DB_POOL_TIMEOUT")
+    @classmethod
+    def _validate_pool_timeout(cls, v: int) -> int:
+        if int(v) < 5:
+            raise ValueError("DB_POOL_TIMEOUT must be >= 5")
+        return int(v)
+
+    @field_validator("BOSS_WORKER_MAX_CONCURRENCY", "ROUTINE_WORKER_MAX_CONCURRENCY")
+    @classmethod
+    def _validate_worker_concurrency(cls, v: int) -> int:
+        if int(v) < 1:
+            raise ValueError("Worker max concurrency must be >= 1")
+        return int(v)
+
+    @field_validator("SCHEDULER_START_JITTER_MAX_SEC")
+    @classmethod
+    def _validate_scheduler_jitter(cls, v: int) -> int:
+        if int(v) < 0:
+            raise ValueError("SCHEDULER_START_JITTER_MAX_SEC must be >= 0")
+        return int(v)
+
+    @property
+    def DB_POOL_TIMEOUT_SEC(self) -> int:
+        return self.DB_POOL_TIMEOUT
+
+    @property
+    def DB_POOL_RECYCLE_SEC(self) -> int:
+        return self.DB_POOL_RECYCLE
 
     # Client Emulation Settings
     CLIENT_PLATFORM: str = "web"

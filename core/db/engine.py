@@ -2,6 +2,7 @@ from contextlib import asynccontextmanager
 import logging
 import os
 from pathlib import Path
+import time
 from typing import Any, AsyncGenerator, Dict, Optional
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
@@ -10,6 +11,7 @@ from sqlalchemy.ext.asyncio import (
     create_async_engine,
 )
 from sqlalchemy import text
+from sqlalchemy.exc import TimeoutError as SATimeoutError
 from sqlalchemy.pool import NullPool
 from core.config import settings
 from core.models import Base
@@ -102,11 +104,11 @@ def get_engine(
         if should_null:
             kwargs["poolclass"] = NullPool
         else:
-            kwargs["pool_size"] = int(getattr(settings, "DB_POOL_SIZE", 6))
-            kwargs["max_overflow"] = int(getattr(settings, "DB_MAX_OVERFLOW", 6))
-            kwargs["pool_pre_ping"] = True
-            kwargs["pool_recycle"] = int(getattr(settings, "DB_POOL_RECYCLE_SEC", 1800))
-            kwargs["pool_timeout"] = int(getattr(settings, "DB_POOL_TIMEOUT_SEC", 15))
+            kwargs["pool_size"] = int(getattr(settings, "DB_POOL_SIZE", 10))
+            kwargs["max_overflow"] = int(getattr(settings, "DB_MAX_OVERFLOW", 10))
+            kwargs["pool_pre_ping"] = bool(getattr(settings, "DB_POOL_PRE_PING", True))
+            kwargs["pool_recycle"] = int(getattr(settings, "DB_POOL_RECYCLE", getattr(settings, "DB_POOL_RECYCLE_SEC", 1800)))
+            kwargs["pool_timeout"] = int(getattr(settings, "DB_POOL_TIMEOUT", getattr(settings, "DB_POOL_TIMEOUT_SEC", 30)))
 
         engine = create_async_engine(url, **kwargs)
         if db_url is None and use_null_pool is None and connect_args is None:
@@ -220,15 +222,127 @@ async def init_db(engine: Optional[AsyncEngine] = None) -> None:
             await conn.execute(text("ALTER TABLE monthly_tasks_schedule ADD PRIMARY KEY (account_id, year_month, day_num)"))
 
 
+_LAST_POOL_WARN_MONO: float = 0.0
+
+
+def get_db_pool_stats(engine: Optional[AsyncEngine] = None) -> Dict[str, Any]:
+    """Возвращает текущую статистику использования пула соединений SQLAlchemy."""
+    eng = engine or _engine
+    default_pool_size = int(getattr(settings, "DB_POOL_SIZE", 10))
+    default_max_overflow = int(getattr(settings, "DB_MAX_OVERFLOW", 10))
+    if eng is None:
+        return {
+            "pool_size": 0,
+            "checked_in": 0,
+            "checked_out": 0,
+            "overflow": 0,
+            "max_overflow": default_max_overflow,
+            "max_capacity": default_pool_size + default_max_overflow,
+            "usage_pct": 0.0,
+            "pool_class": "uninitialized",
+        }
+    sync_eng = getattr(eng, "sync_engine", eng)
+    pool = getattr(sync_eng, "pool", None)
+    if pool is None:
+        return {
+            "pool_size": 0,
+            "checked_in": 0,
+            "checked_out": 0,
+            "overflow": 0,
+            "max_overflow": 0,
+            "max_capacity": 0,
+            "usage_pct": 0.0,
+            "pool_class": "none",
+        }
+    pool_cls = type(pool).__name__
+    if isinstance(pool, NullPool) or not hasattr(pool, "size"):
+        return {
+            "pool_size": 0,
+            "checked_in": 0,
+            "checked_out": 0,
+            "overflow": 0,
+            "max_overflow": 0,
+            "max_capacity": 0,
+            "usage_pct": 0.0,
+            "pool_class": pool_cls,
+        }
+    try:
+        pool_size = int(pool.size())
+        checked_in = int(pool.checkedin())
+        checked_out = int(pool.checkedout())
+        overflow = int(pool.overflow())
+        max_overflow = int(getattr(pool, "_max_overflow", default_max_overflow))
+        max_capacity = max(0, pool_size + max(0, max_overflow))
+        usage_pct = round((checked_out / max_capacity) * 100.0, 1) if max_capacity > 0 else 0.0
+        return {
+            "pool_size": pool_size,
+            "checked_in": checked_in,
+            "checked_out": checked_out,
+            "overflow": overflow,
+            "max_overflow": max_overflow,
+            "max_capacity": max_capacity,
+            "usage_pct": usage_pct,
+            "pool_class": pool_cls,
+        }
+    except Exception:
+        return {
+            "pool_size": 0,
+            "checked_in": 0,
+            "checked_out": 0,
+            "overflow": 0,
+            "max_overflow": default_max_overflow,
+            "max_capacity": default_pool_size + default_max_overflow,
+            "usage_pct": 0.0,
+            "pool_class": pool_cls,
+        }
+
+
+def _maybe_log_pool_pressure(engine: Optional[AsyncEngine] = None, *, is_timeout: bool = False) -> None:
+    global _LAST_POOL_WARN_MONO
+    stats = get_db_pool_stats(engine)
+    max_cap = int(stats.get("max_capacity") or 0)
+    if max_cap <= 0 and not is_timeout:
+        return
+    usage_pct = float(stats.get("usage_pct") or 0.0)
+    if is_timeout:
+        logger.warning(
+            "DB pool TimeoutError: checked_out=%s overflow=%s pool_size=%s max_capacity=%s (%.1f%%)",
+            stats.get("checked_out"),
+            stats.get("overflow"),
+            stats.get("pool_size"),
+            max_cap,
+            usage_pct,
+        )
+        return
+    if usage_pct >= 80.0:
+        now_m = time.monotonic()
+        if (now_m - _LAST_POOL_WARN_MONO) >= 10.0:
+            _LAST_POOL_WARN_MONO = now_m
+            logger.warning(
+                "DB pool high load (>=80%%): checked_out=%s overflow=%s pool_size=%s max_capacity=%s (%.1f%%)",
+                stats.get("checked_out"),
+                stats.get("overflow"),
+                stats.get("pool_size"),
+                max_cap,
+                usage_pct,
+            )
+
+
 @asynccontextmanager
 async def get_session(engine: Optional[AsyncEngine] = None) -> AsyncGenerator[AsyncSession, None]:
-    factory = get_session_factory(engine)
-    async with factory() as session:
-        try:
-            yield session
-            await session.commit()
-        except Exception:
-            await session.rollback()
-            raise
-        finally:
-            await session.close()
+    eng = engine or get_engine()
+    _maybe_log_pool_pressure(eng)
+    factory = get_session_factory(eng)
+    try:
+        async with factory() as session:
+            try:
+                yield session
+                await session.commit()
+            except Exception:
+                await session.rollback()
+                raise
+            finally:
+                await session.close()
+    except SATimeoutError:
+        _maybe_log_pool_pressure(eng, is_timeout=True)
+        raise

@@ -889,16 +889,26 @@ def register_account_jobs(
     base_stagger = max(0.0, float(stagger_sec or 0.0))
     interval_idx = 0
 
-    def _next_run(extra_delay: float = 0.0) -> Optional[datetime]:
+    def _next_run(extra_delay: float = 0.0, *, interval_sec: float = 60.0) -> Optional[datetime]:
         nonlocal interval_idx
         idx = interval_idx
         interval_idx += 1
-        if base_stagger <= 0.0 and extra_delay <= 0.0:
+        max_jitter_cfg = max(0, int(getattr(settings, "SCHEDULER_START_JITTER_MAX_SEC", 15)))
+        rand_jitter = (
+            random.uniform(0.0, min(float(max_jitter_cfg), max(1.0, float(interval_sec) * 0.25)))
+            if max_jitter_cfg > 0
+            else 0.0
+        )
+        if base_stagger <= 0.0 and extra_delay <= 0.0 and rand_jitter <= 0.0:
             return None
-        return now_utc + timedelta(seconds=base_stagger + extra_delay + idx * 0.5)
+        return now_utc + timedelta(seconds=base_stagger + extra_delay + rand_jitter + idx * 0.5)
 
     def _add_interval_job(jid: str, func, *, extra_delay: float = 0.0, **kwargs) -> None:
-        nrt = _next_run(extra_delay=extra_delay)
+        iv_sec = float(kwargs.get("seconds") or 0) or float(kwargs.get("minutes") or 0) * 60.0 or 60.0
+        max_jitter_cfg = max(0, int(getattr(settings, "SCHEDULER_START_JITTER_MAX_SEC", 15)))
+        if max_jitter_cfg > 0 and "jitter" not in kwargs:
+            kwargs["jitter"] = min(max_jitter_cfg, max(1, int(iv_sec // 4)))
+        nrt = _next_run(extra_delay=extra_delay, interval_sec=iv_sec)
         if nrt is not None:
             kwargs["next_run_time"] = nrt
         scheduler.add_job(
@@ -1009,9 +1019,17 @@ def register_account_jobs(
             seconds=boss_sec,
             name=f"Boss Worker for account {acc_id}",
         )
+        async def _guarded_boss_presets() -> Any:
+            from core.module_registry import get_worker_semaphore
+            sem = get_worker_semaphore("boss_presets")
+            if sem is not None:
+                async with sem:
+                    return await boss_worker.check_scheduled_presets()
+            return await boss_worker.check_scheduled_presets()
+
         _add_interval_job(
             f"acc_{acc_id}_boss_presets",
-            boss_worker.check_scheduled_presets,
+            _guarded_boss_presets,
             minutes=1,
             name=f"Boss Preset Scheduler for account {acc_id}",
         )

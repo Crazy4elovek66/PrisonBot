@@ -7,6 +7,7 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional
 
 from sqlalchemy import select
 
+from core.config import settings
 from core.database import (
     get_engine,
     get_or_create_config,
@@ -17,6 +18,36 @@ from core.database import (
 from core.models import ActionLog
 
 logger = logging.getLogger(__name__)
+
+_WORKER_SEMAPHORES: Dict[tuple, asyncio.Semaphore] = {}
+
+
+def get_worker_semaphore(module_key: str) -> Optional[asyncio.Semaphore]:
+    """Возвращает asyncio.Semaphore для ограничения пикового параллелизма тяжелых воркеров."""
+    key = str(module_key or "").strip().lower()
+    if key in ("boss", "boss_presets"):
+        group = "boss"
+        limit = max(1, int(getattr(settings, "BOSS_WORKER_MAX_CONCURRENCY", 5)))
+    elif key == "routine":
+        group = "routine"
+        limit = max(1, int(getattr(settings, "ROUTINE_WORKER_MAX_CONCURRENCY", 4)))
+    else:
+        return None
+
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return None
+    cache_key = (group, id(loop), limit)
+    sem = _WORKER_SEMAPHORES.get(cache_key)
+    if sem is None:
+        # Очищаем устаревшие семафоры для той же группы/цикла при смене лимита
+        stale = [k for k in _WORKER_SEMAPHORES if k[0] == group and k[1] == id(loop)]
+        for sk in stale:
+            _WORKER_SEMAPHORES.pop(sk, None)
+        sem = asyncio.Semaphore(limit)
+        _WORKER_SEMAPHORES[cache_key] = sem
+    return sem
 
 
 @dataclass(frozen=True)
@@ -263,69 +294,80 @@ class ModuleRegistry:
         agg_rt = self.get_runtime(key)
         engine = db_engine or get_engine()
 
-        try:
-            cfg = await get_or_create_config(acc_id, engine)
-        except Exception as exc:
-            logger.debug("ModuleRegistry config load failed for %s: %s", key, exc)
-            cfg = None
-
-        if cfg is not None and not is_module_admin_enabled(cfg, key):
-            rt["last_result"] = "disabled_by_admin"
-            rt["is_running"] = False
-            return {"status": "skipped", "reason": "disabled_by_admin"}
-
         if rt.get("is_running"):
             return {"status": "skipped", "reason": "already_running"}
 
-        rt["is_running"] = True
-        now_dt = datetime.now(timezone.utc)
-        rt["last_started_at"] = now_dt
-        agg_rt["running_count"] = int(agg_rt.get("running_count") or 0) + 1
-        agg_rt["is_running"] = True
-        agg_rt["last_started_at"] = now_dt
-        started_mono = time.monotonic()
-        try:
-            if force:
-                try:
-                    res = await fn(*args, force=True, **kwargs)
-                except TypeError:
+        sem = get_worker_semaphore(key)
+
+        async def _execute_under_lock() -> Any:
+            try:
+                cfg = await get_or_create_config(acc_id, engine)
+            except Exception as exc:
+                logger.debug("ModuleRegistry config load failed for %s: %s", key, exc)
+                cfg = None
+
+            if cfg is not None and not is_module_admin_enabled(cfg, key):
+                rt["last_result"] = "disabled_by_admin"
+                rt["is_running"] = False
+                return {"status": "skipped", "reason": "disabled_by_admin"}
+
+            if rt.get("is_running"):
+                return {"status": "skipped", "reason": "already_running"}
+
+            rt["is_running"] = True
+            now_dt = datetime.now(timezone.utc)
+            rt["last_started_at"] = now_dt
+            agg_rt["running_count"] = int(agg_rt.get("running_count") or 0) + 1
+            agg_rt["is_running"] = True
+            agg_rt["last_started_at"] = now_dt
+            started_mono = time.monotonic()
+            try:
+                if force:
+                    try:
+                        res = await fn(*args, force=True, **kwargs)
+                    except TypeError:
+                        res = await fn(*args, **kwargs)
+                else:
                     res = await fn(*args, **kwargs)
-            else:
-                res = await fn(*args, **kwargs)
-            fin_dt = datetime.now(timezone.utc)
-            dur_ms = int(round((time.monotonic() - started_mono) * 1000))
-            last_res = str(res.get("reason") or res.get("status")) if (isinstance(res, dict) and res.get("status")) else "ok"
-            rt["last_run_at"] = fin_dt
-            rt["last_finished_at"] = fin_dt
-            rt["last_duration_ms"] = dur_ms
-            rt["last_result"] = last_res
-            rt["last_error"] = None
-            agg_rt["last_run_at"] = fin_dt
-            agg_rt["last_finished_at"] = fin_dt
-            agg_rt["last_duration_ms"] = dur_ms
-            agg_rt["last_result"] = last_res
-            agg_rt["last_error"] = None
-            return res
-        except Exception as exc:
-            fin_dt = datetime.now(timezone.utc)
-            dur_ms = int(round((time.monotonic() - started_mono) * 1000))
-            err_msg = str(exc)[:300]
-            rt["last_run_at"] = fin_dt
-            rt["last_finished_at"] = fin_dt
-            rt["last_duration_ms"] = dur_ms
-            rt["last_result"] = "error"
-            rt["last_error"] = err_msg
-            agg_rt["last_run_at"] = fin_dt
-            agg_rt["last_finished_at"] = fin_dt
-            agg_rt["last_duration_ms"] = dur_ms
-            agg_rt["last_result"] = "error"
-            agg_rt["last_error"] = err_msg
-            logger.error("Managed job %s error: %s", key, exc, exc_info=True)
-            return {"status": "error", "error": str(exc)}
-        finally:
-            rt["is_running"] = False
-            agg_rt["running_count"] = max(0, int(agg_rt.get("running_count") or 1) - 1)
-            agg_rt["is_running"] = agg_rt["running_count"] > 0
+                fin_dt = datetime.now(timezone.utc)
+                dur_ms = int(round((time.monotonic() - started_mono) * 1000))
+                last_res = str(res.get("reason") or res.get("status")) if (isinstance(res, dict) and res.get("status")) else "ok"
+                rt["last_run_at"] = fin_dt
+                rt["last_finished_at"] = fin_dt
+                rt["last_duration_ms"] = dur_ms
+                rt["last_result"] = last_res
+                rt["last_error"] = None
+                agg_rt["last_run_at"] = fin_dt
+                agg_rt["last_finished_at"] = fin_dt
+                agg_rt["last_duration_ms"] = dur_ms
+                agg_rt["last_result"] = last_res
+                agg_rt["last_error"] = None
+                return res
+            except Exception as exc:
+                fin_dt = datetime.now(timezone.utc)
+                dur_ms = int(round((time.monotonic() - started_mono) * 1000))
+                err_msg = str(exc)[:300]
+                rt["last_run_at"] = fin_dt
+                rt["last_finished_at"] = fin_dt
+                rt["last_duration_ms"] = dur_ms
+                rt["last_result"] = "error"
+                rt["last_error"] = err_msg
+                agg_rt["last_run_at"] = fin_dt
+                agg_rt["last_finished_at"] = fin_dt
+                agg_rt["last_duration_ms"] = dur_ms
+                agg_rt["last_result"] = "error"
+                agg_rt["last_error"] = err_msg
+                logger.error("Managed job %s error: %s", key, exc, exc_info=True)
+                return {"status": "error", "error": str(exc)}
+            finally:
+                rt["is_running"] = False
+                agg_rt["running_count"] = max(0, int(agg_rt.get("running_count") or 1) - 1)
+                agg_rt["is_running"] = agg_rt["running_count"] > 0
+
+        if sem is not None:
+            async with sem:
+                return await _execute_under_lock()
+        return await _execute_under_lock()
 
     async def get_modules_snapshot(
         self,

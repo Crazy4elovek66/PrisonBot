@@ -561,6 +561,17 @@ async def build_admin_diagnostic_snapshot_md(
         f"сессии `{obw.get('sessions_dir_mb', '-')}` МБ, задачи `{obw.get('scheduler_jobs', 0)}`, "
         f"SSE `{obw.get('hub_sse_clients', 0)}/{obw.get('admin_log_sse_clients', 0)}`"
     )
+    try:
+        from core.db.engine import get_db_pool_stats
+        pool_st = get_db_pool_stats(eng)
+        lines.append(
+            f"- **Пул БД:** `{pool_st.get('checked_out', 0)}/{pool_st.get('max_capacity', 0)}` активных "
+            f"(pool `{pool_st.get('pool_size', 0)}`, overflow `{pool_st.get('overflow', 0)}`, "
+            f"checked_in `{pool_st.get('checked_in', 0)}`, загрузка `{pool_st.get('usage_pct', 0.0)}%`, "
+            f"класс `{pool_st.get('pool_class', '-')}`)"
+        )
+    except Exception:
+        pass
     srv_items = list(other.get("services") or [])
     if other.get("other_summary"):
         srv_items.append(other["other_summary"])

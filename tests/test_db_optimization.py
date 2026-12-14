@@ -55,8 +55,8 @@ async def test_pg18_performance_indexes_idempotent_and_deduped():
         ):
             assert removed_dup not in idx_set, f"Duplicate index {removed_dup} still exists"
 
-        assert settings.DB_POOL_SIZE == 6
-        assert settings.DB_MAX_OVERFLOW in (6, 8, 10)
+        assert settings.DB_POOL_SIZE == 10
+        assert settings.DB_MAX_OVERFLOW == 10
     finally:
         await dispose_test_pg_engine(eng)
 

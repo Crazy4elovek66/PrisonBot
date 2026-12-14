@@ -118,8 +118,8 @@ async def _notify_fartovy_goat_bonus_locked(
                     pass
             if db_engine is not None:
                 try:
+                    cfg_row = await get_or_create_config(account_id, db_engine)
                     async with get_session(db_engine) as session:
-                        cfg_row = await get_or_create_config(account_id, db_engine)
                         db_cfg = await session.get(type(cfg_row), cfg_row.id)
                         if db_cfg is not None:
                             db_cfg.fartovy_goat_bonus_notified = False
@@ -143,8 +143,8 @@ async def _notify_fartovy_goat_bonus_locked(
             pass
     if db_engine is not None:
         try:
+            cfg_row = await get_or_create_config(account_id, db_engine)
             async with get_session(db_engine) as session:
-                cfg_row = await get_or_create_config(account_id, db_engine)
                 db_cfg = await session.get(type(cfg_row), cfg_row.id)
                 if db_cfg is not None:
                     db_cfg.fartovy_goat_bonus_notified = True

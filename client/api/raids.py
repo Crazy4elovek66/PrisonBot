@@ -1239,10 +1239,13 @@ class RaidsAPI:
         now = datetime.utcnow()
         found_count = 0
 
+        parsed_blocks = []
+        for text_block in texts:
+            parsed_blocks.append(await self.parse_raid_text(text_block, player_api=player_api))
+
         seen_in_tx: Dict[int, TrackedCandidate] = {}
         async with get_session(db_engine) as session:
-            for text_block in texts:
-                parsed = await self.parse_raid_text(text_block, player_api=player_api)
+            for parsed in parsed_blocks:
                 participants = parsed.get("participants", [])
 
                 for p in participants:
@@ -1346,8 +1349,9 @@ class RaidsAPI:
             except Exception as e:
                 logger.debug(f"Не удалось получить входящие заявки при обогащении радара: {e}")
 
+        to_enrich_snaps: List[Dict[str, Any]] = []
+        cand_map = {int(c["userId"]): c for c in candidates if c.get("userId")}
         async with get_session(db_engine) as session:
-            cand_map = {int(c["userId"]): c for c in candidates if c.get("userId")}
             for c in candidates[:max_enrich]:
                 uid = c.get("userId")
                 if not uid:
@@ -1373,7 +1377,17 @@ class RaidsAPI:
                         or has_incoming_match
                     )
                     if needs:
-                        to_enrich.append(cand)
+                        to_enrich_snaps.append({
+                            "user_id": int(cand.user_id),
+                            "poison_damage": cand.poison_damage,
+                            "gunshot_damage": cand.gunshot_damage,
+                            "knife_damage": cand.knife_damage,
+                            "authority": cand.authority,
+                            "level": cand.level,
+                            "nickname": cand.nickname,
+                            "photo_url": cand.photo_url,
+                            "talents": cand.talents,
+                        })
                     else:
                         # Синхронизируем реальные статы из кэша БД в in-memory структуру
                         target_c = cand_map.get(int(cand.user_id))
@@ -1388,91 +1402,105 @@ class RaidsAPI:
                             target_c["gunshotDamage"] = int(cand.gunshot_damage or 0)
                             target_c["knifeDamage"] = int(cand.knife_damage or 0)
 
-            if not to_enrich:
-                return candidates
+        if not to_enrich_snaps:
+            return candidates
 
-            async def _enrich_one(cand: TrackedCandidate):
-                async with sem:
-                    try:
-                        p_view = await player_api.get_player_view(cand.user_id)
-                        p_summary = None
-                        if hasattr(player_api, "get_player_summary"):
-                            try:
-                                p_summary = await player_api.get_player_summary(cand.user_id)
-                            except Exception:
-                                p_summary = None
+        updates_by_uid: Dict[int, Dict[str, Any]] = {}
 
-                        p_data = p_view.get("data") if isinstance(p_view.get("data"), dict) else p_view
-                        inc_data = incoming_req_map.get(int(cand.user_id))
+        async def _enrich_one(snap: Dict[str, Any]):
+            uid_val = int(snap["user_id"])
+            async with sem:
+                try:
+                    p_view = await player_api.get_player_view(uid_val)
+                    p_summary = None
+                    if hasattr(player_api, "get_player_summary"):
+                        try:
+                            p_summary = await player_api.get_player_summary(uid_val)
+                        except Exception:
+                            p_summary = None
 
-                        # Объединяем данные player/view и входящей заявки (если есть) без затирания реальных полей
-                        merged_payload: Dict[str, Any] = {}
-                        if isinstance(p_data, dict):
-                            merged_payload.update(p_data)
-                        if isinstance(inc_data, dict):
-                            for k, v in inc_data.items():
-                                if k not in merged_payload or not merged_payload[k]:
-                                    merged_payload[k] = v
+                    p_data = p_view.get("data") if isinstance(p_view.get("data"), dict) else p_view
+                    inc_data = incoming_req_map.get(uid_val)
 
-                        ext = extract_player_combat_stats(merged_payload, summary_payload=p_summary)
+                    merged_payload: Dict[str, Any] = {}
+                    if isinstance(p_data, dict):
+                        merged_payload.update(p_data)
+                    if isinstance(inc_data, dict):
+                        for k, v in inc_data.items():
+                            if k not in merged_payload or not merged_payload[k]:
+                                merged_payload[k] = v
 
-                        if ext["authority"] > 0:
-                            cand.authority = ext["authority"]
-                        if ext["level"] > 0:
-                            cand.level = ext["level"]
-                        elif (cand.level or 0) <= 1 and (cand.authority or 0) > 0:
-                            cand.level = calculate_level_from_authority(cand.authority)
+                    ext = extract_player_combat_stats(merged_payload, summary_payload=p_summary)
+                    upd: Dict[str, Any] = {"enriched_at": now}
 
-                        if isinstance(p_data, dict):
-                            cand.nickname = p_data.get("nickname") or p_data.get("name") or cand.nickname
-                            cand.photo_url = p_data.get("photoUrl") or p_data.get("avatarUrl") or cand.photo_url
-                            g_obj = p_data.get("guild")
-                            if isinstance(g_obj, dict) and g_obj.get("name"):
-                                cand.brigade_name = str(g_obj["name"])
-                            elif p_data.get("guildName") or p_data.get("brigadeName"):
-                                cand.brigade_name = str(p_data.get("guildName") or p_data.get("brigadeName"))
+                    new_auth = ext["authority"] if ext["authority"] > 0 else int(snap.get("authority") or 0)
+                    upd["authority"] = new_auth
+                    if ext["level"] > 0:
+                        upd["level"] = ext["level"]
+                    elif int(snap.get("level") or 0) <= 1 and new_auth > 0:
+                        upd["level"] = calculate_level_from_authority(new_auth)
 
-                        from client.api.player import extract_obshak_from_payload
-                        ob_has, ob_type = extract_obshak_from_payload(merged_payload)
-                        if ob_type != "unknown":
-                            cand.has_obshak = bool(ob_has)
-                            cand.obshak_type = ob_type
-                            cand.obshak_checked_at = time.time()
+                    if isinstance(p_data, dict):
+                        upd["nickname"] = p_data.get("nickname") or p_data.get("name") or snap.get("nickname")
+                        upd["photo_url"] = p_data.get("photoUrl") or p_data.get("avatarUrl") or snap.get("photo_url")
+                        g_obj = p_data.get("guild")
+                        if isinstance(g_obj, dict) and g_obj.get("name"):
+                            upd["brigade_name"] = str(g_obj["name"])
+                        elif p_data.get("guildName") or p_data.get("brigadeName"):
+                            upd["brigade_name"] = str(p_data.get("guildName") or p_data.get("brigadeName"))
 
-                        if ext["talents"] > 0:
-                            cand.talents = ext["talents"]
+                    from client.api.player import extract_obshak_from_payload
+                    ob_has, ob_type = extract_obshak_from_payload(merged_payload)
+                    if ob_type != "unknown":
+                        upd["has_obshak"] = bool(ob_has)
+                        upd["obshak_type"] = ob_type
+                        upd["obshak_checked_at"] = time.time()
 
-                        # Сбрасываем фиктивные 250/60/30, оставляем только реально полученные значения (или 0)
-                        was_fake = (cand.poison_damage == 250 and cand.gunshot_damage == 60 and cand.knife_damage == 30)
-                        cur_p = 0 if was_fake else int(cand.poison_damage or 0)
-                        cur_g = 0 if was_fake else int(cand.gunshot_damage or 0)
-                        cur_k = 0 if was_fake else int(cand.knife_damage or 0)
+                    if ext["talents"] > 0:
+                        upd["talents"] = ext["talents"]
 
-                        cand.poison_damage = ext["poisonDamage"] if ext["poisonDamage"] > 0 else cur_p
-                        cand.gunshot_damage = ext["gunshotDamage"] if ext["gunshotDamage"] > 0 else cur_g
-                        cand.knife_damage = ext["knifeDamage"] if ext["knifeDamage"] > 0 else cur_k
+                    was_fake = (snap["poison_damage"] == 250 and snap["gunshot_damage"] == 60 and snap["knife_damage"] == 30)
+                    cur_p = 0 if was_fake else int(snap["poison_damage"] or 0)
+                    cur_g = 0 if was_fake else int(snap["gunshot_damage"] or 0)
+                    cur_k = 0 if was_fake else int(snap["knife_damage"] or 0)
 
-                        cand.enriched_at = now
-                        cand.score = compute_candidate_score(cand, now, min_damage=min_damage, max_damage=max_damage)
+                    upd["poison_damage"] = ext["poisonDamage"] if ext["poisonDamage"] > 0 else cur_p
+                    upd["gunshot_damage"] = ext["gunshotDamage"] if ext["gunshotDamage"] > 0 else cur_g
+                    upd["knife_damage"] = ext["knifeDamage"] if ext["knifeDamage"] > 0 else cur_k
+                    updates_by_uid[uid_val] = upd
+                except Exception as e:
+                    logger.debug(f"Ошибка точечного обогащения игрока {uid_val}: {e}")
+                await asyncio.sleep(random.uniform(0.1, 0.25))
 
-                        target_c = cand_map.get(int(cand.user_id))
-                        if target_c:
-                            target_c["authority"] = int(cand.authority or 0)
-                            target_c["level"] = int(cand.level or 0)
-                            target_c["nickname"] = cand.nickname
-                            target_c["photoUrl"] = cand.photo_url
-                            target_c["talents"] = int(cand.talents or 0)
-                            target_c["poisonDamage"] = int(cand.poison_damage or 0)
-                            target_c["gunshotDamage"] = int(cand.gunshot_damage or 0)
-                            target_c["knifeDamage"] = int(cand.knife_damage or 0)
-                            target_c["score"] = cand.score
-                    except Exception as e:
-                        logger.debug(f"Ошибка точечного обогащения игрока {cand.user_id}: {e}")
-                    await asyncio.sleep(random.uniform(0.1, 0.25))
+        tasks = [_enrich_one(snap) for snap in to_enrich_snaps]
+        await asyncio.gather(*tasks, return_exceptions=True)
 
-            tasks = [_enrich_one(cand) for cand in to_enrich]
-            await asyncio.gather(*tasks, return_exceptions=True)
-            await session.commit()
+        if updates_by_uid:
+            async with get_session(db_engine) as session:
+                rows_db = (
+                    await session.execute(
+                        select(TrackedCandidate).where(TrackedCandidate.user_id.in_(list(updates_by_uid.keys())))
+                    )
+                ).scalars().all()
+                for cand in rows_db:
+                    upd = updates_by_uid.get(int(cand.user_id))
+                    if not upd:
+                        continue
+                    for field, val in upd.items():
+                        setattr(cand, field, val)
+                    cand.score = compute_candidate_score(cand, now, min_damage=min_damage, max_damage=max_damage)
+                    target_c = cand_map.get(int(cand.user_id))
+                    if target_c:
+                        target_c["authority"] = int(cand.authority or 0)
+                        target_c["level"] = int(cand.level or 0)
+                        target_c["nickname"] = cand.nickname
+                        target_c["photoUrl"] = cand.photo_url
+                        target_c["talents"] = int(cand.talents or 0)
+                        target_c["poisonDamage"] = int(cand.poison_damage or 0)
+                        target_c["gunshotDamage"] = int(cand.gunshot_damage or 0)
+                        target_c["knifeDamage"] = int(cand.knife_damage or 0)
+                        target_c["score"] = cand.score
+                await session.commit()
 
         return candidates
 
@@ -1785,78 +1813,109 @@ class RaidsAPI:
                         )
                     )
                 ).scalars().all()
-                by_uid = {int(r.user_id): r for r in rows_db}
+                by_uid_snap = {
+                    int(r.user_id): {
+                        "authority": _safe_int(r.authority),
+                        "level": _safe_int(r.level),
+                        "total_damage": _safe_int(r.total_damage),
+                    }
+                    for r in rows_db
+                }
 
-                for idx, uid in enumerate(claimed_ids):
-                    cand = by_uid.get(uid)
-                    if not cand:
-                        continue
-                    if idx > 0 and delay_sec > 0:
-                        await asyncio.sleep(delay_sec)
-                    try:
-                        pv = await player_api.get_player_view(uid)
-                        checked += 1
-                        p_data = pv.get("data") if isinstance(pv, dict) and isinstance(pv.get("data"), dict) else pv
-                        if not isinstance(p_data, dict) or not p_data:
-                            # Пустой/невалидный ответ: помечаем проверенным, чтобы не зацикливать очередь
-                            cand.has_obshak = False
-                            cand.obshak_type = "none"
-                            cand.obshak_checked_at = time.time()
-                            cand.enriched_at = datetime.utcnow()
-                            failed_or_skipped += 1
-                            continue
-
-                        ob_has, ob_type = extract_obshak_from_payload(p_data)
-                        if ob_type == "unknown":
-                            ob_has, ob_type = False, "none"
-                        cand.has_obshak = bool(ob_has)
-                        cand.obshak_type = str(ob_type)
-                        cand.obshak_checked_at = time.time()
-                        if cand.has_obshak:
-                            with_obshak += 1
-
-                        p_nick = p_data.get("nickname") or p_data.get("name")
-                        if p_nick:
-                            cand.nickname = str(p_nick)[:100]
-                        ext = extract_player_combat_stats(p_data)
-                        if _safe_int(ext.get("authority")) > _safe_int(cand.authority):
-                            cand.authority = _safe_int(ext["authority"])
-                        if _safe_int(ext.get("level")) > _safe_int(cand.level):
-                            cand.level = _safe_int(ext["level"])
-                        elif (_safe_int(cand.level)) <= 1 and _safe_int(cand.authority) > 0:
-                            cand.level = calculate_level_from_authority(_safe_int(cand.authority))
-                        if _safe_int(ext.get("totalDamage")) > _safe_int(cand.total_damage):
-                            cand.total_damage = _safe_int(ext["totalDamage"])
-                        g_obj = p_data.get("guild")
-                        if isinstance(g_obj, dict) and g_obj.get("name"):
-                            cand.brigade_name = str(g_obj["name"])[:128]
-                        elif p_data.get("guildName") or p_data.get("brigadeName"):
-                            cand.brigade_name = str(p_data.get("guildName") or p_data.get("brigadeName"))[:128]
-                        cand.enriched_at = datetime.utcnow()
-                        updated += 1
-                    except Exception as exc:
-                        resp = getattr(exc, "response", None)
-                        sc = getattr(resp, "status_code", None)
-                        err_str = str(exc).lower()
-                        if sc == 429 or "429" in err_str or "too many" in err_str:
-                            rate_limited = True
-                            break
-                        if sc in (400, 404) or "404" in err_str or "not found" in err_str:
-                            # Профиль удален/недоступен: фиксируем obshak_checked_at, чтобы не зацикливать очередь
-                            cand.has_obshak = False
-                            cand.obshak_type = "none"
-                            cand.obshak_checked_at = time.time()
-                            cand.enriched_at = datetime.utcnow()
-                            failed_or_skipped += 1
-                            logger.debug("[ENRICHMENT] Профиль %s недоступен (%s), помечен проверенным", uid, sc or exc)
-                            continue
-                        if isinstance(exc, (httpx.TimeoutException, httpx.ConnectError, httpx.RemoteProtocolError, asyncio.TimeoutError)):
-                            failed_or_skipped += 1
-                            logger.warning("[ENRICHMENT] Сетевой таймаут/сбой на uid=%s (%s), прерываем батч", uid, exc)
-                            break
+            updates_by_uid: Dict[int, Dict[str, Any]] = {}
+            for idx, uid in enumerate(claimed_ids):
+                snap = by_uid_snap.get(uid)
+                if not snap:
+                    continue
+                if idx > 0 and delay_sec > 0:
+                    await asyncio.sleep(delay_sec)
+                try:
+                    pv = await player_api.get_player_view(uid)
+                    checked += 1
+                    p_data = pv.get("data") if isinstance(pv, dict) and isinstance(pv.get("data"), dict) else pv
+                    if not isinstance(p_data, dict) or not p_data:
+                        updates_by_uid[uid] = {
+                            "has_obshak": False,
+                            "obshak_type": "none",
+                            "obshak_checked_at": time.time(),
+                            "enriched_at": datetime.utcnow(),
+                        }
                         failed_or_skipped += 1
-                        logger.debug("[ENRICHMENT] Ошибка обогащения профиля %s: %s", uid, exc)
-                await session.commit()
+                        continue
+
+                    ob_has, ob_type = extract_obshak_from_payload(p_data)
+                    if ob_type == "unknown":
+                        ob_has, ob_type = False, "none"
+                    upd: Dict[str, Any] = {
+                        "has_obshak": bool(ob_has),
+                        "obshak_type": str(ob_type),
+                        "obshak_checked_at": time.time(),
+                        "enriched_at": datetime.utcnow(),
+                    }
+                    if ob_has:
+                        with_obshak += 1
+
+                    p_nick = p_data.get("nickname") or p_data.get("name")
+                    if p_nick:
+                        upd["nickname"] = str(p_nick)[:100]
+                    ext = extract_player_combat_stats(p_data)
+                    cur_auth = snap["authority"]
+                    if _safe_int(ext.get("authority")) > cur_auth:
+                        cur_auth = _safe_int(ext["authority"])
+                        upd["authority"] = cur_auth
+                    if _safe_int(ext.get("level")) > snap["level"]:
+                        upd["level"] = _safe_int(ext["level"])
+                    elif snap["level"] <= 1 and cur_auth > 0:
+                        upd["level"] = calculate_level_from_authority(cur_auth)
+                    if _safe_int(ext.get("totalDamage")) > snap["total_damage"]:
+                        upd["total_damage"] = _safe_int(ext["totalDamage"])
+                    g_obj = p_data.get("guild")
+                    if isinstance(g_obj, dict) and g_obj.get("name"):
+                        upd["brigade_name"] = str(g_obj["name"])[:128]
+                    elif p_data.get("guildName") or p_data.get("brigadeName"):
+                        upd["brigade_name"] = str(p_data.get("guildName") or p_data.get("brigadeName"))[:128]
+                    updates_by_uid[uid] = upd
+                    updated += 1
+                except Exception as exc:
+                    resp = getattr(exc, "response", None)
+                    sc = getattr(resp, "status_code", None)
+                    err_str = str(exc).lower()
+                    if sc == 429 or "429" in err_str or "too many" in err_str:
+                        rate_limited = True
+                        break
+                    if sc in (400, 404) or "404" in err_str or "not found" in err_str:
+                        updates_by_uid[uid] = {
+                            "has_obshak": False,
+                            "obshak_type": "none",
+                            "obshak_checked_at": time.time(),
+                            "enriched_at": datetime.utcnow(),
+                        }
+                        failed_or_skipped += 1
+                        logger.debug("[ENRICHMENT] Профиль %s недоступен (%s), помечен проверенным", uid, sc or exc)
+                        continue
+                    if isinstance(exc, (httpx.TimeoutException, httpx.ConnectError, httpx.RemoteProtocolError, asyncio.TimeoutError)):
+                        failed_or_skipped += 1
+                        logger.warning("[ENRICHMENT] Сетевой таймаут/сбой на uid=%s (%s), прерываем батч", uid, exc)
+                        break
+                    failed_or_skipped += 1
+                    logger.debug("[ENRICHMENT] Ошибка обогащения профиля %s: %s", uid, exc)
+
+            if updates_by_uid:
+                async with get_session(db_engine) as session:
+                    rows_db = (
+                        await session.execute(
+                            select(TrackedCandidate).where(
+                                TrackedCandidate.user_id.in_(list(updates_by_uid.keys())),
+                            )
+                        )
+                    ).scalars().all()
+                    for cand in rows_db:
+                        upd = updates_by_uid.get(int(cand.user_id))
+                        if not upd:
+                            continue
+                        for field, val in upd.items():
+                            setattr(cand, field, val)
+                    await session.commit()
         finally:
             async with _GLOBAL_ENRICHMENT_LOCK:
                 _IN_FLIGHT_ENRICHMENT_IDS.difference_update(claimed_ids)
