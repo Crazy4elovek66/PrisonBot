@@ -1285,5 +1285,15 @@ class TelegramOnboardingManager:
                 "qr_svg_data_uri": flow.qr_svg_data_uri,
             }
 
+    async def close_account_flow(self, account_id: int) -> bool:
+        """Принудительно закрывает и отключает активный Telethon-клиент онбординга для account_id."""
+        acc_id = int(account_id)
+        async with self._lock:
+            fid = self._account_flow.get(acc_id)
+            if not fid:
+                return False
+            await self._close_flow(fid)
+            return True
+
 
 telegram_onboarding_manager = TelegramOnboardingManager()

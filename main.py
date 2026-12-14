@@ -47,6 +47,8 @@ logging.basicConfig(
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
     datefmt="%Y-%m-%d %H:%M:%S",
 )
+for _noisy_logger in ("httpx", "httpcore", "apscheduler.executors.default", "apscheduler.scheduler"):
+    logging.getLogger(_noisy_logger).setLevel(logging.WARNING)
 logger = logging.getLogger("PrisonBot")
 
 

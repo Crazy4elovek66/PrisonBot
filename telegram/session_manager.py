@@ -1,8 +1,9 @@
+import asyncio
 import os
 import logging
 import sqlite3
 from pathlib import Path
-from typing import Any, Callable, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 from telethon import TelegramClient
 from telethon.sessions import StringSession
 from core.config import settings
@@ -16,20 +17,104 @@ class TelegramSessionNotAuthorizedError(Exception):
     pass
 
 
+_ACTIVE_CLIENTS_BY_PATH: Dict[str, List[Any]] = {}
+
+
+def register_telethon_client(client: Any, session_path: Optional[str] = None) -> None:
+    """Регистрирует активный Telethon-клиент в пуле для гарантированного отключения при очистке слота."""
+    if client is None:
+        return
+    key = str(session_path or getattr(getattr(client, "session", None), "filename", "") or "").strip()
+    if not key:
+        return
+    bucket = _ACTIVE_CLIENTS_BY_PATH.get(key)
+    if bucket is None:
+        bucket = []
+        _ACTIVE_CLIENTS_BY_PATH[key] = bucket
+    if client not in bucket:
+        bucket.append(client)
+
+
+def unregister_telethon_client(client: Any) -> None:
+    """Удаляет Telethon-клиент из in-memory пула."""
+    if client is None:
+        return
+    for key, bucket in list(_ACTIVE_CLIENTS_BY_PATH.items()):
+        try:
+            if client in bucket:
+                bucket.remove(client)
+            if not bucket:
+                _ACTIVE_CLIENTS_BY_PATH.pop(key, None)
+        except Exception:
+            pass
+
+
+async def disconnect_clients_for_session(session_key: Optional[str]) -> int:
+    """Отключает и выгружает из памяти все Telethon-клиенты, привязанные к указанному пути/имени сессии."""
+    needle = str(session_key or "").strip()
+    if not needle:
+        return 0
+    needle_norm = needle.replace("\\", "/").removesuffix(".session")
+    targets: List[tuple[str, Any]] = []
+    for path_key, bucket in list(_ACTIVE_CLIENTS_BY_PATH.items()):
+        pk_norm = str(path_key).replace("\\", "/").removesuffix(".session")
+        if pk_norm == needle_norm or pk_norm.endswith("/" + needle_norm) or needle_norm.endswith("/" + pk_norm):
+            for cli in list(bucket):
+                targets.append((path_key, cli))
+    count = 0
+    for path_key, cli in targets:
+        await safe_disconnect_client(cli, path_key)
+        unregister_telethon_client(cli)
+        count += 1
+    return count
+
+
+def _schedule_orphan_disconnect(client: Any, path_label: str) -> None:
+    """Планирует немедленную выгрузку осиротевшего Telethon-клиента при readonly/удаленной БД."""
+    unregister_telethon_client(client)
+    try:
+        loop = asyncio.get_running_loop()
+        loop.create_task(safe_disconnect_client(client, path_label))
+    except RuntimeError:
+        pass
+
+
 def _harden_telethon_sqlite_session(client: Any, session_path: Optional[str] = None) -> None:
     """Защищает сохранение состояния Telethon (в т.ч. при отмене _keepalive_loop) от sqlite3.OperationalError."""
     sess = getattr(client, "session", None)
     path_label = str(session_path or getattr(sess, "filename", "") or "unknown")
+    register_telethon_client(client, path_label)
+
+    def _handle_sqlite_err(m_name: str, exc: Exception) -> None:
+        low = str(exc).lower()
+        is_dead_db = ("readonly" in low) or ("no such table" in low) or ("unable to open" in low)
+        if is_dead_db:
+            if not getattr(client, "_orphaned_disconnected", False):
+                try:
+                    setattr(client, "_orphaned_disconnected", True)
+                except Exception:
+                    pass
+                logger.warning(
+                    "Осиротевшая SQLite-сессия (%s, %s): %s - принудительно отключаем клиент",
+                    m_name,
+                    path_label,
+                    exc,
+                )
+            _schedule_orphan_disconnect(client, path_label)
+        else:
+            logger.warning("Ошибка записи SQLite-сессии (%s, %s): %s", m_name, path_label, exc)
 
     for method_name in ("set_update_state", "save"):
         orig_fn = getattr(sess, method_name, None) if sess is not None else None
         if callable(orig_fn) and not getattr(orig_fn, "_safe_sqlite_wrapped", False):
             def _make_sync_wrapper(fn: Callable[..., Any], m_name: str) -> Callable[..., Any]:
                 def _wrapped(*args: Any, **kwargs: Any) -> Any:
+                    if getattr(client, "_orphaned_disconnected", False):
+                        return None
                     try:
                         return fn(*args, **kwargs)
                     except sqlite3.OperationalError as exc:
-                        logger.warning("Ошибка записи SQLite-сессии (%s, %s): %s", m_name, path_label, exc)
+                        _handle_sqlite_err(m_name, exc)
                         return None
                 setattr(_wrapped, "_safe_sqlite_wrapped", True)
                 return _wrapped
@@ -41,10 +126,12 @@ def _harden_telethon_sqlite_session(client: Any, session_path: Optional[str] = N
     orig_save_states = getattr(client, "_save_states_and_entities", None)
     if callable(orig_save_states) and not getattr(orig_save_states, "_safe_sqlite_wrapped", False):
         def _safe_save_states(*args: Any, **kwargs: Any) -> Any:
+            if getattr(client, "_orphaned_disconnected", False):
+                return None
             try:
                 return orig_save_states(*args, **kwargs)
             except sqlite3.OperationalError as exc:
-                logger.warning("SQLite readonly/locked при сохранении состояния Telethon (%s): %s", path_label, exc)
+                _handle_sqlite_err("save_states", exc)
                 return None
         setattr(_safe_save_states, "_safe_sqlite_wrapped", True)
         try:
@@ -57,10 +144,11 @@ async def safe_disconnect_client(client: Any, session_path: Optional[str] = None
     """Безопасно отключает Telethon-клиент, перехватывая sqlite3.OperationalError при закрытии."""
     if client is None:
         return
+    unregister_telethon_client(client)
     try:
         await client.disconnect()
     except sqlite3.OperationalError as exc:
-        logger.warning("Ошибка SQLite при отключении Telethon (%s): %s", session_path or "unknown", exc)
+        logger.debug("Ошибка SQLite при отключении Telethon (%s): %s", session_path or "unknown", exc)
     except Exception as exc:
         logger.debug("Ошибка при отключении Telethon (%s): %s", session_path or "unknown", exc)
 

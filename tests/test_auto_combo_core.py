@@ -985,3 +985,27 @@ def test_melee_cooldown_iso_ms_future_end_time_and_400_persist():
     # 8 часов = 28800с, прошло 52.34с -> осталось ~28747.66с (~07:59:07), точно не 0!
     assert cds["kickBalls"] > 28700
     assert cds["kickBalls"] <= 28800
+
+
+def test_melee_cooldown_fresh_hit_25s_50s_136s_not_ready_even_with_started_at_skew():
+    """Регрессия v3.31.10: удары 25с, 50с, 136с назад (acc=47/85/103) не обнуляются при сдвиге startedAt."""
+    from datetime import datetime, timedelta, timezone
+    from workers.boss.melee import compute_melee_weapon_cooldowns
+
+    # Кейс acc=47 (25с), acc=85 (50с), acc=103 (136с) при сдвинутом вперед startedAt на +60с
+    now_dt = datetime(2026, 12, 14, 7, 11, 32, tzinfo=timezone.utc)
+    skewed_fight_start = now_dt + timedelta(seconds=2)  # на 27с позже удара 25с назад
+    weapons_data = {
+        "lastPunchChestTime": "2026-12-14T07:11:07.66Z",  # 24.34с назад
+        "lastKickBallsTime": (now_dt - timedelta(seconds=50)).isoformat(),
+        "lastPokeEyesTime": (now_dt - timedelta(seconds=136)).isoformat(),
+    }
+    cds = compute_melee_weapon_cooldowns(
+        weapons_data,
+        fight_started_at=skewed_fight_start,
+        now_utc=now_dt,
+        available_weapons=["punchChest", "kickBalls", "pokeEyes"],
+    )
+    assert cds["punchChest"] > 28770
+    assert cds["kickBalls"] > 28740
+    assert cds["pokeEyes"] > 28650

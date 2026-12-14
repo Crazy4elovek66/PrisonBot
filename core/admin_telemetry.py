@@ -468,6 +468,10 @@ async def collect_system_telemetry(
     accounts_total = 0
     accounts_active = 0
     try:
+        from core.db.accounts_repo import get_account_classification_stats
+        cls_stats = await get_account_classification_stats(engine=engine)
+        accounts_total = int(cls_stats.get("registered_accounts") or 0)
+        accounts_active = int(cls_stats.get("active_accounts") or 0)
         async with get_session(engine) as session:
             for key, model in (
                 ("notifications", Notification),
@@ -479,10 +483,6 @@ async def collect_system_telemetry(
             ):
                 res = await session.execute(select(func.count()).select_from(model))
                 table_counts[key] = int(res.scalar() or 0)
-            from core.db.accounts_repo import get_account_classification_stats
-            cls_stats = await get_account_classification_stats(engine=engine)
-            accounts_total = int(cls_stats.get("registered_accounts") or 0)
-            accounts_active = int(cls_stats.get("active_accounts") or 0)
     except Exception:
         pass
 

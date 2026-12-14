@@ -980,6 +980,18 @@ async def _cleanup_stale_pending_auth_in_session(
         tg_id_val = acc.owner_tg_id
         uname_val = acc.owner_username
         sess_name_val = getattr(acc, "session_name", None)
+        try:
+            from core.onboarding import telegram_onboarding_manager
+            await telegram_onboarding_manager.close_account_flow(acc_id)
+        except Exception:
+            pass
+        try:
+            from telegram.session_manager import disconnect_clients_for_session
+            if sess_name_val:
+                await disconnect_clients_for_session(str(sess_name_val))
+            await disconnect_clients_for_session(f"acc_{acc_id}")
+        except Exception:
+            pass
         await _delete_account_in_session(session, acc_id)
         _cleanup_account_local_artifacts(
             acc_id,
@@ -1051,17 +1063,18 @@ async def cleanup_stale_pending_auth_accounts(
             )
             if removed:
                 await session.commit()
-                promoted_count = 0
-                while True:
-                    promoted = await promote_next_from_waitlist(engine=eng)
-                    if promoted is None:
-                        break
-                    promoted_count += 1
-                logger.info(
-                    "[SLOT_CLEANUP] Cleanup finished: removed=%s promoted_from_waitlist=%s",
-                    len(removed),
-                    promoted_count,
-                )
+        if removed:
+            promoted_count = 0
+            while True:
+                promoted = await promote_next_from_waitlist(engine=eng)
+                if promoted is None:
+                    break
+                promoted_count += 1
+            logger.info(
+                "[SLOT_CLEANUP] Cleanup finished: removed=%s promoted_from_waitlist=%s",
+                len(removed),
+                promoted_count,
+            )
         return removed
     except Exception as exc:
         logger.exception("[SLOT_CLEANUP] Критическая ошибка автоочистки pending_auth: %s", exc)

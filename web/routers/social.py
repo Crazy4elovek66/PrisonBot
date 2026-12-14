@@ -1392,14 +1392,13 @@ async def get_friends_summary(account_id: int = 1, force: bool = Query(False)) -
         now = datetime.utcnow()
         target_ts = now - timedelta(hours=24)
 
+        # Короткая сессия 1: чтение текущего состояния без удержания транзакции на время HTTP I/O
         async with get_session(engine) as session:
-            # 1. Проверяем наличие снимков в БД
             snaps_count_stmt = select(func.count(FriendsCountSnapshot.id)).where(
                 FriendsCountSnapshot.account_id == account_id
             )
             snaps_count = int((await session.execute(snaps_count_stmt)).scalar() or 0)
 
-            # 2. Актуальное число друзей (при пустом FriendStats или устаревшем снимке > 15 мин синхронизируем с API)
             cur_stmt = select(func.count(FriendStats.id)).where(
                 FriendStats.account_id == account_id,
                 FriendStats.is_current_friend == True,
@@ -1414,41 +1413,43 @@ async def get_friends_summary(account_id: int = 1, force: bool = Query(False)) -
                 )
             ).scalar_one_or_none()
 
-            need_sync = (
-                total_friends == 0
-                or force
-                or latest_snap is None
-                or (now - latest_snap.created_at).total_seconds() >= 900
-            )
-            if need_sync and get_runtime(account_id).social_api:
-                synced_cnt = await _sync_friends_stats_to_db(account_id, engine, force=force)
-                if synced_cnt > 0:
-                    total_friends = synced_cnt
-                    snaps_count = max(snaps_count, 1)
+        need_sync = (
+            total_friends == 0
+            or force
+            or latest_snap is None
+            or (now - latest_snap.created_at).total_seconds() >= 900
+        )
+        rt_obj = get_runtime(account_id)
+        if need_sync and getattr(rt_obj, "social_api", None):
+            synced_cnt = await _sync_friends_stats_to_db(account_id, engine, force=force)
+            if synced_cnt > 0:
+                total_friends = synced_cnt
+                snaps_count = max(snaps_count, 1)
 
-            if total_friends == 0 and latest_snap is not None:
-                total_friends = int(latest_snap.friends_count)
+        if total_friends == 0 and latest_snap is not None:
+            total_friends = int(latest_snap.friends_count)
 
-            # Быстрая досинхронизация ID друзей при открытии вкладки «Кореша» (если прошло >= 60с и не срабатывал полный sync)
-            social_api_inst = getattr(get_runtime(account_id), "social_api", None)
-            if not need_sync and social_api_inst is not None and hasattr(social_api_inst, "get_all_friend_ids"):
-                fast_sync_entry = hub.get_slice(account_id, "friends_ids_fast_sync", max_age_seconds=60.0, source_tag=tag)
-                if fast_sync_entry is None:
-                    try:
-                        live_ids = await social_api_inst.get_all_friend_ids()
-                        if isinstance(live_ids, (set, list)) and live_ids:
-                            live_int_ids = {int(x) for x in live_ids if x is not None}
-                            hub.update_slice(account_id, "friends_ids_fast_sync", {"count": len(live_int_ids)}, source_tag=tag)
-                            if live_int_ids:
-                                await reconcile_friend_requests_with_friends(
-                                    account_id=account_id,
-                                    friend_ids=live_int_ids,
-                                    engine=engine,
-                                )
-                    except Exception as fs_err:
-                        logger.debug("Fast friend IDs reconcile in get_friends_summary skipped: %s", fs_err)
+        # Быстрая досинхронизация ID друзей при открытии вкладки «Кореша» (строго вне транзакции БД)
+        social_api_inst = getattr(rt_obj, "social_api", None)
+        if not need_sync and social_api_inst is not None and hasattr(social_api_inst, "get_all_friend_ids"):
+            fast_sync_entry = hub.get_slice(account_id, "friends_ids_fast_sync", max_age_seconds=60.0, source_tag=tag)
+            if fast_sync_entry is None:
+                try:
+                    live_ids = await social_api_inst.get_all_friend_ids()
+                    if isinstance(live_ids, (set, list)) and live_ids:
+                        live_int_ids = {int(x) for x in live_ids if x is not None}
+                        hub.update_slice(account_id, "friends_ids_fast_sync", {"count": len(live_int_ids)}, source_tag=tag)
+                        if live_int_ids:
+                            await reconcile_friend_requests_with_friends(
+                                account_id=account_id,
+                                friend_ids=live_int_ids,
+                                engine=engine,
+                            )
+                except Exception as fs_err:
+                    logger.debug("Fast friend IDs reconcile in get_friends_summary skipped: %s", fs_err)
 
-            # 3. Поиск снимка за 24ч
+        # Короткая сессия 2: снимок за 24ч и статистика друзей для сверки
+        async with get_session(engine) as session:
             snap_24h_stmt = select(FriendsCountSnapshot).where(
                 FriendsCountSnapshot.account_id == account_id,
                 FriendsCountSnapshot.created_at <= target_ts,
@@ -1460,7 +1461,6 @@ async def get_friends_summary(account_id: int = 1, force: bool = Query(False)) -
                 baseline_count = snap_24h.friends_count
                 baseline_at = snap_24h.created_at.isoformat() + "Z"
             else:
-                # Если истории за 24ч еще нет, берем самый ранний доступный снимок
                 earliest_snap_stmt = select(FriendsCountSnapshot).where(
                     FriendsCountSnapshot.account_id == account_id
                 ).order_by(FriendsCountSnapshot.created_at.asc()).limit(1)
@@ -1476,7 +1476,6 @@ async def get_friends_summary(account_id: int = 1, force: bool = Query(False)) -
 
             delta_24h = total_friends - baseline_count
 
-            # 3. Кросс-модульная сверка заявок с текущими друзьями и аналитика конверсии
             from client.http_client import get_game_now_ts
             from core.database import get_friends_source_analytics, reconcile_friend_requests_with_friends
 

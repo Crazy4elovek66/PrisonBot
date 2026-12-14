@@ -146,6 +146,7 @@ _HIT_SYNONYMS: List[Tuple[str, str]] = [
 ]
 
 _HIT_MAP: Dict[str, str] = {k: v for k, v in _HIT_SYNONYMS}
+_EMOJI_KEYCAP_RE = re.compile(r"(\d)\ufe0f?\u20e3")
 _NUMBERED_LINE_RE = re.compile(r"^\s*(\d{1,2})\s*(?:[.)\-:]|\s)\s*(.+?)\s*$")
 _BULLET_LINE_RE = re.compile(r"^\s*[-*•]\s*(.+?)\s*$")
 
@@ -202,24 +203,35 @@ def _parse_steps_from_lines(lines: List[str]) -> Tuple[Optional[List[str]], Opti
     first_list_idx = len(lines)
 
     for idx, line in enumerate(lines):
-        s = line.replace("\u00a0", " ").replace("\t", " ").strip()
+        s = _EMOJI_KEYCAP_RE.sub(r"\1.", line.replace("\u00a0", " ").replace("\t", " ").strip())
         if not s:
             continue
         m_num = _NUMBERED_LINE_RE.match(s)
         if m_num:
             num = int(m_num.group(1))
             body = m_num.group(2)
+            code = _resolve_hit_token(body)
             if expected_num is None:
                 if num != 1:
+                    if not code:
+                        # Заголовок или дата с цифрой до начала списка (например, '2. Хирург авто' или '14.12 ...')
+                        continue
                     return None, "broken_numbering", first_list_idx
                 expected_num = 2
                 first_list_idx = idx
             else:
-                if num != expected_num:
+                if not code:
+                    if in_list and len(steps) >= 5:
+                        break
+                    return None, "unknown_step", first_list_idx
+                # Допускаем мелкие опечатки человека (повтор номера или пропуск 1-2 чисел), если строка - валидный удар
+                if num == expected_num:
+                    expected_num += 1
+                elif (expected_num - 1) <= num <= (expected_num + 2):
+                    expected_num = num + 1
+                else:
                     return None, "broken_numbering", first_list_idx
-                expected_num += 1
             in_list = True
-            code = _resolve_hit_token(body)
             if not code:
                 return None, "unknown_step", first_list_idx
             steps.append(code)
@@ -777,10 +789,12 @@ async def scan_combo_chat_today(
                 parsed_items, reject_reason = parse_combo_messages_with_reason(text, reply_text=reply_text)
                 if not parsed_items:
                     if any(ch.isdigit() for ch in text) or "\n" in text:
+                        snippet = " ".join(text.split())[:100]
                         logger.info(
-                            "[COMBO_CHAT] Сообщение msg_id=%s отклонено парсером: reason=%s",
+                            "[COMBO_CHAT] Сообщение msg_id=%s отклонено парсером: reason=%s snippet=%r",
                             getattr(msg, "id", None),
                             reject_reason,
+                            snippet,
                         )
                     continue
 

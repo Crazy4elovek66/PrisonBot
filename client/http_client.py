@@ -2,9 +2,11 @@ import asyncio
 import email.utils
 import importlib.util
 import logging
+import re
 import time
 import urllib.parse
-from typing import Optional, Dict, Any
+from datetime import datetime, timezone
+from typing import Optional, Dict, Any, List, Tuple
 import httpx
 from core.config import settings
 from core.server_health import ServerHealthMonitor, GameMaintenanceError, classify_server_failure, server_health_monitor
@@ -18,6 +20,62 @@ class GameClientClosedError(RuntimeError):
 
 _game_server_offset_sec: float = 0.0
 _has_game_server_clock: bool = False
+_HTTP_TRAFFIC_BUCKETS: Dict[int, Dict[Tuple[str, str], Dict[str, int]]] = {}
+_TRAFFIC_NUM_SEG_RE = re.compile(r"/\d+(?=/|$)")
+
+
+def _normalize_traffic_endpoint(raw_url: str) -> str:
+    try:
+        parsed = urllib.parse.urlparse(str(raw_url or ""))
+        path = parsed.path or str(raw_url or "")
+    except Exception:
+        path = str(raw_url or "").split("?", 1)[0]
+    return _TRAFFIC_NUM_SEG_RE.sub("/{id}", path) or "/"
+
+
+def record_http_traffic(method: str, url: str, status_code: int, now_ts: Optional[float] = None) -> None:
+    """Фиксирует HTTP-запрос в поминутном скользящем 24ч окне для Раздела 11 слепка без спама в journald."""
+    ts = float(now_ts) if now_ts is not None else time.time()
+    minute_key = int(ts // 60)
+    cutoff_key = minute_key - 1500
+    if len(_HTTP_TRAFFIC_BUCKETS) > 1560:
+        for old_k in [k for k in _HTTP_TRAFFIC_BUCKETS if k < cutoff_key]:
+            _HTTP_TRAFFIC_BUCKETS.pop(old_k, None)
+    m_up = str(method or "GET").upper()
+    ep = _normalize_traffic_endpoint(url)
+    code = int(status_code or 0)
+    m_buckets = _HTTP_TRAFFIC_BUCKETS.setdefault(minute_key, {})
+    b = m_buckets.setdefault((m_up, ep), {"method": m_up, "endpoint": ep, "total": 0, "c2xx": 0, "c4xx": 0, "c5xx": 0, "c429": 0})
+    b["total"] += 1
+    if 200 <= code < 300:
+        b["c2xx"] += 1
+    elif 400 <= code < 500:
+        b["c4xx"] += 1
+        if code == 429:
+            b["c429"] += 1
+    elif 500 <= code < 600:
+        b["c5xx"] += 1
+
+
+def get_http_traffic_summary_24h(since_utc: Optional[datetime] = None) -> List[Dict[str, Any]]:
+    """Возвращает агрегированную сводку HTTP-запросов за последние 24ч (или с since_utc)."""
+    cutoff_ts = since_utc.timestamp() if since_utc is not None else (time.time() - 86400.0)
+    min_key = int(cutoff_ts // 60)
+    merged: Dict[Tuple[str, str], Dict[str, Any]] = {}
+    for m_key, m_buckets in list(_HTTP_TRAFFIC_BUCKETS.items()):
+        if m_key < min_key:
+            continue
+        for k, row in m_buckets.items():
+            dst = merged.setdefault(
+                k,
+                {"method": row["method"], "endpoint": row["endpoint"], "total": 0, "c2xx": 0, "c4xx": 0, "c5xx": 0, "c429": 0},
+            )
+            dst["total"] += int(row["total"])
+            dst["c2xx"] += int(row["c2xx"])
+            dst["c4xx"] += int(row["c4xx"])
+            dst["c5xx"] += int(row["c5xx"])
+            dst["c429"] += int(row["c429"])
+    return sorted(merged.values(), key=lambda x: (-x["total"], x["endpoint"]))
 
 
 def update_game_server_clock(date_header: Optional[str], local_now_ts: Optional[float] = None) -> Optional[float]:
@@ -337,6 +395,7 @@ class GameHttpClient:
                         **kwargs,
                     )
                 rtt_ms = (time.perf_counter() - t0) * 1000.0
+                record_http_traffic(method, str(url), response.status_code)
                 if response.status_code < 500:
                     self._record_ping_sample(rtt_ms)
                 update_game_server_clock(response.headers.get("Date"))
@@ -358,6 +417,7 @@ class GameHttpClient:
                         )
                     if response.status_code < 500:
                         self._record_ping_sample((time.perf_counter() - t0_retry) * 1000.0)
+                    record_http_traffic(method, str(url), response.status_code)
                     if 400 <= response.status_code < 500 and response.status_code != 401:
                         if response.status_code in quiet_set:
                             logger.debug(f"API {response.status_code} на {url}: {response.text}")

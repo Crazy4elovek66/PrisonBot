@@ -532,13 +532,13 @@ class BossWatcherMixin:
                     for uid_k, d in user_damage_map.items()
                     if self_guid is None or uid_k != self_guid
                 )
-                from core.daily_stats import record_daily_friends_damage
-                await record_daily_friends_damage(
-                    self.account_id,
-                    str(sess_id),
-                    friends_dmg_total,
-                    engine=self.db_engine,
-                )
+            from core.daily_stats import record_daily_friends_damage
+            await record_daily_friends_damage(
+                self.account_id,
+                str(sess_id),
+                friends_dmg_total,
+                engine=self.db_engine,
+            )
         except Exception as e:
             logger.warning(f"Ошибка записи урона друзей по боссу: {e}")
 

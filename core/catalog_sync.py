@@ -24,7 +24,7 @@ _PROJECT_ROOT = Path(__file__).resolve().parent.parent
 _DEFAULT_CACHE_PATH = _PROJECT_ROOT / "storage" / "tattoo_clothing_cache.json"
 
 TATTOO_ZONES = range(1, 43)
-CLOTHING_ZONES = range(1, 13)
+CLOTHING_ZONES = range(1, 9)
 DEFAULT_SYNC_INTERVAL_HOURS = 6.0
 
 
@@ -188,7 +188,7 @@ class CatalogSyncService:
     ) -> Dict[str, Any]:
         """
         Синхронизирует татуировки (/api/tattoo/by-zone?zone=1..42),
-        одежду (/api/clothing/by-zone?zone=1..12) и камеры (/api/camera/all).
+        одежду (/api/clothing/by-zone?zone=1..8) и камеры (/api/camera/all).
         """
         if self._lock.locked():
             return {"status": "skipped", "reason": "sync_in_progress"}

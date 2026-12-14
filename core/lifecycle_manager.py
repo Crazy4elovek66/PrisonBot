@@ -245,6 +245,9 @@ class AccountLifecycleManager:
             social_interval_minutes=settings.SOCIAL_INTERVAL_MINUTES,
             status_guard_interval_minutes=sg_interval,
         )
+        if bool(getattr(cfg_boot, "is_paused", False)):
+            controller.pause()
+            self._paused_accounts[acc.id] = True
         if self.db_engine is not None:
             register_global_maintenance_job(self.scheduler, self.db_engine)
         try:

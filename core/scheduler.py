@@ -611,7 +611,9 @@ class SchedulerController:
         )
 
     async def refresh_tier1_periodic(self) -> None:
-        """Периодический Tier 1: пропускает холостые опросы, если нет активных SSE-подписчиков."""
+        """Периодический Tier 1: пропускает холостые опросы для паузы и без активных SSE-подписчиков."""
+        if self._is_paused:
+            return
         if self.state_hub is not None and not self.state_hub.has_active_subscribers(self.account_id):
             return
         if self.health_monitor and self.health_monitor.is_maintenance:
@@ -625,19 +627,25 @@ class SchedulerController:
         )
 
     async def refresh_tier2_periodic(self) -> None:
-        """Периодический Tier 2: пропускает холостые опросы при отсутствии SSE-подписчиков."""
+        """Периодический Tier 2: пропускает холостые опросы для паузы и без SSE-подписчиков."""
+        if self._is_paused:
+            return
         if self.state_hub is not None and not self.state_hub.has_active_subscribers(self.account_id):
             return
         await self.refresh_tier2()
 
     async def refresh_tier3_periodic(self) -> None:
-        """Периодический Tier 3: пропускает холостые опросы при отсутствии SSE-подписчиков."""
+        """Периодический Tier 3: пропускает холостые опросы для паузы и без SSE-подписчиков."""
+        if self._is_paused:
+            return
         if self.state_hub is not None and not self.state_hub.has_active_subscribers(self.account_id):
             return
         await self.refresh_tier3()
 
     async def on_ui_client_connected(self) -> None:
         """Мягко освежает устаревшие срезы Tier 1 при первом подключении SSE-клиента (0 -> 1)."""
+        if self._is_paused:
+            return
         now = time.monotonic()
         if (now - self._last_ui_connect_refresh_mono) < 5.0:
             return
@@ -836,6 +844,8 @@ DEFAULT_SCHEDULER_JOB_DEFAULTS: Dict[str, Any] = {
 
 def create_configured_scheduler(**kwargs: Any) -> AsyncIOScheduler:
     """Создает AsyncIOScheduler с защитными job_defaults (coalesce=True, max_instances=1, misfire_grace_time=30)."""
+    for _noisy in ("apscheduler.executors.default", "apscheduler.scheduler", "httpx"):
+        logging.getLogger(_noisy).setLevel(logging.WARNING)
     merged_defaults = dict(DEFAULT_SCHEDULER_JOB_DEFAULTS)
     if isinstance(kwargs.get("job_defaults"), dict):
         merged_defaults.update(kwargs.pop("job_defaults"))
@@ -956,10 +966,14 @@ def register_account_jobs(
 
     r_interval = routine_interval_minutes or settings.ROUTINE_INTERVAL_MINUTES
     routine_worker.on_business_reschedule = controller.reschedule_business_in
+    routine_jitter = float((acc_id * 37) % 180)
+    routine_period_sec = max(60, int(r_interval) * 60) + ((acc_id * 17) % 45)
     _add_interval_job(
         f"acc_{acc_id}_routine",
         module_registry.wrap_job("routine", routine_worker.run_cycle, account_id=acc_id),
-        minutes=r_interval,
+        extra_delay=routine_jitter,
+        seconds=routine_period_sec,
+        jitter=25,
         name=f"Routine Worker for account {acc_id}",
     )
 
@@ -1023,7 +1037,9 @@ def register_account_jobs(
         _add_interval_job(
             f"acc_{acc_id}_fast_friends",
             social_worker.check_incoming_friend_requests,
-            seconds=SchedulerController.FRIEND_REQUESTS_FAST_SEC,
+            extra_delay=float((acc_id * 11) % 35),
+            seconds=SchedulerController.FRIEND_REQUESTS_FAST_SEC + ((acc_id * 5) % 15),
+            jitter=10,
             name=f"Fast Friend Requests Check for account {acc_id}",
             coalesce=True,
         )
@@ -1032,24 +1048,27 @@ def register_account_jobs(
         _add_interval_job(
             f"acc_{acc_id}_friend_outreach",
             module_registry.wrap_job("friend_outreach", friend_outreach_worker.run_cycle, account_id=acc_id),
-            extra_delay=10.0,
-            seconds=300,
+            extra_delay=10.0 + float((acc_id * 19) % 60),
+            seconds=300 + ((acc_id * 7) % 30),
+            jitter=15,
             name=f"Friend Outreach Worker for account {acc_id}",
             coalesce=True,
         )
         _add_interval_job(
             f"acc_{acc_id}_profile_enrichment",
             friend_outreach_worker.run_profile_enrichment_pass,
-            extra_delay=15.0,
-            seconds=45,
+            extra_delay=15.0 + float((acc_id * 13) % 40),
+            seconds=45 + ((acc_id * 3) % 15),
+            jitter=8,
             name=f"Background Profile & Obshak Enrichment for account {acc_id}",
             coalesce=True,
         )
         _add_interval_job(
             f"acc_{acc_id}_candidate_discovery",
             friend_outreach_worker.run_discovery_pass,
-            extra_delay=20.0,
-            seconds=600,
+            extra_delay=20.0 + float((acc_id * 29) % 120),
+            seconds=600 + ((acc_id * 11) % 45),
+            jitter=20,
             name=f"Global Candidate Discovery for account {acc_id}",
             coalesce=True,
         )
@@ -1067,19 +1086,25 @@ def register_account_jobs(
     _add_interval_job(
         f"acc_{acc_id}_live_t1",
         controller.refresh_tier1_periodic,
+        extra_delay=float((acc_id * 7) % 25),
         seconds=SchedulerController.TIER1_IDLE_SEC,
+        jitter=5,
         name=f"LiveStateHub Tier 1 for account {acc_id}",
     )
     _add_interval_job(
         f"acc_{acc_id}_live_t2",
         controller.refresh_tier2_periodic,
+        extra_delay=float((acc_id * 13) % 45),
         seconds=SchedulerController.TIER2_INTERVAL_SEC,
+        jitter=10,
         name=f"LiveStateHub Tier 2 for account {acc_id}",
     )
     _add_interval_job(
         f"acc_{acc_id}_live_t3",
         controller.refresh_tier3_periodic,
+        extra_delay=float((acc_id * 23) % 90),
         seconds=SchedulerController.TIER3_INTERVAL_SEC,
+        jitter=15,
         name=f"LiveStateHub Tier 3 for account {acc_id}",
     )
 

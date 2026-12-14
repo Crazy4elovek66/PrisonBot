@@ -348,6 +348,13 @@ class FriendOutreachWorker:
             return {"status": "no_player_api", "checked": 0, "updated": 0, "with_obshak": 0}
 
         eng = self.db_engine or get_engine()
+        if not user_ids:
+            try:
+                cfg_chk = await get_or_create_config(self.account_id, eng)
+                if getattr(cfg_chk, "is_paused", False):
+                    return {"status": "skipped", "reason": "paused", "checked": 0, "updated": 0, "with_obshak": 0}
+            except Exception:
+                pass
         now_ts = get_game_now_ts()
         if not user_ids and self.enrichment_cooldown_until_ts > now_ts:
             return {
@@ -700,7 +707,14 @@ class FriendOutreachWorker:
                             status="error", error_message=msg, sent_at=get_game_now_ts(), engine=self.db_engine,
                         )
                 except Exception as exc:
-                    err_str = str(exc)
+                    resp_obj = getattr(exc, "response", None)
+                    resp_body = ""
+                    if resp_obj is not None:
+                        try:
+                            resp_body = str(getattr(resp_obj, "text", "") or "")
+                        except Exception:
+                            resp_body = ""
+                    err_str = f"{exc} {resp_body}".strip() if resp_body else str(exc)
                     low_err = err_str.lower()
                     if "429" in err_str or "too many" in low_err:
                         self.last_error = "Сервер ограничил частоту (429)"

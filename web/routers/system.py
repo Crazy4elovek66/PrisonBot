@@ -134,6 +134,8 @@ async def get_system_ping(account_id: int = 1) -> Dict[str, Any]:
     Эндпоинт проверки работоспособности и реальной EWMA-задержки до игрового сервера.
     При холодном старте или простое > 60с делает один легкий замер под Lock.
     """
+    from web.deps import get_ping_probe_lock
+
     p_api = getattr(get_runtime(account_id), "player_api", None)
     http_cli = getattr(p_api, "http", None) if p_api is not None else None
     stats = http_cli.get_ping_stats() if (http_cli is not None and hasattr(http_cli, "get_ping_stats")) else {}
@@ -142,14 +144,15 @@ async def get_system_ping(account_id: int = 1) -> Dict[str, Any]:
     age_sec = stats.get("age_sec")
     measured_fallback: Optional[int] = None
     if p_api is not None and (ewma is None or (age_sec is not None and age_sec > 60.0)):
-        async with _ping_probe_lock:
+        probe_lock = get_ping_probe_lock(account_id)
+        async with probe_lock:
             stats = http_cli.get_ping_stats() if (http_cli is not None and hasattr(http_cli, "get_ping_stats")) else {}
             ewma = stats.get("ewma_ping_ms")
             age_sec = stats.get("age_sec")
             if ewma is None or (age_sec is not None and age_sec > 60.0):
                 t0_probe = time.perf_counter()
                 try:
-                    await p_api.get_me()
+                    await asyncio.wait_for(p_api.get_me(), timeout=3.0)
                     measured_fallback = max(1, int(round((time.perf_counter() - t0_probe) * 1000.0)))
                 except Exception:
                     pass
@@ -247,6 +250,7 @@ async def get_state(
     acc_terms_at = None
     acc_terms_ver = None
     acc_obj = None
+    cfg = await get_or_create_config(account_id, engine)
     async with get_session(engine) as session:
         acc_obj = (
             await session.execute(select(Account).where(Account.id == account_id))
@@ -260,10 +264,7 @@ async def get_state(
         snap_res = await session.execute(snap_stmt)
         snapshot = snap_res.scalar_one_or_none()
 
-        # 2. Актуальный конфиг
-        cfg = await get_or_create_config(account_id, engine)
-
-        # 3. Счетчики уведомлений (единый источник правды)
+        # 2. Счетчики уведомлений (единый источник правды)
         from core.drops.storage import compute_notification_counts
         counts = await compute_notification_counts(session, account_id)
 

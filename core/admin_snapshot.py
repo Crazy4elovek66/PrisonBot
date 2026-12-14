@@ -380,6 +380,13 @@ def analyze_24h_logs_streaming(
             + significant_events[-1350:]
         )
 
+    if not http_stats and log_path is None:
+        try:
+            from client.http_client import get_http_traffic_summary_24h
+            for row in get_http_traffic_summary_24h(since_utc):
+                http_stats[(row["method"], row["endpoint"])] = dict(row)
+        except Exception:
+            pass
     http_sorted = sorted(http_stats.values(), key=lambda x: (-x["total"], x["endpoint"]))
     sig_sorted = sorted(sig_groups.values(), key=lambda x: (-x["count"], -x["last_ts"].timestamp()))
     incidents_sorted = sorted(incidents_by_sig.values(), key=lambda x: x["ts_dt"])[-15:]
@@ -458,6 +465,10 @@ async def build_admin_diagnostic_snapshot_md(
     user_notifs: List[Notification] = []
 
     try:
+        from core.db.accounts_repo import get_account_classification_stats
+        acc_stats = await get_account_classification_stats(engine=engine)
+        auth_acc_ids = set(acc_stats.get("authorized_ids") or set())
+
         async with get_session(eng) as session:
             accounts_rows = list(
                 (
@@ -468,9 +479,6 @@ async def build_admin_diagnostic_snapshot_md(
             )
             cfgs = (await session.execute(select(BotConfig))).scalars().all()
             configs_by_acc = {int(c.account_id): c for c in cfgs}
-            from core.db.accounts_repo import get_account_classification_stats
-            acc_stats = await get_account_classification_stats(engine=engine)
-            auth_acc_ids = set(acc_stats.get("authorized_ids") or set())
 
             raw_error_logs = list(
                 (

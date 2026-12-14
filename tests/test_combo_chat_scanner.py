@@ -763,3 +763,34 @@ async def test_e2e_scanner_to_postgres_to_auto_combo_worker_in_sandbox(game_sand
         await client.aclose()
         invalidate_feature_flags_cache()
         await dispose_test_pg_engine(engine)
+
+
+def test_parse_combo_tolerant_numbering_emoji_and_headers():
+    """Парсер комбо устойчив к эмодзи-цифрам, заголовкам с числами и мелким опечаткам нумерации."""
+    # 1. Эмодзи-цифры + заголовок с датой/числом
+    msg_emoji = (
+        "14.12 Хирург авторитетный:\n"
+        "1️⃣ Пыр\n2️⃣ Яд\n3️⃣ Финка\n4️⃣ Самопал\n5️⃣ Пах\n"
+        "6️⃣ Глаза\n7️⃣ Колено\n8️⃣ Яд\n9️⃣ Финка\n10. Самопал\n"
+        "11. Пыр\n12. Пах\n13. Глаза\n14. Колено\n15. Яд\n"
+        "16. Финка\n17. Самопал\n18. Пыр\n19. Пах"
+    )
+    parsed_emoji, reason_emoji = scanner.parse_combo_message_with_reason(msg_emoji)
+    assert reason_emoji is None
+    assert parsed_emoji is not None
+    assert parsed_emoji["boss_id"] == 8
+    assert parsed_emoji["combo_mode"] == "avtoritetny"
+    assert len(parsed_emoji["sequence"]) == 19
+
+    # 2. Заголовок с номером '2. ...' + опечатка в списке (повтор 3 и пропуск 5)
+    msg_typo = (
+        "2. Шайба Пацанский\n"
+        "1) Пыр\n2) Яд\n3) Финка\n3) Самопал\n5) Пах\n"
+        "6) Глаза\n7) Колено\n8) Яд\n9) Финка\n10) Самопал"
+    )
+    parsed_typo, reason_typo = scanner.parse_combo_message_with_reason(msg_typo)
+    assert reason_typo is None
+    assert parsed_typo is not None
+    assert parsed_typo["boss_id"] == 5
+    assert parsed_typo["combo_mode"] == "pacansky"
+    assert len(parsed_typo["sequence"]) == 10

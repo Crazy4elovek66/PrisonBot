@@ -34,8 +34,19 @@ ALLOWED_ROUTINE_TARGETS = {
 }
 
 _ping_probe_lock = asyncio.Lock()
+_ping_probe_locks: Dict[int, asyncio.Lock] = {}
 _last_live_player_data: Dict[int, Dict[str, Any]] = {}
 _last_live_biz_data: Dict[int, Dict[str, Any]] = {}
+
+
+def get_ping_probe_lock(account_id: int = 1) -> asyncio.Lock:
+    """Возвращает изолированный asyncio.Lock для проверки пинга конкретного аккаунта."""
+    acc_id = int(account_id or 1)
+    lock = _ping_probe_locks.get(acc_id)
+    if lock is None:
+        lock = asyncio.Lock()
+        _ping_probe_locks[acc_id] = lock
+    return lock
 
 
 def get_runtime(account_id: int = 1) -> AccountRuntime:

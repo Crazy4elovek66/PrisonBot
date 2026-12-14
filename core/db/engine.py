@@ -81,17 +81,32 @@ def get_engine(
     if _engine is None or db_url is not None or use_null_pool is not None or connect_args is not None:
         url = normalize_db_url(db_url or settings.DB_URL)
         kwargs: Dict[str, Any] = {"echo": False, "future": True}
+        default_connect_args: Dict[str, Any] = {
+            "server_settings": {
+                "idle_in_transaction_session_timeout": "15000",
+                "statement_timeout": "30000",
+            }
+        }
         if connect_args is not None:
-            kwargs["connect_args"] = connect_args
+            merged_ca = dict(default_connect_args)
+            merged_ca.update(connect_args)
+            if isinstance(connect_args.get("server_settings"), dict):
+                merged_ss = dict(default_connect_args["server_settings"])
+                merged_ss.update(connect_args["server_settings"])
+                merged_ca["server_settings"] = merged_ss
+            kwargs["connect_args"] = merged_ca
+        else:
+            kwargs["connect_args"] = default_connect_args
 
         should_null = use_null_pool if use_null_pool is not None else bool(os.environ.get("PYTEST_CURRENT_TEST"))
         if should_null:
             kwargs["poolclass"] = NullPool
         else:
             kwargs["pool_size"] = int(getattr(settings, "DB_POOL_SIZE", 6))
-            kwargs["max_overflow"] = int(getattr(settings, "DB_MAX_OVERFLOW", 10))
+            kwargs["max_overflow"] = int(getattr(settings, "DB_MAX_OVERFLOW", 6))
             kwargs["pool_pre_ping"] = True
             kwargs["pool_recycle"] = int(getattr(settings, "DB_POOL_RECYCLE_SEC", 1800))
+            kwargs["pool_timeout"] = int(getattr(settings, "DB_POOL_TIMEOUT_SEC", 15))
 
         engine = create_async_engine(url, **kwargs)
         if db_url is None and use_null_pool is None and connect_args is None:

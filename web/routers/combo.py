@@ -657,9 +657,11 @@ async def _build_auto_combo_overview(account_id: int) -> Dict[str, Any]:
     preset_step_index = 0
     paused_boss_modes: set = set()
 
+    cfg = None
     async with get_session(engine) as session:
         cfg = await get_or_create_config(account_id, engine)
-        boss_targets = list(getattr(cfg, "boss_targets", None) or [])
+    boss_targets = list(getattr(cfg, "boss_targets", None) or [])
+    async with get_session(engine) as session:
         p_row = (
             await session.execute(
                 select(BossPreset)
