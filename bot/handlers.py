@@ -1,3 +1,4 @@
+from datetime import timezone
 import html
 import logging
 from typing import Any, Optional
@@ -14,7 +15,8 @@ from aiogram.types import (
     WebAppInfo,
 )
 
-from core.config import settings
+from bot.filters import AdminOnlyFilter
+from core.config import MSK_TZ, settings
 from core.runtime_registry import AccountRuntime, runtime_registry
 from core.state_hub import state_hub
 
@@ -129,9 +131,26 @@ async def cmd_start(message: Message) -> None:
 
     if eng is not None and user is not None and getattr(user, "id", None):
         from bot.notifier import clear_blocked_chat
-        from core.database import register_or_get_telegram_user
+        from core.database import get_account_by_tg_id, register_or_get_telegram_user
+        from core.demo_access import get_active_demo_grant
 
         clear_blocked_chat(int(user.id))
+
+        existing_acc = await get_account_by_tg_id(int(user.id), engine=eng)
+        if existing_acc is None:
+            demo_grant = await get_active_demo_grant(int(user.id), engine=eng)
+            if demo_grant is not None:
+                pub_url = str(getattr(settings, "WEBAPP_PUBLIC_URL", "") or "").strip()
+                guest_text = (
+                    f"{build_welcome_text(first_name=first_name)}\n\n"
+                    "<i>Вы входите в гостевом демо-режиме (только просмотр, без привязки номера).</i>"
+                )
+                await message.answer(
+                    guest_text,
+                    parse_mode="HTML",
+                    reply_markup=build_welcome_keyboard(pub_url),
+                )
+                return
 
         res = await register_or_get_telegram_user(
             tg_id=int(user.id),
@@ -166,6 +185,114 @@ async def cmd_start(message: Message) -> None:
 
 
 cmd_public_start = cmd_start
+
+
+def _format_demo_expiry_msk(expires_at: Optional[Any]) -> str:
+    if expires_at is None:
+        return "бессрочно"
+    dt = expires_at if expires_at.tzinfo is not None else expires_at.replace(tzinfo=timezone.utc)
+    return dt.astimezone(MSK_TZ).strftime("%d.%m.%Y %H:%M МСК")
+
+
+@router.message(Command("demo_add"), AdminOnlyFilter())
+async def cmd_demo_add(message: Message) -> None:
+    """Админ-команда: /demo_add <tg_id> [hours] [note...]"""
+    from core.demo_access import grant_demo_access, resolve_effective_donor_id
+
+    raw_text = str(getattr(message, "text", "") or "").strip()
+    parts = raw_text.split()
+    if len(parts) < 2:
+        await message.answer(
+            "Использование: <code>/demo_add &lt;tg_id&gt; [hours] [note...]</code>\n"
+            "Пример: <code>/demo_add 123456789 24 Партнер по звездам</code>",
+            parse_mode="HTML",
+        )
+        return
+
+    try:
+        target_tg_id = int(parts[1])
+    except ValueError:
+        await message.answer("Некорректный tg_id. Укажите числовой Telegram ID.")
+        return
+
+    ttl_hours: Optional[int] = None
+    note_parts = parts[2:]
+    if note_parts:
+        try:
+            parsed_hours = int(note_parts[0])
+            if parsed_hours >= 0:
+                ttl_hours = parsed_hours
+                note_parts = note_parts[1:]
+        except ValueError:
+            pass
+
+    note_str = " ".join(note_parts).strip() or None
+    admin_user = getattr(message, "from_user", None)
+    created_by = int(admin_user.id) if admin_user and getattr(admin_user, "id", None) else None
+    eng = getattr(bot_context, "db_engine", None)
+
+    grant = await grant_demo_access(
+        telegram_id=target_tg_id,
+        ttl_hours=ttl_hours,
+        note=note_str,
+        created_by=created_by,
+        engine=eng,
+    )
+    donor_id = resolve_effective_donor_id(grant)
+    exp_str = _format_demo_expiry_msk(grant.expires_at)
+    note_line = f"\nЗаметка: {html.escape(grant.note)}" if grant.note else ""
+    await message.answer(
+        f"Демо-доступ выдан:\n"
+        f"- Telegram ID: <code>{grant.telegram_id}</code>\n"
+        f"- Донор: <code>#{donor_id}</code>\n"
+        f"- Действует до: <b>{exp_str}</b>{note_line}",
+        parse_mode="HTML",
+    )
+
+
+@router.message(Command("demo_del", "demo_revoke"), AdminOnlyFilter())
+async def cmd_demo_del(message: Message) -> None:
+    """Админ-команда: /demo_del <tg_id> или /demo_revoke <tg_id>"""
+    from core.demo_access import revoke_demo_access
+
+    raw_text = str(getattr(message, "text", "") or "").strip()
+    parts = raw_text.split()
+    if len(parts) < 2:
+        await message.answer("Использование: <code>/demo_del &lt;tg_id&gt;</code>", parse_mode="HTML")
+        return
+
+    try:
+        target_tg_id = int(parts[1])
+    except ValueError:
+        await message.answer("Некорректный tg_id. Укажите числовой Telegram ID.")
+        return
+
+    eng = getattr(bot_context, "db_engine", None)
+    revoked = await revoke_demo_access(target_tg_id, engine=eng)
+    if revoked:
+        await message.answer(f"Демо-доступ для <code>{target_tg_id}</code> отозван.", parse_mode="HTML")
+    else:
+        await message.answer(f"Активный демо-доступ для <code>{target_tg_id}</code> не найден.", parse_mode="HTML")
+
+
+@router.message(Command("demo_list"), AdminOnlyFilter())
+async def cmd_demo_list(message: Message) -> None:
+    """Админ-команда: список активных демо-доступов."""
+    from core.demo_access import list_active_demo_grants, resolve_effective_donor_id
+
+    eng = getattr(bot_context, "db_engine", None)
+    grants = await list_active_demo_grants(engine=eng)
+    if not grants:
+        await message.answer("Активных демо-доступов сейчас нет.")
+        return
+
+    lines = [f"<b>Активные демо-доступы ({len(grants)}):</b>"]
+    for g in grants:
+        donor_id = resolve_effective_donor_id(g)
+        exp_str = _format_demo_expiry_msk(g.expires_at)
+        note_sfx = f" - {html.escape(g.note)}" if g.note else ""
+        lines.append(f"- <code>{g.telegram_id}</code> (донор #{donor_id}, до {exp_str}){note_sfx}")
+    await message.answer("\n".join(lines), parse_mode="HTML")
 
 
 @public_bot_router.message(F.contact)

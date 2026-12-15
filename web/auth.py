@@ -26,6 +26,28 @@ class AuthPrincipal:
     account_status: str = "active"
     role: str = "user"
     tier: str = "free"
+    is_demo: bool = False
+    demo_expires_at: Optional[str] = None
+
+
+DEMO_READONLY_DETAIL = "Демо-режим (только просмотр): изменение настроек и запуск действий отключены."
+_DEMO_POST_WHITELIST_SUFFIXES = ("/api/v1/live/ticket", "/api/v1/auth/telegram")
+_DEMO_BLOCKED_GET_MARKERS = ("/api/v1/admin", "/admin/", "/api/v1/logs")
+
+
+def is_demo_mutation_allowed(method: str, path: str) -> bool:
+    m = str(method or "GET").upper()
+    if m in ("GET", "HEAD", "OPTIONS"):
+        return True
+    norm_path = str(path or "").rstrip("/")
+    return any(norm_path.endswith(sfx) for sfx in _DEMO_POST_WHITELIST_SUFFIXES)
+
+
+def is_demo_sensitive_get_blocked(path: str) -> bool:
+    norm_path = str(path or "").lower()
+    if norm_path.endswith("/admin"):
+        return True
+    return any(marker in norm_path for marker in _DEMO_BLOCKED_GET_MARKERS)
 
 ADMIN_SESSION_COOKIE_NAME = "prisonbot_admin_session"
 ADMIN_SESSION_TTL_SEC = 7 * 86400
@@ -465,6 +487,26 @@ async def resolve_auth_principal(
                 account_status=str(acc.status or "active"),
                 role=str(acc.role or "user"),
                 tier=str(acc.tier or "free"),
+            )
+        try:
+            from core.demo_access import get_active_demo_grant, resolve_effective_donor_id
+            demo_grant = await get_active_demo_grant(user_id)
+        except Exception:
+            demo_grant = None
+        if demo_grant is not None:
+            donor_id = resolve_effective_donor_id(demo_grant)
+            exp_iso = demo_grant.expires_at.isoformat() if demo_grant.expires_at else None
+            return AuthPrincipal(
+                actor_type="tg_demo",
+                is_superadmin=False,
+                tg_id=user_id,
+                tg_username=tg_username,
+                account_id=donor_id,
+                account_status="active",
+                role="demo",
+                tier="demo",
+                is_demo=True,
+                demo_expires_at=exp_iso,
             )
         return AuthPrincipal(
             actor_type="tg_unregistered",

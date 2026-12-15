@@ -16,7 +16,13 @@ from core.feature_flags import is_feature_enabled, load_feature_flags_config
 from core.models import ActionLog
 from core.runtime_registry import AccountRuntime, get_account_runtime
 from core.state_hub import state_hub as global_state_hub
-from web.auth import is_admin_token_allowed, resolve_auth_principal
+from web.auth import (
+    DEMO_READONLY_DETAIL,
+    is_admin_token_allowed,
+    is_demo_mutation_allowed,
+    is_demo_sensitive_get_blocked,
+    resolve_auth_principal,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -272,6 +278,21 @@ class TenantScopedAPIRoute(APIRoute):
                 principal = await resolve_auth_principal(request=request, x_telegram_init_data=init_hdr)
                 if principal is not None:
                     request.state.principal = principal
+                    if getattr(principal, "is_demo", False):
+                        req_path = request.url.path or ""
+                        if not is_demo_mutation_allowed(request.method, req_path):
+                            return JSONResponse(
+                                status_code=403,
+                                content={"detail": DEMO_READONLY_DETAIL, "is_demo": True},
+                            )
+                        if is_demo_sensitive_get_blocked(req_path):
+                            return JSONResponse(
+                                status_code=403,
+                                content={
+                                    "detail": "Демо-режим (только просмотр): доступ к разделу ограничен.",
+                                    "is_demo": True,
+                                },
+                            )
                     if not principal.is_superadmin and principal.account_id is None:
                         req_path = request.url.path or ""
                         is_onboarding_route = (

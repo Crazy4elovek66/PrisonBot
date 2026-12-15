@@ -1030,6 +1030,9 @@ async function checkOnboardingGate(options) {
 
   try {
     const me = await _obRequest("/account/me");
+    if (me && typeof window.setDemoModeContext === "function") {
+      window.setDemoModeContext(Boolean(me.is_demo), me.demo_expires_at || null);
+    }
     if (me && me.account_id != null) {
       _obSyncAccountCache(me.account_id);
     }

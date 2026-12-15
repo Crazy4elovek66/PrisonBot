@@ -556,6 +556,44 @@ def create_app() -> FastAPI:
             response.headers.setdefault("Content-Security-Policy", _WEBAPP_CSP)
 
     @app.middleware("http")
+    async def demo_readonly_middleware(request: Request, call_next):
+        req_path = request.url.path or ""
+        if "/api/" in req_path or req_path.startswith("/admin"):
+            init_hdr = request.headers.get("X-Telegram-Init-Data")
+            tok_hdr = request.headers.get("X-Admin-Token")
+            if init_hdr and not tok_hdr:
+                from web.auth import (
+                    DEMO_READONLY_DETAIL,
+                    is_demo_mutation_allowed,
+                    is_demo_sensitive_get_blocked,
+                    resolve_auth_principal,
+                )
+                principal = getattr(request.state, "principal", None)
+                if principal is None:
+                    principal = await resolve_auth_principal(request=request, x_telegram_init_data=init_hdr)
+                    if principal is not None:
+                        request.state.principal = principal
+                if principal is not None and getattr(principal, "is_demo", False):
+                    if not is_demo_mutation_allowed(request.method, req_path):
+                        resp = JSONResponse(
+                            status_code=403,
+                            content={"detail": DEMO_READONLY_DETAIL, "is_demo": True},
+                        )
+                        _apply_security_headers(request, resp)
+                        return resp
+                    if is_demo_sensitive_get_blocked(req_path):
+                        resp = JSONResponse(
+                            status_code=403,
+                            content={
+                                "detail": "Демо-режим (только просмотр): доступ к разделу ограничен.",
+                                "is_demo": True,
+                            },
+                        )
+                        _apply_security_headers(request, resp)
+                        return resp
+        return await call_next(request)
+
+    @app.middleware("http")
     async def security_headers_middleware(request: Request, call_next):
         req_path = request.url.path or ""
         if req_path.startswith("/static/"):

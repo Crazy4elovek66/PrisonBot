@@ -3,6 +3,8 @@
 
   const _featureState = {
     is_beta_tester: false,
+    is_demo: false,
+    demo_expires_at: null,
     features: {},
     beta_build: 0,
     effective_ui_version: "",
@@ -39,7 +41,47 @@
     if (ctx.effective_ui_version !== undefined && ctx.effective_ui_version !== null) {
       _featureState.effective_ui_version = String(ctx.effective_ui_version);
     }
+    if (typeof ctx.is_demo === "boolean") {
+      setDemoModeContext(ctx.is_demo, ctx.demo_expires_at);
+    }
     applyFeatureFlagsToDOM();
+  }
+
+  function setDemoModeContext(isDemo, expiresAt) {
+    _featureState.is_demo = Boolean(isDemo);
+    _featureState.demo_expires_at = expiresAt || null;
+    if (typeof document !== "undefined") {
+      const badge = document.getElementById("hud-demo-badge");
+      if (badge) {
+        badge.style.display = _featureState.is_demo ? "inline-flex" : "none";
+        if (_featureState.is_demo && _featureState.demo_expires_at) {
+          badge.title = `Гостевой демо-режим (только просмотр). Активен до ${_featureState.demo_expires_at}`;
+        }
+      }
+    }
+  }
+
+  function isDemoMode() {
+    return Boolean(_featureState.is_demo);
+  }
+
+  async function handleDemoForbiddenResponse(res) {
+    if (!res || res.status !== 403) return null;
+    let body = null;
+    try {
+      body = await res.clone().json();
+    } catch (_) {
+      body = null;
+    }
+    const detail = body && body.detail ? String(body.detail) : "";
+    if ((body && body.is_demo) || detail.includes("Демо-режим") || _featureState.is_demo) {
+      const msg = detail || "Демо-режим (только просмотр): изменение настроек и запуск действий отключены.";
+      if (typeof globalScope.showToast === "function") {
+        globalScope.showToast(msg, "warning");
+      }
+      return msg;
+    }
+    return null;
   }
 
   function isFeatureEnabled(featureKey) {
@@ -61,6 +103,9 @@
   }
 
   globalScope.setFeatureContext = setFeatureContext;
+  globalScope.setDemoModeContext = setDemoModeContext;
+  globalScope.isDemoMode = isDemoMode;
+  globalScope.handleDemoForbiddenResponse = handleDemoForbiddenResponse;
   globalScope.isFeatureEnabled = isFeatureEnabled;
   globalScope.isBetaTester = isBetaTester;
   globalScope.applyFeatureFlagsToDOM = applyFeatureFlagsToDOM;

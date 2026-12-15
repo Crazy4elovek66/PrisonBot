@@ -199,6 +199,24 @@ class Settings(BaseSettings):
     COMBO_SCAN_INTERVAL_SEC: int = 240
     COMBO_SCAN_LIMIT: int = 120
 
+    # Guest Read-Only Demo Access
+    DEMO_DEFAULT_ACCOUNT_ID: int = 30
+    DEMO_ACCESS_DEFAULT_TTL_HOURS: int = 24
+
+    @field_validator("DEMO_DEFAULT_ACCOUNT_ID")
+    @classmethod
+    def _validate_demo_account_id(cls, v: int) -> int:
+        if int(v) < 1:
+            raise ValueError("DEMO_DEFAULT_ACCOUNT_ID must be >= 1")
+        return int(v)
+
+    @field_validator("DEMO_ACCESS_DEFAULT_TTL_HOURS")
+    @classmethod
+    def _validate_demo_ttl_hours(cls, v: int) -> int:
+        if int(v) < 0:
+            raise ValueError("DEMO_ACCESS_DEFAULT_TTL_HOURS must be >= 0")
+        return int(v)
+
     model_config = SettingsConfigDict(
         env_file=".env",
         env_file_encoding="utf-8",

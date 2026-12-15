@@ -143,9 +143,9 @@ async def test_public_start_welcome_and_single_button(monkeypatch):
 def test_legacy_commands_and_callbacks_removed():
     """Устаревшие команды (/status, /logs, /run, /pause, /resume) и callback-кнопки удалены с роутера."""
     assert len(bot_router.callback_query.handlers) == 0
-    assert len(bot_router.message.handlers) == 1
-    h = bot_router.message.handlers[0]
-    assert h.callback is cmd_start
+    assert len(bot_router.message.handlers) == 4
+    names = {h.callback.__name__ for h in bot_router.message.handlers}
+    assert names == {"cmd_start", "cmd_demo_add", "cmd_demo_del", "cmd_demo_list"}
 
 
 @pytest.mark.asyncio

@@ -578,6 +578,8 @@ async def get_app_version(request: Request) -> JSONResponse:
             "frontend_hash": get_frontend_hash(),
             **info,
             "is_beta_tester": is_beta,
+            "is_demo": bool(principal and getattr(principal, "is_demo", False)),
+            "demo_expires_at": getattr(principal, "demo_expires_at", None) if principal else None,
             "features": features,
             "beta_build": beta_build,
             "effective_ui_version": effective_ui_version,

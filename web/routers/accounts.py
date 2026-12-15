@@ -87,6 +87,40 @@ async def get_account_me(
     principal = await _require_account_caller(request, x_telegram_init_data, x_admin_token)
     eng = _resolve_db_engine()
 
+    if getattr(principal, "is_demo", False):
+        donor_id = int(principal.account_id or getattr(settings, "DEMO_DEFAULT_ACCOUNT_ID", 30) or 30)
+        donor_acc = await get_account_by_id(donor_id, engine=eng)
+        slots = await get_slot_capacity_stats(engine=eng, cleanup_stale=False)
+        cur_offer_ver = str(getattr(settings, "CURRENT_TERMS_VERSION", "v1") or "v1").strip()
+        return {
+            "ok": True,
+            "registered": True,
+            "account_id": donor_id,
+            "tg_id": principal.tg_id,
+            "role": "demo",
+            "status": "active",
+            "tier": "demo",
+            "priority_score": 0,
+            "waitlist_position": None,
+            "is_superadmin": False,
+            "is_demo": True,
+            "demo_expires_at": getattr(principal, "demo_expires_at", None),
+            "nickname": getattr(donor_acc, "nickname", None) if donor_acc is not None else f"Демо #{donor_id}",
+            "has_game_session": True,
+            "has_tg_session": False,
+            "offer_accepted": True,
+            "offer_accepted_version": cur_offer_ver,
+            "current_offer_version": cur_offer_ver,
+            "onboarding_step": "completed",
+            "requires_onboarding": False,
+            "is_running": True,
+            "telethon_available": False,
+            "slots": slots,
+            "channel_sub_required": False,
+            "channel_subscribed": True,
+            "subscription_paused": False,
+        }
+
     acc = None
     if principal.tg_id is not None:
         acc = await get_account_by_tg_id(principal.tg_id, engine=eng)
@@ -140,6 +174,8 @@ async def get_account_me(
         "priority_score": int(acc.priority_score) if acc is not None else 0,
         "waitlist_position": waitlist_pos,
         "is_superadmin": bool(principal.is_superadmin),
+        "is_demo": False,
+        "demo_expires_at": None,
         "nickname": acc.nickname if acc is not None else None,
         "has_game_session": has_game_session,
         "has_tg_session": has_tg_session,
