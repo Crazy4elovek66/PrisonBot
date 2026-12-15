@@ -1021,7 +1021,7 @@ def register_account_jobs(
         )
         async def _guarded_boss_presets() -> Any:
             from core.module_registry import get_worker_semaphore
-            sem = get_worker_semaphore("boss_presets")
+            sem = get_worker_semaphore("bg_db_job")
             if sem is not None:
                 async with sem:
                     return await boss_worker.check_scheduled_presets()
@@ -1032,6 +1032,8 @@ def register_account_jobs(
             _guarded_boss_presets,
             minutes=1,
             name=f"Boss Preset Scheduler for account {acc_id}",
+            coalesce=True,
+            misfire_grace_time=30,
         )
 
     if prison_worker is not None:
@@ -1052,14 +1054,23 @@ def register_account_jobs(
             minutes=s_interval,
             name=f"Social Worker for account {acc_id}",
         )
+        async def _guarded_fast_friends() -> Any:
+            from core.module_registry import get_worker_semaphore
+            sem = get_worker_semaphore("bg_db_job")
+            if sem is not None:
+                async with sem:
+                    return await social_worker.check_incoming_friend_requests()
+            return await social_worker.check_incoming_friend_requests()
+
         _add_interval_job(
             f"acc_{acc_id}_fast_friends",
-            social_worker.check_incoming_friend_requests,
+            _guarded_fast_friends,
             extra_delay=float((acc_id * 11) % 35),
             seconds=SchedulerController.FRIEND_REQUESTS_FAST_SEC + ((acc_id * 5) % 15),
             jitter=10,
             name=f"Fast Friend Requests Check for account {acc_id}",
             coalesce=True,
+            misfire_grace_time=30,
         )
 
     if friend_outreach_worker is not None:
@@ -1072,14 +1083,23 @@ def register_account_jobs(
             name=f"Friend Outreach Worker for account {acc_id}",
             coalesce=True,
         )
+        async def _guarded_profile_enrichment() -> Any:
+            from core.module_registry import get_worker_semaphore
+            sem = get_worker_semaphore("bg_db_job")
+            if sem is not None:
+                async with sem:
+                    return await friend_outreach_worker.run_profile_enrichment_pass()
+            return await friend_outreach_worker.run_profile_enrichment_pass()
+
         _add_interval_job(
             f"acc_{acc_id}_profile_enrichment",
-            friend_outreach_worker.run_profile_enrichment_pass,
+            _guarded_profile_enrichment,
             extra_delay=15.0 + float((acc_id * 13) % 40),
             seconds=45 + ((acc_id * 3) % 15),
             jitter=8,
             name=f"Background Profile & Obshak Enrichment for account {acc_id}",
             coalesce=True,
+            misfire_grace_time=30,
         )
         _add_interval_job(
             f"acc_{acc_id}_candidate_discovery",

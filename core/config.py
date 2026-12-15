@@ -58,10 +58,14 @@ class Settings(BaseSettings):
         validation_alias=AliasChoices("DB_POOL_RECYCLE", "DB_POOL_RECYCLE_SEC"),
     )
     DB_POOL_PRE_PING: bool = True
+    DB_IDLE_IN_TRANSACTION_TIMEOUT_MS: int = 15000
+    DB_STATEMENT_TIMEOUT_MS: int = 20000
+    DB_LOCK_TIMEOUT_MS: int = 5000
 
     # Background Worker Concurrency & Scheduler Jitter
     BOSS_WORKER_MAX_CONCURRENCY: int = 5
     ROUTINE_WORKER_MAX_CONCURRENCY: int = 4
+    BG_DB_JOB_MAX_CONCURRENCY: int = 4
     SCHEDULER_START_JITTER_MAX_SEC: int = 15
 
     @field_validator("DB_POOL_SIZE")
@@ -85,11 +89,29 @@ class Settings(BaseSettings):
             raise ValueError("DB_POOL_TIMEOUT must be >= 5")
         return int(v)
 
-    @field_validator("BOSS_WORKER_MAX_CONCURRENCY", "ROUTINE_WORKER_MAX_CONCURRENCY")
+    @field_validator("BOSS_WORKER_MAX_CONCURRENCY", "ROUTINE_WORKER_MAX_CONCURRENCY", "BG_DB_JOB_MAX_CONCURRENCY")
     @classmethod
     def _validate_worker_concurrency(cls, v: int) -> int:
         if int(v) < 1:
             raise ValueError("Worker max concurrency must be >= 1")
+        return int(v)
+
+    @field_validator(
+        "DB_IDLE_IN_TRANSACTION_TIMEOUT_MS",
+        "DB_STATEMENT_TIMEOUT_MS",
+        "DB_LOCK_TIMEOUT_MS",
+    )
+    @classmethod
+    def _validate_pg_timeouts_ms(cls, v: int) -> int:
+        if int(v) < 1000:
+            raise ValueError("PostgreSQL timeout in ms must be >= 1000")
+        return int(v)
+
+    @field_validator("DB_POOL_RECYCLE")
+    @classmethod
+    def _validate_pool_recycle(cls, v: int) -> int:
+        if int(v) < 300:
+            raise ValueError("DB_POOL_RECYCLE must be >= 300")
         return int(v)
 
     @field_validator("SCHEDULER_START_JITTER_MAX_SEC")

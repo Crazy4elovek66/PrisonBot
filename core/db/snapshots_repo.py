@@ -1,5 +1,8 @@
 from datetime import datetime, timedelta
+import logging
 from typing import Any, Dict, List, Optional
+
+logger = logging.getLogger(__name__)
 from sqlalchemy import delete, select, text, update
 from sqlalchemy.ext.asyncio import AsyncEngine
 
@@ -285,6 +288,52 @@ async def get_daily_resource_baseline(
             "weapon_knife": int(row[14]) if row[14] is not None else None,
             "captured_at": str(row[15]),
         }
+
+
+_BASELINE_INFLIGHT_KEYS: set = set()
+_BASELINE_BG_TASKS: set = set()
+
+
+def schedule_daily_resource_baseline(
+    day_msk: str,
+    resources: dict,
+    *,
+    engine: Optional[AsyncEngine] = None,
+    account_id: int = 1,
+) -> Optional[Any]:
+    """Безопасно планирует фоновую фиксацию суточного снимка с дедупликацией по (account_id, day_msk)."""
+    import asyncio
+
+    try:
+        acc_id = int(account_id or 1)
+        if acc_id <= 0:
+            return None
+        key = (acc_id, str(day_msk))
+        if key in _BASELINE_INFLIGHT_KEYS:
+            return None
+        loop = asyncio.get_running_loop()
+    except Exception:
+        return None
+
+    _BASELINE_INFLIGHT_KEYS.add(key)
+
+    async def _runner() -> None:
+        try:
+            await ensure_daily_resource_baseline(
+                day_msk,
+                dict(resources),
+                engine=engine,
+                account_id=acc_id,
+            )
+        except Exception as exc:
+            logger.warning("ensure_daily_resource_baseline background error (account_id=%s, day=%s): %s", acc_id, day_msk, exc)
+        finally:
+            _BASELINE_INFLIGHT_KEYS.discard(key)
+
+    task = loop.create_task(_runner())
+    _BASELINE_BG_TASKS.add(task)
+    task.add_done_callback(lambda t: _BASELINE_BG_TASKS.discard(t))
+    return task
 
 
 async def ensure_daily_resource_baseline(

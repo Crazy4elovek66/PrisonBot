@@ -51,7 +51,7 @@ async def test_engine_pool_and_pg_session_timeouts():
             idle_t = (await session.execute(text("SHOW idle_in_transaction_session_timeout"))).scalar()
             stmt_t = (await session.execute(text("SHOW statement_timeout"))).scalar()
             assert str(idle_t) in ("15s", "15000ms")
-            assert str(stmt_t) in ("30s", "30000ms")
+            assert str(stmt_t) in ("20s", "20000ms")
     finally:
         await real_eng.dispose()
         await dispose_test_pg_engine(pg_eng)

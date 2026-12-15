@@ -1,4 +1,5 @@
 from contextlib import asynccontextmanager
+import asyncio
 import logging
 import os
 from pathlib import Path
@@ -73,6 +74,27 @@ def reset_engine_cache() -> None:
     _session_factory = None
 
 
+def _build_pg_connect_args(url: str, connect_args: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """Формирует connect_args с серверными таймаутами только для PostgreSQL."""
+    is_pg = is_postgres_url(url)
+    default_ca: Dict[str, Any] = {}
+    if is_pg:
+        default_ca["server_settings"] = {
+            "idle_in_transaction_session_timeout": str(int(getattr(settings, "DB_IDLE_IN_TRANSACTION_TIMEOUT_MS", 15000))),
+            "statement_timeout": str(int(getattr(settings, "DB_STATEMENT_TIMEOUT_MS", 20000))),
+            "lock_timeout": str(int(getattr(settings, "DB_LOCK_TIMEOUT_MS", 5000))),
+        }
+    if connect_args is None:
+        return default_ca
+    merged_ca = dict(default_ca)
+    merged_ca.update(connect_args)
+    if is_pg and isinstance(connect_args.get("server_settings"), dict):
+        merged_ss = dict(default_ca.get("server_settings") or {})
+        merged_ss.update(connect_args["server_settings"])
+        merged_ca["server_settings"] = merged_ss
+    return merged_ca
+
+
 def get_engine(
     db_url: Optional[str] = None,
     *,
@@ -83,22 +105,9 @@ def get_engine(
     if _engine is None or db_url is not None or use_null_pool is not None or connect_args is not None:
         url = normalize_db_url(db_url or settings.DB_URL)
         kwargs: Dict[str, Any] = {"echo": False, "future": True}
-        default_connect_args: Dict[str, Any] = {
-            "server_settings": {
-                "idle_in_transaction_session_timeout": "15000",
-                "statement_timeout": "30000",
-            }
-        }
-        if connect_args is not None:
-            merged_ca = dict(default_connect_args)
-            merged_ca.update(connect_args)
-            if isinstance(connect_args.get("server_settings"), dict):
-                merged_ss = dict(default_connect_args["server_settings"])
-                merged_ss.update(connect_args["server_settings"])
-                merged_ca["server_settings"] = merged_ss
-            kwargs["connect_args"] = merged_ca
-        else:
-            kwargs["connect_args"] = default_connect_args
+        resolved_ca = _build_pg_connect_args(url, connect_args)
+        if resolved_ca:
+            kwargs["connect_args"] = resolved_ca
 
         should_null = use_null_pool if use_null_pool is not None else bool(os.environ.get("PYTEST_CURRENT_TEST"))
         if should_null:
@@ -109,6 +118,7 @@ def get_engine(
             kwargs["pool_pre_ping"] = bool(getattr(settings, "DB_POOL_PRE_PING", True))
             kwargs["pool_recycle"] = int(getattr(settings, "DB_POOL_RECYCLE", getattr(settings, "DB_POOL_RECYCLE_SEC", 1800)))
             kwargs["pool_timeout"] = int(getattr(settings, "DB_POOL_TIMEOUT", getattr(settings, "DB_POOL_TIMEOUT_SEC", 30)))
+            kwargs["pool_reset_on_return"] = "rollback"
 
         engine = create_async_engine(url, **kwargs)
         if db_url is None and use_null_pool is None and connect_args is None:
@@ -328,6 +338,61 @@ def _maybe_log_pool_pressure(engine: Optional[AsyncEngine] = None, *, is_timeout
             )
 
 
+_POISONED_ERR_MARKERS = (
+    "another operation",
+    "cannot switch to state",
+    "connection was closed",
+    "closed in the middle",
+    "connection does not exist",
+)
+
+
+def _is_poisoned_asyncpg_error(exc: BaseException) -> bool:
+    if isinstance(exc, asyncio.CancelledError):
+        return True
+    for obj in (exc, getattr(exc, "orig", None)):
+        if obj is None:
+            continue
+        cls_name = type(obj).__name__
+        if cls_name in (
+            "InternalClientError",
+            "ConnectionDoesNotExistError",
+            "InterfaceError",
+            "ConnectionResetError",
+        ):
+            return True
+        msg = str(obj).lower()
+        if any(m in msg for m in _POISONED_ERR_MARKERS):
+            return True
+    return False
+
+
+async def _invalidate_session_connection_safe(session: Any) -> None:
+    """Принудительно инвалидирует подлежащее TCP-соединение без открытия нового."""
+    try:
+        sync_sess = getattr(session, "sync_session", None)
+        if sync_sess is not None:
+            tx = sync_sess.get_transaction()
+            if tx is not None:
+                conns = getattr(tx, "_connections", None)
+                if isinstance(conns, dict):
+                    for item in list(conns.values()):
+                        conn_obj = item[0] if isinstance(item, (tuple, list)) else item
+                        inv = getattr(conn_obj, "invalidate", None)
+                        if callable(inv):
+                            inv()
+                    return
+        # Fallback for mock or active connection
+        in_tx = getattr(session, "in_transaction", None)
+        if callable(in_tx) and in_tx():
+            conn = await session.connection()
+            inv = getattr(conn, "invalidate", None)
+            if callable(inv):
+                await inv() if asyncio.iscoroutinefunction(inv) else inv()
+    except Exception:
+        pass
+
+
 @asynccontextmanager
 async def get_session(engine: Optional[AsyncEngine] = None) -> AsyncGenerator[AsyncSession, None]:
     eng = engine or get_engine()
@@ -338,11 +403,20 @@ async def get_session(engine: Optional[AsyncEngine] = None) -> AsyncGenerator[As
             try:
                 yield session
                 await session.commit()
-            except Exception:
-                await session.rollback()
+            except BaseException as exc:
+                if _is_poisoned_asyncpg_error(exc):
+                    await _invalidate_session_connection_safe(session)
+                else:
+                    try:
+                        await session.rollback()
+                    except Exception:
+                        await _invalidate_session_connection_safe(session)
                 raise
             finally:
-                await session.close()
+                try:
+                    await session.close()
+                except Exception:
+                    pass
     except SATimeoutError:
         _maybe_log_pool_pressure(eng, is_timeout=True)
         raise

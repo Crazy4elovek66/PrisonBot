@@ -25,12 +25,15 @@ _WORKER_SEMAPHORES: Dict[tuple, asyncio.Semaphore] = {}
 def get_worker_semaphore(module_key: str) -> Optional[asyncio.Semaphore]:
     """Возвращает asyncio.Semaphore для ограничения пикового параллелизма тяжелых воркеров."""
     key = str(module_key or "").strip().lower()
-    if key in ("boss", "boss_presets"):
+    if key == "boss":
         group = "boss"
         limit = max(1, int(getattr(settings, "BOSS_WORKER_MAX_CONCURRENCY", 5)))
     elif key == "routine":
         group = "routine"
         limit = max(1, int(getattr(settings, "ROUTINE_WORKER_MAX_CONCURRENCY", 4)))
+    elif key in ("bg_db_job", "boss_presets", "fast_friends", "profile_enrichment"):
+        group = "bg_db_job"
+        limit = max(1, int(getattr(settings, "BG_DB_JOB_MAX_CONCURRENCY", 4)))
     else:
         return None
 

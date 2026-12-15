@@ -278,7 +278,13 @@ class FriendOutreachWorker:
             return
         try:
             loop = asyncio.get_running_loop()
-            loop.create_task(self.run_profile_enrichment_pass(batch_size=batch_size))
+            task = loop.create_task(self.run_profile_enrichment_pass(batch_size=batch_size))
+            def _log_enrich_err(t: asyncio.Task) -> None:
+                if not t.cancelled():
+                    exc = t.exception()
+                    if exc is not None:
+                        logger.warning("Background enrichment task error: %s", exc)
+            task.add_done_callback(_log_enrich_err)
         except RuntimeError:
             pass
 

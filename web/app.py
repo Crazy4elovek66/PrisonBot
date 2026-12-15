@@ -7,7 +7,7 @@ import re
 import traceback
 from pathlib import Path
 import httpx
-from typing import Optional
+from typing import Any, Optional
 from urllib.parse import unquote, urlparse
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -322,6 +322,180 @@ async def lifespan(app: FastAPI):
         await close_asset_client()
 
 
+class ForwardedPrefixMiddleware:
+    """Чистый ASGI middleware для переписывания /api/v1 и /static/ при X-Forwarded-Prefix без BaseHTTPMiddleware."""
+
+    def __init__(self, app: Any, static_dir: Path, cache: Optional[dict] = None) -> None:
+        self.app = app
+        self.static_dir = static_dir
+        self._cache = cache if cache is not None else {}
+
+    def _get_static_cache_mtime(self, req_path: str) -> Optional[float]:
+        try:
+            if req_path == "/":
+                idx = self.static_dir / "index.html"
+                if not idx.exists():
+                    return None
+                mtimes = [idx.stat().st_mtime]
+                for fname in ("styles.css", "theme_concrete_copper.css", "app.js"):
+                    fpath = self.static_dir / fname
+                    if fpath.exists():
+                        mtimes.append(fpath.stat().st_mtime)
+                js_dir = self.static_dir / "js"
+                if js_dir.is_dir():
+                    for js_file in js_dir.glob("*.js"):
+                        mtimes.append(js_file.stat().st_mtime)
+                return max(mtimes)
+            if req_path in ("/app.js", "/static/app.js"):
+                app_f = self.static_dir / "app.js"
+                return app_f.stat().st_mtime if app_f.exists() else None
+            if req_path.startswith(("/js/", "/static/js/")) and req_path.endswith(".js"):
+                rel_name = req_path.split("/js/", 1)[1]
+                if "/" not in rel_name and ".." not in rel_name:
+                    js_f = self.static_dir / "js" / rel_name
+                    return js_f.stat().st_mtime if js_f.exists() else None
+        except OSError:
+            return None
+        return None
+
+    @staticmethod
+    def _ensure_vary_prefix_headers(raw_headers: list) -> list:
+        out = []
+        found = False
+        for k, v in raw_headers:
+            if k.lower() == b"vary":
+                found = True
+                existing = v.decode("latin-1")
+                parts = [p.strip() for p in existing.split(",") if p.strip()]
+                if not any(p.lower() == "x-forwarded-prefix" for p in parts):
+                    parts.append("X-Forwarded-Prefix")
+                out.append((k, ", ".join(parts).encode("latin-1")))
+            else:
+                out.append((k, v))
+        if not found:
+            out.append((b"vary", b"X-Forwarded-Prefix"))
+        return out
+
+    async def __call__(self, scope: dict, receive: Any, send: Any) -> None:
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+
+        req_path = str(scope.get("path") or "")
+        needs_vary = req_path in ("/", "/app.js", "/static/app.js") or (
+            req_path.startswith(("/js/", "/static/js/")) and req_path.endswith(".js")
+        )
+        prefix = ""
+        for k, v in scope.get("headers") or ():
+            if k.lower() == b"x-forwarded-prefix":
+                prefix = v.decode("latin-1").strip().rstrip("/")
+                break
+
+        client = scope.get("client")
+        peer_ip = str(client[0]).strip() if (client and len(client) > 0 and client[0]) else ""
+        skip_rewrite = (
+            not prefix
+            or not re.fullmatch(r"/[A-Za-z0-9_/-]+", prefix)
+            or not is_trusted_proxy_ip(peer_ip)
+            or "/vendor/" in req_path
+            or req_path.startswith("/static/assets/")
+            or req_path.endswith("/api/v1/ping")
+            or req_path.endswith("/api/v1/server-health")
+            or req_path.endswith("/live/stream")
+            or req_path.endswith("/logs/stream")
+        )
+
+        if skip_rewrite and not needs_vary:
+            await self.app(scope, receive, send)
+            return
+
+        passthrough = False
+        start_message: Optional[dict] = None
+        body_chunks: list[bytes] = []
+
+        async def send_wrapper(message: dict) -> None:
+            nonlocal passthrough, start_message
+            msg_type = message.get("type")
+            if msg_type == "http.response.start":
+                raw_headers = list(message.get("headers") or [])
+                if needs_vary:
+                    raw_headers = self._ensure_vary_prefix_headers(raw_headers)
+                if skip_rewrite:
+                    passthrough = True
+                    message = {**message, "headers": raw_headers}
+                    await send(message)
+                    return
+
+                status_code = int(message.get("status", 200))
+                ctype = ""
+                for k, v in raw_headers:
+                    if k.lower() == b"content-type":
+                        ctype = v.decode("latin-1").lower()
+                        break
+                is_rewritable = (
+                    not ctype.startswith("text/event-stream")
+                    and status_code != 304
+                    and (
+                        ctype.startswith("text/html")
+                        or ctype.startswith("application/json")
+                        or "javascript" in ctype
+                    )
+                )
+                if not is_rewritable:
+                    passthrough = True
+                    message = {**message, "headers": raw_headers}
+                    await send(message)
+                    return
+
+                start_message = {**message, "headers": raw_headers}
+                return
+
+            if msg_type == "http.response.body":
+                if passthrough or start_message is None:
+                    await send(message)
+                    return
+
+                chunk = bytes(message.get("body") or b"")
+                if chunk:
+                    body_chunks.append(chunk)
+                if message.get("more_body", False):
+                    return
+
+                raw_body = b"".join(body_chunks)
+                static_mtime = self._get_static_cache_mtime(req_path)
+                cache_key = (prefix, req_path)
+                encoded = raw_body
+                if static_mtime is not None and cache_key in self._cache and self._cache[cache_key][0] == static_mtime:
+                    encoded = self._cache[cache_key][1]
+                elif raw_body and (
+                    b"/api/v1" in raw_body
+                    or b"/static/" in raw_body
+                    or b'"/static"' in raw_body
+                    or b"'/static'" in raw_body
+                    or b"`/static`" in raw_body
+                ):
+                    prefix_b = prefix.encode("utf-8")
+                    for quote in (b'"', b"'", b"`"):
+                        encoded = encoded.replace(quote + b"/api/v1", quote + prefix_b + b"/api/v1")
+                        encoded = encoded.replace(quote + b"/static/", quote + prefix_b + b"/static/")
+                        encoded = encoded.replace(quote + b"/static" + quote, quote + prefix_b + b"/static" + quote)
+                    if static_mtime is not None and int(start_message.get("status", 200)) == 200:
+                        self._cache[cache_key] = (static_mtime, encoded)
+
+                new_headers = [
+                    (k, v) for k, v in start_message["headers"] if k.lower() != b"content-length"
+                ]
+                new_headers = self._ensure_vary_prefix_headers(new_headers)
+                new_headers.append((b"content-length", str(len(encoded)).encode("ascii")))
+                await send({**start_message, "headers": new_headers})
+                await send({"type": "http.response.body", "body": encoded, "more_body": False})
+                return
+
+            await send(message)
+
+        await self.app(scope, receive, send_wrapper)
+
+
 def create_app() -> FastAPI:
     """Создает и настраивает FastAPI приложение PrisonBot Dashboard."""
     app = FastAPI(
@@ -386,128 +560,8 @@ def create_app() -> FastAPI:
     _prefix_rewrite_cache: dict = {}
     _index_html_cache: dict = {"mtime": None, "content": ""}
 
-    def _is_trusted_proxy_peer(request: Request) -> bool:
-        peer_ip = str(request.client.host).strip() if (request.client and request.client.host) else ""
-        return is_trusted_proxy_ip(peer_ip)
-
-    def _get_static_cache_mtime(req_path: str) -> Optional[float]:
-        try:
-            if req_path == "/":
-                idx = static_dir / "index.html"
-                if not idx.exists():
-                    return None
-                mtimes = [idx.stat().st_mtime]
-                for fname in ("styles.css", "theme_concrete_copper.css", "app.js"):
-                    fpath = static_dir / fname
-                    if fpath.exists():
-                        mtimes.append(fpath.stat().st_mtime)
-                js_dir = static_dir / "js"
-                if js_dir.is_dir():
-                    for js_file in js_dir.glob("*.js"):
-                        mtimes.append(js_file.stat().st_mtime)
-                return max(mtimes)
-            if req_path in ("/app.js", "/static/app.js"):
-                app_f = static_dir / "app.js"
-                return app_f.stat().st_mtime if app_f.exists() else None
-            if req_path.startswith(("/js/", "/static/js/")) and req_path.endswith(".js"):
-                rel_name = req_path.split("/js/", 1)[1]
-                if "/" not in rel_name and ".." not in rel_name:
-                    js_f = static_dir / "js" / rel_name
-                    return js_f.stat().st_mtime if js_f.exists() else None
-        except OSError:
-            return None
-        return None
-
-    def _ensure_vary_prefix(resp) -> None:
-        existing_vary = resp.headers.get("vary") or ""
-        parts = [p.strip() for p in existing_vary.split(",") if p.strip()]
-        if not any(p.lower() == "x-forwarded-prefix" for p in parts):
-            parts.append("X-Forwarded-Prefix")
-            resp.headers["Vary"] = ", ".join(parts)
-
-    # Prefix rewrite middleware для корректной работы за reverse-proxy с префиксом (например X-Forwarded-Prefix: /prison)
-    # Регистрируется ДО GZipMiddleware, чтобы работать с несжатым телом ответа до его сжатия.
-    @app.middleware("http")
-    async def forwarded_prefix_middleware(request: Request, call_next):
-        response = await call_next(request)
-        req_path = request.url.path
-        if req_path in ("/", "/app.js", "/static/app.js") or (
-            req_path.startswith(("/js/", "/static/js/")) and req_path.endswith(".js")
-        ):
-            _ensure_vary_prefix(response)
-        prefix = (request.headers.get("x-forwarded-prefix") or "").strip().rstrip("/")
-        if not prefix or not re.fullmatch(r"/[A-Za-z0-9_/-]+", prefix):
-            return response
-        if not _is_trusted_proxy_peer(request):
-            return response
-
-        if (
-            "/vendor/" in req_path
-            or req_path.startswith("/static/assets/")
-            or req_path.endswith("/api/v1/ping")
-            or req_path.endswith("/api/v1/server-health")
-            or req_path.endswith("/live/stream")
-            or req_path.endswith("/logs/stream")
-        ):
-            return response
-
-        ctype = (response.headers.get("content-type") or "").lower()
-        if ctype.startswith("text/event-stream"):
-            return response
-        is_rewritable = (
-            ctype.startswith("text/html")
-            or ctype.startswith("application/json")
-            or "javascript" in ctype
-        )
-        if not is_rewritable or response.status_code == 304:
-            return response
-
-        from starlette.responses import Response
-
-        def _rebuild_response(new_body: bytes) -> Response:
-            new_resp = Response(content=new_body, status_code=response.status_code, media_type=response.media_type)
-            new_resp.raw_headers = [
-                (k, v) for k, v in response.raw_headers if k.lower() != b"content-length"
-            ] + [(b"content-length", str(len(new_body)).encode("ascii"))]
-            _ensure_vary_prefix(new_resp)
-            return new_resp
-
-        static_mtime = _get_static_cache_mtime(req_path)
-        cache_key = (prefix, req_path)
-        if static_mtime is not None:
-            cached = _prefix_rewrite_cache.get(cache_key)
-            if cached is not None and cached[0] == static_mtime:
-                async for _ in response.body_iterator:
-                    pass
-                return _rebuild_response(cached[1])
-
-        body_chunks = []
-        async for chunk in response.body_iterator:
-            body_chunks.append(chunk)
-        raw_body = b"".join(body_chunks)
-
-        if not raw_body:
-            return _rebuild_response(raw_body)
-
-        if (
-            b"/api/v1" not in raw_body
-            and b"/static/" not in raw_body
-            and b'"/static"' not in raw_body
-            and b"'/static'" not in raw_body
-            and b"`/static`" not in raw_body
-        ):
-            return _rebuild_response(raw_body)
-
-        prefix_b = prefix.encode("utf-8")
-        encoded = raw_body
-        for quote in (b'"', b"'", b"`"):
-            encoded = encoded.replace(quote + b"/api/v1", quote + prefix_b + b"/api/v1")
-            encoded = encoded.replace(quote + b"/static/", quote + prefix_b + b"/static/")
-            encoded = encoded.replace(quote + b"/static" + quote, quote + prefix_b + b"/static" + quote)
-
-        if static_mtime is not None and response.status_code == 200:
-            _prefix_rewrite_cache[cache_key] = (static_mtime, encoded)
-        return _rebuild_response(encoded)
+    # Чистый ASGI middleware для переписывания /api/v1 и /static/ (регистрируется ДО GZipMiddleware).
+    app.add_middleware(ForwardedPrefixMiddleware, static_dir=static_dir, cache=_prefix_rewrite_cache)
 
     # Security Headers middleware
     _ADMIN_CSP = (

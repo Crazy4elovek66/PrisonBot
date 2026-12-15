@@ -370,11 +370,10 @@ class LiveStateHub:
             is_valid_prof = bool(prof_obj.get("id") or int(prof_obj.get("level") or 0) > 0)
             if is_valid_prof and cur_obj:
                 try:
-                    loop = asyncio.get_running_loop()
                     from core.config import MSK_TZ
-                    from core.database import ensure_daily_resource_baseline
+                    from core.db.snapshots_repo import schedule_daily_resource_baseline
                     day_msk = datetime.now(MSK_TZ).strftime("%Y-%m-%d")
-                    loop.create_task(ensure_daily_resource_baseline(day_msk, cur_obj, account_id=account_id))
+                    schedule_daily_resource_baseline(day_msk, cur_obj, account_id=account_id)
                 except Exception:
                     pass
 
