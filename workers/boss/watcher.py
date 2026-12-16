@@ -460,63 +460,92 @@ class BossWatcherMixin:
         updated_friends = 0
 
         try:
+            uids = list(user_damage_map.keys())
             async with get_session(self.db_engine) as session:
+                logs_rows = (
+                    await session.execute(
+                        select(BossFriendDamageLog).where(
+                            BossFriendDamageLog.account_id == self.account_id,
+                            BossFriendDamageLog.boss_session_id == str(sess_id),
+                            BossFriendDamageLog.user_id.in_(uids),
+                        )
+                    )
+                ).scalars().all()
+                logs_by_uid = {int(r.user_id): r for r in logs_rows}
+
+                fs_rows = (
+                    await session.execute(
+                        select(FriendStats).where(
+                            FriendStats.account_id == self.account_id,
+                            FriendStats.user_id.in_(uids),
+                        )
+                    )
+                ).scalars().all()
+                fs_by_uid = {int(r.user_id): r for r in fs_rows}
+
+                from core.models import Account as _Acc
+                acc_row = (await session.execute(select(_Acc.game_user_id).where(_Acc.id == self.account_id))).scalar_one_or_none()
+                self_guid = int(acc_row) if acc_row else None
+
+                log_upsert_rows = []
+                fs_insert_rows = []
+
                 for uid_int, data in user_damage_map.items():
                     current_dmg = data["damage"]
                     nick = data["nickname"]
                     photo = data["photoUrl"]
 
-                    stmt_log = select(BossFriendDamageLog).where(
-                        BossFriendDamageLog.account_id == self.account_id,
-                        BossFriendDamageLog.boss_session_id == str(sess_id),
-                        BossFriendDamageLog.user_id == uid_int,
-                    )
-                    log_entry = (await session.execute(stmt_log)).scalar_one_or_none()
-
-                    delta = 0
-                    is_new_hit = False
-
+                    log_entry = logs_by_uid.get(uid_int)
                     if not log_entry:
                         is_new_hit = True
                         delta = current_dmg
-                        log_entry = BossFriendDamageLog(
-                            account_id=self.account_id,
-                            boss_session_id=str(sess_id),
-                            boss_id=b_id_int,
-                            user_id=uid_int,
-                            recorded_damage=current_dmg,
-                            created_at=now,
-                            updated_at=now,
-                        )
-                        session.add(log_entry)
+                        log_upsert_rows.append({
+                            "account_id": self.account_id,
+                            "boss_session_id": str(sess_id),
+                            "boss_id": b_id_int,
+                            "user_id": uid_int,
+                            "recorded_damage": current_dmg,
+                            "created_at": now,
+                            "updated_at": now,
+                        })
                     else:
+                        is_new_hit = False
                         delta = max(0, current_dmg - int(log_entry.recorded_damage or 0))
                         if delta > 0:
-                            log_entry.recorded_damage = current_dmg
-                            log_entry.updated_at = now
+                            log_upsert_rows.append({
+                                "account_id": self.account_id,
+                                "boss_session_id": str(sess_id),
+                                "boss_id": b_id_int,
+                                "user_id": uid_int,
+                                "recorded_damage": current_dmg,
+                                "created_at": getattr(log_entry, "created_at", None) or now,
+                                "updated_at": now,
+                            })
 
-                    stmt_fs = select(FriendStats).where(
-                        FriendStats.account_id == self.account_id,
-                        FriendStats.user_id == uid_int,
-                    )
-                    f_stat = (await session.execute(stmt_fs)).scalar_one_or_none()
-
+                    f_stat = fs_by_uid.get(uid_int)
                     if not f_stat:
-                        f_stat = FriendStats(
-                            account_id=self.account_id,
-                            user_id=uid_int,
-                            nickname=nick or f"Игрок {uid_int}",
-                            photo_url=photo,
-                            total_damage_to_my_bosses=delta,
-                            boss_hits_count=1 if is_new_hit else 0,
-                            last_boss_hit_at=now if delta > 0 or is_new_hit else None,
-                            last_active_at=now,
-                            is_whitelisted=False,
-                            is_current_friend=True,
-                            first_seen_at=now,
-                            updated_at=now,
-                        )
-                        session.add(f_stat)
+                        fs_insert_rows.append({
+                            "account_id": self.account_id,
+                            "user_id": uid_int,
+                            "nickname": nick or f"Игрок {uid_int}",
+                            "photo_url": photo,
+                            "level": 0,
+                            "authority": 0,
+                            "prev_authority": 0,
+                            "biceps": 0,
+                            "talents": 0,
+                            "poison_damage": 0,
+                            "gunshot_damage": 0,
+                            "knife_damage": 0,
+                            "total_damage_to_my_bosses": delta,
+                            "boss_hits_count": 1 if is_new_hit else 0,
+                            "last_boss_hit_at": now if delta > 0 or is_new_hit else None,
+                            "last_active_at": now,
+                            "is_whitelisted": False,
+                            "is_current_friend": True,
+                            "first_seen_at": now,
+                            "updated_at": now,
+                        })
                     else:
                         if nick and (not f_stat.nickname or f_stat.nickname.startswith("Игрок")):
                             f_stat.nickname = nick
@@ -532,11 +561,47 @@ class BossWatcherMixin:
 
                     updated_friends += 1
 
+                bind = session.get_bind()
+                dialect_name = str(getattr(getattr(bind, "dialect", None), "name", "postgresql") or "postgresql").lower()
+                if dialect_name == "sqlite":
+                    from sqlalchemy.dialects.sqlite import insert as _dialect_insert
+                else:
+                    from sqlalchemy.dialects.postgresql import insert as _dialect_insert
+                from sqlalchemy import case as _sa_case
+
+                if log_upsert_rows:
+                    stmt_ins = _dialect_insert(BossFriendDamageLog).values(log_upsert_rows)
+                    stmt_upsert = stmt_ins.on_conflict_do_update(
+                        index_elements=["account_id", "boss_session_id", "user_id"],
+                        set_={
+                            "recorded_damage": _sa_case(
+                                (stmt_ins.excluded.recorded_damage > BossFriendDamageLog.recorded_damage, stmt_ins.excluded.recorded_damage),
+                                else_=BossFriendDamageLog.recorded_damage,
+                            ),
+                            "updated_at": stmt_ins.excluded.updated_at,
+                        },
+                    )
+                    await session.execute(stmt_upsert)
+
+                if fs_insert_rows:
+                    stmt_fs_ins = _dialect_insert(FriendStats).values(fs_insert_rows)
+                    stmt_fs_upsert = stmt_fs_ins.on_conflict_do_update(
+                        index_elements=["account_id", "user_id"],
+                        set_={
+                            "total_damage_to_my_bosses": FriendStats.total_damage_to_my_bosses + stmt_fs_ins.excluded.total_damage_to_my_bosses,
+                            "boss_hits_count": FriendStats.boss_hits_count + stmt_fs_ins.excluded.boss_hits_count,
+                            "last_boss_hit_at": _sa_case(
+                                (stmt_fs_ins.excluded.last_boss_hit_at.isnot(None), stmt_fs_ins.excluded.last_boss_hit_at),
+                                else_=FriendStats.last_boss_hit_at,
+                            ),
+                            "last_active_at": stmt_fs_ins.excluded.last_active_at,
+                            "updated_at": stmt_fs_ins.excluded.updated_at,
+                        },
+                    )
+                    await session.execute(stmt_fs_upsert)
+
                 await session.commit()
 
-                from core.models import Account as _Acc
-                acc_row = (await session.execute(select(_Acc.game_user_id).where(_Acc.id == self.account_id))).scalar_one_or_none()
-                self_guid = int(acc_row) if acc_row else None
                 friends_dmg_total = sum(
                     int(d["damage"])
                     for uid_k, d in user_damage_map.items()

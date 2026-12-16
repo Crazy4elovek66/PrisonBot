@@ -1,3 +1,4 @@
+import asyncio
 import os
 import platform
 import re
@@ -11,6 +12,7 @@ from typing import Any, Dict, List, Optional
 from sqlalchemy import func, or_, select
 
 from core.admin_logs import admin_log_buffer
+from core.config import settings
 from core.database import get_engine, get_session
 from core.models import (
     Account,
@@ -76,6 +78,9 @@ def _get_cached_psutil_process() -> Optional[Any]:
         return None
 
 
+_DIR_SIZE_CACHE: Dict[str, tuple[float, Dict[str, Any]]] = {}
+
+
 def _dir_size_stats(path: Path) -> Dict[str, Any]:
     total_bytes = 0
     files_cnt = 0
@@ -91,6 +96,17 @@ def _dir_size_stats(path: Path) -> Dict[str, Any]:
     except Exception:
         pass
     return {"files_count": files_cnt, "total_mb": round(total_bytes / (1024 * 1024), 2)}
+
+
+def _dir_size_stats_cached(path: Path, ttl_sec: float = 60.0) -> Dict[str, Any]:
+    key = str(path)
+    now_m = time.monotonic()
+    cached = _DIR_SIZE_CACHE.get(key)
+    if cached is not None and (now_m - cached[0]) < ttl_sec:
+        return dict(cached[1])
+    stats = _dir_size_stats(path)
+    _DIR_SIZE_CACHE[key] = (now_m, dict(stats))
+    return stats
 
 
 def _extract_systemd_service_name(pid: int) -> Optional[str]:
@@ -455,7 +471,15 @@ async def collect_system_telemetry(
     scheduler: Optional[Any] = None,
 ) -> Dict[str, Any]:
     engine = db_engine or get_engine()
-    os_metrics = _collect_os_process_metrics()
+    io_timeout = float(getattr(settings, "SNAPSHOT_IO_TIMEOUT_SEC", 15))
+    try:
+        os_metrics = await asyncio.wait_for(asyncio.to_thread(_collect_os_process_metrics), timeout=io_timeout)
+    except Exception:
+        os_metrics = {
+            "host": {},
+            "process": {"pid": os.getpid()},
+            "other_services": {"services": []},
+        }
 
     table_counts: Dict[str, int] = {
         "notifications": 0,
@@ -489,13 +513,28 @@ async def collect_system_telemetry(
     asset_stats: Dict[str, Any] = {"files_count": 0, "total_mb": 0.0, "max_mb": 0, "free_gb": 0.0}
     if asset_cache_manager is not None:
         try:
-            asset_stats = await asset_cache_manager.get_stats(force=True)
+            asset_stats = await asyncio.wait_for(asset_cache_manager.get_stats(force=False), timeout=io_timeout)
         except Exception:
             pass
     else:
-        asset_stats.update(_dir_size_stats(Path("storage") / "asset_cache"))
+        try:
+            asset_stats.update(
+                await asyncio.wait_for(
+                    asyncio.to_thread(_dir_size_stats_cached, Path("storage") / "asset_cache", 60.0),
+                    timeout=io_timeout,
+                )
+            )
+        except Exception:
+            pass
 
-    sessions_stats = _dir_size_stats(Path("storage") / "sessions")
+    sessions_stats: Dict[str, Any] = {"files_count": 0, "total_mb": 0.0}
+    try:
+        sessions_stats = await asyncio.wait_for(
+            asyncio.to_thread(_dir_size_stats_cached, Path("storage") / "sessions", 60.0),
+            timeout=io_timeout,
+        )
+    except Exception:
+        pass
 
     hub_subs = 0
     if state_hub is not None:

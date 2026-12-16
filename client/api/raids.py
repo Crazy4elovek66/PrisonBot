@@ -574,6 +574,7 @@ class RaidsAPI:
             guild_items.sort(key=lambda x: (-x["level"], -x["membersCount"], x["guildId"]))
             valid_guilds = guild_items
 
+        # Короткая критическая секция: только чтение/резервирование среза и сдвиг курсора (без сети и сна)
         async with _GLOBAL_DISCOVERY_CURSOR_LOCK:
             cursor_state = await get_discovery_cursor_state(db_engine) if db_engine else {"guild_cursor": self._guild_cursor, "guild_scanned_at": {}}
             cursor = int(cursor_state.get("guild_cursor") or self._guild_cursor or 0)
@@ -607,63 +608,75 @@ class RaidsAPI:
             else:
                 next_cursor = ((last_selected_pos if last_selected_pos is not None else cursor) + 1) % total_g
 
-            scanned_count = 0
-            total_seen = 0
-            total_new_added = 0
-            rate_limited = False
-            collected_players: List[Dict[str, Any]] = []
-
-            for idx, g_info in enumerate(selected_guilds):
-                if idx > 0 and delay_range[1] > 0:
-                    await asyncio.sleep(random.uniform(delay_range[0], delay_range[1]))
-
-                gid = g_info["guildId"]
-                try:
-                    m_res = await _fetch_guild_members_with_retry(social_api, gid)
-                    members = _extract_guild_members(m_res)
-                except Exception as e:
-                    resp = getattr(e, "response", None)
-                    sc = getattr(resp, "status_code", None)
-                    err_low = str(e).lower()
-                    if sc == 429 or "429" in err_low or "too many" in err_low:
-                        logger.warning("[DISCOVERY] Получен 429 при сканировании бригады %s, прерываем батч с сохранением курсора", gid)
-                        self.rate_guard.record_error(429)
-                        rate_limited = True
-                        break
-                    logger.warning("[DISCOVERY] Не удалось получить участников бригады %s: %s", gid, e)
-                    continue
-
-                scanned_count += 1
-                scanned_map[str(gid)] = time.time()
-                for m in members:
-                    if not isinstance(m, dict):
-                        continue
-                    uid = _safe_int(m.get("userId") or m.get("id"))
-                    if uid <= 0:
-                        continue
-                    row_copy = dict(m)
-                    row_copy.setdefault("guildId", gid)
-                    row_copy.setdefault("guildName", g_info["name"])
-                    collected_players.append(row_copy)
-
-            if collected_players and db_engine:
-                stats = await bulk_upsert_tracked_candidates(
-                    collected_players,
-                    source="guild",
-                    engine=db_engine,
-                    return_stats=True,
-                )
-                total_seen = int(stats.get("total_seen") or 0)
-                total_new_added = int(stats.get("new_added") or 0)
-            else:
-                total_seen = len(collected_players)
-
             self._guild_cursor = next_cursor
+            for g_sel in selected_guilds:
+                scanned_map[str(g_sel["guildId"])] = now_ts
             if db_engine:
                 cursor_state["guild_cursor"] = next_cursor
                 cursor_state["guild_scanned_at"] = scanned_map
-                cursor_state["last_guild_scan_ts"] = time.time()
-                src_stats = dict(cursor_state.get("source_stats") or {})
+                await save_discovery_cursor_state(cursor_state, db_engine)
+
+        # Сетевые запросы и паузы выполняются строго вне _GLOBAL_DISCOVERY_CURSOR_LOCK
+        scanned_count = 0
+        total_seen = 0
+        total_new_added = 0
+        rate_limited = False
+        collected_players: List[Dict[str, Any]] = []
+        scanned_gids_ts: Dict[str, float] = {}
+
+        for idx, g_info in enumerate(selected_guilds):
+            if idx > 0 and delay_range[1] > 0:
+                await asyncio.sleep(random.uniform(delay_range[0], delay_range[1]))
+
+            gid = g_info["guildId"]
+            try:
+                m_res = await _fetch_guild_members_with_retry(social_api, gid)
+                members = _extract_guild_members(m_res)
+            except Exception as e:
+                resp = getattr(e, "response", None)
+                sc = getattr(resp, "status_code", None)
+                err_low = str(e).lower()
+                if sc == 429 or "429" in err_low or "too many" in err_low:
+                    logger.warning("[DISCOVERY] Получен 429 при сканировании бригады %s, прерываем батч с сохранением курсора", gid)
+                    self.rate_guard.record_error(429)
+                    rate_limited = True
+                    break
+                logger.warning("[DISCOVERY] Не удалось получить участников бригады %s: %s", gid, e)
+                continue
+
+            scanned_count += 1
+            scanned_gids_ts[str(gid)] = time.time()
+            for m in members:
+                if not isinstance(m, dict):
+                    continue
+                uid = _safe_int(m.get("userId") or m.get("id"))
+                if uid <= 0:
+                    continue
+                row_copy = dict(m)
+                row_copy.setdefault("guildId", gid)
+                row_copy.setdefault("guildName", g_info["name"])
+                collected_players.append(row_copy)
+
+        if collected_players and db_engine:
+            stats = await bulk_upsert_tracked_candidates(
+                collected_players,
+                source="guild",
+                engine=db_engine,
+                return_stats=True,
+            )
+            total_seen = int(stats.get("total_seen") or 0)
+            total_new_added = int(stats.get("new_added") or 0)
+        else:
+            total_seen = len(collected_players)
+
+        if db_engine:
+            async with _GLOBAL_DISCOVERY_CURSOR_LOCK:
+                latest_state = await get_discovery_cursor_state(db_engine)
+                merged_map = dict(latest_state.get("guild_scanned_at") or {})
+                merged_map.update(scanned_gids_ts)
+                latest_state["guild_scanned_at"] = merged_map
+                latest_state["last_guild_scan_ts"] = time.time()
+                src_stats = dict(latest_state.get("source_stats") or {})
                 prev_g_st = dict(src_stats.get("guilds") or {})
                 src_stats["guilds"] = {
                     "total_seen": int(prev_g_st.get("total_seen") or 0) + total_seen,
@@ -672,8 +685,8 @@ class RaidsAPI:
                     "last_batch_new": total_new_added,
                     "last_run_at": datetime.utcnow().isoformat() + "Z",
                 }
-                cursor_state["source_stats"] = src_stats
-                await save_discovery_cursor_state(cursor_state, db_engine)
+                latest_state["source_stats"] = src_stats
+                await save_discovery_cursor_state(latest_state, db_engine)
 
         self.rate_guard.record_guild_scan()
         logger.info(

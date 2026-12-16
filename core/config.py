@@ -225,6 +225,16 @@ class Settings(BaseSettings):
     DEMO_DEFAULT_ACCOUNT_ID: int = 30
     DEMO_ACCESS_DEFAULT_TTL_HOURS: int = 24
 
+    # Diagnostic Snapshot I/O Timeout
+    SNAPSHOT_IO_TIMEOUT_SEC: int = 15
+
+    @field_validator("SNAPSHOT_IO_TIMEOUT_SEC")
+    @classmethod
+    def _validate_snapshot_io_timeout(cls, v: int) -> int:
+        if int(v) < 3:
+            raise ValueError("SNAPSHOT_IO_TIMEOUT_SEC must be >= 3")
+        return int(v)
+
     @field_validator("DEMO_DEFAULT_ACCOUNT_ID")
     @classmethod
     def _validate_demo_account_id(cls, v: int) -> int:

@@ -447,13 +447,20 @@ async def build_admin_diagnostic_snapshot_md(
 
     scheduler = getattr(bot_context, "scheduler", None)
 
-    telemetry = await collect_system_telemetry(
-        db_engine=eng,
-        state_hub=hub,
-        asset_cache_manager=acm,
-        health_monitor=shm,
-        scheduler=scheduler,
-    )
+    io_timeout = float(getattr(settings, "SNAPSHOT_IO_TIMEOUT_SEC", 15))
+    try:
+        telemetry = await asyncio.wait_for(
+            collect_system_telemetry(
+                db_engine=eng,
+                state_hub=hub,
+                asset_cache_manager=acm,
+                health_monitor=shm,
+                scheduler=scheduler,
+            ),
+            timeout=io_timeout + 5.0,
+        )
+    except Exception:
+        telemetry = {"host": {}, "obwakbot": {}, "other_services": {"services": []}, "table_counts": {}}
     gc = await collect_global_candidates_summary(eng)
     stats = await collect_admin_stats(eng, range_key="24h", account_id=account_id)
 
@@ -756,11 +763,25 @@ async def build_admin_diagnostic_snapshot_md(
     since_24h = now_utc - timedelta(hours=24)
     metrics_rows = await fetch_system_metrics_history(eng, hours=24)
     metrics_analysis = build_metrics_hourly_and_anomalies(metrics_rows)
-    log_analysis = await asyncio.to_thread(
-        analyze_24h_logs_streaming,
-        since_24h,
-        log_path=log_path,
-    )
+    try:
+        log_analysis = await asyncio.wait_for(
+            asyncio.to_thread(
+                analyze_24h_logs_streaming,
+                since_24h,
+                log_path=log_path,
+            ),
+            timeout=io_timeout,
+        )
+    except asyncio.TimeoutError:
+        log_analysis = {
+            "source": "timeout",
+            "total_lines": 0,
+            "total_errors": 0,
+            "unique_errors": [],
+            "errors_by_hour": {},
+            "timeline": [],
+            "raw_tail": [f"(Таймаут чтения системных логов > {int(io_timeout)}с)"],
+        }
 
     raw_tail = log_analysis.get("raw_tail") or []
     if not raw_tail:
