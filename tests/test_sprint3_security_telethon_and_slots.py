@@ -499,11 +499,62 @@ def test_js_xss_escaping_in_fitting_wardrobe_onboarding():
     const fs = require("fs");
     const assert = require("assert");
 
+    function extractBalancedFunction(source, fnName) {
+      const normalized = source.replace(/\r\n/g, "\n");
+      const declRe = new RegExp(`function\\s+${fnName}\\s*\\([^)]*\\)\\s*\\{`);
+      const match = declRe.exec(normalized);
+      if (match) {
+        let depth = 0;
+        let inSingle = false;
+        let inDouble = false;
+        let inTemplate = false;
+        let escaped = false;
+        const startIdx = match.index;
+        const braceStart = startIdx + match[0].length - 1;
+        for (let i = braceStart; i < normalized.length; i++) {
+          const ch = normalized[i];
+          if (escaped) {
+            escaped = false;
+            continue;
+          }
+          if (ch === "\\" && (inSingle || inDouble || inTemplate)) {
+            escaped = true;
+            continue;
+          }
+          if (ch === "'" && !inDouble && !inTemplate) {
+            inSingle = !inSingle;
+            continue;
+          }
+          if (ch === '"' && !inSingle && !inTemplate) {
+            inDouble = !inDouble;
+            continue;
+          }
+          if (ch === "`" && !inSingle && !inDouble) {
+            inTemplate = !inTemplate;
+            continue;
+          }
+          if (inSingle || inDouble || inTemplate) continue;
+          if (ch === "{") depth++;
+          else if (ch === "}") {
+            depth--;
+            if (depth === 0) {
+              return normalized.slice(startIdx, i + 1);
+            }
+          }
+        }
+      }
+      const arrowRe = new RegExp(`(?:const|let|var)\\s+${fnName}\\s*=\\s*([^;]+);`);
+      const arrowMatch = arrowRe.exec(normalized);
+      assert(arrowMatch, `Missing ${fnName}`);
+      return `(${arrowMatch[1]})`;
+    }
+
     function loadEscapeFn(file, fnName) {
-      const code = fs.readFileSync(file, "utf8");
-      const m = code.match(new RegExp(`function ${fnName}\\([^)]*\\)\\s*\\{[\\s\\S]*?\\n\\}`));
-      assert(m, `Missing ${fnName} in ${file}`);
-      return new Function(`return (${m[0]})`)();
+      const raw = fs.readFileSync(file, "utf8");
+      const fnLf = extractBalancedFunction(raw.replace(/\r\n/g, "\n"), fnName);
+      const fnCrlf = extractBalancedFunction(raw.replace(/\r?\n/g, "\r\n"), fnName);
+      assert.strictEqual(fnLf, fnCrlf, `LF/CRLF mismatch for ${fnName} in ${file}`);
+      return new Function(`return (${fnLf})`)();
     }
 
     const escFr = loadEscapeFn("web/static/js/fitting_room.js", "_escFr");
@@ -540,8 +591,61 @@ def test_rate_limiter_returns_429_and_admin_cookie_origin_check(monkeypatch):
     from web.app import app
     from web import auth as web_auth
 
-    web_auth.onboarding_rate_limiter.clear_all()
-    web_auth.api_post_rate_limiter.clear_all()
+    web_auth.onboarding_rate_limiter.clear()
+    web_auth.api_post_rate_limiter.clear()
+
+
+def test_rate_limiter_nginx_real_ip_and_tg_id_bucket_isolation(monkeypatch):
+    import hashlib
+    import hmac as std_hmac
+    import urllib.parse
+    from web.app import app
+    from web import auth as web_auth
+
+    web_auth.onboarding_rate_limiter.clear()
+    web_auth.api_post_rate_limiter.clear()
+    monkeypatch.setattr(settings, "API_RATE_LIMIT_ENABLED", True)
+    monkeypatch.setattr(settings, "API_ONBOARDING_RATE_LIMIT_PER_MIN", 2)
+    monkeypatch.setattr(settings, "TRUSTED_PROXIES", "127.0.0.1,::1,testclient")
+    monkeypatch.setattr(settings, "TG_BOT_TOKEN", "123456:TEST_BOT_TOKEN_SECRET")
+    monkeypatch.setattr(settings, "WEB_ADMIN_TOKEN", "admin-rate-limit-secret-123")
+    monkeypatch.setattr(settings, "DEBUG", True)
+
+    with TestClient(app) as client:
+        # User A behind Nginx (X-Real-IP: 203.0.113.10) exhausts limit
+        assert client.get("/api/v1/onboarding/me", headers={"X-Real-IP": "203.0.113.10"}).status_code != 429
+        assert client.get("/api/v1/onboarding/me", headers={"X-Real-IP": "203.0.113.10"}).status_code != 429
+        resp_a3 = client.get("/api/v1/onboarding/me", headers={"X-Real-IP": "203.0.113.10"})
+        assert resp_a3.status_code == 429
+        assert "Retry-After" in resp_a3.headers
+
+        # User B behind the same Nginx proxy (X-Real-IP: 203.0.113.11) is NOT blocked
+        resp_b1 = client.get("/api/v1/onboarding/me", headers={"X-Real-IP": "203.0.113.11"})
+        assert resp_b1.status_code != 429
+
+    # Valid Telegram initData isolates buckets by tg_id even from the same IP
+    def _signed_init(uid: int) -> str:
+        params = {
+            "auth_date": str(int(time.time())),
+            "query_id": f"q_{uid}",
+            "user": json.dumps({"id": uid, "username": f"u_{uid}"}, separators=(",", ":")),
+        }
+        dcs = "\n".join(f"{k}={v}" for k, v in sorted(params.items()))
+        sk = std_hmac.new(b"WebAppData", settings.TG_BOT_TOKEN.encode("utf-8"), hashlib.sha256).digest()
+        params["hash"] = std_hmac.new(sk, dcs.encode("utf-8"), hashlib.sha256).hexdigest()
+        return urllib.parse.urlencode(params)
+
+    req_u1 = MagicMock(client=MagicMock(host="127.0.0.1"), cookies={}, headers={"x-telegram-init-data": _signed_init(1001)})
+    req_u2 = MagicMock(client=MagicMock(host="127.0.0.1"), cookies={}, headers={"x-telegram-init-data": _signed_init(1002)})
+    req_adm = MagicMock(client=MagicMock(host="127.0.0.1"), cookies={}, headers={"x-admin-token": "admin-rate-limit-secret-123"})
+
+    k1, l1 = web_auth.get_rate_limit_bucket_key(req_u1, category="post", base_limit=60)
+    k2, l2 = web_auth.get_rate_limit_bucket_key(req_u2, category="post", base_limit=60)
+    ka, la = web_auth.get_rate_limit_bucket_key(req_adm, category="post", base_limit=60)
+
+    assert k1 == "post:tg:1001" and l1 == 60
+    assert k2 == "post:tg:1002" and l2 == 60
+    assert ka.startswith("post:admin:") and la >= 300
     monkeypatch.setattr(settings, "API_RATE_LIMIT_ENABLED", True)
     monkeypatch.setattr(settings, "API_ONBOARDING_RATE_LIMIT_PER_MIN", 3)
     monkeypatch.setattr(settings, "DEBUG", True)
@@ -562,8 +666,61 @@ def test_rate_limiter_returns_429_and_admin_cookie_origin_check(monkeypatch):
         )
         assert resp_bad.status_code == 403
 
-    web_auth.onboarding_rate_limiter.clear_all()
-    web_auth.api_post_rate_limiter.clear_all()
+    web_auth.onboarding_rate_limiter.clear()
+    web_auth.api_post_rate_limiter.clear()
+
+
+def test_rate_limiter_nginx_real_ip_and_tg_id_bucket_isolation(monkeypatch):
+    import hashlib
+    import hmac as std_hmac
+    import urllib.parse
+    from web.app import app
+    from web import auth as web_auth
+
+    web_auth.onboarding_rate_limiter.clear()
+    web_auth.api_post_rate_limiter.clear()
+    monkeypatch.setattr(settings, "API_RATE_LIMIT_ENABLED", True)
+    monkeypatch.setattr(settings, "API_ONBOARDING_RATE_LIMIT_PER_MIN", 2)
+    monkeypatch.setattr(settings, "TRUSTED_PROXIES", "127.0.0.1,::1,testclient")
+    monkeypatch.setattr(settings, "TG_BOT_TOKEN", "123456:TEST_BOT_TOKEN_SECRET")
+    monkeypatch.setattr(settings, "WEB_ADMIN_TOKEN", "admin-rate-limit-secret-123")
+    monkeypatch.setattr(settings, "DEBUG", True)
+
+    with TestClient(app) as client:
+        # User A behind Nginx (X-Real-IP: 203.0.113.10) exhausts limit
+        assert client.get("/api/v1/onboarding/me", headers={"X-Real-IP": "203.0.113.10"}).status_code != 429
+        assert client.get("/api/v1/onboarding/me", headers={"X-Real-IP": "203.0.113.10"}).status_code != 429
+        resp_a3 = client.get("/api/v1/onboarding/me", headers={"X-Real-IP": "203.0.113.10"})
+        assert resp_a3.status_code == 429
+        assert "Retry-After" in resp_a3.headers
+
+        # User B behind the same Nginx proxy (X-Real-IP: 203.0.113.11) is NOT blocked
+        resp_b1 = client.get("/api/v1/onboarding/me", headers={"X-Real-IP": "203.0.113.11"})
+        assert resp_b1.status_code != 429
+
+    # Valid Telegram initData isolates buckets by tg_id even from the same IP
+    def _signed_init(uid: int) -> str:
+        params = {
+            "auth_date": str(int(time.time())),
+            "query_id": f"q_{uid}",
+            "user": json.dumps({"id": uid, "username": f"u_{uid}"}, separators=(",", ":")),
+        }
+        dcs = "\n".join(f"{k}={v}" for k, v in sorted(params.items()))
+        sk = std_hmac.new(b"WebAppData", settings.TG_BOT_TOKEN.encode("utf-8"), hashlib.sha256).digest()
+        params["hash"] = std_hmac.new(sk, dcs.encode("utf-8"), hashlib.sha256).hexdigest()
+        return urllib.parse.urlencode(params)
+
+    req_u1 = MagicMock(client=MagicMock(host="127.0.0.1"), cookies={}, headers={"x-telegram-init-data": _signed_init(1001)})
+    req_u2 = MagicMock(client=MagicMock(host="127.0.0.1"), cookies={}, headers={"x-telegram-init-data": _signed_init(1002)})
+    req_adm = MagicMock(client=MagicMock(host="127.0.0.1"), cookies={}, headers={"x-admin-token": "admin-rate-limit-secret-123"})
+
+    k1, l1 = web_auth.get_rate_limit_bucket_key(req_u1, category="post", base_limit=60)
+    k2, l2 = web_auth.get_rate_limit_bucket_key(req_u2, category="post", base_limit=60)
+    ka, la = web_auth.get_rate_limit_bucket_key(req_adm, category="post", base_limit=60)
+
+    assert k1 == "post:tg:1001" and l1 == 60
+    assert k2 == "post:tg:1002" and l2 == 60
+    assert ka.startswith("post:admin:") and la >= 300
 
 
 @pytest.mark.asyncio

@@ -74,6 +74,26 @@ def _reset_server_health_monitor():
         _reset_health_monitor_state()
 
 
+def _clear_rate_limiters() -> None:
+    try:
+        from web.auth import admin_login_rate_limiter, api_post_rate_limiter, onboarding_rate_limiter
+        onboarding_rate_limiter.clear_all()
+        api_post_rate_limiter.clear_all()
+        admin_login_rate_limiter.clear_all()
+    except Exception:
+        pass
+
+
+@pytest.fixture(autouse=True)
+def _reset_rate_limiters():
+    """Сбрасывает бакеты rate-limiter между тестами для предотвращения ложных 429 в быстром CI."""
+    _clear_rate_limiters()
+    try:
+        yield
+    finally:
+        _clear_rate_limiters()
+
+
 def pytest_sessionstart(session) -> None:
     test_url = get_test_db_url()
     os.environ["DB_URL"] = test_url

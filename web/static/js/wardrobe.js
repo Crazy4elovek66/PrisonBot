@@ -2,6 +2,16 @@
 // 5. WARDROBE CONTROLLER & FITTING ROOM
 // ============================================================================
 
+function _escW(v) {
+  if (typeof escapeHtml === "function") return escapeHtml(v);
+  return String(v ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
 async function loadWardrobe() {
   try {
     const data = await apiFetch("/wardrobe/overview");
@@ -224,9 +234,6 @@ function renderWardrobeSets() {
     const hasAnyEquipped = (s.parts || []).some(p => p.equipped);
     const ownedPartsList = (s.parts || []).filter(p => p.owned);
 
-    const _escW = typeof escapeHtml === "function"
-      ? escapeHtml
-      : (v) => String(v ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
     card.innerHTML = `
       <div class="set-header">
         <div class="set-top-row">
@@ -350,9 +357,6 @@ function renderWardrobeSets() {
 }
 
 function renderLazySetParts(partsCont, s) {
-  const _escW = typeof escapeHtml === "function"
-    ? escapeHtml
-    : (v) => String(v ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
   partsCont.innerHTML = `
     <div class="set-parts-grid">
       ${(s.parts || []).map(p => `
@@ -470,9 +474,6 @@ function renderWardrobeCameras() {
   if (progFill) progFill.style.width = `${pct}%`;
 
   container.innerHTML = "";
-  const _escW = typeof escapeHtml === "function"
-    ? escapeHtml
-    : (v) => String(v ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
   cameras.forEach(cam => {
     const card = document.createElement("div");
     card.className = `camera-card ${cam.equipped ? 'equipped' : ''}`;

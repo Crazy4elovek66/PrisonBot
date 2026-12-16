@@ -96,6 +96,9 @@ class _AdminLoginRateLimiter:
     def clear_all(self) -> None:
         self._failures.clear()
 
+    def clear(self) -> None:
+        self.clear_all()
+
 
 admin_login_rate_limiter = _AdminLoginRateLimiter(max_attempts=5, window_sec=300.0)
 
@@ -138,9 +141,54 @@ class _ApiSlidingWindowRateLimiter:
     def clear_all(self) -> None:
         self._hits.clear()
 
+    def clear(self) -> None:
+        self.clear_all()
+
+    def reset(self) -> None:
+        self.clear_all()
+
 
 onboarding_rate_limiter = _ApiSlidingWindowRateLimiter(max_requests=15, window_sec=60.0)
 api_post_rate_limiter = _ApiSlidingWindowRateLimiter(max_requests=60, window_sec=60.0)
+
+
+def get_rate_limit_bucket_key(
+    request: Request,
+    *,
+    category: str,
+    base_limit: int,
+) -> tuple[str, int]:
+    """
+    Формирует изолированный ключ бакета rate-limiter:
+    - админ (валидная cookie или X-Admin-Token) -> отдельный контур с повышенным лимитом;
+    - авторизованный Telegram Mini App пользователь (валидный X-Telegram-Init-Data) -> по tg_id;
+    - неавторизованный запрос -> по реальному клиентскому IP (с учетом Nginx X-Real-IP / X-Forwarded-For).
+    """
+    ip = get_client_ip(request)
+    cookie_val = request.cookies.get(ADMIN_SESSION_COOKIE_NAME)
+    if cookie_val and verify_admin_session_cookie(cookie_val):
+        admin_lim = max(int(base_limit), int(getattr(settings, "API_ADMIN_RATE_LIMIT_PER_MIN", 300) or 300))
+        return f"{category}:admin:{ip}", admin_lim
+
+    tok_hdr = request.headers.get("x-admin-token")
+    if tok_hdr and is_admin_token_allowed() and settings.WEB_ADMIN_TOKEN and hmac.compare_digest(tok_hdr, settings.WEB_ADMIN_TOKEN):
+        admin_lim = max(int(base_limit), int(getattr(settings, "API_ADMIN_RATE_LIMIT_PER_MIN", 300) or 300))
+        return f"{category}:admin:{ip}", admin_lim
+
+    init_hdr = (request.headers.get("x-telegram-init-data") or "").strip()
+    if init_hdr and getattr(settings, "TG_BOT_TOKEN", ""):
+        verified = _verify_init_data_hmac_and_date(init_hdr, settings.TG_BOT_TOKEN)
+        if verified is not None:
+            params, _ = verified
+            try:
+                user_data = json.loads(params.get("user") or "{}")
+                tg_id = int(user_data.get("id") or 0)
+            except Exception:
+                tg_id = 0
+            if tg_id > 0:
+                return f"{category}:tg:{tg_id}", int(base_limit)
+
+    return f"{category}:ip:{ip}", int(base_limit)
 
 
 def is_trusted_proxy_ip(peer_ip: Optional[str]) -> bool:

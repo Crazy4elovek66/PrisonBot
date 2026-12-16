@@ -566,8 +566,7 @@ def create_app() -> FastAPI:
             req_path = request.url.path or ""
             method = request.method.upper()
             if "/api/v1/" in req_path:
-                from web.auth import api_post_rate_limiter, get_client_ip, onboarding_rate_limiter
-                ip = get_client_ip(request)
+                from web.auth import api_post_rate_limiter, get_rate_limit_bucket_key, onboarding_rate_limiter
                 is_onb = (
                     "/account/register" in req_path
                     or "/onboarding/" in req_path
@@ -575,8 +574,9 @@ def create_app() -> FastAPI:
                     or "/demo/" in req_path
                 )
                 if is_onb:
-                    lim = int(getattr(settings, "API_ONBOARDING_RATE_LIMIT_PER_MIN", 15) or 15)
-                    ok, retry_after = onboarding_rate_limiter.check_and_record(f"onb:{ip}", limit=lim)
+                    base_lim = int(getattr(settings, "API_ONBOARDING_RATE_LIMIT_PER_MIN", 15) or 15)
+                    bucket_key, lim = get_rate_limit_bucket_key(request, category="onb", base_limit=base_lim)
+                    ok, retry_after = onboarding_rate_limiter.check_and_record(bucket_key, limit=lim)
                     if not ok:
                         return JSONResponse(
                             status_code=429,
@@ -584,8 +584,9 @@ def create_app() -> FastAPI:
                             headers={"Retry-After": str(retry_after)},
                         )
                 elif method in ("POST", "PUT", "PATCH", "DELETE") and "/admin/" not in req_path:
-                    lim = int(getattr(settings, "API_RATE_LIMIT_PER_MIN", 60) or 60)
-                    ok, retry_after = api_post_rate_limiter.check_and_record(f"post:{ip}", limit=lim)
+                    base_lim = int(getattr(settings, "API_RATE_LIMIT_PER_MIN", 60) or 60)
+                    bucket_key, lim = get_rate_limit_bucket_key(request, category="post", base_limit=base_lim)
+                    ok, retry_after = api_post_rate_limiter.check_and_record(bucket_key, limit=lim)
                     if not ok:
                         return JSONResponse(
                             status_code=429,

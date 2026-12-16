@@ -1623,6 +1623,15 @@ function openFittingRoom(previewData = null) {
       const parentSet = previewData.parentSet || null;
       const dropMeta = previewData.dropMeta || {};
       const bonusHtml = formatFittingBonusesHtml(itm.bonuses || (parentSet ? (parentSet.maxBonus || parentSet.bonuses) : null));
+      function _escFr(v) {
+        if (typeof escapeHtml === "function") return escapeHtml(v);
+        return String(v ?? "")
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;")
+          .replace(/'/g, "&#39;");
+      }
       if (isSingleDrop) {
         const isTattooKind = String(previewData.kind || "").includes("tattoo");
         const prefix = isTattooKind ? "Выпавшая наколка" : "Выпавшая вещь";
@@ -1632,9 +1641,6 @@ function openFittingRoom(previewData = null) {
           ? `${setLabel} - ${partLabel}`
           : (setLabel && !String(itm.name || "").toLowerCase().includes(setLabel.toLowerCase()) ? `${setLabel} - ${itm.name}` : (itm.name || partLabel));
         badgeEl.textContent = `${prefix}: ${cleanTitle}`;
-        const _escFr = typeof escapeHtml === "function"
-          ? escapeHtml
-          : (v) => String(v ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
         if (parentSet) {
           const ownedCount = (parentSet.parts || []).filter(p => p.owned).length;
           const totalCount = parentSet.totalParts || (parentSet.parts || []).length;
