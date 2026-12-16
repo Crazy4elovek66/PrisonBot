@@ -1341,6 +1341,8 @@ async def stream_live_state(
     async def event_generator():
         q = hub.subscribe(effective_account_id)
         idle_ticks = 0
+        is_demo_stream = bool(getattr(principal, "is_demo", False) and getattr(principal, "tg_id", None))
+        last_demo_check_mono = time.monotonic()
         try:
             snap = hub.get_snapshot(effective_account_id)
             yield f"event: snapshot\ndata: {json.dumps(snap, ensure_ascii=False, default=str)}\n\n"
@@ -1350,6 +1352,16 @@ async def stream_live_state(
             while not hub.is_shutting_down:
                 if await request.is_disconnected():
                     break
+                if is_demo_stream and (time.monotonic() - last_demo_check_mono) >= 15.0:
+                    last_demo_check_mono = time.monotonic()
+                    try:
+                        from core.demo_access import get_active_demo_grant
+                        active_grant = await get_active_demo_grant(int(principal.tg_id))
+                    except Exception:
+                        active_grant = None
+                    if active_grant is None:
+                        yield f"event: demo_expired\ndata: {json.dumps({'reason': 'demo_revoked_or_expired'})}\n\n"
+                        break
                 try:
                     evt = await asyncio.wait_for(q.get(), timeout=2.0)
                     if evt is None or hub.is_shutting_down:

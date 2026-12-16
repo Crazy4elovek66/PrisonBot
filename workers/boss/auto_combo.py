@@ -192,9 +192,9 @@ class BossAutoComboMixin:
                 )
                 return None
 
+            ac_cfg = await get_auto_combo_settings(self.db_engine, self.account_id)
             exec_row = await get_execution_by_session(self.db_engine, self.account_id, sess_id)
             if not exec_row and bid > 0:
-                ac_cfg = await get_auto_combo_settings(self.db_engine, self.account_id)
                 if not ac_cfg.get("enabled"):
                     self._log_auto_combo_once(
                         sess_id,
@@ -325,6 +325,11 @@ class BossAutoComboMixin:
             before_snap = _extract_balance_snapshot(bootstrap, before_weapons)
             started_mono = time.monotonic()
 
+            from core.database import get_or_create_config
+            cfg_row = await get_or_create_config(self.account_id, self.db_engine)
+            reserve_rub = max(0, int(getattr(cfg_row, "boss_auto_buy_min_rubles", 0) or 0))
+            max_rub_cfg = ac_cfg.get("max_rubles_per_combo")
+            allow_paid = False if (max_rub_cfg is not None and int(max_rub_cfg) == 0) else True
             step_delay = 0.35 if getattr(self, "enable_jitter", True) else 0.0
             retry_delay = 2.0 if getattr(self, "enable_jitter", True) else 0.0
             res = await run_auto_combo_execution(
@@ -336,7 +341,10 @@ class BossAutoComboMixin:
                 boss_api=self.api,
                 db_engine=self.db_engine,
                 bootstrap=bootstrap,
-                allow_paid_resets=True,
+                allow_paid_resets=allow_paid,
+                max_rubles_per_combo=int(max_rub_cfg) if max_rub_cfg is not None else None,
+                reserve_rubles=reserve_rub,
+                spent_rubles=0,
                 step_delay_sec=step_delay,
                 retry_delay_sec=retry_delay,
                 day_msk=exec_row.get("date_msk"),

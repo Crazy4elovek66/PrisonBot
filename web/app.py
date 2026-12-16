@@ -560,6 +560,40 @@ def create_app() -> FastAPI:
     _prefix_rewrite_cache: dict = {}
     _index_html_cache: dict = {"mtime": None, "content": ""}
 
+    @app.middleware("http")
+    async def api_rate_limit_middleware(request: Request, call_next):
+        if getattr(settings, "API_RATE_LIMIT_ENABLED", True):
+            req_path = request.url.path or ""
+            method = request.method.upper()
+            if "/api/v1/" in req_path:
+                from web.auth import api_post_rate_limiter, get_client_ip, onboarding_rate_limiter
+                ip = get_client_ip(request)
+                is_onb = (
+                    "/account/register" in req_path
+                    or "/onboarding/" in req_path
+                    or "/account/connect/" in req_path
+                    or "/demo/" in req_path
+                )
+                if is_onb:
+                    lim = int(getattr(settings, "API_ONBOARDING_RATE_LIMIT_PER_MIN", 15) or 15)
+                    ok, retry_after = onboarding_rate_limiter.check_and_record(f"onb:{ip}", limit=lim)
+                    if not ok:
+                        return JSONResponse(
+                            status_code=429,
+                            content={"detail": f"Слишком много запросов. Повторите через {retry_after} сек."},
+                            headers={"Retry-After": str(retry_after)},
+                        )
+                elif method in ("POST", "PUT", "PATCH", "DELETE") and "/admin/" not in req_path:
+                    lim = int(getattr(settings, "API_RATE_LIMIT_PER_MIN", 60) or 60)
+                    ok, retry_after = api_post_rate_limiter.check_and_record(f"post:{ip}", limit=lim)
+                    if not ok:
+                        return JSONResponse(
+                            status_code=429,
+                            content={"detail": f"Слишком много запросов. Повторите через {retry_after} сек."},
+                            headers={"Retry-After": str(retry_after)},
+                        )
+        return await call_next(request)
+
     # Чистый ASGI middleware для переписывания /api/v1 и /static/ (регистрируется ДО GZipMiddleware).
     app.add_middleware(ForwardedPrefixMiddleware, static_dir=static_dir, cache=_prefix_rewrite_cache)
 

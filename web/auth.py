@@ -100,6 +100,49 @@ class _AdminLoginRateLimiter:
 admin_login_rate_limiter = _AdminLoginRateLimiter(max_attempts=5, window_sec=300.0)
 
 
+class _ApiSlidingWindowRateLimiter:
+    """In-memory sliding-window rate limiter с TTL-очисткой бакетов без утечек памяти."""
+
+    def __init__(self, max_requests: int = 60, window_sec: float = 60.0, max_buckets: int = 4096) -> None:
+        self.max_requests = max(1, int(max_requests))
+        self.window_sec = max(1.0, float(window_sec))
+        self.max_buckets = max(64, int(max_buckets))
+        self._hits: Dict[str, List[float]] = {}
+        self._last_gc: float = 0.0
+
+    def _gc_if_needed(self, now: float) -> None:
+        if len(self._hits) < self.max_buckets and (now - self._last_gc) < 60.0:
+            return
+        self._last_gc = now
+        cutoff = now - self.window_sec
+        for k in [key for key, ts_list in self._hits.items() if not ts_list or ts_list[-1] <= cutoff]:
+            self._hits.pop(k, None)
+        while len(self._hits) > self.max_buckets:
+            oldest_key = next(iter(self._hits))
+            self._hits.pop(oldest_key, None)
+
+    def check_and_record(self, key: str, *, limit: Optional[int] = None) -> tuple[bool, int]:
+        now = time.monotonic()
+        self._gc_if_needed(now)
+        eff_limit = max(1, int(limit if limit is not None else self.max_requests))
+        cutoff = now - self.window_sec
+        items = [t for t in self._hits.get(key, []) if t > cutoff]
+        if len(items) >= eff_limit:
+            self._hits[key] = items
+            retry_after = max(1, int(self.window_sec - (now - items[0])))
+            return False, retry_after
+        items.append(now)
+        self._hits[key] = items
+        return True, 0
+
+    def clear_all(self) -> None:
+        self._hits.clear()
+
+
+onboarding_rate_limiter = _ApiSlidingWindowRateLimiter(max_requests=15, window_sec=60.0)
+api_post_rate_limiter = _ApiSlidingWindowRateLimiter(max_requests=60, window_sec=60.0)
+
+
 def is_trusted_proxy_ip(peer_ip: Optional[str]) -> bool:
     """Checks whether peer_ip belongs to TRUSTED_PROXIES (normalizing ::ffff: IPv4-mapped IPv6)."""
     ip = str(peer_ip or "").strip()
@@ -157,8 +200,15 @@ def is_admin_token_allowed() -> bool:
 
 
 def _admin_cookie_secret() -> bytes:
-    explicit = str(getattr(settings, "ADMIN_COOKIE_SECRET", "") or "").strip()
+    explicit = (
+        str(getattr(settings, "WEB_COOKIE_SECRET", "") or "").strip()
+        or str(getattr(settings, "ADMIN_COOKIE_SECRET", "") or "").strip()
+    )
     if explicit:
+        if not getattr(settings, "DEBUG", False) and not getattr(settings, "ALLOW_INSECURE_DEFAULT_TOKEN", False):
+            enc_key = str(getattr(settings, "SECRETS_ENCRYPTION_KEY", "") or "").strip()
+            if explicit in ("local", "prison_local_admin") or (enc_key and explicit == enc_key):
+                raise ValueError("WEB_COOKIE_SECRET must not be default or equal SECRETS_ENCRYPTION_KEY")
         return explicit.encode("utf-8")
     token = str(getattr(settings, "WEB_ADMIN_TOKEN", "") or "").strip()
     return hmac.new(b"prisonbot-admin-cookie-v2", token.encode("utf-8"), hashlib.sha256).digest()
@@ -627,6 +677,30 @@ async def verify_admin(
     )
 
 
+def _verify_cookie_origin(request: Request) -> bool:
+    """Проверяет совпадение Origin/Referer с Host для cookie-аутентифицированных мутирующих запросов."""
+    if request.method.upper() not in ("POST", "PUT", "DELETE", "PATCH"):
+        return True
+    origin = (request.headers.get("origin") or "").strip()
+    referer = (request.headers.get("referer") or "").strip()
+    candidate = origin or referer
+    if not candidate:
+        return True
+    host_hdr = (
+        (request.headers.get("x-forwarded-host") or request.headers.get("host") or "")
+        .split(",")[0]
+        .strip()
+        .lower()
+    )
+    if not host_hdr:
+        return True
+    parsed = urllib.parse.urlsplit(candidate)
+    cand_host = (parsed.netloc or "").strip().lower()
+    if not cand_host:
+        return False
+    return cand_host == host_hdr
+
+
 async def get_admin_actor(
     request: Request = None,
     x_telegram_init_data: Optional[str] = Header(None, alias="X-Telegram-Init-Data"),
@@ -641,7 +715,9 @@ async def get_admin_actor(
     if request is not None:
         cookie_val = request.cookies.get(ADMIN_SESSION_COOKIE_NAME)
         if verify_admin_session_cookie(cookie_val):
-            return "cookie_admin"
+            if _verify_cookie_origin(request):
+                return "cookie_admin"
+            logger.warning("Rejected cookie_admin auth due to Origin/Referer mismatch")
 
     tok_hdr = x_admin_token if isinstance(x_admin_token, str) else (request.headers.get("X-Admin-Token") if request is not None else None)
     init_hdr = x_telegram_init_data if isinstance(x_telegram_init_data, str) else (request.headers.get("X-Telegram-Init-Data") if request is not None else None)

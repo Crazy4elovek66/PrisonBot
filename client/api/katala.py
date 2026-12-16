@@ -395,11 +395,14 @@ class KatalaSolver:
 
 
 async def _fetch_rubles_safe(player_api: Any) -> Optional[int]:
-    """Безопасно получает текущий баланс рублей игрока."""
+    """Безопасно получает свежий баланс рублей игрока (минуя 6с кэш)."""
     if not player_api or not hasattr(player_api, "init_player"):
         return None
     try:
-        init_d = await player_api.init_player()
+        try:
+            init_d = await player_api.init_player(force=True)
+        except TypeError:
+            init_d = await player_api.init_player()
         if not isinstance(init_d, dict):
             return None
         cur = init_d.get("currencies")

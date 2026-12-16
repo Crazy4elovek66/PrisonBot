@@ -953,6 +953,11 @@ document.getElementById("btn-shift-night")?.addEventListener("click", async () =
 document.getElementById("btn-master-train")?.addEventListener("click", async () => {
   const masterId = currentMasterId || _mastersCatalogCache[0]?.id;
   if (!masterId) return;
+  const btn = document.getElementById("btn-master-train");
+  if (btn) {
+    if (btn.disabled) return;
+    btn.disabled = true;
+  }
   try {
     const res = await apiFetch("/actions/master/work", {
       method: "POST",
@@ -965,6 +970,8 @@ document.getElementById("btn-master-train")?.addEventListener("click", async () 
     }
   } catch (e) {
     showToast(`Ошибка тренировки: ${e.message}`, "error");
+  } finally {
+    if (btn) btn.disabled = false;
   }
 });
 

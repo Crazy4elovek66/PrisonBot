@@ -304,13 +304,6 @@ async def dispatch_notification(
     """
     from core.drop_parser import DropParser
 
-    saved_notif = None
-    if db_engine is not None:
-        try:
-            saved_notif = await DropParser.save_notification(account_id, parsed_data, db_engine)
-        except Exception as db_err:
-            logger.warning("dispatch_notification: ошибка записи в БД: %s", db_err)
-
     if config is None and db_engine is not None:
         try:
             from core.database import get_or_create_config
@@ -327,6 +320,37 @@ async def dispatch_notification(
         and (force_tg or should_send_telegram_for_notification(config, category=category, tg_flag=tg_flag))
     )
     final_tg_text = (tg_text if tg_text is not None else _format_fallback_tg_text(parsed_data)).strip()
+
+    if allow_tg and final_tg_text:
+        meta = dict(parsed_data.get("meta_json") or {})
+        meta.setdefault("tg_delivery", "pending")
+        meta.setdefault("tg_text", final_tg_text[:2000])
+        if ev_key:
+            meta.setdefault("event_key", ev_key)
+        parsed_data = {**parsed_data, "meta_json": meta}
+
+    saved_notif = None
+    if db_engine is not None:
+        try:
+            saved_notif = await DropParser.save_notification(account_id, parsed_data, db_engine)
+        except Exception as db_err:
+            logger.warning("dispatch_notification: ошибка записи в БД: %s", db_err)
+
+    async def _mark_tg_delivery(status_val: str) -> None:
+        if db_engine is None or not saved_notif or not isinstance(saved_notif, dict) or not saved_notif.get("id"):
+            return
+        try:
+            from core.database import get_session
+            from core.models import Notification
+            async with get_session(db_engine) as session:
+                row = await session.get(Notification, int(saved_notif["id"]))
+                if row is not None:
+                    cur_meta = dict(row.meta_json or {})
+                    cur_meta["tg_delivery"] = status_val
+                    row.meta_json = cur_meta
+                    await session.commit()
+        except Exception:
+            pass
 
     async def _push_sse() -> bool:
         if state_hub is None:
@@ -347,11 +371,16 @@ async def dispatch_notification(
             return False
         try:
             sent = await notifier.notify(final_tg_text)
-            if sent and ev_key and isinstance(dedup_keys, set):
-                dedup_keys.add(ev_key)
+            if sent:
+                if ev_key and isinstance(dedup_keys, set):
+                    dedup_keys.add(ev_key)
+                await _mark_tg_delivery("sent")
+            else:
+                await _mark_tg_delivery("failed")
             return bool(sent)
         except Exception as tg_err:
             logger.warning("dispatch_notification: ошибка отправки в Telegram: %s", tg_err)
+            await _mark_tg_delivery("failed")
             return False
 
     sse_res, tg_res = await asyncio.gather(_push_sse(), _send_tg(), return_exceptions=True)
@@ -360,3 +389,54 @@ async def dispatch_notification(
         "sse_pushed": bool(sse_res) if not isinstance(sse_res, Exception) else False,
         "tg_sent": bool(tg_res) if not isinstance(tg_res, Exception) else False,
     }
+
+
+async def flush_pending_notifications(
+    db_engine: Any,
+    notifier: Any,
+    *,
+    account_id: Optional[int] = None,
+    max_age_sec: int = 3600,
+    dedup_keys: Optional[Set[str]] = None,
+) -> int:
+    """Досылает свежие уведомления со статусом tg_delivery='pending'/'failed' при старте или в фоне (без дублей)."""
+    if db_engine is None or notifier is None:
+        return 0
+    from datetime import datetime, timedelta
+    from sqlalchemy import select
+    from core.database import get_session
+    from core.models import Notification
+
+    cutoff_dt = datetime.utcnow() - timedelta(seconds=max(60, int(max_age_sec)))
+    sent_count = 0
+    async with get_session(db_engine) as session:
+        stmt = select(Notification).where(Notification.created_at >= cutoff_dt).order_by(Notification.id.asc())
+        if account_id is not None:
+            stmt = stmt.where(Notification.account_id == int(account_id))
+        rows = (await session.execute(stmt)).scalars().all()
+        for row in rows:
+            meta = dict(row.meta_json or {})
+            if meta.get("tg_delivery") not in ("pending", "failed"):
+                continue
+            ev_key = str(meta.get("event_key") or row.event_key or "").strip()
+            if ev_key and isinstance(dedup_keys, set) and ev_key in dedup_keys:
+                meta["tg_delivery"] = "sent"
+                row.meta_json = meta
+                continue
+            text_to_send = str(meta.get("tg_text") or "").strip()
+            if not text_to_send:
+                text_to_send = _format_fallback_tg_text({"title": row.title, "body": row.subtitle})
+            if not text_to_send:
+                continue
+            try:
+                ok = await notifier.notify(text_to_send)
+                if ok:
+                    meta["tg_delivery"] = "sent"
+                    row.meta_json = meta
+                    if ev_key and isinstance(dedup_keys, set):
+                        dedup_keys.add(ev_key)
+                    sent_count += 1
+            except Exception as err:
+                logger.debug("flush_pending_notifications(id=%s) failed: %s", row.id, err)
+        await session.commit()
+    return sent_count

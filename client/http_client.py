@@ -286,6 +286,8 @@ class GameHttpClient:
         headers: Optional[Dict[str, str]] = None,
         max_retries: int = 3,
         bypass_maintenance_gate: bool = False,
+        allow_retry_on_ambiguous: bool = True,
+        bypass_health_reporting: bool = False,
         **kwargs,
     ) -> httpx.Response:
         """
@@ -316,6 +318,8 @@ class GameHttpClient:
                     headers=headers,
                     max_retries=max_retries,
                     bypass_maintenance_gate=bypass_maintenance_gate,
+                    allow_retry_on_ambiguous=allow_retry_on_ambiguous,
+                    bypass_health_reporting=bypass_health_reporting,
                     **kwargs,
                 )
                 if not fut.done():
@@ -335,6 +339,8 @@ class GameHttpClient:
             headers=headers,
             max_retries=max_retries,
             bypass_maintenance_gate=bypass_maintenance_gate,
+            allow_retry_on_ambiguous=allow_retry_on_ambiguous,
+            bypass_health_reporting=bypass_health_reporting,
             **kwargs,
         )
 
@@ -346,6 +352,8 @@ class GameHttpClient:
         headers: Optional[Dict[str, str]] = None,
         max_retries: int = 3,
         bypass_maintenance_gate: bool = False,
+        allow_retry_on_ambiguous: bool = True,
+        bypass_health_reporting: bool = False,
         **kwargs,
     ) -> httpx.Response:
         client = await self._get_client()
@@ -440,7 +448,7 @@ class GameHttpClient:
                     wait_429 = max(1.0, min(wait_429, 30.0))
                     self.rate_limit_until_ts = max(self.rate_limit_until_ts, time.time() + wait_429)
                     logger.warning(f"API 429 на {url} (пауза {wait_429:.1f}с): {response.text}")
-                    if attempt <= min(max_retries, 2) and "/api/boss/buy-keys" not in str(url):
+                    if attempt <= min(max_retries, 2) and allow_retry_on_ambiguous and "/api/boss/buy-keys" not in str(url):
                         await asyncio.sleep(min(wait_429, 3.0))
                         continue
                     return response
@@ -456,7 +464,7 @@ class GameHttpClient:
                         logger.warning(f"API {response.status_code} на {url}: {response.text}")
 
                 # Проверка ответа на технические работы / 5xx / HTML-заглушку
-                if self.health_monitor is not None:
+                if self.health_monitor is not None and not bypass_health_reporting:
                     ctype = response.headers.get("content-type", "")
                     body_snippet = ""
                     if response.status_code >= 500 or "html" in ctype.lower() or "maintenance" in ctype.lower():
@@ -478,7 +486,7 @@ class GameHttpClient:
                         await self.health_monitor.record_success()
 
                 # Ретраи при серверных ошибках 5xx
-                if response.status_code >= 500 and attempt <= max_retries:
+                if response.status_code >= 500 and attempt <= max_retries and allow_retry_on_ambiguous:
                     logger.warning(
                         f"Сервер вернул HTTP {response.status_code} для {url}. "
                         f"Попытка {attempt}/{max_retries} через {backoff}с..."
@@ -512,8 +520,7 @@ class GameHttpClient:
                     continue
                 raise GameClientClosedError("HTTP-клиент был закрыт во время выполнения запроса.") from e
             except httpx.TransportError as e:
-                if isinstance(e, (httpx.LocalProtocolError, httpx.RemoteProtocolError)) and not protocol_retried:
-                    protocol_retried = True
+                if isinstance(e, (httpx.LocalProtocolError, httpx.RemoteProtocolError)):
                     if self._closed:
                         raise GameClientClosedError("HTTP-клиент аккаунта остановлен.") from e
                     if self._custom_client is None:
@@ -526,19 +533,23 @@ class GameHttpClient:
                                 except Exception:
                                     pass
                                 self._client = None
-                        client = await self._get_client()
-                    logger.debug(
-                        "Сброс HTTP-клиента после %s для %s, безопасный ретрай",
-                        type(e).__name__,
-                        url,
-                    )
-                    attempt = max(0, attempt - 1)
-                    continue
-                if self.health_monitor is not None:
+                    if not protocol_retried and allow_retry_on_ambiguous and max_retries > 0:
+                        protocol_retried = True
+                        if self._custom_client is None:
+                            await self._get_client()
+                        logger.debug(
+                            "Сброс HTTP-клиента после %s для %s, безопасный ретрай",
+                            type(e).__name__,
+                            url,
+                        )
+                        attempt = max(0, attempt - 1)
+                        continue
+                    raise
+                if self.health_monitor is not None and not bypass_health_reporting:
                     in_maint = await self.health_monitor.record_failure(exc=e)
                     if in_maint and not bypass_maintenance_gate:
                         raise GameMaintenanceError(self.health_monitor.to_dict().get("reason") or str(e)) from e
-                if attempt <= max_retries:
+                if attempt <= max_retries and allow_retry_on_ambiguous:
                     logger.warning(
                         f"Сетевой сбой при обращении к {url} ({e}). "
                         f"Попытка {attempt}/{max_retries} через {backoff}с..."

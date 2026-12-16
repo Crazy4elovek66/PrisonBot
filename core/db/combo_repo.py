@@ -99,13 +99,42 @@ def _row_to_dict(row: DailyBossCombo) -> Dict[str, Any]:
 
 
 async def purge_old_daily_combos(engine: AsyncEngine, today_msk: Optional[str] = None) -> int:
-    """Удаляет устаревшие комбо и репорты за прошлые сутки (day_msk < today_msk)."""
+    """Удаляет устаревшие комбо и репорты за прошлые сутки (day_msk < today_msk), сохраняя комбо активных боев."""
     target_day = today_msk or current_msk_date()
     async with get_session(engine) as session:
-        res1 = await session.execute(delete(DailyBossCombo).where(DailyBossCombo.day_msk < target_day))
+        active_exec_rows = (
+            await session.execute(
+                select(ComboExecution.date_msk, ComboExecution.boss_id, ComboExecution.combo_mode).where(
+                    ComboExecution.status.in_(["in_progress", "paused_waiting_fix"]),
+                    ComboExecution.date_msk < target_day,
+                )
+            )
+        ).all()
+        protected_keys = {(str(r[0]), int(r[1]), str(r[2])) for r in active_exec_rows}
+
+        if protected_keys:
+            old_combos = (
+                await session.execute(
+                    select(DailyBossCombo).where(DailyBossCombo.day_msk < target_day)
+                )
+            ).scalars().all()
+            del_ids = [
+                int(c.id)
+                for c in old_combos
+                if (str(c.day_msk), int(c.boss_id), str(c.combo_mode)) not in protected_keys
+            ]
+            if del_ids:
+                res1 = await session.execute(delete(DailyBossCombo).where(DailyBossCombo.id.in_(del_ids)))
+                c1 = int(res1.rowcount or 0)
+            else:
+                c1 = 0
+        else:
+            res1 = await session.execute(delete(DailyBossCombo).where(DailyBossCombo.day_msk < target_day))
+            c1 = int(res1.rowcount or 0)
+
         res2 = await session.execute(delete(DailyComboReport).where(DailyComboReport.day_msk < target_day))
         await session.commit()
-        return int(res1.rowcount or 0) + int(res2.rowcount or 0)
+        return c1 + int(res2.rowcount or 0)
 
 
 async def get_daily_combos(

@@ -428,6 +428,8 @@ async def admin_login(payload: AdminLoginPayload, request: Request, response: Re
         request.url.scheme == "https"
         or request.headers.get("x-forwarded-proto", "").lower() == "https"
     )
+    host_name = str(request.url.hostname or "").lower()
+    is_local_http = host_name in ("localhost", "127.0.0.1", "testserver", "test")
     response.set_cookie(
         key=ADMIN_SESSION_COOKIE_NAME,
         value=cookie_val,
@@ -435,7 +437,7 @@ async def admin_login(payload: AdminLoginPayload, request: Request, response: Re
         path=cookie_path,
         httponly=True,
         samesite="strict",
-        secure=is_https,
+        secure=bool(is_https or (not getattr(settings, "DEBUG", False) and not is_local_http)),
     )
     if cookie_path != "/":
         response.delete_cookie(key=ADMIN_SESSION_COOKIE_NAME, path="/")
@@ -784,7 +786,10 @@ async def reset_admin_guard(
             from core.server_health import server_health_monitor
             shm = server_health_monitor
         if hasattr(shm, "record_success"):
-            shm.record_success()
+            import inspect
+            res_rec = shm.record_success()
+            if inspect.isawaitable(res_rec):
+                await res_rec
         else:
             shm.is_maintenance = False
     elif key == "katala_guard":

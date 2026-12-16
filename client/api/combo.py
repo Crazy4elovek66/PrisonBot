@@ -1343,12 +1343,16 @@ async def execute_combo_sequence(
         rubles_have: Optional[int] = None
         if player_api is not None:
             try:
-                p_data = await player_api.get_player()
+                p_data = await player_api.init_player(force=True)
                 if isinstance(p_data, dict):
-                    r_raw = p_data.get("rubles") or ((p_data.get("resources") or {}).get("rubles") if isinstance(p_data.get("resources"), dict) else None)
+                    cur_map = p_data.get("currencies") or (p_data.get("player") or {}).get("currencies") or {}
+                    r_raw = cur_map.get("rubles") if isinstance(cur_map, dict) else None
+                    if r_raw is None:
+                        r_raw = p_data.get("rubles") or ((p_data.get("resources") or {}).get("rubles") if isinstance(p_data.get("resources"), dict) else None)
                     if r_raw is not None:
                         rubles_have = int(r_raw)
-            except Exception:
+            except Exception as bal_err:
+                logger.warning("[COMBO] Не удалось получить свежий баланс рублей (boss_id=%s): %s", boss_id, bal_err)
                 rubles_have = None
 
         bd = cost_info["breakdown"]
@@ -1671,6 +1675,9 @@ async def run_auto_combo_execution(
     weapons_state: Optional[Dict[str, Any]] = None,
     bootstrap: Optional[Dict[str, Any]] = None,
     allow_paid_resets: bool = True,
+    max_rubles_per_combo: Optional[int] = None,
+    reserve_rubles: int = 0,
+    spent_rubles: int = 0,
     step_delay_sec: float = 0.35,
     retry_delay_sec: float = 2.0,
     day_msk: Optional[str] = None,
@@ -1692,13 +1699,16 @@ async def run_auto_combo_execution(
     cmode_norm = normalize_combo_mode(combo_mode) or "avtoritetny"
     sess_str = str(session_id)
 
-    async def _load_combo_row() -> Optional[Dict[str, Any]]:
-        rows = await get_daily_combos(db_engine, day_msk=target_day, boss_id=int(boss_id), combo_mode=cmode_norm)
-        return rows[0] if rows else None
-
     execution = await get_execution_by_session(db_engine, account_id, sess_str)
     if execution and execution.get("status") in ("done", "failed", "aborted"):
         return {"status": execution["status"], "execution": execution, "executed_steps": 0}
+
+    if execution and execution.get("date_msk"):
+        target_day = str(execution["date_msk"])
+
+    async def _load_combo_row() -> Optional[Dict[str, Any]]:
+        rows = await get_daily_combos(db_engine, day_msk=target_day, boss_id=int(boss_id), combo_mode=cmode_norm)
+        return rows[0] if rows else None
 
     combo_row = await _load_combo_row()
     seq_raw = (combo_row or {}).get("sequence") or []
@@ -1801,7 +1811,14 @@ async def run_auto_combo_execution(
         if step in COMBO_MELEE_KEYS:
             on_cd = bool(cd_map.get(step)) or melee_used_counts.get(step, 0) >= 1
             if on_cd:
-                if not allow_paid_resets:
+                is_conflicted_row = str((combo_row or {}).get("verification_status") or "").lower() == "conflict"
+                limit_val = int(max_rubles_per_combo) if max_rubles_per_combo is not None else None
+                if not allow_paid_resets or is_conflicted_row or (limit_val is not None and limit_val == 0):
+                    reason_str = (
+                        "conflicted_combo_no_spend"
+                        if is_conflicted_row
+                        else ("budget_limit_zero" if limit_val == 0 else "paid_reset_not_allowed")
+                    )
                     execution = await upsert_execution(
                         db_engine,
                         account_id=account_id,
@@ -1809,13 +1826,64 @@ async def run_auto_combo_execution(
                         status="failed",
                         current_step=step_idx,
                         applied_steps=applied_steps,
-                        error_reason="paid_reset_not_allowed",
+                        error_reason=reason_str,
                     )
                     return {"status": "failed", "execution": execution, "executed_steps": executed_now}
+                if limit_val is not None and (spent_rubles + COMBO_MELEE_RESET_COST) > limit_val:
+                    execution = await upsert_execution(
+                        db_engine,
+                        account_id=account_id,
+                        session_id=sess_str,
+                        status="failed",
+                        current_step=step_idx,
+                        applied_steps=applied_steps,
+                        error_reason="budget_limit_exceeded",
+                    )
+                    return {"status": "failed", "execution": execution, "executed_steps": executed_now}
+
+                cur_rub_avail: Optional[int] = None
+                if isinstance(bootstrap, dict):
+                    b_cur = bootstrap.get("currencies") or (bootstrap.get("player") or {}).get("currencies") or {}
+                    if isinstance(b_cur, dict) and b_cur.get("rubles") is not None:
+                        cur_rub_avail = int(b_cur.get("rubles") or 0)
+                if cur_rub_avail is None and hasattr(boss_api, "get_bootstrap"):
+                    try:
+                        fresh_bs = await boss_api.get_bootstrap(force=True)
+                        if isinstance(fresh_bs, dict):
+                            fb_cur = fresh_bs.get("currencies") or (fresh_bs.get("player") or {}).get("currencies") or {}
+                            if isinstance(fb_cur, dict) and fb_cur.get("rubles") is not None:
+                                cur_rub_avail = int(fb_cur.get("rubles") or 0)
+                    except Exception:
+                        cur_rub_avail = None
+
+                min_res = max(0, int(reserve_rubles or 0))
+                if cur_rub_avail is None or (cur_rub_avail - COMBO_MELEE_RESET_COST) < min_res:
+                    reason_str = "balance_unknown_fail_closed" if cur_rub_avail is None else "reserve_limit_reached"
+                    execution = await upsert_execution(
+                        db_engine,
+                        account_id=account_id,
+                        session_id=sess_str,
+                        status="failed",
+                        current_step=step_idx,
+                        applied_steps=applied_steps,
+                        error_reason=reason_str,
+                    )
+                    return {"status": "failed", "execution": execution, "executed_steps": executed_now}
+
                 pascal_name = COMBO_STEP_PASCAL.get(step, step)
                 try:
-                    reset_resp = await boss_api.http.post("/api/boss/restore-free-hit", json={"weaponType": pascal_name})
+                    reset_resp = await boss_api.http.post(
+                        "/api/boss/restore-free-hit",
+                        json={"weaponType": pascal_name},
+                        max_retries=0,
+                        allow_retry_on_ambiguous=False,
+                    )
                     reset_resp.raise_for_status()
+                    spent_rubles += COMBO_MELEE_RESET_COST
+                    if isinstance(bootstrap, dict):
+                        b_cur = bootstrap.get("currencies")
+                        if isinstance(b_cur, dict) and b_cur.get("rubles") is not None:
+                            b_cur["rubles"] = max(0, int(b_cur["rubles"]) - COMBO_MELEE_RESET_COST)
                 except Exception as reset_exc:
                     execution = await upsert_execution(
                         db_engine,

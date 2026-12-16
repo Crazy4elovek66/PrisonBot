@@ -1,4 +1,5 @@
 import random
+import re
 import asyncio
 import logging
 import time
@@ -72,11 +73,12 @@ def get_toilet_paper_reset_info(
 
 
 def parse_iso_utc(ts_str: Optional[str]) -> Optional[datetime]:
-    """Безопасный парсинг временной метки ISO в UTC datetime."""
+    """Безопасный парсинг временной метки ISO в UTC datetime (нормализует дробные секунды)."""
     if not ts_str:
         return None
     try:
-        clean_ts = str(ts_str).replace("Z", "+00:00")
+        clean_ts = str(ts_str).strip().replace("Z", "+00:00")
+        clean_ts = re.sub(r"\.(\d+)", lambda m: "." + (m.group(1) + "000000")[:6], clean_ts)
         dt = datetime.fromisoformat(clean_ts)
         if dt.tzinfo is None:
             dt = dt.replace(tzinfo=timezone.utc)

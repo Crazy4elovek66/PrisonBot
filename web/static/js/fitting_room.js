@@ -1632,20 +1632,23 @@ function openFittingRoom(previewData = null) {
           ? `${setLabel} - ${partLabel}`
           : (setLabel && !String(itm.name || "").toLowerCase().includes(setLabel.toLowerCase()) ? `${setLabel} - ${itm.name}` : (itm.name || partLabel));
         badgeEl.textContent = `${prefix}: ${cleanTitle}`;
+        const _escFr = typeof escapeHtml === "function"
+          ? escapeHtml
+          : (v) => String(v ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
         if (parentSet) {
           const ownedCount = (parentSet.parts || []).filter(p => p.owned).length;
           const totalCount = parentSet.totalParts || (parentSet.parts || []).length;
-          descEl.innerHTML = `Собрано: ${ownedCount}/${totalCount}${bonusHtml ? ` | ${bonusHtml}` : ''}`;
+          descEl.innerHTML = `Собрано: ${_escFr(ownedCount)}/${_escFr(totalCount)}${bonusHtml ? ` | ${bonusHtml}` : ''}`;
           if (toggleSetBtn) {
             toggleSetBtn.style.display = "block";
             toggleSetBtn.textContent = `Весь комплект (${ownedCount}/${totalCount})`;
           }
         } else {
-          descEl.innerHTML = `Зона: ${partLabel}${bonusHtml ? ` | ${bonusHtml}` : ''}`;
+          descEl.innerHTML = `Зона: ${_escFr(partLabel)}${bonusHtml ? ` | ${bonusHtml}` : ''}`;
         }
       } else {
         badgeEl.textContent = `Примерка: ${itm.name}`;
-        descEl.innerHTML = `Зона: ${itm.zone} ${bonusHtml ? `| ${bonusHtml}` : `| ${itm.description || 'Часть сета'}`}`;
+        descEl.innerHTML = `Зона: ${_escFr(itm.zone)} ${bonusHtml ? `| ${bonusHtml}` : `| ${_escFr(itm.description || 'Часть сета')}`}`;
       }
       if (applyBtn) {
         applyBtn.disabled = false;

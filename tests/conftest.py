@@ -15,6 +15,10 @@ from tests._db_helpers import cleanup_stale_test_schemas, get_test_db_url
 _TEST_URL = get_test_db_url()
 os.environ["DB_URL"] = _TEST_URL
 settings.DB_URL = _TEST_URL
+if not getattr(settings, "SECRETS_ENCRYPTION_KEY", ""):
+    settings.SECRETS_ENCRYPTION_KEY = "pytest-local-secrets-key-0123456789abcdef"
+if not getattr(settings, "WEB_COOKIE_SECRET", ""):
+    settings.WEB_COOKIE_SECRET = "pytest-local-cookie-secret-0123456789abcdef"
 reset_engine_cache()
 
 

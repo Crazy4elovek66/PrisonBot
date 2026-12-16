@@ -133,7 +133,7 @@ async def test_phase3a_open_registration_slots_waitlist_and_priority_promotion(t
     res_a = await register_or_get_telegram_user(1001, username="player_a", nickname="Player A", engine=engine)
     assert res_a["created"] is True
     assert res_a["status"] == "pending_auth"
-    assert res_a["slots"]["active_user_slots"] == 0
+    assert res_a["slots"]["active_user_slots"] == 1
     await update_account_status(res_a["account_id"], "active", engine=engine)
 
     # Игрок B -> последний слот 2 (после активации занимает слот)

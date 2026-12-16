@@ -224,18 +224,21 @@ function renderWardrobeSets() {
     const hasAnyEquipped = (s.parts || []).some(p => p.equipped);
     const ownedPartsList = (s.parts || []).filter(p => p.owned);
 
+    const _escW = typeof escapeHtml === "function"
+      ? escapeHtml
+      : (v) => String(v ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
     card.innerHTML = `
       <div class="set-header">
         <div class="set-top-row">
           <div class="set-title-group">
             <div class="set-name">
-              <span>${s.setName || 'Сет'}</span>
+              <span>${_escW(s.setName || 'Сет')}</span>
               ${s.isComplete ? '<span style="color: #34d399; font-size: 11px;"></span>' : ''}
             </div>
-            ${s.sourceText ? `<span class="set-source-pill">${s.sourceText}</span>` : ''}
+            ${s.sourceText ? `<span class="set-source-pill">${_escW(s.sourceText)}</span>` : ''}
           </div>
           <span class="set-progress-badge ${s.isComplete ? 'complete' : ''}">
-            ${s.progress || '0/0'}
+            ${_escW(s.progress || '0/0')}
           </span>
         </div>
 
@@ -347,15 +350,18 @@ function renderWardrobeSets() {
 }
 
 function renderLazySetParts(partsCont, s) {
+  const _escW = typeof escapeHtml === "function"
+    ? escapeHtml
+    : (v) => String(v ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
   partsCont.innerHTML = `
     <div class="set-parts-grid">
       ${(s.parts || []).map(p => `
-        <div class="set-part-card ${!p.owned ? 'dim' : ''}" data-part-id="${p.id}">
+        <div class="set-part-card ${!p.owned ? 'dim' : ''}" data-part-id="${_escW(p.id)}">
           <div class="part-thumb-wrap" title="Нажмите для примерки">
-            ${p.cardPreviewUrl || p.imageUrl ? `<img src="${p.cardPreviewUrl || p.imageUrl}" class="part-thumb-img" alt="${p.name}" loading="lazy" decoding="async" referrerpolicy="no-referrer">` : ''}
+            ${p.cardPreviewUrl || p.imageUrl ? `<img src="${_escW(p.cardPreviewUrl || p.imageUrl)}" class="part-thumb-img" alt="${_escW(p.name)}" loading="lazy" decoding="async" referrerpolicy="no-referrer">` : ''}
             ${p.equipped ? '<span class="part-status-badge equipped"></span>' : (p.owned ? '<span class="part-status-badge owned"></span>' : '')}
           </div>
-          <div class="part-name" title="${p.name}">${p.name}</div>
+          <div class="part-name" title="${_escW(p.name)}">${_escW(p.name)}</div>
           <div class="part-bonus-text">
             ${renderItemStatBadges(p.bonuses, true)}
           </div>
@@ -464,16 +470,19 @@ function renderWardrobeCameras() {
   if (progFill) progFill.style.width = `${pct}%`;
 
   container.innerHTML = "";
+  const _escW = typeof escapeHtml === "function"
+    ? escapeHtml
+    : (v) => String(v ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
   cameras.forEach(cam => {
     const card = document.createElement("div");
     card.className = `camera-card ${cam.equipped ? 'equipped' : ''}`;
     card.innerHTML = `
       <div class="camera-thumb-wrap" title="Нажмите для примерки">
-        ${cam.imageUrl ? `<img src="${cam.imageUrl}" class="camera-thumb-img" alt="${cam.name}" loading="lazy" decoding="async" referrerpolicy="no-referrer">` : ''}
+        ${cam.imageUrl ? `<img src="${_escW(cam.imageUrl)}" class="camera-thumb-img" alt="${_escW(cam.name)}" loading="lazy" decoding="async" referrerpolicy="no-referrer">` : ''}
         ${cam.equipped ? '<span class="part-status-badge equipped" style="top:4px;right:4px;">Выбрана</span>' : ''}
       </div>
       <div class="camera-details">
-        <div class="camera-name">${cam.name}</div>
+        <div class="camera-name">${_escW(cam.name)}</div>
         <div style="margin-top: 6px;">
           ${cam.equipped ? `
             <button class="btn btn-secondary btn-sm" disabled style="width: 100%; font-size: 11px;">Выбрана</button>

@@ -457,8 +457,8 @@ async def test_pending_auth_1h_ttl_scheduler_15m_and_exact_slot_counts():
             await session.commit()
 
         slots_before = await get_slot_capacity_stats(engine=eng, max_active_slots=10)
-        assert slots_before["active_user_slots"] == 5
-        assert slots_before["free_slots_left"] == 5
+        assert slots_before["active_user_slots"] == 6
+        assert slots_before["free_slots_left"] == 4
 
         removed1 = await cleanup_stale_pending_auth_accounts(engine=eng, ttl_seconds=3600, admin_tg_id=1, now=now_dt)
         assert [r["id"] for r in removed1] == [11]

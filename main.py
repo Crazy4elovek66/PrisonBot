@@ -4,7 +4,7 @@ import asyncio
 import logging
 import argparse
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 from sqlalchemy import select
 import uvicorn
 
@@ -72,6 +72,9 @@ async def ensure_default_account() -> Account:
 async def run_bot(once_mode: bool = False) -> None:
     """Основной жизненный цикл фонового сервиса."""
     install_admin_log_handler()
+    from core.crypto import validate_secrets_config
+    validate_secrets_config()
+
     logger.info("Инициализация базы данных...")
     Path("storage").mkdir(parents=True, exist_ok=True)
     await init_db()
@@ -269,8 +272,20 @@ async def run_bot(once_mode: bool = False) -> None:
     runtime_registry.register(account.id, bot_context, make_default=True)
 
     async def _probe_game_server():
+        active_client = http_client
+        for cand_rt in [runtime_registry.get(account.id, fallback_default=False)] + runtime_registry.all_runtimes():
+            cand_hc = getattr(cand_rt, "http_client", None) if cand_rt is not None else None
+            if cand_hc is not None and not getattr(cand_hc, "is_closed", False):
+                active_client = cand_hc
+                break
         try:
-            resp = await http_client.post("/api/player/init", bypass_maintenance_gate=True, max_retries=0, timeout=5.5)
+            resp = await active_client.post(
+                "/api/player/init",
+                bypass_maintenance_gate=True,
+                bypass_health_reporting=True,
+                max_retries=0,
+                timeout=5.5,
+            )
             if resp.status_code == 401:
                 return False, 401, "HTTP 401"
             ctype = resp.headers.get("content-type", "")
@@ -356,7 +371,7 @@ async def run_bot(once_mode: bool = False) -> None:
         loop="asyncio",
         proxy_headers=False,
         server_header=False,
-        timeout_graceful_shutdown=5,
+        timeout_graceful_shutdown=int(getattr(settings, "GRACEFUL_SHUTDOWN_TIMEOUT_SEC", 25) or 25),
     )
     web_server = uvicorn.Server(web_config)
     web_server_task = asyncio.create_task(web_server.serve())
@@ -418,43 +433,107 @@ async def run_bot(once_mode: bool = False) -> None:
     except (asyncio.CancelledError, KeyboardInterrupt):
         pass
     finally:
-        logger.info("Остановка планировщика, веб-сервера и закрытие соединений...")
+        await perform_graceful_shutdown(
+            state_hub=state_hub,
+            scheduler=scheduler,
+            web_server=web_server,
+            web_server_task=web_server_task,
+            startup_workers_task=startup_workers_task,
+            polling_task=polling_task,
+            lifecycle_manager=lifecycle_manager,
+            server_health_monitor=server_health_monitor,
+            bot_context=bot_context,
+            bot=bot,
+            db_engine=get_engine(),
+            timeout_sec=float(getattr(settings, "GRACEFUL_SHUTDOWN_TIMEOUT_SEC", 25) or 25),
+        )
+
+
+async def perform_graceful_shutdown(
+    *,
+    state_hub: Any,
+    scheduler: Any,
+    web_server: Any = None,
+    web_server_task: Optional[asyncio.Task] = None,
+    startup_workers_task: Optional[asyncio.Task] = None,
+    polling_task: Optional[asyncio.Task] = None,
+    lifecycle_manager: Any = None,
+    server_health_monitor: Any = None,
+    bot_context: Any = None,
+    bot: Any = None,
+    db_engine: Any = None,
+    active_tasks: Optional[list] = None,
+    timeout_sec: float = 25.0,
+) -> None:
+    """Упорядоченный graceful shutdown: пауза новых триггеров -> дренаж активных задач -> scheduler.shutdown -> закрытие HTTP/DB."""
+    logger.info("Остановка планировщика, веб-сервера и закрытие соединений (таймаут=%.1fс)...", timeout_sec)
+
+    # 1. Остановка приема новых запросов/событий и пауза планировщика
+    if state_hub is not None and hasattr(state_hub, "begin_shutdown"):
         state_hub.begin_shutdown()
-        if startup_workers_task and not startup_workers_task.done():
-            startup_workers_task.cancel()
-            try:
-                await startup_workers_task
-            except (asyncio.CancelledError, Exception):
-                pass
-        if polling_task:
-            polling_task.cancel()
-            try:
-                await polling_task
-            except (asyncio.CancelledError, Exception):
-                pass
-        ctrl = getattr(scheduler, "controller", None)
-        if ctrl is not None and hasattr(ctrl, "shutdown"):
-            try:
-                ctrl.shutdown()
-            except Exception:
-                pass
+    if web_server is not None:
         web_server.should_exit = True
+    if scheduler is not None and hasattr(scheduler, "pause"):
         try:
-            await asyncio.wait_for(web_server_task, timeout=7.0)
+            scheduler.pause()
         except Exception:
             pass
+
+    if startup_workers_task and not startup_workers_task.done():
+        startup_workers_task.cancel()
+        try:
+            await startup_workers_task
+        except (asyncio.CancelledError, Exception):
+            pass
+    if polling_task and not polling_task.done():
+        polling_task.cancel()
+        try:
+            await polling_task
+        except (asyncio.CancelledError, Exception):
+            pass
+
+    # 2. Дренаж уже выполняющихся корутин и веб-запросов до истечения timeout_sec
+    drain_tasks = [t for t in (active_tasks or []) if t is not None and not t.done()]
+    if web_server_task is not None and not web_server_task.done():
+        drain_tasks.append(web_server_task)
+    if drain_tasks:
+        try:
+            await asyncio.wait_for(asyncio.gather(*drain_tasks, return_exceptions=True), timeout=max(1.0, float(timeout_sec)))
+        except asyncio.TimeoutError:
+            for t in drain_tasks:
+                if not t.done():
+                    t.cancel()
+            await asyncio.gather(*drain_tasks, return_exceptions=True)
+
+    # 3. Остановка контроллера, монитора здоровья, аккаунтов и планировщика после дренажа
+    ctrl = getattr(scheduler, "controller", None) if scheduler is not None else None
+    if ctrl is not None and hasattr(ctrl, "shutdown"):
+        try:
+            ctrl.shutdown()
+        except Exception:
+            pass
+    if server_health_monitor is not None and hasattr(server_health_monitor, "stop_watchdog"):
         await server_health_monitor.stop_watchdog()
+    if lifecycle_manager is not None and hasattr(lifecycle_manager, "stop_all_accounts"):
         await lifecycle_manager.stop_all_accounts()
         set_lifecycle_manager(None)
-        scheduler.shutdown(wait=False)
-        await bot_context.aclose()
-        if bot:
-            await bot.session.close()
+    if scheduler is not None and hasattr(scheduler, "shutdown"):
         try:
-            await get_engine().dispose()
+            scheduler.shutdown(wait=False)
         except Exception:
             pass
-        logger.info("PrisonBot штатно остановлен.")
+
+    # 4. Закрытие HTTP-клиентов, бота и пула БД в самом конце
+    if bot_context is not None and hasattr(bot_context, "aclose"):
+        await bot_context.aclose()
+    if bot is not None and getattr(bot, "session", None) is not None:
+        await bot.session.close()
+    if db_engine is not None and hasattr(db_engine, "dispose"):
+        try:
+            await db_engine.dispose()
+        except Exception:
+            pass
+    logger.info("PrisonBot штатно остановлен.")
 
 
 def main():

@@ -112,6 +112,7 @@ class CatalogSyncService:
         """
         found: List[Tuple[Optional[int], Any]] = []
         seen_ids: set[int] = set()
+        seen_runtime_ids: set[int] = set()
         checked_runtimes = 0
 
         if cls._is_http_client_alive(explicit_client):
@@ -120,8 +121,9 @@ class CatalogSyncService:
 
         def _collect_from_runtime(rt: Any, fallback_acc_id: Optional[int] = None) -> None:
             nonlocal checked_runtimes
-            if rt is None:
+            if rt is None or id(rt) in seen_runtime_ids:
                 return
+            seen_runtime_ids.add(id(rt))
             checked_runtimes += 1
             acc_id = getattr(rt, "account_id", fallback_acc_id)
             acc_int = int(acc_id) if acc_id is not None else None
@@ -652,6 +654,8 @@ def register_global_catalog_sync_job(
 ) -> str:
     """Регистрирует единую глобальную задачу автосинхронизации каталога в AsyncIOScheduler."""
     job_id = "global_catalog_sync"
+    if hasattr(scheduler, "get_job") and scheduler.get_job(job_id) is not None:
+        return job_id
     svc = get_catalog_sync_service()
 
     async def _run_sync() -> None:

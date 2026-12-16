@@ -25,7 +25,10 @@ async def _fetch_rubles_safe(player_api: Any) -> Optional[int]:
     if not player_api or not hasattr(player_api, "init_player"):
         return None
     try:
-        d = await player_api.init_player()
+        try:
+            d = await player_api.init_player(force=True)
+        except TypeError:
+            d = await player_api.init_player()
         cur = (d.get("currencies") if isinstance(d, dict) else None) or {}
         if cur.get("rubles") is not None:
             return int(cur["rubles"])

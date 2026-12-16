@@ -1502,7 +1502,10 @@ function renderBusinesses() {
           </button>
         </div>
       `;
-      item.querySelector(".btn-upgrade-biz").addEventListener("click", async () => {
+      const upgBtn = item.querySelector(".btn-upgrade-biz");
+      upgBtn.addEventListener("click", async () => {
+        if (upgBtn.disabled) return;
+        upgBtn.disabled = true;
         try {
           const res = await apiFetch("/actions/business/upgrade", {
             method: "POST",
@@ -1514,7 +1517,12 @@ function renderBusinesses() {
           }
         } catch (e) {
           showToast(`Ошибка улучшения: ${e.message}`, "error");
+          if (String(e.message || "").toLowerCase().includes("максимальный уровень")) {
+            upgBtn.textContent = "Макс.";
+            return;
+          }
         }
+        upgBtn.disabled = false;
       });
       patchBiz(item, b);
       return item;

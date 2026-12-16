@@ -204,7 +204,7 @@ function _obRenderRegisterScreen(me) {
 
 function _obRenderWaitlistScreen(me) {
   const slots = me.slots || {};
-  const pos = me.waitlist_position != null ? `#${me.waitlist_position}` : "#-";
+  const pos = me.waitlist_position != null ? `#${_obEscapeHtml(String(me.waitlist_position))}` : "#-";
   const activeCount = Number(slots.active_user_slots || 0);
   const maxCount = Number(slots.max_active_slots || 0);
 
@@ -277,7 +277,7 @@ function _obRenderOfferScreen() {
       <div class="ob-offer-body">
         <ul>
           <li>Бот автоматизирует игровые действия исключительно по вашей инициативе и вашим настройкам.</li>
-          <li>Личные переписки в Telegram не читаются и не сохраняются; данные сессии хранятся в зашифрованном виде.</li>
+          <li>Личные переписки в Telegram не читаются; токены доступа и параметры прокси в базе данных шифруются, а локальные файлы сессий защищены правами доступа на сервере.</li>
           <li>Вы можете в любой момент отключить сессию в настройках Telegram или остановить автоматизацию.</li>
         </ul>
       </div>

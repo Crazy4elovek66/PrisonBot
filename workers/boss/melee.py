@@ -215,6 +215,7 @@ def compute_melee_weapon_cooldowns(
             fight_started_at is not None
             and fight_started_at <= (now_ref + timedelta(seconds=5))
             and last_dt < (fight_started_at - timedelta(seconds=180))
+            and (now_ref - last_dt).total_seconds() >= 180.0
         ):
             cooldowns[w] = 0.0
             continue

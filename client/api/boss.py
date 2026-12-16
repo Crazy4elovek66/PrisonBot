@@ -7,10 +7,30 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, Any, Optional, List, Tuple
+import httpx
 from core.config import MSK_TZ
 from client.http_client import GameHttpClient
 
 logger = logging.getLogger(__name__)
+
+
+class AmbiguousPurchaseError(RuntimeError):
+    """Исключение при неопределенном результате неидемпотентной покупки (таймаут, 5xx, обрыв соединения)."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        boss_id: Optional[int] = None,
+        status_code: Optional[int] = None,
+        cause: Optional[BaseException] = None,
+    ) -> None:
+        super().__init__(message)
+        self.boss_id = boss_id
+        self.status_code = status_code
+        self.cause = cause
+        self.status = "ambiguous"
+        self.result_unknown = True
 
 CATEGORY_NAMES = {
     1: "Беспредельщики",
@@ -937,14 +957,31 @@ class BossAPI:
             return None
 
     async def buy_key(self, boss_id: int) -> Dict[str, Any]:
-        """Покупка 1 ключа целевого босса (POST /api/boss/buy-keys) с мягким retry при HTTP 429."""
+        """Покупка 1 ключа целевого босса (POST /api/boss/buy-keys): ретрай только на 429, fail-closed при 5xx/сетевых обрывах."""
         bid = int(boss_id)
         if bid not in self.BUYABLE_BOSS_KEYS_SPEC:
             raise ValueError(f"Покупка ключей для босса ID={bid} запрещена (вне белого списка до Лютого/Беса)")
 
         max_retries = 2
         for attempt in range(max_retries + 1):
-            resp = await self.http.post("/api/boss/buy-keys", json={"bossId": bid})
+            try:
+                try:
+                    resp = await self.http.post(
+                        "/api/boss/buy-keys",
+                        json={"bossId": bid},
+                        max_retries=0,
+                        allow_retry_on_ambiguous=False,
+                    )
+                except TypeError:
+                    # Совместимость со старыми тестовыми моками FakeHTTP.post(url, json=...)
+                    resp = await self.http.post("/api/boss/buy-keys", json={"bossId": bid})
+            except httpx.TransportError as exc:
+                raise AmbiguousPurchaseError(
+                    f"Неопределенный результат покупки ключа босса ID={bid}: {exc}",
+                    boss_id=bid,
+                    cause=exc,
+                ) from exc
+
             if resp.status_code == 429 and attempt < max_retries:
                 delay = random.uniform(2.0, 3.5)
                 retry_after_raw = resp.headers.get("Retry-After") if hasattr(resp, "headers") and resp.headers else None
@@ -961,6 +998,12 @@ class BossAPI:
                 )
                 await asyncio.sleep(delay)
                 continue
+            if resp.status_code >= 500:
+                raise AmbiguousPurchaseError(
+                    f"Сервер вернул HTTP {resp.status_code} при покупке ключа босса ID={bid}; результат не определен",
+                    boss_id=bid,
+                    status_code=resp.status_code,
+                )
             resp.raise_for_status()
             return resp.json()
         raise RuntimeError("unreachable")

@@ -818,31 +818,43 @@ async def action_routine_collect(payload: Dict[str, Any] = Body(...), account_id
 # НОВЫЕ ХУКИ ИГРЫ (БИЗНЕСЫ, КОРЕША, БАФФЫ, ТАЛАНТЫ, КОЛЛЕКЦИИ, БАУЛЫ)
 # ============================================================================
 
+_MAX_LEVEL_BUSINESSES: set[tuple[int, int, int]] = set()
+
+
 @router.post("/actions/business/upgrade")
 async def action_upgrade_business(payload: Dict[str, Any] = Body(...), account_id: int = 1) -> Dict[str, Any]:
-    """Ручная прокачка уровня бизнеса."""
+    """Ручная прокачка уровня бизнеса (с кэшированием максимального уровня)."""
     business_id = payload.get("businessId")
     prison_id = payload.get("prisonId", 1)
     if not business_id:
         raise HTTPException(status_code=400, detail="businessId обязателен")
+
+    bid = int(business_id)
+    pid = int(prison_id)
+    max_key = (int(account_id), bid, pid)
+    if max_key in _MAX_LEVEL_BUSINESSES:
+        raise HTTPException(status_code=400, detail="Достигнут максимальный уровень")
 
     player_api = get_runtime(account_id).player_api
     if not player_api:
         raise HTTPException(status_code=503, detail="PlayerAPI not available")
 
     try:
-        res = await player_api.upgrade_business(int(business_id), int(prison_id))
-        await _log_action(account_id, "upgrade_business", f"/api/player/business/upgrade?businessId={business_id}&prisonId={prison_id}", 200, True, res)
+        res = await player_api.upgrade_business(bid, pid)
+        await _log_action(account_id, "upgrade_business", f"/api/player/business/upgrade?businessId={bid}&prisonId={pid}", 200, True, res)
         return {"success": True, "result": res}
     except httpx.HTTPStatusError as he:
         sc = int(getattr(getattr(he, "response", None), "status_code", 400) or 400)
+        resp_text = str(getattr(getattr(he, "response", None), "text", "") or he)
         if 400 <= sc < 500:
-            await _log_action(account_id, "upgrade_business", f"/api/player/business/upgrade?businessId={business_id}&prisonId={prison_id}", sc, True, {"skipped": True, "reason": str(he)})
-            raise HTTPException(status_code=sc, detail=str(he))
-        await _log_action(account_id, "upgrade_business", f"/api/player/business/upgrade?businessId={business_id}&prisonId={prison_id}", 500, False, {"error": str(he)})
+            if "максимальный уровень" in resp_text.lower() or "max level" in resp_text.lower():
+                _MAX_LEVEL_BUSINESSES.add(max_key)
+            await _log_action(account_id, "upgrade_business", f"/api/player/business/upgrade?businessId={bid}&prisonId={pid}", sc, True, {"skipped": True, "reason": resp_text})
+            raise HTTPException(status_code=sc, detail=resp_text)
+        await _log_action(account_id, "upgrade_business", f"/api/player/business/upgrade?businessId={bid}&prisonId={pid}", 500, False, {"error": str(he)})
         raise HTTPException(status_code=500, detail=str(he))
     except Exception as e:
-        await _log_action(account_id, "upgrade_business", f"/api/player/business/upgrade?businessId={business_id}&prisonId={prison_id}", 500, False, {"error": str(e)})
+        await _log_action(account_id, "upgrade_business", f"/api/player/business/upgrade?businessId={bid}&prisonId={pid}", 500, False, {"error": str(e)})
         raise HTTPException(status_code=500, detail=str(e))
 
 
@@ -1266,10 +1278,12 @@ async def _fetch_collections_for_account(account_id: int, user_id: Optional[int]
             "stashItems": stash_items,
         }
     except Exception as e:
-        log_upstream_exception(logger, "Error fetching collections: %s", e)
+        import secrets
+        err_id = secrets.token_hex(4)
+        log_upstream_exception(logger, "Error fetching collections [err_id=%s]: %s", err_id, e)
         if is_client_closed_error(e):
             raise HTTPException(status_code=503, detail="Аккаунт перезапускается, повторите запрос.")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=f"Ошибка загрузки коллекций (код: {err_id})")
 
 
 @router.get("/collections")
@@ -1716,10 +1730,12 @@ async def get_bauls(account_id: int = 1, force: bool = Query(False)) -> Dict[str
         hub.update_slice(account_id, "bauls", payload, source_tag=tag)
         return payload
     except Exception as e:
-        log_upstream_exception(logger, "Error fetching bauls: %s", e)
+        import secrets
+        err_id = secrets.token_hex(4)
+        log_upstream_exception(logger, "Error fetching bauls [err_id=%s]: %s", err_id, e)
         if is_client_closed_error(e):
             raise HTTPException(status_code=503, detail="Аккаунт перезапускается, повторите запрос.")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=f"Ошибка загрузки баулов (код: {err_id})")
 
 
 @router.post("/actions/bauls/buy")

@@ -300,6 +300,31 @@ async def _compute_slots_in_session(
     sess_rows = (await session.execute(select(SessionData))).scalars().all()
     valid_session_ids = {int(s.account_id) for s in sess_rows if has_valid_session(s)}
 
+    ttl_sec = int(getattr(settings, "PENDING_AUTH_SLOT_TTL_SECONDS", PENDING_AUTH_TTL_SECONDS) or 0)
+    now_naive = datetime.utcnow()
+    pending_rows = (
+        await session.execute(
+            select(Account.id, Account.waitlist_notified_at, Account.terms_accepted_at, Account.created_at).where(
+                Account.status == "pending_auth"
+            )
+        )
+    ).all()
+    active_pending_ids: set[int] = set()
+    for p_id, p_notified, p_terms, p_created in pending_rows:
+        pid = int(p_id)
+        if pid in valid_session_ids or ttl_sec <= 0:
+            active_pending_ids.add(pid)
+            continue
+        candidates_dt = [
+            _to_naive_utc(dt) for dt in (p_notified, p_terms, p_created) if dt is not None
+        ]
+        if not candidates_dt:
+            active_pending_ids.add(pid)
+            continue
+        ref_dt = _to_naive_utc(p_notified) if p_notified is not None else max(candidates_dt)
+        if ref_dt is not None and (now_naive - ref_dt).total_seconds() < float(ttl_sec):
+            active_pending_ids.add(pid)
+
     active_user_slots = 0
     occupied_free_slots = 0
     occupied_paid_slots = 0
@@ -307,14 +332,14 @@ async def _compute_slots_in_session(
     total_registered_users = 0
 
     for acc_id, role, status, tier in rows:
-        if status == "deleted":
+        if status in ("deleted", "deleting"):
             continue
         total_registered_users += 1
         if status == "waitlisted":
             waitlist_count += 1
         occupies_slot = (
             status == "active"
-            or (status == "pending_auth" and int(acc_id) in valid_session_ids)
+            or (status == "pending_auth" and int(acc_id) in active_pending_ids)
         )
         if role != "superadmin" and occupies_slot:
             active_user_slots += 1
@@ -637,7 +662,7 @@ async def register_or_get_telegram_user(
                         max_active_slots=max_active_slots,
                         registration_mode=registration_mode,
                     )
-            if slots["free_slots_left"] > 0:
+            if slots["free_slots_left"] > 0 and slots["registration_mode"] != "waitlist_only":
                 acc = Account(
                     owner_tg_id=uid,
                     owner_username=clean_uname,
@@ -819,8 +844,21 @@ async def update_account_status(
         return acc
 
 
-async def _delete_account_in_session(session: AsyncSession, acc_id: int) -> int:
+async def _delete_account_in_session(
+    session: AsyncSession,
+    acc_id: int,
+    *,
+    expected_status: Optional[str] = None,
+) -> int:
     """Каскадно удаляет все дочерние записи и саму строку Account в рамках открытой сессии."""
+    if expected_status is not None:
+        chk = await session.execute(
+            select(Account.status).where(Account.id == acc_id).with_for_update()
+        )
+        cur_status = chk.scalar_one_or_none()
+        if cur_status != expected_status:
+            return 0
+
     deleted_rows = 0
     for raw_tbl in ("daily_resource_snapshots", "monthly_tasks_schedule"):
         r_raw = await session.execute(
@@ -834,7 +872,10 @@ async def _delete_account_in_session(session: AsyncSession, acc_id: int) -> int:
             r_orm = await session.execute(tbl.delete().where(tbl.c.account_id == acc_id))
             deleted_rows += int(r_orm.rowcount or 0)
 
-    r_acc = await session.execute(Account.__table__.delete().where(Account.__table__.c.id == acc_id))
+    del_stmt = Account.__table__.delete().where(Account.__table__.c.id == acc_id)
+    if expected_status is not None:
+        del_stmt = del_stmt.where(Account.__table__.c.status == expected_status)
+    r_acc = await session.execute(del_stmt)
     deleted_rows += int(r_acc.rowcount or 0)
     return deleted_rows
 
@@ -911,7 +952,10 @@ async def _cleanup_stale_pending_auth_in_session(
     cand_rows = list(
         (
             await session.execute(
-                select(Account).where(Account.status == "pending_auth").order_by(Account.id.asc())
+                select(Account)
+                .where(Account.status == "pending_auth")
+                .order_by(Account.id.asc())
+                .with_for_update(skip_locked=True)
             )
         ).scalars().all()
     )
@@ -968,11 +1012,15 @@ async def _cleanup_stale_pending_auth_in_session(
             except Exception:
                 pass
 
+        notified_dt = _to_naive_utc(getattr(acc, "waitlist_notified_at", None))
         created_dt = _to_naive_utc(getattr(acc, "created_at", None))
         terms_dt = _to_naive_utc(getattr(acc, "terms_accepted_at", None))
-        if created_dt is None and terms_dt is None:
+        if notified_dt is not None:
+            ref_time = notified_dt
+        elif created_dt is not None or terms_dt is not None:
+            ref_time = max(created_dt or terms_dt, terms_dt or created_dt)
+        else:
             continue
-        ref_time = max(created_dt or terms_dt, terms_dt or created_dt)
         age_sec = (now_naive - ref_time).total_seconds()
         if age_sec < float(ttl_seconds):
             continue
@@ -980,25 +1028,11 @@ async def _cleanup_stale_pending_auth_in_session(
         tg_id_val = acc.owner_tg_id
         uname_val = acc.owner_username
         sess_name_val = getattr(acc, "session_name", None)
-        try:
-            from core.onboarding import telegram_onboarding_manager
-            await telegram_onboarding_manager.close_account_flow(acc_id)
-        except Exception:
-            pass
-        try:
-            from telegram.session_manager import disconnect_clients_for_session
-            if sess_name_val:
-                await disconnect_clients_for_session(str(sess_name_val))
-            await disconnect_clients_for_session(f"acc_{acc_id}")
-        except Exception:
-            pass
-        await _delete_account_in_session(session, acc_id)
-        _cleanup_account_local_artifacts(
-            acc_id,
-            session_name=sess_name_val,
-            runtime_registry=runtime_registry,
-            state_hub=eff_hub,
-        )
+        acc.status = "deleting"
+        await session.flush()
+        deleted_cnt = await _delete_account_in_session(session, acc_id, expected_status="deleting")
+        if deleted_cnt <= 0:
+            continue
         logger.info(
             "[SLOT_CLEANUP] Removed stale pending_auth account_id=%s tg_id=%s username=%s age_sec=%s",
             acc_id,
@@ -1011,10 +1045,50 @@ async def _cleanup_stale_pending_auth_in_session(
                 "id": acc_id,
                 "owner_tg_id": tg_id_val,
                 "username": uname_val,
+                "session_name": sess_name_val,
             }
         )
 
     return removed
+
+
+async def _finalize_removed_account_artifacts(
+    removed_items: List[Dict[str, Any]],
+    *,
+    runtime_registry: Optional[Any] = None,
+    state_hub: Optional[Any] = None,
+) -> None:
+    """Закрывает Telethon-клиенты и удаляет локальные файлы сессий строго ПОСЛЕ commit БД."""
+    if not removed_items:
+        return
+    eff_hub = state_hub
+    if eff_hub is None:
+        try:
+            from core.state_hub import state_hub as _global_hub
+            eff_hub = _global_hub
+        except Exception:
+            eff_hub = None
+    for item in removed_items:
+        acc_id = int(item["id"])
+        sess_name_val = item.get("session_name")
+        try:
+            from core.onboarding import telegram_onboarding_manager
+            await telegram_onboarding_manager.close_account_flow(acc_id)
+        except Exception:
+            pass
+        try:
+            from telegram.session_manager import disconnect_clients_for_session
+            if sess_name_val:
+                await disconnect_clients_for_session(str(sess_name_val))
+            await disconnect_clients_for_session(f"acc_{acc_id}")
+        except Exception:
+            pass
+        _cleanup_account_local_artifacts(
+            acc_id,
+            session_name=sess_name_val,
+            runtime_registry=runtime_registry,
+            state_hub=eff_hub,
+        )
 
 
 async def cleanup_stale_pending_auth_accounts(
@@ -1064,8 +1138,16 @@ async def cleanup_stale_pending_auth_accounts(
             if removed:
                 await session.commit()
         if removed:
+            await _finalize_removed_account_artifacts(
+                removed,
+                runtime_registry=runtime_registry,
+                state_hub=state_hub,
+            )
+        if removed:
+            slots_snap = await get_slot_capacity_stats(engine=eng, cleanup_stale=False)
+            max_promote = max(0, int(slots_snap.get("free_slots_left") or 0))
             promoted_count = 0
-            while True:
+            while promoted_count < max_promote:
                 promoted = await promote_next_from_waitlist(engine=eng)
                 if promoted is None:
                     break

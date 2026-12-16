@@ -366,7 +366,6 @@ class BossSummonMixin:
 
             target_preset.is_running = True
             target_preset.current_step_index = 0
-            target_preset.last_run_date_msk = today_msk
             target_preset.last_status = f"Запущен по расписанию ({hhmm_msk} МСК)"
             session.add(target_preset)
             await session.commit()
@@ -381,7 +380,26 @@ class BossSummonMixin:
             True,
             {"preset_id": preset_id, "name": preset_name, "time_msk": hhmm_msk, "date_msk": today_msk},
         )
-        res_cycle = await self.run_cycle()
+        try:
+            res_cycle = await self.run_cycle()
+        except BaseException:
+            try:
+                async with get_session(self.db_engine) as session:
+                    p_row = await session.get(BossPreset, preset_id)
+                    if p_row is not None:
+                        p_row.is_running = False
+                        p_row.last_status = "Прерван при выполнении (повтор разрешен)"
+                        await session.commit()
+            except Exception:
+                pass
+            raise
+        async with get_session(self.db_engine) as session:
+            p_row = await session.get(BossPreset, preset_id)
+            if p_row is not None:
+                p_row.is_running = False
+                p_row.last_run_date_msk = today_msk
+                p_row.last_status = f"Выполнен по расписанию ({hhmm_msk} МСК)"
+                await session.commit()
         if isinstance(res_cycle, dict):
             res_cycle["preset_id"] = preset_id
         return res_cycle
@@ -873,7 +891,7 @@ class BossSummonMixin:
                             mode_key,
                             buy_err_reason,
                             now_msk=now_msk,
-                            exc=err,
+                            exc=None,
                         )
                         break
                     bought += 1
@@ -930,6 +948,51 @@ class BossSummonMixin:
                         False,
                         {"boss_id": target_boss_id, "key_boss_id": key_boss_id, "boss_name": spec["name"], "error": str(err)},
                     )
+                    from client.api.boss import AmbiguousPurchaseError
+                    if isinstance(err, AmbiguousPurchaseError):
+                        _TEMP_BUY_COOLDOWN[cd_key] = time.monotonic() + TEMP_BUY_COOLDOWN_SEC
+                        logger.warning(
+                            "Автодокуп ключей (босс ID=%s %s): неопределенный результат покупки (%s), сверяю ключи через сервер",
+                            target_boss_id,
+                            spec["name"],
+                            err,
+                        )
+                        reconciled_applied = False
+                        try:
+                            if hasattr(self.api, "invalidate_bootstrap_cache"):
+                                self.api.invalidate_bootstrap_cache()
+                            bs_fresh = await self.api.get_bootstrap(force=True) if hasattr(self.api, "get_bootstrap") else None
+                            if isinstance(bs_fresh, dict):
+                                fresh_keys = (bs_fresh.get("playerStats") or {}).get("keys") or {}
+                                after_k = int(fresh_keys.get(str(key_boss_id)) or fresh_keys.get(key_boss_id) or 0)
+                                if after_k > owned_keys + bought:
+                                    reconciled_applied = True
+                                    bought += 1
+                                    await self._log_action(
+                                        "buy_boss_key",
+                                        "/api/boss/buy-keys",
+                                        200,
+                                        True,
+                                        {
+                                            "boss_id": target_boss_id,
+                                            "key_boss_id": key_boss_id,
+                                            "boss_name": spec["name"],
+                                            "currency": currency,
+                                            "price": price,
+                                            "status": "ambiguous_reconciled",
+                                        },
+                                    )
+                        except Exception as rec_err:
+                            logger.warning("Ошибка сверки ключей после ambiguous покупки (босс ID=%s): %s", target_boss_id, rec_err)
+                        if not reconciled_applied:
+                            buy_err_reason = "result_unknown"
+                            logger.warning(
+                                "Автодокуп ключей (босс ID=%s %s): исход покупки не подтвержден (result_unknown), прекращаю докупку",
+                                target_boss_id,
+                                spec["name"],
+                            )
+                            return False
+                        break
                     if self._is_transient_buy_error(err):
                         _TEMP_BUY_COOLDOWN[cd_key] = time.monotonic() + TEMP_BUY_COOLDOWN_SEC
                         buy_err_reason = f"temp_buy_cooldown (retry_in={int(TEMP_BUY_COOLDOWN_SEC)}s, err={type(err).__name__})"
@@ -942,7 +1005,7 @@ class BossSummonMixin:
                             mode_key,
                             buy_err_reason,
                             now_msk=now_msk,
-                            exc=err,
+                            exc=None,
                         )
                     break
             if buy_err_reason:
@@ -1103,6 +1166,50 @@ class BossSummonMixin:
                     ):
                         continue
 
+                    seq = combo_row.get("sequence") or []
+                    personal_cost = calculate_personal_combo_cost(
+                        seq,
+                        {
+                            "weapons": weapons_inv,
+                            "melee_cooldowns": {},
+                            "is_active_battle": False,
+                        },
+                    )
+                    missing_w_rub = int(personal_cost.get("missing_weapons_rubles") or 0)
+                    melee_reset_rub = int(personal_cost.get("melee_reset_rubles") or 0)
+                    missing_keys_cnt = max(0, int(b_meta.get("missingKeysCount") or 0))
+                    key_spec = self.api.get_buyable_key_spec(bid) if hasattr(self.api, "get_buyable_key_spec") else None
+                    missing_key_rub = (
+                        missing_keys_cnt * int(key_spec.get("price") or 0)
+                        if (key_spec and str(key_spec.get("currency") or "") == "rubles")
+                        else 0
+                    )
+                    total_upper_rub = missing_key_rub + missing_w_rub + melee_reset_rub
+                    is_conflicted_combo = str(combo_row.get("verification_status") or "").lower() == "conflict"
+
+                    if missing_w_rub > 0 and not ac_cfg.get("allow_auto_buy_weapons", True):
+                        continue
+                    max_rub = ac_cfg.get("max_rubles_per_combo")
+                    if max_rub is not None and total_upper_rub > int(max_rub):
+                        continue
+                    if is_conflicted_combo and total_upper_rub > 0:
+                        continue
+                    if total_upper_rub > 0:
+                        cur_rub = self._read_fresh_hub_balance("rubles", max_age_sec=90.0)
+                        if cur_rub is None and isinstance(bootstrap, dict):
+                            b_cur = bootstrap.get("currencies") or (bootstrap.get("player") or {}).get("currencies") or {}
+                            if "rubles" in b_cur:
+                                cur_rub = int(b_cur.get("rubles") or 0)
+                        if cur_rub is None:
+                            p_init = await self._fetch_player_init_safe(force=True)
+                            if isinstance(p_init, dict):
+                                p_cur = p_init.get("currencies") or (p_init.get("player") or {}).get("currencies") or {}
+                                if "rubles" in p_cur:
+                                    cur_rub = int(p_cur.get("rubles") or 0)
+                        min_reserve = max(0, int(getattr(config, "boss_auto_buy_min_rubles", 0) or 0))
+                        if cur_rub is None or (cur_rub - total_upper_rub) < min_reserve:
+                            continue
+
                     now_msk = datetime.now(MSK_TZ)
                     eligible, _ = check_boss_attack_eligibility(
                         b_meta,
@@ -1111,7 +1218,7 @@ class BossSummonMixin:
                         blocked_registry=None,
                     )
                     if not eligible:
-                        if int(b_meta.get("missingKeysCount") or 0) > 0 and ac_cfg.get("allow_auto_buy_keys"):
+                        if missing_keys_cnt > 0 and ac_cfg.get("allow_auto_buy_keys"):
                             bought_ok = await self._maybe_auto_buy_keys_for_boss(
                                 config,
                                 b_meta,
@@ -1123,37 +1230,6 @@ class BossSummonMixin:
                             if not bought_ok:
                                 continue
                         else:
-                            continue
-
-                    seq = combo_row.get("sequence") or []
-                    personal_cost = calculate_personal_combo_cost(
-                        seq,
-                        {
-                            "weapons": weapons_inv,
-                            "melee_cooldowns": {},
-                            "is_active_battle": False,
-                        },
-                    )
-                    missing_w_rub = int(personal_cost.get("missing_weapons_rubles") or 0)
-                    if missing_w_rub > 0 and not ac_cfg.get("allow_auto_buy_weapons", True):
-                        continue
-                    max_rub = ac_cfg.get("max_rubles_per_combo")
-                    if max_rub is not None and missing_w_rub > int(max_rub):
-                        continue
-                    if missing_w_rub > 0:
-                        cur_rub = self._read_fresh_hub_balance("rubles", max_age_sec=90.0)
-                        if cur_rub is None and isinstance(bootstrap, dict):
-                            b_cur = bootstrap.get("currencies") or (bootstrap.get("player") or {}).get("currencies") or {}
-                            if "rubles" in b_cur:
-                                cur_rub = int(b_cur.get("rubles") or 0)
-                        if cur_rub is None:
-                            p_init = await self._fetch_player_init_safe(force=False)
-                            if isinstance(p_init, dict):
-                                p_cur = p_init.get("currencies") or (p_init.get("player") or {}).get("currencies") or {}
-                                if "rubles" in p_cur:
-                                    cur_rub = int(p_cur.get("rubles") or 0)
-                        min_reserve = max(0, int(getattr(config, "boss_auto_buy_min_rubles", 0) or 0))
-                        if cur_rub is None or (cur_rub - missing_w_rub) < min_reserve:
                             continue
 
                     try:

@@ -63,18 +63,24 @@ class PlayerAPI:
         self._init_cache_data = None
         self._init_cache_ts = 0.0
 
-    async def init_player(self, force: bool = False, ttl_sec: float = 6.0) -> Dict[str, Any]:
-        """Инициализация состояния игрока и получение балансов (single-flight + TTL-кэш)."""
+    async def init_player(
+        self,
+        force: bool = False,
+        ttl_sec: float = 6.0,
+        bypass_inflight: bool = False,
+    ) -> Dict[str, Any]:
+        """Инициализация состояния игрока и получение балансов (single-flight + TTL-кэш; force=True всегда запрашивает свежий ответ)."""
         now = time.monotonic()
         if (
             not force
+            and not bypass_inflight
             and ttl_sec > 0
             and self._init_cache_data is not None
             and (now - self._init_cache_ts) < ttl_sec
         ):
             return copy.deepcopy(self._init_cache_data)
 
-        if self._init_inflight is not None and not self._init_inflight.done():
+        if not force and not bypass_inflight and self._init_inflight is not None and not self._init_inflight.done():
             data = await self._init_inflight
             return copy.deepcopy(data)
 
@@ -84,7 +90,8 @@ class PlayerAPI:
             return resp.json()
 
         task = asyncio.create_task(_do_init())
-        self._init_inflight = task
+        if not force and not bypass_inflight:
+            self._init_inflight = task
         try:
             data = await task
             if isinstance(data, dict):

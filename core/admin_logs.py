@@ -17,18 +17,20 @@ _BEARER_RE = re.compile(r"(Bearer\s+)[A-Za-z0-9._~+/=-]+", re.IGNORECASE)
 _JWT_RE = re.compile(r"eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+")
 _TG_BOT_TOKEN_RE = re.compile(r"(\bbot)\d+:[A-Za-z0-9_-]{20,}", re.IGNORECASE)
 _KV_QUERY_RE = re.compile(
-    r"((?:hash|signature|tgWebAppData|initData|prisonbot_admin_session|token)\s*=\s*)[^&\s;\"']+",
+    r"((?:hash|signature|tgWebAppData|initData|prisonbot_admin_session|token|session_string|tg_session_string|phone|secrets_encryption_key|web_cookie_secret|web_admin_token)\s*=\s*[\"']?)[^&\s;\"']+",
     re.IGNORECASE,
 )
 _JSON_TOKEN_RE = re.compile(
     r'(["\'](?:accessToken|refreshToken|access_token|refresh_token)["\']\s*:\s*["\'])[^"\']+(["\'])',
     re.IGNORECASE,
 )
+_PROXY_PASS_RE = re.compile(r"(://[^:\s/@]+:)([^@\s]+)(@)")
+_PHONE_RE = re.compile(r"(?<!\d)(\+\d{9,15})(?!\d)")
 _LOG_LINE_RE = re.compile(r"^\[([^\]]+)\]\s+\[([A-Z]+)\]\s+([^:]+):\s*(.*)$")
 
 
 def sanitize_log_message(text: Any) -> str:
-    """Маскирует токены, cookie, initData, JWT и секреты из конфигурации."""
+    """Маскирует токены, cookie, initData, JWT, пароли прокси, телефоны и секреты из конфигурации."""
     s = str(text or "")
     if not s:
         return ""
@@ -37,6 +39,8 @@ def sanitize_log_message(text: Any) -> str:
         getattr(settings, "WEB_ADMIN_TOKEN", None),
         getattr(settings, "TG_BOT_TOKEN", None),
         getattr(settings, "TG_API_HASH", None),
+        getattr(settings, "SECRETS_ENCRYPTION_KEY", None),
+        getattr(settings, "WEB_COOKIE_SECRET", None),
     ):
         sec = str(secret_val or "").strip()
         if sec and len(sec) >= 4:
@@ -47,7 +51,27 @@ def sanitize_log_message(text: Any) -> str:
     s = _TG_BOT_TOKEN_RE.sub(r"\1<REDACTED_TG_TOKEN>", s)
     s = _KV_QUERY_RE.sub(r"\1<REDACTED>", s)
     s = _JSON_TOKEN_RE.sub(r"\1<REDACTED>\2", s)
+    s = _PROXY_PASS_RE.sub(r"\1<REDACTED>\3", s)
+    s = _PHONE_RE.sub("<REDACTED_PHONE>", s)
     return s[:2000]
+
+
+class SanitizingLogFilter(logging.Filter):
+    """Фильтр логирования, санитизирующий сообщение до вывода в любой handler (консоль/файл/буфер)."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            rendered = record.getMessage()
+            sanitized = sanitize_log_message(rendered)
+            if sanitized != rendered:
+                record.msg = sanitized
+                record.args = ()
+        except Exception:
+            pass
+        return True
+
+
+_sanitizing_log_filter = SanitizingLogFilter()
 
 
 def _sanitize_multiline(text: Any) -> str:
@@ -284,7 +308,7 @@ def install_admin_log_handler(
     level: int = logging.INFO,
     log_path: Optional[Path] = None,
 ) -> AdminLogBufferHandler:
-    """Идемпотентно подключает admin_log_buffer и ротируемый файловый логгер к root-логгеру."""
+    """Идемпотентно подключает admin_log_buffer, файловый логгер и SanitizingLogFilter ко всем root-обработчикам."""
     global _runtime_file_handler
     root = logging.getLogger()
     if admin_log_buffer not in root.handlers:
@@ -295,4 +319,7 @@ def install_admin_log_handler(
         _runtime_file_handler.setLevel(level)
     if _runtime_file_handler not in root.handlers:
         root.addHandler(_runtime_file_handler)
+    for h in root.handlers:
+        if _sanitizing_log_filter not in getattr(h, "filters", ()):
+            h.addFilter(_sanitizing_log_filter)
     return admin_log_buffer

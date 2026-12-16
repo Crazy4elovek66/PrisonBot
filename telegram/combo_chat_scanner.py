@@ -528,31 +528,27 @@ async def _resolve_account1_session_path(
 
 
 async def _get_candidate_session_records(engine: AsyncEngine) -> List[Tuple[int, Optional[str], Optional[str]]]:
-    """Возвращает упорядоченный список (account_id, session_name, tg_session_string): сначала #1, затем superadmin и остальные активные."""
-    out: List[Tuple[int, Optional[str], Optional[str]]] = []
+    """Возвращает ТОЛЬКО служебный аккаунт SERVICE_SCANNER_ACCOUNT_ID (по умолчанию #30 obwak_bot), без fallback на чужие сессии."""
+    scanner_id = int(getattr(settings, "SERVICE_SCANNER_ACCOUNT_ID", 30) or 0)
+    if scanner_id <= 0:
+        logger.warning("service_scanner_account_unavailable account_id=%s (disabled)", scanner_id)
+        return []
     try:
-        sname1, sstr1 = await _get_account1_session_record(engine)
-        if sname1 or sstr1:
-            out.append((1, sname1, sstr1))
-    except Exception:
-        pass
-    try:
+        from core.crypto import decrypt_secret
         async with get_session(engine) as session:
-            rows = (
-                await session.execute(
-                    select(Account).order_by(Account.id.asc())
-                )
-            ).scalars().all()
-            admins = [a for a in rows if int(a.id) != 1 and getattr(a, "role", None) == "superadmin" and getattr(a, "status", "active") == "active"]
-            others = [a for a in rows if int(a.id) != 1 and getattr(a, "role", None) != "superadmin" and getattr(a, "status", "active") == "active"]
-            for acc in admins + others:
-                sname = str(getattr(acc, "session_name", "") or "").strip() or None
-                sstr = str(getattr(acc, "tg_session_string", "") or "").strip() or None
-                if sname or sstr:
-                    out.append((int(acc.id), sname, sstr))
+            acc = await session.get(Account, scanner_id)
+            if acc is None or not getattr(acc, "is_active", False) or getattr(acc, "status", "") != "active":
+                logger.warning("service_scanner_account_unavailable account_id=%s", scanner_id)
+                return []
+            sname = str(getattr(acc, "session_name", "") or "").strip() or None
+            raw_sstr = str(getattr(acc, "tg_session_string", "") or "").strip() or None
+            sstr = decrypt_secret(raw_sstr) if raw_sstr else None
+            if sname or sstr:
+                return [(int(acc.id), sname, sstr)]
     except Exception as exc:
-        logger.debug("[COMBO_CHAT] Не удалось получить список сессий из БД: %s", exc)
-    return out
+        logger.debug("[COMBO_CHAT] Не удалось получить служебную сессию account_id=%s: %s", scanner_id, exc)
+    logger.warning("service_scanner_account_unavailable account_id=%s", scanner_id)
+    return []
 
 
 def _extract_msg_text(msg: Any) -> str:
@@ -643,7 +639,7 @@ async def scan_combo_chat_today(
         _LAST_SEEN_STATE["msg_fingerprints"] = {}
         _LAST_SEEN_STATE["flood_wait_until"] = 0.0
 
-    if not force and float(_LAST_SEEN_STATE.get("flood_wait_until") or 0.0) > time.monotonic():
+    if float(_LAST_SEEN_STATE.get("flood_wait_until") or 0.0) > time.monotonic():
         return _set_last_scan_status({
             "success": False,
             "skipped": True,
@@ -668,27 +664,18 @@ async def scan_combo_chat_today(
                 candidates_spec.append((acc_id, None, str(rf)))
 
     if not candidates_spec:
-        try:
-            raw_session_path = await _resolve_account1_session_path(engine, checked_paths=checked_paths)
-        except TypeError:
-            raw_session_path = await _resolve_account1_session_path(engine)
-        resolved_file = resolve_session_file_path(raw_session_path, base_dir=_PROJECT_ROOT, checked_paths=checked_paths)
-        if resolved_file is None:
-            logger.warning(
-                "[COMBO_CHAT] Файл сессии не найден (raw=%s). Проверенные пути: %s",
-                raw_session_path,
-                ", ".join(checked_paths) if checked_paths else raw_session_path,
-            )
-            return _set_last_scan_status({
-                "success": False,
-                "skipped": True,
-                "chat_status": "no_session",
-                "reason": "session_file_missing",
-                "scanned_messages": 0,
-                "parsed_reports": 0,
-                "updated_combos": 0,
-            })
-        candidates_spec.append((1, None, str(resolved_file)))
+        scanner_id = int(getattr(settings, "SERVICE_SCANNER_ACCOUNT_ID", 30) or 0)
+        logger.warning("service_scanner_account_unavailable account_id=%s", scanner_id)
+        return _set_last_scan_status({
+            "success": False,
+            "skipped": True,
+            "chat_status": "no_session",
+            "reason": "service_scanner_account_unavailable",
+            "session_account_id": scanner_id,
+            "scanned_messages": 0,
+            "parsed_reports": 0,
+            "updated_combos": 0,
+        })
 
     session_acc_id, session_string, session_path = candidates_spec[0]
 
@@ -714,38 +701,26 @@ async def scan_combo_chat_today(
 
     async with lock:
         try:
-            authorized_client = None
-            for cand_acc_id, cand_sstr, cand_spath in candidates_spec:
-                cand_cli = (
-                    get_telegram_client(session_string=cand_sstr)
-                    if cand_sstr
-                    else get_telegram_client(cand_spath)
-                )
-                try:
-                    is_conn = cand_cli.is_connected() if hasattr(cand_cli, "is_connected") else False
-                    if not is_conn:
-                        await cand_cli.connect()
-                    if await cand_cli.is_user_authorized():
-                        authorized_client = cand_cli
-                        session_acc_id, session_string, session_path = cand_acc_id, cand_sstr, cand_spath
-                        break
-                    await safe_disconnect_client(cand_cli, cand_spath)
-                except Exception as conn_err:
-                    logger.debug("[COMBO_CHAT] Сессия account_id=%s недоступна: %s", cand_acc_id, conn_err)
-                    await safe_disconnect_client(cand_cli, cand_spath)
-
-            if authorized_client is None:
-                logger.warning("[COMBO_CHAT] Нет авторизованной Telethon-сессии для сканирования комбо")
+            client = (
+                get_telegram_client(session_string=session_string, account_id=session_acc_id)
+                if session_string
+                else get_telegram_client(session_path, account_id=session_acc_id)
+            )
+            is_conn = client.is_connected() if hasattr(client, "is_connected") else False
+            if not is_conn:
+                await client.connect()
+            if not await client.is_user_authorized():
+                logger.warning("service_scanner_account_unavailable account_id=%s (not_authorized)", session_acc_id)
                 return _set_last_scan_status({
                     "success": False,
                     "skipped": True,
                     "chat_status": "no_session",
                     "reason": "not_authorized",
+                    "session_account_id": session_acc_id,
                     "scanned_messages": 0,
                     "parsed_reports": 0,
                     "updated_combos": 0,
                 })
-            client = authorized_client
 
             chat_id = int(getattr(settings, "COMBO_CHAT_ID", -1002781727919))
             topic_id = int(getattr(settings, "COMBO_TOPIC_ID", 29540))
@@ -880,7 +855,7 @@ async def scan_combo_chat_today(
         except Exception as exc:
             exc_name = type(exc).__name__
             if "FloodWait" in exc_name:
-                wait_sec = min(600.0, max(5.0, float(getattr(exc, "seconds", 60) or 60)))
+                wait_sec = max(5.0, float(getattr(exc, "seconds", 60) or 60)) + 2.0
                 _LAST_SEEN_STATE["flood_wait_until"] = time.monotonic() + wait_sec
                 logger.warning("[COMBO_CHAT] Telethon FloodWait (%ss): %s", int(wait_sec), exc)
                 return _set_last_scan_status({

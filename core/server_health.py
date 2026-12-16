@@ -354,8 +354,11 @@ class ServerHealthMonitor:
         self._watchdog_task = None
 
     async def _confirm_outage_via_probes(self) -> Tuple[bool, str]:
-        """Подтверждает недоступность сервера двумя последовательными пробами с паузой."""
-        async with self._confirm_lock:
+        """Подтверждает недоступность сервера двумя последовательными пробами с паузой и жестким дедлайном."""
+        from core.config import settings
+        deadline = max(1.0, float(getattr(settings, "SERVER_HEALTH_PROBE_DEADLINE_SEC", 10.0) or 10.0))
+
+        async def _run_sequence() -> Tuple[bool, str]:
             if self._state.is_maintenance:
                 return True, self._state.last_error
             ok1, rsn1 = await self._run_single_probe()
@@ -367,6 +370,12 @@ class ServerHealthMonitor:
             if ok2:
                 return False, ""
             return True, (rsn2 or rsn1)
+
+        async with self._confirm_lock:
+            try:
+                return await asyncio.wait_for(_run_sequence(), timeout=deadline)
+            except asyncio.TimeoutError:
+                return True, f"Превышен дедлайн контрольной пробы ({deadline:.1f}с)"
 
     async def record_failure(
         self,

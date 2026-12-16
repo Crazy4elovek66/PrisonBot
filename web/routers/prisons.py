@@ -10,6 +10,7 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, status
 from fastapi.responses import JSONResponse, StreamingResponse
+import httpx
 from pydantic import BaseModel
 from sqlalchemy import delete, func, select, update
 
@@ -529,20 +530,31 @@ async def action_prison_work(payload: Dict[str, Any] = Body(...), account_id: in
     }
 
 
+_MASTER_WORK_429_UNTIL: Dict[tuple, float] = {}
+
+
 @router.post("/actions/master/work")
 async def action_master_work(payload: Dict[str, Any] = Body(...), account_id: int = 1) -> Dict[str, Any]:
-    """Ручная тренировка у мастера."""
+    """Ручная тренировка у мастера (с защитой от шторма HTTP 429)."""
     master_id = payload.get("masterId")
     if not master_id:
         raise HTTPException(status_code=400, detail="masterId обязателен")
+
+    mid = int(master_id)
+    cd_key = (int(account_id), mid)
+    now_m = time.monotonic()
+    until_m = float(_MASTER_WORK_429_UNTIL.get(cd_key, 0.0) or 0.0)
+    if until_m > now_m:
+        rem = max(1, int(until_m - now_m))
+        raise HTTPException(status_code=429, detail=f"Слишком частые запросы к мастеру, повторите через {rem}с")
 
     prison_api = get_runtime(account_id).prison_api
     if not prison_api:
         raise HTTPException(status_code=503, detail="PrisonAPI not available")
 
     try:
-        mid = int(master_id)
         res = await prison_api.do_master_work(mid)
+        _MASTER_WORK_429_UNTIL.pop(cd_key, None)
         await _log_action(account_id, "manual_master_work", f"/api/player/masters/{mid}/work", 200, True, {
             "masterId": mid, "result": res
         })
@@ -554,9 +566,33 @@ async def action_master_work(payload: Dict[str, Any] = Body(...), account_id: in
                 energy=res.get("energy"),
                 lastEnergyRestoreTime=res.get("lastEnergyRestoreTime"),
             )
-        _flight_cache.invalidate("prisons")
+        _flight_cache.invalidate("prisons", account_id=account_id)
         _schedule_hub_refresh(account_id, "prisons", "profile")
         return {"success": True, "result": res}
+    except httpx.HTTPStatusError as he:
+        sc = int(getattr(getattr(he, "response", None), "status_code", 400) or 400)
+        if sc == 429:
+            retry_after = 5.0
+            try:
+                ra = he.response.headers.get("Retry-After") if he.response is not None else None
+                if ra:
+                    retry_after = max(2.0, min(30.0, float(str(ra).strip())))
+            except Exception:
+                pass
+            _MASTER_WORK_429_UNTIL[cd_key] = time.monotonic() + retry_after
+            await _log_action(account_id, "manual_master_work", f"/api/player/masters/{mid}/work", 429, False, {
+                "masterId": mid, "error": "rate_limited", "retry_after": retry_after
+            })
+            raise HTTPException(status_code=429, detail=f"Сервер ограничил частоту тренировок, подождите {int(retry_after)}с")
+        if 400 <= sc < 500:
+            await _log_action(account_id, "manual_master_work", f"/api/player/masters/{mid}/work", sc, True, {
+                "masterId": mid, "skipped": True, "reason": str(he)
+            })
+            raise HTTPException(status_code=sc, detail=str(he))
+        await _log_action(account_id, "manual_master_work", f"/api/player/masters/{mid}/work", 500, False, {
+            "masterId": mid, "error": str(he)
+        })
+        raise HTTPException(status_code=500, detail=str(he))
     except Exception as e:
         await _log_action(account_id, "manual_master_work", f"/api/player/masters/{master_id}/work", 500, False, {
             "masterId": master_id, "error": str(e)

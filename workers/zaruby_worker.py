@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import logging
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, Optional
@@ -54,7 +55,9 @@ class ZarubyWorker:
 
             try:
                 raw_st = await self.zaruby_api.get_state()
-                server_health_monitor.record_success()
+                res_health = server_health_monitor.record_success()
+                if inspect.isawaitable(res_health):
+                    await res_health
                 parsed = parse_zaruby_state(raw_st, config=config)
 
                 claimed = False

@@ -313,12 +313,38 @@ async def _finalize_account_connection(
     nickname = auth_result.get("nickname")
 
     async with get_session(eng) as session:
-        acc_res = await session.execute(select(Account).where(Account.id == acc_id))
+        try:
+            from sqlalchemy import text
+            if getattr(getattr(eng, "dialect", None), "name", "") == "postgresql":
+                await session.execute(text("SELECT pg_advisory_xact_lock(918273645)"))
+        except Exception:
+            pass
+
+        acc_res = await session.execute(select(Account).where(Account.id == acc_id).with_for_update())
         acc = acc_res.scalar_one_or_none()
         if acc is None:
             raise OnboardingError("Аккаунт не найден.", status_code=404, code="account_not_found")
-        if acc.status in ("waitlisted", "suspended"):
+        if acc.status in ("waitlisted", "suspended", "deleting"):
             raise OnboardingError("Доступ к подключению для текущего статуса ограничен.", status_code=403, code="forbidden_status")
+
+        if acc.status != "active" and getattr(acc, "role", "user") != "superadmin":
+            from core.db.accounts_repo import _compute_slots_in_session
+            slots_now = await _compute_slots_in_session(session)
+            max_slots = int(slots_now.get("max_active_slots") or 0)
+            active_cnt_res = await session.execute(
+                select(Account.id).where(
+                    Account.status == "active",
+                    Account.role != "superadmin",
+                    Account.id != acc_id,
+                )
+            )
+            active_others = len(active_cnt_res.all())
+            if active_others >= max_slots:
+                raise OnboardingError(
+                    "Свободные слоты закончились. Заявка переведена в ожидание.",
+                    status_code=409,
+                    code="slots_full",
+                )
 
         if game_user_id is not None:
             dup_res = await session.execute(
@@ -326,7 +352,7 @@ async def _finalize_account_connection(
                     Account.game_user_id == int(game_user_id),
                     Account.id != acc_id,
                     Account.status == "active",
-                )
+                ).with_for_update()
             )
             if dup_res.scalar_one_or_none() is not None:
                 raise OnboardingError(
@@ -593,10 +619,8 @@ class TelegramOnboardingManager:
             self._account_flow.pop(flow.account_id, None)
         if flow.bg_task is not None and flow.bg_task is not asyncio.current_task() and not flow.bg_task.done():
             flow.bg_task.cancel()
-        try:
-            await flow.client.disconnect()
-        except Exception as exc:
-            logger.warning("Ошибка при отключении Telethon-клиента онбординга (acc=%s): %s", flow.account_id, exc)
+        from telegram.session_manager import safe_disconnect_client
+        await safe_disconnect_client(flow.client, getattr(flow, "session_path", None))
 
     async def _cleanup_expired(self) -> None:
         now = time.monotonic()
@@ -784,10 +808,8 @@ class TelegramOnboardingManager:
                     retry_delay_sec=retry_delay_sec,
                 )
             finally:
-                try:
-                    await client.disconnect()
-                except Exception:
-                    pass
+                from telegram.session_manager import safe_disconnect_client
+                await safe_disconnect_client(client, sess_path)
 
     async def start_phone_login(
         self,

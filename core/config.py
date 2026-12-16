@@ -201,12 +201,18 @@ class Settings(BaseSettings):
     STATIC_HOTLINK_PROTECTION: bool = True
     CORS_ORIGINS: str = ""
 
-    # Security & Encryption (Phase 1A)
+    # Security & Encryption (Phase 1A + Sprint 3 Keyring)
     SECRETS_ENCRYPTION_KEY: str = ""
+    SECRETS_ENCRYPTION_PREVIOUS_KEYS: str = ""
+    SECRETS_ALLOW_LEGACY_ADMIN_KEY_FALLBACK: bool = False
+    WEB_COOKIE_SECRET: str = ""
     ADMIN_COOKIE_SECRET: str = ""
     TRUSTED_PROXIES: str = "127.0.0.1,::1,testclient"
     TG_INIT_DATA_MAX_AGE_SEC: int = 86400
     ALLOW_INSECURE_DEFAULT_TOKEN: bool = False
+    API_RATE_LIMIT_ENABLED: bool = True
+    API_RATE_LIMIT_PER_MIN: int = 60
+    API_ONBOARDING_RATE_LIMIT_PER_MIN: int = 15
 
     # Asset Cache & Nginx X-Accel-Redirect
     ASSET_CACHE_DIR: str = "storage/asset_cache"
@@ -230,6 +236,7 @@ class Settings(BaseSettings):
     STATUS_GUARD_INTERVAL_SEC: int = 180
 
     # Read-only Telethon-парсер комбо из темы «Комбо» группы «КАПТЕРКА»
+    SERVICE_SCANNER_ACCOUNT_ID: int = 30
     COMBO_CHAT_ENABLED: bool = True
     COMBO_CHAT_ID: int = -1002781727919
     COMBO_TOPIC_ID: int = 29540
@@ -242,6 +249,26 @@ class Settings(BaseSettings):
 
     # Diagnostic Snapshot I/O Timeout
     SNAPSHOT_IO_TIMEOUT_SEC: int = 15
+
+    # Graceful Shutdown & Server Health Probe Deadlines
+    GRACEFUL_SHUTDOWN_TIMEOUT_SEC: int = 25
+    SERVER_HEALTH_PROBE_DEADLINE_SEC: float = 10.0
+
+    @field_validator("GRACEFUL_SHUTDOWN_TIMEOUT_SEC")
+    @classmethod
+    def _validate_graceful_shutdown_timeout(cls, v: int) -> int:
+        val = int(v)
+        if val < 5 or val > 120:
+            raise ValueError("GRACEFUL_SHUTDOWN_TIMEOUT_SEC must be between 5 and 120")
+        return val
+
+    @field_validator("SERVER_HEALTH_PROBE_DEADLINE_SEC")
+    @classmethod
+    def _validate_health_probe_deadline(cls, v: float) -> float:
+        val = float(v)
+        if val < 1.0:
+            raise ValueError("SERVER_HEALTH_PROBE_DEADLINE_SEC must be >= 1.0")
+        return val
 
     @field_validator("SNAPSHOT_IO_TIMEOUT_SEC")
     @classmethod

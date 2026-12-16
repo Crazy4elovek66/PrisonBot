@@ -339,6 +339,12 @@ async def test_raid_channel_scanner_success_and_flood_wait():
     test_engine = await create_test_pg_engine()
     await init_db(test_engine)
     await ensure_test_account(test_engine, 1)
+    await ensure_test_account(test_engine, 30)
+    async with get_session(test_engine) as session:
+        from core.models import Account
+        sc_acc = await session.get(Account, 30)
+        sc_acc.session_name = "test_raid_30"
+        await session.commit()
 
     scanner = RaidChannelScanner()
     raids_api = RaidsAPI()
@@ -361,7 +367,7 @@ async def test_raid_channel_scanner_success_and_flood_wait():
             )
 
     # 1. Успешный парсинг канала
-    with patch("telegram.raid_channel_scanner.get_telegram_client", return_value=FakeClient()):
+    with patch("telegram.session_manager.get_telegram_client", return_value=FakeClient()):
         res = await scanner.scan_channels(
             ["pro_prison"],
             test_engine,
@@ -387,7 +393,7 @@ async def test_raid_channel_scanner_success_and_flood_wait():
             exc.seconds = 120
             raise exc
 
-    with patch("telegram.raid_channel_scanner.get_telegram_client", return_value=FloodWaitClient()):
+    with patch("telegram.session_manager.get_telegram_client", return_value=FloodWaitClient()):
         res_flood = await scanner.scan_channels(
             ["pro_prison"],
             test_engine,

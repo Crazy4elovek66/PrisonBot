@@ -184,7 +184,14 @@ class AuthProvider:
             raise AuthError("Game session expired: manual reconnect required")
 
         logger.info(f"Запуск резервного входа (fallback login) для аккаунта {self.account_id}...")
-        fresh_init_data = await self.webview_extractor.fetch_fresh_init_data(session_path=acc_session_name)
+        try:
+            fresh_init_data = await self.webview_extractor.fetch_fresh_init_data(
+                session_path=acc_session_name,
+                proxy_url=self.proxy_url,
+                account_id=self.account_id,
+            )
+        except TypeError:
+            fresh_init_data = await self.webview_extractor.fetch_fresh_init_data(session_path=acc_session_name)
 
         resp = await client.post(
             "/api/auth/login",

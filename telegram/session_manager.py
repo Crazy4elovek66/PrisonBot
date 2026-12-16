@@ -1,7 +1,11 @@
 import asyncio
+from contextlib import asynccontextmanager
+import hashlib
 import os
 import logging
 import sqlite3
+import urllib.parse
+import weakref
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 from telethon import TelegramClient
@@ -17,7 +21,98 @@ class TelegramSessionNotAuthorizedError(Exception):
     pass
 
 
+class TelegramFloodWaitError(Exception):
+    """Выбрасывается, когда сессия находится в активном FloodWait-карантине."""
+
+    def __init__(self, seconds: float, message: Optional[str] = None) -> None:
+        self.seconds = max(1.0, float(seconds or 1.0))
+        super().__init__(message or f"FloodWait active ({int(self.seconds)}s)")
+
+
 _ACTIVE_CLIENTS_BY_PATH: Dict[str, List[Any]] = {}
+_SESSION_LOCKS_BY_LOOP: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, Dict[str, asyncio.Lock]]" = weakref.WeakKeyDictionary()
+
+
+def _mask_proxy_url(proxy_url: Optional[str]) -> str:
+    raw = str(proxy_url or "").strip()
+    if not raw:
+        return ""
+    try:
+        p = urllib.parse.urlparse(raw)
+        host = p.hostname or "unknown"
+        port = f":{p.port}" if p.port else ""
+        scheme = p.scheme or "proxy"
+        return f"{scheme}://{host}{port}"
+    except Exception:
+        return "<invalid-proxy>"
+
+
+def parse_telethon_proxy(proxy_url: Optional[str]) -> Optional[Dict[str, Any]]:
+    """Парсит socks5://, socks4://, http:// (включая user:pass@host:port) в формат Telethon proxy."""
+    raw = str(proxy_url or "").strip()
+    if not raw:
+        return None
+    try:
+        parsed = urllib.parse.urlparse(raw)
+        scheme = (parsed.scheme or "").lower().strip()
+        if scheme in ("socks5", "socks5h"):
+            ptype = "socks5"
+        elif scheme in ("socks4", "socks4a"):
+            ptype = "socks4"
+        elif scheme in ("http", "https"):
+            ptype = "http"
+        else:
+            logger.warning("Неподдерживаемая схема прокси для Telethon: %s", _mask_proxy_url(raw))
+            return None
+        host = parsed.hostname
+        port = parsed.port
+        if not host or not port or int(port) <= 0 or int(port) > 65535:
+            logger.warning("Некорректный host/port прокси для Telethon: %s", _mask_proxy_url(raw))
+            return None
+        res: Dict[str, Any] = {
+            "proxy_type": ptype,
+            "addr": host,
+            "port": int(port),
+            "rdns": True,
+        }
+        if parsed.username:
+            res["username"] = urllib.parse.unquote(parsed.username)
+        if parsed.password:
+            res["password"] = urllib.parse.unquote(parsed.password)
+        return res
+    except Exception as exc:
+        logger.warning("Ошибка парсинга proxy_url для Telethon (%s): %s", _mask_proxy_url(raw), exc)
+        return None
+
+
+def build_telethon_session_key(
+    session_path: Optional[str] = None,
+    session_string: Optional[str] = None,
+    account_id: Optional[int] = None,
+) -> str:
+    """Возвращает стабильный ключ блокировки/реестра для файловой сессии или StringSession."""
+    s_str = str(session_string or "").strip()
+    if s_str:
+        digest = hashlib.sha256(s_str.encode("utf-8")).hexdigest()[:12]
+        acc_part = str(int(account_id)) if account_id is not None else "anon"
+        return f"str:{acc_part}:{digest}"
+    raw_path = str(session_path or settings.TG_SESSION_PATH or "storage/user_session").strip()
+    norm = raw_path.replace("\\", "/").removesuffix(".session")
+    return norm or f"acc:{account_id or 'default'}"
+
+
+def get_session_lock(session_key: str) -> asyncio.Lock:
+    """Возвращает per-session asyncio.Lock для текущего event loop."""
+    loop = asyncio.get_running_loop()
+    bucket = _SESSION_LOCKS_BY_LOOP.get(loop)
+    if bucket is None:
+        bucket = {}
+        _SESSION_LOCKS_BY_LOOP[loop] = bucket
+    lock = bucket.get(session_key)
+    if lock is None:
+        lock = asyncio.Lock()
+        bucket[session_key] = lock
+    return lock
 
 
 def register_telethon_client(client: Any, session_path: Optional[str] = None) -> None:
@@ -204,35 +299,93 @@ def resolve_session_file_path(
     return None
 
 
+def _harden_session_file_permissions(path_str: Optional[str]) -> None:
+    """На POSIX выставляет 0o700 на каталог и 0o600 на .session-файл (на Windows пропускается)."""
+    if os.name == "nt" or not path_str:
+        return
+    try:
+        p = Path(path_str)
+        if p.parent.exists():
+            os.chmod(p.parent, 0o700)
+        for cand in (p, Path(f"{p}.session")):
+            if cand.exists() and cand.is_file():
+                os.chmod(cand, 0o600)
+    except OSError:
+        pass
+
+
 def get_telegram_client(
     session_path: Optional[str] = None,
     session_string: Optional[str] = None,
+    *,
+    proxy_url: Optional[str] = None,
+    account_id: Optional[int] = None,
 ) -> TelegramClient:
-    """Создает и настраивает экземпляр TelegramClient (файловая сессия или StringSession)."""
+    """Создает и настраивает экземпляр TelegramClient (файловая сессия или StringSession, с прокси)."""
     meta = get_telethon_client_metadata()
+    proxy_cfg = parse_telethon_proxy(proxy_url) if proxy_url else None
+    client_kwargs: Dict[str, Any] = {
+        "api_id": settings.TG_API_ID,
+        "api_hash": settings.TG_API_HASH,
+        "lang_code": settings.CLIENT_LANGUAGE,
+        "system_lang_code": settings.CLIENT_LANGUAGE,
+        **meta,
+    }
+    if proxy_cfg is not None:
+        client_kwargs["proxy"] = proxy_cfg
+
     if session_string and str(session_string).strip():
-        return TelegramClient(
-            StringSession(str(session_string).strip()),
-            api_id=settings.TG_API_ID,
-            api_hash=settings.TG_API_HASH,
-            lang_code=settings.CLIENT_LANGUAGE,
-            system_lang_code=settings.CLIENT_LANGUAGE,
-            **meta,
-        )
+        s_str = str(session_string).strip()
+        client = TelegramClient(StringSession(s_str), **client_kwargs)
+        s_key = build_telethon_session_key(session_string=s_str, account_id=account_id)
+        register_telethon_client(client, s_key)
+        return client
 
     path = session_path or settings.TG_SESSION_PATH
     Path(path).parent.mkdir(parents=True, exist_ok=True)
+    _harden_session_file_permissions(path)
 
-    client = TelegramClient(
-        path,
-        api_id=settings.TG_API_ID,
-        api_hash=settings.TG_API_HASH,
-        lang_code=settings.CLIENT_LANGUAGE,
-        system_lang_code=settings.CLIENT_LANGUAGE,
-        **meta,
-    )
+    client = TelegramClient(path, **client_kwargs)
     _harden_telethon_sqlite_session(client, path)
+    _harden_session_file_permissions(path)
     return client
+
+
+@asynccontextmanager
+async def managed_telegram_client(
+    session_path: Optional[str] = None,
+    session_string: Optional[str] = None,
+    *,
+    proxy_url: Optional[str] = None,
+    account_id: Optional[int] = None,
+    client_factory: Optional[Callable[..., Any]] = None,
+):
+    """Безопасный контекст-менеджер Telethon: per-session Lock -> connect в try -> гарантированный disconnect + unregister."""
+    s_key = build_telethon_session_key(
+        session_path=session_path,
+        session_string=session_string,
+        account_id=account_id,
+    )
+    lock = get_session_lock(s_key)
+    async with lock:
+        if client_factory is not None:
+            client = client_factory()
+        else:
+            client = get_telegram_client(
+                session_path=session_path,
+                session_string=session_string,
+                proxy_url=proxy_url,
+                account_id=account_id,
+            )
+        register_telethon_client(client, s_key)
+        try:
+            is_conn = client.is_connected() if hasattr(client, "is_connected") else False
+            if not is_conn:
+                await client.connect()
+            yield client
+        finally:
+            await safe_disconnect_client(client, s_key)
+            unregister_telethon_client(client)
 
 
 async def interactive_login(

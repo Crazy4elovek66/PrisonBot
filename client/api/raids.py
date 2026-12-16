@@ -218,22 +218,11 @@ class OutreachRateGuard:
         self.trip_circuit_breaker("Достигнут лимит друзей игры (cooldown 24ч)", 86400)
 
     async def get_daily_sent_count(self, account_id: int, db_engine: Any) -> int:
-        """Точный подсчет отправленных заявок за последние 24 часа со статусом 'sent'."""
+        """Единый подсчет отправленных заявок за последние 24 часа через social_repo (обе таблицы, sent + accepted)."""
         if not db_engine:
-            return 0
-        try:
-            async with get_session(db_engine) as session:
-                cutoff = datetime.utcnow() - timedelta(hours=24)
-                stmt = select(func.count(SentFriendRequest.id)).where(
-                    SentFriendRequest.account_id == account_id,
-                    SentFriendRequest.status == "sent",
-                    SentFriendRequest.created_at >= cutoff,
-                )
-                res = await session.execute(stmt)
-                return int(res.scalar() or 0)
-        except Exception as e:
-            logger.warning(f"Ошибка подсчета суточных заявок: {e}")
-            return 0
+            raise RuntimeError("db_engine is required for quota check")
+        from core.db.social_repo import count_outreach_sent_last_24h
+        return await count_outreach_sent_last_24h(account_id=account_id, engine=db_engine)
 
     async def can_send(
         self,
@@ -242,7 +231,7 @@ class OutreachRateGuard:
         db_engine: Any,
     ) -> tuple[bool, int, Optional[str]]:
         """
-        Проверка возможности отправки заявки в друзья.
+        Проверка возможности отправки заявки в друзья (fail-closed при ошибке БД).
         Возвращает (allowed, remaining, reason).
         """
         if self.is_circuit_open():
@@ -250,7 +239,11 @@ class OutreachRateGuard:
             return False, 0, f"Предохранитель активен: {self._circuit_reason}. До сброса: {rem_sec} сек."
 
         effective_limit = max(1, int(daily_limit or 100))
-        sent = await self.get_daily_sent_count(account_id, db_engine)
+        try:
+            sent = await self.get_daily_sent_count(account_id, db_engine)
+        except Exception as e:
+            logger.warning(f"Ошибка подсчета суточных заявок (fail-closed): {e}")
+            return False, 0, f"Ошибка проверки суточного лимита заявок: {e}"
         if sent >= effective_limit:
             return False, 0, f"Суточный лимит заявок исчерпан ({sent}/{effective_limit})"
 

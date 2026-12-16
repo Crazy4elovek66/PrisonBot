@@ -215,8 +215,8 @@ async def test_scan_combo_chat_today_filters_yesterday_msk_and_parses_today(tmp_
     fake_client.iter_messages = fake_iter_messages
     fake_client.disconnect = AsyncMock()
 
-    monkeypatch.setattr("telegram.combo_chat_scanner._resolve_account1_session_path", AsyncMock(return_value=str(sess_file)))
-    monkeypatch.setattr("telegram.combo_chat_scanner.get_telegram_client", lambda p: fake_client)
+    monkeypatch.setattr("telegram.combo_chat_scanner._get_candidate_session_records", AsyncMock(return_value=[(30, str(sess_file), None)]))
+    monkeypatch.setattr("telegram.combo_chat_scanner.get_telegram_client", lambda *a, **kw: fake_client)
     monkeypatch.setattr("telegram.combo_chat_scanner.safe_disconnect_client", AsyncMock())
 
     try:
@@ -270,8 +270,8 @@ async def test_scan_combo_chat_today_resolves_entity_via_get_dialogs_fallback(tm
     fake_client.iter_messages = fake_iter_messages
     fake_client.disconnect = AsyncMock()
 
-    monkeypatch.setattr("telegram.combo_chat_scanner._resolve_account1_session_path", AsyncMock(return_value=str(sess_file)))
-    monkeypatch.setattr("telegram.combo_chat_scanner.get_telegram_client", lambda p: fake_client)
+    monkeypatch.setattr("telegram.combo_chat_scanner._get_candidate_session_records", AsyncMock(return_value=[(30, str(sess_file), None)]))
+    monkeypatch.setattr("telegram.combo_chat_scanner.get_telegram_client", lambda *a, **kw: fake_client)
     monkeypatch.setattr("telegram.combo_chat_scanner.safe_disconnect_client", AsyncMock())
 
     try:
@@ -342,14 +342,14 @@ async def test_scan_combo_chat_today_supports_string_session(monkeypatch):
 
     captured = {}
 
-    def fake_get_client(session_path=None, session_string=None):
+    def fake_get_client(session_path=None, session_string=None, **kwargs):
         captured["session_path"] = session_path
         captured["session_string"] = session_string
         return fake_client
 
     monkeypatch.setattr(
-        "telegram.combo_chat_scanner._get_account1_session_record",
-        AsyncMock(return_value=(None, "1BVtsOHoBuTestStringSession")),
+        "telegram.combo_chat_scanner._get_candidate_session_records",
+        AsyncMock(return_value=[(30, None, "1BVtsOHoBuTestStringSession")]),
     )
     monkeypatch.setattr("telegram.combo_chat_scanner.get_telegram_client", fake_get_client)
     monkeypatch.setattr("telegram.combo_chat_scanner.safe_disconnect_client", AsyncMock())
@@ -521,9 +521,9 @@ async def test_scanner_handles_edited_messages_media_caption_and_multi_combo(mon
 
     engine = await create_test_pg_engine()
     await init_db(engine)
-    await ensure_test_account(engine, 1)
+    await ensure_test_account(engine, 30)
     async with get_session(engine) as session:
-        acc = await session.get(Account, 1)
+        acc = await session.get(Account, 30)
         acc.session_name = str(sess1)
         await session.commit()
 
@@ -595,24 +595,17 @@ async def test_scanner_handles_edited_messages_media_caption_and_multi_combo(mon
 
 @pytest.mark.asyncio
 async def test_scanner_recovers_from_flood_wait_and_session_fallback(monkeypatch, tmp_path: Path):
-    """При FloodWaitError или неавторизованной сессии #1 сканер не падает и переключается на резервную сессию."""
+    """При FloodWaitError на сервисном аккаунте #30 сканер выставляет cooldown, не пробивается force=True и восстанавливается после cooldown."""
     _reset_scanner_v2_state()
-    sess1 = tmp_path / "bad_1.session"
-    sess2 = tmp_path / "good_2.session"
-    sess1.write_text("dummy1", encoding="utf-8")
-    sess2.write_text("dummy2", encoding="utf-8")
+    sess30 = tmp_path / "service_30.session"
+    sess30.write_text("dummy30", encoding="utf-8")
 
     engine = await create_test_pg_engine()
     await init_db(engine)
-    await ensure_test_account(engine, 1)
-    await ensure_test_account(engine, 2)
+    await ensure_test_account(engine, 30)
     async with get_session(engine) as session:
-        a1 = await session.get(Account, 1)
-        a1.session_name = str(sess1)
-        a2 = await session.get(Account, 2)
-        a2.role = "superadmin"
-        a2.status = "active"
-        a2.session_name = str(sess2)
+        a30 = await session.get(Account, 30)
+        a30.session_name = str(sess30)
         await session.commit()
 
     class _FloodWaitError(Exception):
@@ -622,7 +615,6 @@ async def test_scanner_recovers_from_flood_wait_and_session_fallback(monkeypatch
 
     _FloodWaitError.__name__ = "FloodWaitError"
 
-    bad_cli = _ScannerTestCli([], authorized=False)
     good_msg = _ScannerTestMsg(
         205,
         "Шайба Пацанский\n1. Пыр\n2. Яд\n3. Финка\n4. Самопал\n5. Яд\n6. Финка\n7. Самопал\n8. Яд\n9. Финка\n10. Пыр",
@@ -639,19 +631,21 @@ async def test_scanner_recovers_from_flood_wait_and_session_fallback(monkeypatch
 
     flood_cli = _FloodThenGoodClient([good_msg], authorized=True)
 
-    def _cli_factory(session_arg="", *args, **kwargs):
-        if "bad_1" in str(session_arg):
-            return bad_cli
-        return flood_cli
-
-    monkeypatch.setattr(scanner, "get_telegram_client", _cli_factory)
+    monkeypatch.setattr(scanner, "get_telegram_client", lambda *a, **kw: flood_cli)
     monkeypatch.setattr(scanner, "safe_disconnect_client", AsyncMock())
 
     try:
         r1 = await scanner.scan_combo_chat_today(engine)
         assert r1["chat_status"] == "flood_wait"
-        assert r1["session_account_id"] == 2
+        assert r1["session_account_id"] == 30
 
+        # force=True не пробивает активный FloodWait
+        r_cd = await scanner.scan_combo_chat_today(engine, force=True)
+        assert r_cd["chat_status"] == "flood_wait"
+        assert r_cd["reason"] == "flood_wait_cooldown"
+
+        # После истечения cooldown сканер успешно восстанавливается
+        scanner._LAST_SEEN_STATE["flood_wait_until"] = 0.0
         r2 = await scanner.scan_combo_chat_today(engine, force=True)
         assert r2["success"] is True
         assert r2["chat_status"] == "ok"
@@ -707,10 +701,12 @@ async def test_e2e_scanner_to_postgres_to_auto_combo_worker_in_sandbox(game_sand
     game_sandbox.secret_combos[(8, "pacansky")] = list(secret_seq)
 
     await ensure_test_account(engine, 1)
+    await ensure_test_account(engine, 30)
     async with get_session(engine) as session:
         acc = await session.get(Account, 1)
         acc.owner_username = "crazy4elovek"
-        acc.session_name = str(sess1)
+        acc30 = await session.get(Account, 30)
+        acc30.session_name = str(sess1)
         session.add(SessionData(account_id=1, access_token=make_mock_jwt(1), refresh_token="ref_sc_1"))
         session.add(BotConfig(account_id=1, auto_boss_enabled=True, boss_auto_melee=True, boss_targets=[]))
         await session.commit()
