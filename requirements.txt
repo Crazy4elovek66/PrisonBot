@@ -22,3 +22,5 @@ pillow==11.3.0
 psutil>=6.0.0
 cryptography==48.0.0
 segno==1.6.6
+alembic>=1.14.0
+boto3>=1.35.0

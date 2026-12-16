@@ -96,7 +96,7 @@ class PlayerSnapshot(Base):
     soap = Column(BigInteger, default=0, nullable=False)
     can_claim_toilet_paper = Column(Boolean, default=False, nullable=False)
     last_business_collect_time = Column(String(100), nullable=True)
-    raw_payload = Column(JSON, nullable=True)
+    raw_payload = Column(JSON(none_as_null=True), nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
 
     account = relationship("Account", back_populates="snapshots")
@@ -121,7 +121,7 @@ class ActionLog(Base):
     endpoint = Column(String(255), nullable=False)
     status_code = Column(Integer, nullable=True)
     success = Column(Boolean, default=True, nullable=False)
-    details = Column(JSON, nullable=True)
+    details = Column(JSON(none_as_null=True), nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
 
     account = relationship("Account", back_populates="action_logs")
@@ -426,6 +426,7 @@ class BossFriendDamageLog(Base):
     __table_args__ = (
         UniqueConstraint("account_id", "boss_session_id", "user_id", name="uq_boss_friend_dmg_session_user"),
         Index("idx_boss_friend_damage_acc_updated", "account_id", desc("updated_at")),
+        Index("idx_boss_friend_damage_acc_created", "account_id", "created_at"),
     )
 
 

@@ -1,3 +1,4 @@
+from collections import OrderedDict
 import asyncio
 import hmac
 import inspect
@@ -10,6 +11,7 @@ from fastapi.responses import JSONResponse, Response
 from fastapi.routing import APIRoute
 
 from bot.handlers import bot_context
+from core.cache_utils import BoundedTTLCache
 from core.config import settings
 from core.database import get_session
 from core.feature_flags import is_feature_enabled, load_feature_flags_config
@@ -41,8 +43,17 @@ ALLOWED_ROUTINE_TARGETS = {
 
 _ping_probe_lock = asyncio.Lock()
 _ping_probe_locks: Dict[int, asyncio.Lock] = {}
-_last_live_player_data: Dict[int, Dict[str, Any]] = {}
-_last_live_biz_data: Dict[int, Dict[str, Any]] = {}
+_last_live_player_data = BoundedTTLCache(maxsize=512, ttl_sec=3600.0)
+_last_live_biz_data = BoundedTTLCache(maxsize=512, ttl_sec=3600.0)
+
+
+def clear_account_deps_caches(account_id: int) -> None:
+    """Очищает per-account кэши в web.deps при остановке или удалении аккаунта."""
+    acc_id = int(account_id)
+    _last_live_player_data.pop(acc_id, None)
+    _last_live_biz_data.pop(acc_id, None)
+    _ping_probe_locks.pop(acc_id, None)
+    _flight_cache.invalidate(account_id=acc_id)
 
 
 def get_ping_probe_lock(account_id: int = 1) -> asyncio.Lock:
@@ -92,21 +103,36 @@ def _schedule_hub_refresh(account_id: int, *slice_names: str) -> None:
 
 class _SingleFlightCache:
     """
-    Потокобезопасный TTL-кэш с дедупликацией параллельных запросов (Single-Flight).
-    Предотвращает перегрузку игрового сервера при одновременных запросах с фронтенда.
+    Потокобезопасный ограниченный TTL-кэш (LRU + maxsize) с дедупликацией параллельных запросов (Single-Flight).
+    Предотвращает перегрузку игрового сервера и неконтролируемый рост памяти.
     """
 
-    def __init__(self):
-        self._cache: Dict[str, tuple[float, Any]] = {}
+    def __init__(self, maxsize: int = 1024, max_locks: int = 1024):
+        self.maxsize = max(64, int(maxsize))
+        self.max_locks = max(64, int(max_locks))
+        self._cache: OrderedDict[str, tuple[float, Any]] = OrderedDict()
         self._locks: Dict[str, asyncio.Lock] = {}
         self._global_lock = asyncio.Lock()
+
+    def _prune_unlocked(self, now: float) -> None:
+        expired = [k for k, (exp, _) in self._cache.items() if now >= exp]
+        for k in expired:
+            self._cache.pop(k, None)
+        while len(self._cache) >= self.maxsize:
+            self._cache.popitem(last=False)
+        if len(self._locks) > self.max_locks:
+            stale_locks = [k for k, lk in self._locks.items() if not lk.locked() and k not in self._cache]
+            for k in stale_locks[: len(self._locks) - self.max_locks]:
+                self._locks.pop(k, None)
 
     async def get_or_set(self, key: str, ttl: float, corofn):
         now = time.time()
         if key in self._cache:
             exp, val = self._cache[key]
             if now < exp:
+                self._cache.move_to_end(key)
                 return val
+            self._cache.pop(key, None)
 
         async with self._global_lock:
             if key not in self._locks:
@@ -118,11 +144,23 @@ class _SingleFlightCache:
             if key in self._cache:
                 exp, val = self._cache[key]
                 if now < exp:
+                    self._cache.move_to_end(key)
                     return val
+                self._cache.pop(key, None)
 
             val = await corofn()
+            if len(self._cache) >= self.maxsize:
+                self._prune_unlocked(now)
             self._cache[key] = (now + ttl, val)
+            self._cache.move_to_end(key)
             return val
+
+    def stats(self) -> Dict[str, Any]:
+        return {
+            "size": len(self._cache),
+            "maxsize": self.maxsize,
+            "locks": len(self._locks),
+        }
 
     def invalidate(self, *prefixes: str, account_id: Optional[int] = None):
         if account_id is not None:

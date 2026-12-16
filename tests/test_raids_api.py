@@ -808,8 +808,13 @@ async def test_web_news_media_range_and_raids_players_endpoint(tmp_path, monkeyp
         ])
         acc_id = acc.id
 
+    from core.runtime_registry import runtime_registry
     orig_engine = bot_context.db_engine
     bot_context.db_engine = engine
+    rt_existing = runtime_registry.get(acc_id, fallback_default=False)
+    orig_rt_engine = getattr(rt_existing, "db_engine", None) if rt_existing is not None else None
+    if rt_existing is not None:
+        rt_existing.db_engine = engine
 
     try:
         transport = ASGITransport(app=app)
@@ -841,6 +846,8 @@ async def test_web_news_media_range_and_raids_players_endpoint(tmp_path, monkeyp
             assert pdata["players"][0]["userId"] == 202
             assert pdata["players"][1]["userId"] == 101
     finally:
+        if rt_existing is not None:
+            rt_existing.db_engine = orig_rt_engine
         news_feed_service.media_dir = orig_media_dir
         bot_context.db_engine = orig_engine
         await dispose_test_pg_engine(engine)

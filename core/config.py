@@ -47,8 +47,10 @@ class Settings(BaseSettings):
 
     # Database Configuration
     DB_URL: str = "postgresql+asyncpg://postgres:postgres@127.0.0.1:5432/prisonbot"
-    DB_POOL_SIZE: int = 10
-    DB_MAX_OVERFLOW: int = 10
+    DB_POOL_SIZE: int = 8
+    DB_MAX_OVERFLOW: int = 12
+    DB_STATEMENT_TIMEOUT_MS: int = 15000
+    MAINTENANCE_DELETE_BATCH_SIZE: int = 1000
     DB_POOL_TIMEOUT: int = Field(
         default=30,
         validation_alias=AliasChoices("DB_POOL_TIMEOUT", "DB_POOL_TIMEOUT_SEC"),
@@ -249,6 +251,16 @@ class Settings(BaseSettings):
 
     # Diagnostic Snapshot I/O Timeout
     SNAPSHOT_IO_TIMEOUT_SEC: int = 15
+
+    # S3-Compatible Off-Site PostgreSQL Backups (optional)
+    S3_BACKUP_ENDPOINT_URL: str = ""
+    S3_BACKUP_BUCKET: str = ""
+    S3_BACKUP_REGION: str = "ru-central1"
+    S3_BACKUP_ACCESS_KEY_ID: str = ""
+    S3_BACKUP_SECRET_ACCESS_KEY: str = ""
+    S3_BACKUP_PREFIX: str = "prisonbot/pg-backups"
+    S3_BACKUP_RETENTION_DAYS: int = 14
+    S3_BACKUP_ENCRYPT: bool = True
 
     # Graceful Shutdown & Server Health Probe Deadlines
     GRACEFUL_SHUTDOWN_TIMEOUT_SEC: int = 25

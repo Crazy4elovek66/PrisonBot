@@ -25,8 +25,8 @@ def test_db_pool_config_defaults_and_env_override(monkeypatch):
         monkeypatch.delenv(key, raising=False)
 
     s_default = Settings(_env_file=None)
-    assert s_default.DB_POOL_SIZE == 10
-    assert s_default.DB_MAX_OVERFLOW == 10
+    assert s_default.DB_POOL_SIZE == 8
+    assert s_default.DB_MAX_OVERFLOW == 12
     assert s_default.DB_POOL_TIMEOUT == 30
     assert s_default.DB_POOL_RECYCLE == 1800
     assert s_default.DB_POOL_PRE_PING is True

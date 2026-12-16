@@ -28,6 +28,19 @@ CLOTHING_ZONES = range(1, 9)
 DEFAULT_SYNC_INTERVAL_HOURS = 6.0
 
 
+def _read_json_sync(path: Path) -> Any:
+    if not path.exists():
+        return None
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def _atomic_write_json_sync(path: Path, payload: Any, *, indent: Optional[int] = None) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = path.with_name(f"{path.name}.tmp.{os.getpid()}")
+    tmp_path.write_text(json.dumps(payload, ensure_ascii=False, indent=indent), encoding="utf-8")
+    os.replace(str(tmp_path), str(path))
+
+
 def _extract_items(payload: Any, *keys: str) -> List[Dict[str, Any]]:
     if isinstance(payload, list):
         return [x for x in payload if isinstance(x, dict)]
@@ -223,13 +236,12 @@ class CatalogSyncService:
                 fetcher = _http_fetch
 
             existing: Dict[str, Any] = {}
-            if self.cache_path.exists():
-                try:
-                    loaded = json.loads(self.cache_path.read_text(encoding="utf-8"))
-                    if isinstance(loaded, dict):
-                        existing = loaded
-                except Exception as exc:
-                    logger.warning("Не удалось прочитать текущий каталог %s: %s", self.cache_path, exc)
+            try:
+                loaded = await asyncio.to_thread(_read_json_sync, self.cache_path)
+                if isinstance(loaded, dict):
+                    existing = loaded
+            except Exception as exc:
+                logger.warning("Не удалось прочитать текущий каталог %s: %s", self.cache_path, exc)
 
             t_by_id: Dict[int, Dict[str, Any]] = {
                 int(x["id"]): x
@@ -307,10 +319,7 @@ class CatalogSyncService:
             if existing.get("etag"):
                 merged_payload["etag"] = existing["etag"]
 
-            self.cache_path.parent.mkdir(parents=True, exist_ok=True)
-            tmp_path = self.cache_path.with_suffix(".json.tmp")
-            tmp_path.write_text(json.dumps(merged_payload, ensure_ascii=False), encoding="utf-8")
-            os.replace(tmp_path, self.cache_path)
+            await asyncio.to_thread(_atomic_write_json_sync, self.cache_path, merged_payload)
 
             self.invalidate_runtime_caches()
             self.last_sync_at = now_iso
@@ -357,15 +366,14 @@ class CatalogSyncService:
         news_posts_count = 0
 
         existing_list: List[Dict[str, Any]] = []
-        if boss_path.exists():
-            try:
-                loaded = json.loads(boss_path.read_text(encoding="utf-8"))
-                if isinstance(loaded, list):
-                    existing_list = [dict(b) for b in loaded if isinstance(b, dict) and b.get("id") is not None]
-            except Exception as exc:
-                warnings.append(f"bosses_catalog_read: {exc}")
-                logger.warning("[CATALOG_SYNC] Ошибка чтения каталога боссов: %s", exc)
-                existing_list = []
+        try:
+            loaded = await asyncio.to_thread(_read_json_sync, boss_path)
+            if isinstance(loaded, list):
+                existing_list = [dict(b) for b in loaded if isinstance(b, dict) and b.get("id") is not None]
+        except Exception as exc:
+            warnings.append(f"bosses_catalog_read: {exc}")
+            logger.warning("[CATALOG_SYNC] Ошибка чтения каталога боссов: %s", exc)
+            existing_list = []
         by_id: Dict[int, Dict[str, Any]] = {int(b["id"]): b for b in existing_list}
         by_name: Dict[str, int] = {
             str(b.get("name") or "").strip().lower(): int(b["id"])
@@ -468,10 +476,7 @@ class CatalogSyncService:
 
         if bosses_added > 0 or bosses_updated > 0 or modes_updated > 0:
             merged_out = sorted(by_id.values(), key=lambda x: (int(x.get("categoryId") or 1), int(x["sortOrder"]) if x.get("sortOrder") is not None else 999, int(x.get("id") or 0)))
-            boss_path.parent.mkdir(parents=True, exist_ok=True)
-            tmp_b = boss_path.with_suffix(".json.tmp")
-            tmp_b.write_text(json.dumps(merged_out, ensure_ascii=False, indent=2), encoding="utf-8")
-            os.replace(str(tmp_b), str(boss_path))
+            await asyncio.to_thread(_atomic_write_json_sync, boss_path, merged_out, indent=2)
 
         cos_res: Dict[str, Any] = {}
         if client_found:

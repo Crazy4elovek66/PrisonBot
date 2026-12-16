@@ -88,6 +88,8 @@ def _normalize_snapshot_payload(snapshot_data: Dict[str, Any]) -> Dict[str, Any]
     data = snapshot_data if isinstance(snapshot_data, dict) else {}
     currencies = data.get("currencies") if isinstance(data.get("currencies"), dict) else {}
     raw_payload = data.get("raw_payload") if "raw_payload" in data else (data if data else None)
+    if raw_payload in (None, "", "null", {}):
+        raw_payload = None
     return {
         "level": int(data.get("level", 0) or 0),
         "authority": int(data.get("authority", 0) or 0),

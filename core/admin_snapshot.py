@@ -55,6 +55,73 @@ _DSN_PASS_RE = re.compile(r"(postgresql(?:\+\w+)?://[^:\s]+:)[^@\s]+(@)", re.IGN
 _JWT_RE = re.compile(r"eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}")
 
 
+def collect_memory_diagnostics() -> Dict[str, Any]:
+    """Собирает компактную телеметрию памяти процесса, размеров кэшей и пула соединений БД."""
+    rss_mb = 0.0
+    try:
+        import psutil
+        rss_mb = round(psutil.Process().memory_info().rss / (1024.0 * 1024.0), 2)
+    except Exception:
+        try:
+            import resource
+            import sys
+            ru = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+            # На macOS ru_maxrss в байтах, на Linux — в КБ
+            rss_mb = round(ru / (1024.0 * 1024.0) if sys.platform == "darwin" else ru / 1024.0, 2)
+        except Exception:
+            rss_mb = 0.0
+
+    active_runtimes = 0
+    try:
+        from core.runtime_registry import runtime_registry
+        active_runtimes = len(runtime_registry.all_runtimes())
+    except Exception:
+        pass
+
+    caches: Dict[str, Any] = {}
+    try:
+        from web.deps import _flight_cache, _last_live_biz_data, _last_live_player_data
+        caches["single_flight_cache"] = _flight_cache.stats()
+        caches["last_live_player_data"] = len(_last_live_player_data)
+        caches["last_live_biz_data"] = len(_last_live_biz_data)
+    except Exception:
+        pass
+    try:
+        from workers.boss.summon import _INSUFFICIENT_FUNDS_COOLDOWN, _TEMP_BUY_COOLDOWN
+        caches["temp_buy_cooldown"] = len(_TEMP_BUY_COOLDOWN)
+        caches["insufficient_funds_cooldown"] = len(_INSUFFICIENT_FUNDS_COOLDOWN)
+    except Exception:
+        pass
+    try:
+        from core.state_hub import state_hub
+        caches["state_hub_accounts"] = len(getattr(state_hub, "_slices", {}))
+    except Exception:
+        pass
+
+    db_pool: Dict[str, Any] = {"pool_type": "unknown", "size": 0, "checkedin": 0, "checkedout": 0, "overflow": 0}
+    try:
+        eng = get_engine()
+        pool = getattr(eng, "pool", None)
+        if pool is not None:
+            db_pool["pool_type"] = type(pool).__name__
+            for attr in ("size", "checkedin", "checkedout", "overflow"):
+                fn = getattr(pool, attr, None)
+                if callable(fn):
+                    try:
+                        db_pool[attr] = int(fn())
+                    except Exception:
+                        pass
+    except Exception:
+        pass
+
+    return {
+        "rss_mb": rss_mb,
+        "active_runtimes": active_runtimes,
+        "caches": caches,
+        "db_pool": db_pool,
+    }
+
+
 def translate_boss_mode_ru(mode: Optional[str]) -> str:
     raw = str(mode or "").strip()
     if not raw:
@@ -591,6 +658,21 @@ async def build_admin_diagnostic_snapshot_md(
                 f"| {s.get('service_name', '-')} | {s.get('process_count', 1)} | {s.get('status', 'running')} | "
                 f"{s.get('cpu_percent', 0)}% | {s.get('ram_mb', 0)} МБ ({s.get('ram_percent', 0)}%) |"
             )
+    lines.append("")
+
+    mem_diag = collect_memory_diagnostics()
+    lines.append("## 2b. Диагностика памяти и пула БД (`memory_diagnostics`)")
+    lines.append(
+        f"- RSS процесса: `{mem_diag['rss_mb']} МБ`, активных рантаймов: `{mem_diag['active_runtimes']}`"
+    )
+    lines.append(
+        f"- Пул БД (`{mem_diag['db_pool'].get('pool_type', '-')}`): "
+        f"size=`{mem_diag['db_pool'].get('size', 0)}`, "
+        f"checkedin=`{mem_diag['db_pool'].get('checkedin', 0)}`, "
+        f"checkedout=`{mem_diag['db_pool'].get('checkedout', 0)}`, "
+        f"overflow=`{mem_diag['db_pool'].get('overflow', 0)}`"
+    )
+    lines.append(f"- Кэши в памяти: `{mem_diag['caches']}`")
     lines.append("")
 
     lines.append("## 3. Общая база игроков и аккаунты платформы")

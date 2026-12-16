@@ -79,9 +79,11 @@ def _build_pg_connect_args(url: str, connect_args: Optional[Dict[str, Any]] = No
     is_pg = is_postgres_url(url)
     default_ca: Dict[str, Any] = {}
     if is_pg:
+        stmt_ms = int(getattr(settings, "DB_STATEMENT_TIMEOUT_MS", 15000) or 15000)
+        default_ca["command_timeout"] = max(5.0, float(stmt_ms) / 1000.0 + 5.0)
         default_ca["server_settings"] = {
             "idle_in_transaction_session_timeout": str(int(getattr(settings, "DB_IDLE_IN_TRANSACTION_TIMEOUT_MS", 15000))),
-            "statement_timeout": str(int(getattr(settings, "DB_STATEMENT_TIMEOUT_MS", 20000))),
+            "statement_timeout": str(stmt_ms),
             "lock_timeout": str(int(getattr(settings, "DB_LOCK_TIMEOUT_MS", 5000))),
         }
     if connect_args is None:

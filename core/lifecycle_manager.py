@@ -341,6 +341,21 @@ class AccountLifecycleManager:
             invalidate_master_enter_cache(acc_id)
         except Exception:
             pass
+        try:
+            from core.db.snapshots_repo import clear_last_known_resources
+            clear_last_known_resources(acc_id)
+        except Exception:
+            pass
+        try:
+            from workers.boss.summon import clear_account_boss_cooldowns
+            clear_account_boss_cooldowns(acc_id)
+        except Exception:
+            pass
+        try:
+            from web.deps import clear_account_deps_caches
+            clear_account_deps_caches(acc_id)
+        except Exception:
+            pass
         if self.state_hub is not None and hasattr(self.state_hub, "invalidate_account"):
             try:
                 self.state_hub.invalidate_account(acc_id)

@@ -35,13 +35,24 @@ from workers.boss.formatting import (
 )
 from workers.routine_worker import parse_iso_utc
 
+from core.cache_utils import BoundedTTLCache
+
 logger = logging.getLogger("workers.boss_worker")
 
-_TEMP_BUY_COOLDOWN: Dict[Tuple[int, int], float] = {}
 TEMP_BUY_COOLDOWN_SEC = 90.0
+_TEMP_BUY_COOLDOWN = BoundedTTLCache(maxsize=1024, ttl_sec=TEMP_BUY_COOLDOWN_SEC)
 _GUILD_REQUIRED_BOSS_MODES: Set[Tuple[int, str]] = set()
-_INSUFFICIENT_FUNDS_COOLDOWN: Dict[Tuple[int, int, str], Dict[str, Any]] = {}
 INSUFFICIENT_FUNDS_COOLDOWN_SEC = 300.0
+_INSUFFICIENT_FUNDS_COOLDOWN = BoundedTTLCache(maxsize=1024, ttl_sec=INSUFFICIENT_FUNDS_COOLDOWN_SEC)
+
+
+def clear_account_boss_cooldowns(account_id: int) -> None:
+    """Очищает кэши кулдаунов покупки ключей и клановых ограничений для account_id."""
+    acc_id = int(account_id)
+    _TEMP_BUY_COOLDOWN.clear_account(acc_id)
+    _INSUFFICIENT_FUNDS_COOLDOWN.clear_account(acc_id)
+    for k in [item for item in _GUILD_REQUIRED_BOSS_MODES if item[0] == acc_id]:
+        _GUILD_REQUIRED_BOSS_MODES.discard(k)
 
 
 class BossSummonMixin:

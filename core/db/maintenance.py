@@ -1,8 +1,10 @@
+import asyncio
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Optional
 from sqlalchemy import and_, delete, func, or_, select, text, update
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from core.config import settings
 from core.db.engine import get_engine, get_session
 from core.models import ActionLog, PlayerSnapshot, SystemMetricsHistory, TrackedCandidate
 
@@ -53,30 +55,59 @@ async def prune_old_records(
     engine: Optional[AsyncEngine] = None,
     snapshot_days: int = 30,
     action_log_days: int = 14,
-    batch_size: int = 1000,
+    batch_size: Optional[int] = None,
     full_res_hours: int = 48,
     stale_candidate_days: int = 90,
 ) -> Dict[str, int]:
     """
     Многоуровневая оптимизация и ретенция таблиц БД:
     - PlayerSnapshot:
-      * очищает тяжелый raw_payload у всех исторических строк (кроме последней по аккаунту);
+      * очищает тяжелый raw_payload у всех исторических строк (кроме последней по аккаунту)
+        и нормализует исторический JSON 'null' -> SQL NULL батчами;
       * <= 48ч: сохраняет 100% снимков;
       * 48ч..30д: почасовой даунсэмплинг (1 последний снимок в час на аккаунт);
       * > 30д: удаляет устаревшие снимки (всегда сохраняя самый последний снимок аккаунта).
-    - ActionLog: хранит минимум 7 дней (по умолчанию 14 дней), удаляет только более старые записи.
+    - ActionLog: хранит минимум 7 дней (по умолчанию 14 дней), удаляет батчами только более старые записи.
     """
+    eff_batch = max(1, int(batch_size if batch_size is not None else getattr(settings, "MAINTENANCE_DELETE_BATCH_SIZE", 1000) or 1000))
     now_utc = datetime.utcnow()
     full_res_cutoff = now_utc - timedelta(hours=max(1, int(full_res_hours)))
     max_age_cutoff = now_utc - timedelta(days=max(3, int(snapshot_days)))
     log_cutoff = now_utc - timedelta(days=max(7, int(action_log_days)))
 
     raw_cleared = 0
+    json_null_cleared = 0
     downsampled = 0
     deleted_old = 0
     deleted_logs = 0
 
-    # 1. Находим самый свежий снимок (по created_at, id) на каждый аккаунт и очищаем raw_payload у остальных
+    # 1a. Батчевая нормализация исторических строк с JSON 'null' -> SQL NULL (включая последний снимок)
+    while True:
+        async with get_session(engine) as session:
+            null_ids = (
+                await session.execute(
+                    text(
+                        "SELECT id FROM player_snapshots "
+                        "WHERE raw_payload IS NOT NULL AND raw_payload::text = 'null' "
+                        "LIMIT :lim"
+                    ),
+                    {"lim": eff_batch},
+                )
+            ).scalars().all()
+            if not null_ids:
+                break
+            upd_null = await session.execute(
+                update(PlayerSnapshot)
+                .where(PlayerSnapshot.id.in_(list(null_ids)))
+                .values(raw_payload=None)
+            )
+            await session.commit()
+            json_null_cleared += int(upd_null.rowcount or len(null_ids))
+            if len(null_ids) < eff_batch:
+                break
+        await asyncio.sleep(0.05)
+
+    # 1b. Находим самый свежий снимок (по created_at, id) на каждый аккаунт и очищаем raw_payload у остальных
     latest_id_by_acc: Dict[int, int] = {}
     async with get_session(engine) as session:
         acc_rows = (
@@ -139,12 +170,13 @@ async def prune_old_records(
                 ids_to_downsample.append(prev_id)
             last_in_bucket[bucket] = int(snap_id)
 
-    for idx in range(0, len(ids_to_downsample), batch_size):
-        chunk = ids_to_downsample[idx : idx + batch_size]
+    for idx in range(0, len(ids_to_downsample), eff_batch):
+        chunk = ids_to_downsample[idx : idx + eff_batch]
         async with get_session(engine) as session:
             res = await session.execute(delete(PlayerSnapshot).where(PlayerSnapshot.id.in_(chunk)))
             await session.commit()
             downsampled += int(res.rowcount or len(chunk))
+        await asyncio.sleep(0.05)
 
     # 3. Удаление снимков старше max_age_cutoff (кроме самого последнего снимка каждого аккаунта)
     while True:
@@ -152,14 +184,15 @@ async def prune_old_records(
             stmt = select(PlayerSnapshot.id).where(PlayerSnapshot.created_at < max_age_cutoff)
             if protected_ids:
                 stmt = stmt.where(PlayerSnapshot.id.notin_(list(protected_ids)))
-            ids = (await session.execute(stmt.limit(batch_size))).scalars().all()
+            ids = (await session.execute(stmt.limit(eff_batch))).scalars().all()
             if not ids:
                 break
             res = await session.execute(delete(PlayerSnapshot).where(PlayerSnapshot.id.in_(ids)))
             await session.commit()
             deleted_old += int(res.rowcount or len(ids))
-            if len(ids) < batch_size:
+            if len(ids) < eff_batch:
                 break
+        await asyncio.sleep(0.05)
 
     # 4. Бережная очистка ActionLog (>= 7 дней)
     while True:
@@ -168,7 +201,7 @@ async def prune_old_records(
                 await session.execute(
                     select(ActionLog.id)
                     .where(ActionLog.created_at < log_cutoff)
-                    .limit(batch_size)
+                    .limit(eff_batch)
                 )
             ).scalars().all()
             if not ids:
@@ -176,8 +209,9 @@ async def prune_old_records(
             res = await session.execute(delete(ActionLog).where(ActionLog.id.in_(ids)))
             await session.commit()
             deleted_logs += int(res.rowcount or len(ids))
-            if len(ids) < batch_size:
+            if len(ids) < eff_batch:
                 break
+        await asyncio.sleep(0.05)
 
     # 5. Очистка заброшенных кандидатов старше stale_candidate_days (по умолчанию 90 дней)
     candidate_cutoff = now_utc - timedelta(days=max(1, int(stale_candidate_days)))
@@ -196,7 +230,7 @@ async def prune_old_records(
                             ),
                         )
                     )
-                    .limit(batch_size)
+                    .limit(eff_batch)
                 )
             ).scalars().all()
             if not c_ids:
@@ -204,19 +238,33 @@ async def prune_old_records(
             res = await session.execute(delete(TrackedCandidate).where(TrackedCandidate.id.in_(c_ids)))
             await session.commit()
             deleted_candidates += int(res.rowcount or len(c_ids))
-            if len(c_ids) < batch_size:
+            if len(c_ids) < eff_batch:
                 break
+        await asyncio.sleep(0.05)
 
-    # 6. Очистка истории системных метрик старше 48 часов
+    # 6. Очистка истории системных метрик старше 48 часов (батчами)
     metrics_cutoff = datetime.now(timezone.utc) - timedelta(hours=48) if "timezone" in globals() else now_utc - timedelta(hours=48)
     deleted_metrics = 0
     try:
-        async with get_session(engine) as session:
-            m_res = await session.execute(
-                delete(SystemMetricsHistory).where(SystemMetricsHistory.recorded_at < metrics_cutoff)
-            )
-            await session.commit()
-            deleted_metrics = int(m_res.rowcount or 0)
+        while True:
+            async with get_session(engine) as session:
+                m_ids = (
+                    await session.execute(
+                        select(SystemMetricsHistory.id)
+                        .where(SystemMetricsHistory.recorded_at < metrics_cutoff)
+                        .limit(eff_batch)
+                    )
+                ).scalars().all()
+                if not m_ids:
+                    break
+                m_res = await session.execute(
+                    delete(SystemMetricsHistory).where(SystemMetricsHistory.id.in_(m_ids))
+                )
+                await session.commit()
+                deleted_metrics += int(m_res.rowcount or len(m_ids))
+                if len(m_ids) < eff_batch:
+                    break
+            await asyncio.sleep(0.05)
     except Exception:
         pass
 
@@ -230,6 +278,7 @@ async def prune_old_records(
     return {
         "snapshots": downsampled + deleted_old,
         "snapshots_raw_cleared": raw_cleared,
+        "snapshots_json_null_cleared": json_null_cleared,
         "snapshots_downsampled": downsampled,
         "snapshots_deleted_old": deleted_old,
         "action_logs": deleted_logs,
