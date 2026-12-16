@@ -3,6 +3,7 @@ import copy
 import hashlib
 import json
 import logging
+import secrets
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -148,6 +149,8 @@ class LiveStateHub:
 
     def __init__(self) -> None:
         self._slices: Dict[int, Dict[str, SliceEntry]] = {}
+        self._slice_versions: Dict[Tuple[int, str], int] = {}
+        self._hub_epoch: str = secrets.token_hex(6)
         self._subscribers: Dict[int, Set[asyncio.Queue]] = {}
         self._in_flight: Dict[str, asyncio.Task] = {}
         self._versions_global: Dict[int, int] = {}
@@ -187,6 +190,7 @@ class LiveStateHub:
         """Очищает кэш срезов (используется при сбросе состояния в тестах или смене аккаунта)."""
         if account_id is None:
             self._slices.clear()
+            self._slice_versions.clear()
             self._versions_global.clear()
             self._preset_runs.clear()
             self._domain_revisions.clear()
@@ -204,6 +208,8 @@ class LiveStateHub:
         """Полностью удаляет кэш аккаунта и закрывает его активные SSE-подписки."""
         acc_id = int(account_id)
         self.clear(acc_id)
+        for k in [key for key in self._slice_versions if key[0] == acc_id]:
+            self._slice_versions.pop(k, None)
         subs = self._subscribers.pop(acc_id, None) or set()
         for q in list(subs):
             for item in ({"event": "account_deleted", "data": {"account_id": acc_id}}, None):
@@ -309,6 +315,7 @@ class LiveStateHub:
         return {
             "type": "snapshot",
             "accountId": account_id,
+            "hub_epoch": self._hub_epoch,
             "server_now_ts": self._server_now_ts(),
             "versions": {k: e.version for k, e in acc_slices.items()},
             "revisions": self.get_domain_revisions(account_id),
@@ -327,6 +334,7 @@ class LiveStateHub:
                 updated_at[name] = entry.updated_at
         return {
             "accountId": account_id,
+            "hub_epoch": self._hub_epoch,
             "server_now_ts": self._server_now_ts(),
             "versions": {k: e.version for k, e in acc_slices.items()},
             "updatedAt": updated_at,
@@ -377,7 +385,11 @@ class LiveStateHub:
                 except Exception:
                     pass
 
-        new_version = (existing.version + 1) if existing is not None else 1
+        prev_version = int(self._slice_versions.get((account_id, slice_name), 0) or 0)
+        if existing is not None:
+            prev_version = max(prev_version, int(existing.version or 0))
+        new_version = prev_version + 1
+        self._slice_versions[(account_id, slice_name)] = new_version
         entry = SliceEntry(
             name=slice_name,
             data=copy.deepcopy(data),
@@ -393,6 +405,7 @@ class LiveStateHub:
             {
                 "type": "slice_update",
                 "accountId": account_id,
+                "hub_epoch": self._hub_epoch,
                 "slice": slice_name,
                 "version": entry.version,
                 "updatedAt": entry.updated_at,

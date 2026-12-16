@@ -17,6 +17,7 @@ from sqlalchemy import delete, func, select, update
 from client.api.raids import RaidsAPI
 from core.database import get_engine, get_or_create_config, get_session, save_player_snapshot
 from core.drop_parser import CURRENCY_LABELS, DropParser
+from core.runtime_registry import get_account_runtime
 from core.server_health import is_client_closed_error, log_upstream_exception
 from core.models import (
     Account,
@@ -1106,10 +1107,13 @@ async def action_upgrade_talent(payload: Dict[str, Any] = Body(...), account_id:
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.get("/collections")
-async def get_collections(user_id: Optional[int] = Query(None), account_id: int = 1) -> Dict[str, Any]:
-    """Получение коллекций игрока (справочник, прогресс и нычки)."""
-    player_api = get_runtime(account_id).player_api
+async def _fetch_collections_for_account(account_id: int, user_id: Optional[int] = None) -> Dict[str, Any]:
+    """Чистая сервисная функция получения/сборки коллекций строго для указанного account_id."""
+    acc_id = int(account_id)
+    rt = get_account_runtime(acc_id, fallback_default=False)
+    player_api = getattr(rt, "player_api", None) if rt is not None else None
+    if player_api is None and acc_id == 1:
+        player_api = getattr(get_runtime(1), "player_api", None)
     if not player_api:
         raise HTTPException(status_code=503, detail="PlayerAPI not available")
     uid = user_id or 0
@@ -1260,13 +1264,18 @@ async def get_collections(user_id: Optional[int] = Query(None), account_id: int 
             "collections": parsed_prisons,
             "stashes": stashes,
             "stashItems": stash_items,
-            "raw": res,
         }
     except Exception as e:
         log_upstream_exception(logger, "Error fetching collections: %s", e)
         if is_client_closed_error(e):
             raise HTTPException(status_code=503, detail="Аккаунт перезапускается, повторите запрос.")
         raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/collections")
+async def get_collections(user_id: Optional[int] = Query(None), account_id: int = 1) -> Dict[str, Any]:
+    """Получение коллекций игрока (справочник, прогресс и нычки)."""
+    return await _fetch_collections_for_account(account_id=account_id, user_id=user_id)
 
 
 @router.get("/live/collections")
@@ -1282,7 +1291,7 @@ async def get_live_collections(
         warm = hub.get_slice(account_id, "collections", max_age_seconds=180.0, source_tag=tag)
         if warm is not None:
             return warm.data
-    res = await get_collections(user_id=user_id)
+    res = await _fetch_collections_for_account(account_id=account_id, user_id=user_id)
     if user_id is None and isinstance(res, dict):
         hub.update_slice(account_id, "collections", res, source_tag=tag)
     return res

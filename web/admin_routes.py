@@ -665,17 +665,31 @@ async def run_admin_module_now(
     if not defn:
         raise HTTPException(status_code=404, detail=f"Неизвестный модуль: {module_key}")
 
-    rt = module_registry.get_runtime(defn.key)
+    from core.runtime_registry import runtime_registry
+
+    acc_rt = runtime_registry.get(account_id, fallback_default=False)
+    if acc_rt is None:
+        raise HTTPException(status_code=404, detail=f"Рантайм аккаунта #{account_id} не найден или остановлен")
+
+    target_registry = getattr(acc_rt, "module_registry", None) or module_registry
+    rt = target_registry.get_runtime(defn.key, account_id=account_id)
     if rt.get("is_running"):
         raise HTTPException(status_code=409, detail=f"Модуль '{defn.name}' уже выполняется")
 
-    worker = getattr(bot_context, defn.worker_attr, None) if defn.worker_attr else None
+    worker = getattr(acc_rt, defn.worker_attr, None) if defn.worker_attr else None
     if worker is None:
-        raise HTTPException(status_code=503, detail=f"Воркер '{defn.key}' недоступен в текущем процессе")
+        raise HTTPException(status_code=409, detail=f"Воркер '{defn.key}' недоступен для аккаунта #{account_id}")
+
+    worker_acc_id = getattr(worker, "account_id", None)
+    if worker_acc_id is not None and int(worker_acc_id) != int(account_id):
+        raise HTTPException(
+            status_code=409,
+            detail=f"Конфликт изоляции воркера: ожидался account_id={account_id}, получен {worker_acc_id}",
+        )
 
     engine = _get_engine()
     asyncio.create_task(
-        module_registry.run_managed(
+        target_registry.run_managed(
             defn.key,
             worker.run_cycle,
             account_id=account_id,

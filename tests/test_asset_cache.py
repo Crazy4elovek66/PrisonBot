@@ -98,7 +98,7 @@ async def test_concurrent_fetch_deduplication(tmp_path):
 async def test_proxy_returns_x_accel_redirect_when_configured(tmp_path, monkeypatch):
     from fastapi.testclient import TestClient
     from web.app import create_app
-    import web.routes as routes_mod
+    import web.routers.assets as assets_mod
 
     mgr = AssetCacheManager(
         cache_dir=tmp_path,
@@ -108,7 +108,7 @@ async def test_proxy_returns_x_accel_redirect_when_configured(tmp_path, monkeypa
     )
     asset_rel = "assets/PrisonV3/Clotch/test_accel.webp"
     await mgr.atomic_write(asset_rel, b"WEBP_ACCEL")
-    monkeypatch.setattr(routes_mod, "get_asset_cache_manager", lambda: mgr)
+    monkeypatch.setattr(assets_mod, "get_asset_cache_manager", lambda: mgr)
 
     app = create_app()
     client = TestClient(app)
@@ -205,10 +205,10 @@ def test_python_and_js_sha256_hash_parity():
 async def test_direct_assets_cache_endpoint_hit_miss_and_validation(tmp_path, monkeypatch):
     from fastapi.testclient import TestClient
     from web.app import create_app
-    import web.routes as routes_mod
+    import web.routers.assets as assets_mod
 
     mgr = AssetCacheManager(cache_dir=tmp_path, max_mb=10, min_free_gb=0.0)
-    monkeypatch.setattr(routes_mod, "get_asset_cache_manager", lambda: mgr)
+    monkeypatch.setattr(assets_mod, "get_asset_cache_manager", lambda: mgr)
 
     rel = "assets/PrisonV3/Clotch/Mafia/C/C_Zone1Mafia.png"
     fname = asset_cache_filename(rel)
@@ -216,7 +216,7 @@ async def test_direct_assets_cache_endpoint_hit_miss_and_validation(tmp_path, mo
     async def _fake_fetch(_):
         return b"CDN_PNG_BYTES", "image/png", True
 
-    monkeypatch.setattr(routes_mod, "_fetch_asset_from_cdn", _fake_fetch)
+    monkeypatch.setattr(assets_mod, "_fetch_asset_from_cdn", _fake_fetch)
 
     app = create_app()
     client = TestClient(app)
@@ -287,12 +287,13 @@ def test_room_thumbnails_catalog_and_webp_thumb_proxy(tmp_path, monkeypatch):
     big_png = buf.getvalue()
 
     mgr = AssetCacheManager(cache_dir=tmp_path, max_mb=50, min_free_gb=0.0, nginx_accel_prefix="")
-    monkeypatch.setattr(routes_mod, "_ASSET_CACHE_MANAGER", mgr)
+    import web.routers.assets as assets_mod
+    monkeypatch.setattr(assets_mod, "_ASSET_CACHE_MANAGER", mgr)
 
     async def _fake_fetch(_):
         return big_png, "image/png", True
 
-    monkeypatch.setattr(routes_mod, "_fetch_asset_from_cdn", _fake_fetch)
+    monkeypatch.setattr(assets_mod, "_fetch_asset_from_cdn", _fake_fetch)
 
     client = TestClient(create_app())
     r1 = client.get("/api/v1/assets/proxy?path=assets/PrisonV3/RoomCameraUrl/99/1.png&thumb=1")
@@ -309,7 +310,7 @@ def test_room_thumbnails_catalog_and_webp_thumb_proxy(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_root_assets_default_avatar_poker_400_and_fartovy_open_boxes(monkeypatch):
+async def test_root_assets_default_avatar_poker_400_and_fartovy_open_boxes(tmp_path, monkeypatch):
     """
     Блок 6:
     1) GET /assets/avatars/default.png не падает с TypeError/500.
@@ -325,8 +326,11 @@ async def test_root_assets_default_avatar_poker_400_and_fartovy_open_boxes(monke
     from web.routers.games import router as games_router
     from workers.fartovy_worker import FartovyWorker
 
-    # 1. /assets/avatars/default.png
-    monkeypatch.setattr("web.routers.assets._fetch_asset_from_cdn", AsyncMock(return_value=(None, None)))
+    # 1. /assets/avatars/default.png (изолировано от внешней сети и реального кэша)
+    from core.asset_cache import AssetCacheManager
+    import web.routers.assets as assets_mod
+    monkeypatch.setattr(assets_mod, "_ASSET_CACHE_MANAGER", AssetCacheManager(cache_dir=tmp_path, max_mb=10, min_free_gb=0.0))
+    monkeypatch.setattr(assets_mod, "_fetch_asset_from_cdn", AsyncMock(return_value=(b"", "image/png", False)))
     app = create_app()
     with TestClient(app) as client:
         r_av = client.get("/assets/avatars/default.png")

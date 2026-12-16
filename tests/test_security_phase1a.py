@@ -282,7 +282,7 @@ def test_asset_proxy_local_icon_negative_cache_and_rate_limit(monkeypatch):
                 calls["count"] += 1
                 return FakeResp()
 
-        monkeypatch.setattr("web.routes._get_asset_client", lambda: FakeClient())
+        monkeypatch.setattr("web.routers.assets._get_asset_client", lambda: FakeClient())
         r1 = client.get("/api/v1/assets/proxy?path=assets/nonexistent_test_sprite_404.png")
         r2 = client.get("/api/v1/assets/proxy?path=assets/nonexistent_test_sprite_404.png")
         assert r1.status_code == 200

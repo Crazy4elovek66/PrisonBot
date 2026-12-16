@@ -206,16 +206,16 @@ async def test_friend_outreach_5000_limit_400_sets_global_cooldown():
 
 
 @pytest.mark.asyncio
-async def test_catalog_sync_clothing_zones_1_to_8():
-    """CATALOG_SYNC запрашивает строго зоны одежды 1..8 (без 9..12)."""
+async def test_catalog_sync_clothing_zones_1_to_8(tmp_path):
+    """CATALOG_SYNC запрашивает строго зоны одежды 1..8 (без 9..12) без перезаписи рабочего storage/."""
     assert list(CLOTHING_ZONES) == [1, 2, 3, 4, 5, 6, 7, 8]
     requested: list[str] = []
 
     async def _fake_fetcher(url: str):
         requested.append(url)
-        return []
+        return [{"id": 1, "name": "Test"}]
 
-    mgr = CatalogSyncService()
+    mgr = CatalogSyncService(cache_path=tmp_path / "tattoo_clothing_cache.json")
     res = await mgr.sync_catalog(fetcher=_fake_fetcher)
     assert res.get("status") in ("ok", "partial")
     clothing_urls = [u for u in requested if "/api/clothing/by-zone" in u]

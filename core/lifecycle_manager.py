@@ -245,8 +245,10 @@ class AccountLifecycleManager:
             social_interval_minutes=settings.SOCIAL_INTERVAL_MINUTES,
             status_guard_interval_minutes=sg_interval,
         )
-        if bool(getattr(cfg_boot, "is_paused", False)):
+        is_cfg_paused = bool(getattr(cfg_boot, "is_paused", False))
+        if is_cfg_paused:
             controller.pause()
+            pause_account_jobs(self.scheduler, acc.id)
             self._paused_accounts[acc.id] = True
         if self.db_engine is not None:
             register_global_maintenance_job(self.scheduler, self.db_engine)
@@ -316,11 +318,12 @@ class AccountLifecycleManager:
         runtime.status_guard_worker = status_guard_worker
         runtime.module_registry = module_registry
         runtime.server_health = server_health_monitor
+        runtime._is_paused = is_cfg_paused
 
         self.registry.register(acc.id, runtime, make_default=(acc.id == 1))
         self._runtimes[acc.id] = runtime
         self._has_proxy_flags[acc.id] = bool(decrypted_proxy)
-        self._paused_accounts[acc.id] = False
+        self._paused_accounts[acc.id] = is_cfg_paused
         return runtime
 
     async def stop_account(self, account_id: int) -> bool:

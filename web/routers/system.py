@@ -735,7 +735,7 @@ async def update_thoughts(payload: Dict[str, Any] = Body(...), account_id: int =
 
     hub = _get_hub(account_id)
     hub.invalidate_slice(account_id, "state")
-    _flight_cache.invalidate("state", "config")
+    _flight_cache.invalidate("state", "config", account_id=account_id)
     return {"success": True, "thoughts": thoughts_data, "apply_status": apply_result}
 
 
@@ -960,14 +960,7 @@ async def update_config(payload: Dict[str, Any] = Body(...), account_id: int = 1
         if disabled_conflict_target:
             cfg_dict["disabled_conflict_target"] = disabled_conflict_target
 
-    # Синхронизация паузы планировщика
-    if "is_paused" in updates:
-        if updates["is_paused"]:
-            get_runtime(account_id).pause()
-        else:
-            get_runtime(account_id).resume()
-
-    _flight_cache.invalidate("state", "config")
+    _flight_cache.invalidate("state", "config", account_id=account_id)
 
     hub = _get_hub(account_id)
     prison_cfg_keys = {
@@ -989,12 +982,16 @@ async def update_config(payload: Dict[str, Any] = Body(...), account_id: int = 1
     boss_dom_rev = hub.get_domain_state(account_id, "boss").revision
     cfg_dict["boss_config_version"] = boss_dom_rev
 
-    # Синхронизируем состояние паузы в рантайме, планировщике и StateHub при изменении is_paused
+    # Синхронизируем per-account состояние паузы в lifecycle_manager, рантайме, контроллере и StateHub при изменении is_paused
+    from core.runtime_registry import get_lifecycle_manager
     rt_obj = get_runtime(account_id)
     ctrl_obj = getattr(rt_obj, "scheduler_controller", None)
+    lifecycle_mgr = get_lifecycle_manager()
     want_paused = bool(getattr(cfg, "is_paused", False))
     if "is_paused" in updates:
         if want_paused:
+            if lifecycle_mgr is not None and hasattr(lifecycle_mgr, "pause_account"):
+                await lifecycle_mgr.pause_account(account_id)
             if hasattr(rt_obj, "pause"):
                 rt_obj.pause()
             else:
@@ -1002,6 +999,8 @@ async def update_config(payload: Dict[str, Any] = Body(...), account_id: int = 1
             if ctrl_obj is not None and hasattr(ctrl_obj, "pause"):
                 ctrl_obj.pause()
         else:
+            if lifecycle_mgr is not None and hasattr(lifecycle_mgr, "resume_account"):
+                await lifecycle_mgr.resume_account(account_id)
             if hasattr(rt_obj, "resume"):
                 rt_obj.resume()
             else:

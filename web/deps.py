@@ -124,7 +124,30 @@ class _SingleFlightCache:
             self._cache[key] = (now + ttl, val)
             return val
 
-    def invalidate(self, *prefixes: str):
+    def invalidate(self, *prefixes: str, account_id: Optional[int] = None):
+        if account_id is not None:
+            acc_id = int(account_id)
+            hub = _get_hub(acc_id)
+            if not prefixes:
+                suffix = f":{acc_id}"
+                for k in [k for k in self._cache if k.endswith(suffix) or f":{acc_id}:" in k]:
+                    self._cache.pop(k, None)
+                for s_name in list(hub._slices.get(acc_id, {}).keys()):
+                    hub.invalidate_slice(acc_id, s_name)
+                return
+            for p in prefixes:
+                if ":" in p:
+                    for k in [k for k in self._cache if k.startswith(p)]:
+                        self._cache.pop(k, None)
+                else:
+                    for k in [k for k in self._cache if k == p or k.startswith(f"{p}:{acc_id}")]:
+                        self._cache.pop(k, None)
+                base_slice = p.split(":", 1)[0]
+                for s_name in list(hub._slices.get(acc_id, {}).keys()):
+                    if s_name.startswith(base_slice) or base_slice.startswith(s_name):
+                        hub.invalidate_slice(acc_id, s_name)
+            return
+
         hub = _get_hub()
         if not prefixes:
             self._cache.clear()
@@ -133,13 +156,21 @@ class _SingleFlightCache:
         keys_to_del = [k for k in self._cache if any(k.startswith(p) for p in prefixes)]
         for k in keys_to_del:
             self._cache.pop(k, None)
-        # Синхронно очищаем соответствующие срезы LiveStateHub, чтобы ручная инвалидация в тестах и коде срабатывала сразу
+        # Синхронно очищаем соответствующие срезы LiveStateHub (сохраняя монотонные версии)
         for p in prefixes:
+            if ":" in p:
+                base_slice, raw_acc = p.split(":", 1)
+                if raw_acc.isdigit():
+                    target_aid = int(raw_acc)
+                    for s_name in list(hub._slices.get(target_aid, {}).keys()):
+                        if s_name.startswith(base_slice) or base_slice.startswith(s_name):
+                            hub.invalidate_slice(target_aid, s_name)
+                    continue
             for acc_id in list(hub._slices.keys()):
                 acc_map = hub._slices.get(acc_id, {})
                 for s_name in list(acc_map.keys()):
                     if s_name.startswith(p) or p.startswith(s_name):
-                        acc_map.pop(s_name, None)
+                        hub.invalidate_slice(acc_id, s_name)
 
 
 _flight_cache = _SingleFlightCache()
@@ -296,22 +327,23 @@ class TenantScopedAPIRoute(APIRoute):
                     if not principal.is_superadmin and principal.account_id is None:
                         req_path = request.url.path or ""
                         is_onboarding_route = (
-                            "/account/" in req_path
-                            or req_path.endswith("/account")
+                            req_path.endswith("/account/me")
+                            or req_path.endswith("/account/register")
+                            or req_path.endswith("/account/accept-offer")
+                            or req_path.endswith("/account/subscription/check")
+                            or "/account/connect/" in req_path
                             or "/onboarding/" in req_path
                             or req_path.endswith("/onboarding")
                         )
                         if not is_onboarding_route:
-                            from web.auth import _is_multiuser_mode_active
-                            if await _is_multiuser_mode_active():
-                                st_code = 403 if int(getattr(settings, "ADMIN_TG_ID", 0) or 0) > 0 else 401
-                                return JSONResponse(
-                                    status_code=st_code,
-                                    content={
-                                        "detail": "Unauthorized: account_deleted_or_unregistered",
-                                        "requires_onboarding": True,
-                                    },
-                                )
+                            st_code = 403 if int(getattr(settings, "ADMIN_TG_ID", 0) or 0) > 0 else 401
+                            return JSONResponse(
+                                status_code=st_code,
+                                content={
+                                    "detail": "Unauthorized: account_deleted_or_unregistered",
+                                    "requires_onboarding": True,
+                                },
+                            )
                     if not principal.is_superadmin and principal.account_id is not None:
                         raw_acc_id = request.query_params.get("account_id")
                         if raw_acc_id is not None and str(raw_acc_id).strip() != "":

@@ -74,7 +74,6 @@ def pytest_sessionstart(session) -> None:
     test_url = get_test_db_url()
     os.environ["DB_URL"] = test_url
     settings.DB_URL = test_url
-    _run_cleanup_safely()
 
 
 def pytest_sessionfinish(session, exitstatus) -> None:

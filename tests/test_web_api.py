@@ -363,18 +363,22 @@ async def test_post_action_boss_hit(web_setup):
 @pytest.mark.asyncio
 async def test_post_action_boss_claim_and_prison_work(web_setup):
     """Проверка сбора награды за босса и ходок в тюрьме с фиксацией в Notifications."""
+    from types import SimpleNamespace
     from unittest.mock import AsyncMock
 
     client, engine = web_setup
     headers = {"X-Admin-Token": "test_admin_token"}
 
     # 1. Boss Claim
-    mock_boss_api = AsyncMock()
-    mock_boss_api.claim_reward.return_value = {
-        "authority": 1000,
-        "cigarettes": 50,
-        "stashes": 1,
-    }
+    mock_boss_api = SimpleNamespace(
+        claim_reward=AsyncMock(return_value={
+            "authority": 1000,
+            "cigarettes": 50,
+            "stashes": 1,
+        }),
+        get_bootstrap=AsyncMock(return_value={"currentBattle": {"bossId": 1, "bossName": "Кирпич"}}),
+        invalidate_bootstrap_cache=lambda: None,
+    )
     bot_context.boss_api = mock_boss_api
 
     res_claim = await client.post("/api/v1/actions/boss/claim", json={}, headers=headers)
@@ -389,12 +393,14 @@ async def test_post_action_boss_claim_and_prison_work(web_setup):
         assert any(r["currency"] == "authority" for r in notif.rewards)
 
     # 2. Prison Work (серия из 2 ходок)
-    mock_prison_api = AsyncMock()
-    mock_prison_api.do_prison_work.return_value = {
-        "rewardAuthority": 100,
-        "rewardCigarettes": 25,
-        "stash": True,
-    }
+    mock_prison_api = SimpleNamespace(
+        do_prison_work=AsyncMock(return_value={
+            "rewardAuthority": 100,
+            "rewardCigarettes": 25,
+            "stash": True,
+        }),
+        invalidate_cache=lambda: None,
+    )
     bot_context.prison_api = mock_prison_api
 
     res_work = await client.post(
@@ -1491,7 +1497,7 @@ async def test_proxy_game_asset_json(web_setup, monkeypatch):
     mock_http_client = MagicMock()
     mock_http_client.get = AsyncMock(return_value=mock_cdn_resp)
 
-    monkeypatch.setattr(web_routes, "_get_asset_client", lambda: mock_http_client)
+    monkeypatch.setattr("web.routers.assets._get_asset_client", lambda: mock_http_client)
 
     test_path = "assets/PrisonV3/Face/EyesAnim/Eyes3/Eyes3.json"
     res = await client.get(f"/api/v1/assets/proxy?path={test_path}")
@@ -1653,16 +1659,17 @@ async def test_brigade_buff_activation_routes(web_setup):
     - shodnyak_* -> boss_api.activate_shodnyak_buff()
     - обычные id -> boss_api.activate_boss_buff()
     """
-    from unittest.mock import AsyncMock, MagicMock
-    from client.api.boss import BossAPI
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
 
     client, _ = web_setup
     headers = {"X-Admin-Token": "test_admin_token"}
 
-    mock_boss = MagicMock(spec=BossAPI)
-    mock_boss.activate_guild_buff = AsyncMock(return_value={"success": True, "activated": "guild"})
-    mock_boss.activate_shodnyak_buff = AsyncMock(return_value={"success": True, "activated": "shodnyak"})
-    mock_boss.activate_boss_buff = AsyncMock(return_value={"success": True, "activated": "boss"})
+    mock_boss = SimpleNamespace(
+        activate_guild_buff=AsyncMock(return_value={"success": True, "activated": "guild"}),
+        activate_shodnyak_buff=AsyncMock(return_value={"success": True, "activated": "shodnyak"}),
+        activate_boss_buff=AsyncMock(return_value={"success": True, "activated": "boss"}),
+    )
     bot_context.boss_api = mock_boss
 
     # 1. Guild buff

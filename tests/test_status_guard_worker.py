@@ -64,7 +64,7 @@ async def test_status_guard_worker_lifecycle(tmp_path, monkeypatch):
     await init_db(engine)
 
     async with get_session(engine) as session:
-        session.add(Account(id=1, phone="+79990000001", nickname="test"))
+        session.add(Account(id=1, phone="+79990000001", nickname="test", owner_tg_id=12345))
 
     async with get_session(engine) as session:
         cfg = await get_or_create_config(1, engine)
@@ -148,7 +148,7 @@ async def test_admin_status_guard_endpoints_and_acl(tmp_path, monkeypatch):
     await init_db(engine)
 
     async with get_session(engine) as session:
-        session.add(Account(id=1, phone="+79990000001", nickname="test"))
+        session.add(Account(id=1, phone="+79990000001", nickname="test", owner_tg_id=12345))
 
     monkeypatch.setattr(settings, "WEB_ADMIN_TOKEN", "test_admin_token")
     monkeypatch.setattr(settings, "TG_BOT_TOKEN", "123456:TEST_BOT_TOKEN")

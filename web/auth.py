@@ -587,10 +587,6 @@ async def verify_admin(
                 req_obj.state.principal = principal
             return True
         if principal.account_id is None:
-            if not await _is_multiuser_mode_active():
-                if req_obj is not None:
-                    req_obj.state.principal = principal
-                return True
             if int(getattr(settings, "ADMIN_TG_ID", 0) or 0) > 0:
                 raise HTTPException(
                     status_code=status.HTTP_403_FORBIDDEN,

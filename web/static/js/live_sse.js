@@ -8,7 +8,18 @@ const liveSyncClient = (() => {
   let reconnectTimer = null;
   let retryDelayMs = 2000;
   let started = false;
+  let currentHubEpoch = null;
   const pendingUpdates = new Map();
+
+  function syncHubEpoch(epoch) {
+    if (!epoch) return;
+    const nextEpoch = String(epoch);
+    if (currentHubEpoch !== null && currentHubEpoch !== nextEpoch) {
+      liveSlices.versions = {};
+      pendingUpdates.clear();
+    }
+    currentHubEpoch = nextEpoch;
+  }
 
   function applyLiveSlice(slice, data, version) {
     if (!slice || data === undefined) return;
@@ -234,6 +245,9 @@ const liveSyncClient = (() => {
       if (payload.account_id !== undefined && typeof currentAccountId !== "undefined" && Number(payload.account_id) !== Number(currentAccountId)) {
         return;
       }
+      if (payload.hub_epoch) {
+        syncHubEpoch(payload.hub_epoch);
+      }
       if (payload.server_now_ts) {
         syncServerClock(payload.server_now_ts);
       }
@@ -316,6 +330,9 @@ const liveSyncClient = (() => {
       const vParam = encodeURIComponent(JSON.stringify(liveSlices.versions || {}));
       const res = await apiFetch(`/live/delta?versions=${vParam}`);
       if (!res || !res.success) return;
+      if (res.hub_epoch) {
+        syncHubEpoch(res.hub_epoch);
+      }
       const changed = res.changed || {};
       const vers = res.versions || {};
       Object.entries(changed).forEach(([slice, data]) => {
@@ -500,6 +517,8 @@ const liveSyncClient = (() => {
       }
     },
     applyLiveSlice,
+    handleRealtimeEvent,
+    syncHubEpoch,
   };
 })();
 

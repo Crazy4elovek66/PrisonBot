@@ -321,14 +321,15 @@ class BossAPI:
         resp.raise_for_status()
         return resp.json()
 
-    async def hit_boss(self, weapon: str, count: int = 1) -> Dict[str, Any]:
+    async def hit_boss(self, weapon: str, count: int = 1, *, max_retries: int = 0) -> Dict[str, Any]:
         """
         Нанесение удара по боссу.
         :param weapon: Название оружия / рукопашной атаки (punchChest, kickBalls, pokeEyes, kneeEar)
         :param count: Количество атак (по умолчанию 1)
+        :param max_retries: По умолчанию 0, т.к. удар неидемпотентен при таймауте ответа
         """
         payload = {"weapon": weapon, "count": count}
-        resp = await self.http.post("/api/boss/use-weapon", json=payload)
+        resp = await self.http.post("/api/boss/use-weapon", json=payload, max_retries=max_retries)
         resp.raise_for_status()
         self.invalidate_bootstrap_cache()
         return resp.json()

@@ -254,7 +254,8 @@ async def test_e2e_scenario_3_faults_429_and_both_timeouts():
 
         def _hook_429(st: SimAccountState, path: str, body: Dict[str, Any]) -> Any:
             nonlocal hit_cnt_429
-            if path == "/api/boss/use-weapon" and body.get("weaponType") == "poison":
+            weapon_name = body.get("weapon") or body.get("weaponType")
+            if path == "/api/boss/use-weapon" and weapon_name == "poison":
                 hit_cnt_429 += 1
                 if hit_cnt_429 == 1:
                     return httpx.Response(429, json={"message": "Too many requests"})
@@ -266,7 +267,9 @@ async def test_e2e_scenario_3_faults_429_and_both_timeouts():
             account_id=31, session_id=st_a.session["sessionId"], boss_id=8, boss_mode="avtoritetny",
             combo_mode="avtoritetny", boss_api=w_a.api, db_engine=engine, step_delay_sec=0.0, retry_delay_sec=0.0, day_msk=today,
         )
+        assert hit_cnt_429 >= 1, "Fault hook 429 must have been triggered on poison"
         assert res_a["status"] == "done"
+        assert res_a["steps_done"] == len(seq)
         assert st_a.weapons == {"poison": 0, "gunshot": 0, "knife": 0}
 
         # 3b: TimeoutException (удар НЕ дошел) на шаге 1 (poison) -> сверка с сервером (revealed=1) -> повтор poison
@@ -276,7 +279,8 @@ async def test_e2e_scenario_3_faults_429_and_both_timeouts():
 
         def _hook_to_lost(st: SimAccountState, path: str, body: Dict[str, Any]) -> Any:
             nonlocal to_b
-            if path == "/api/boss/use-weapon" and body.get("weaponType") == "poison":
+            weapon_name = body.get("weapon") or body.get("weaponType")
+            if path == "/api/boss/use-weapon" and weapon_name == "poison":
                 to_b += 1
                 if to_b == 1:
                     return httpx.ReadTimeout("timeout_before_server")
@@ -288,7 +292,9 @@ async def test_e2e_scenario_3_faults_429_and_both_timeouts():
             account_id=32, session_id=st_b.session["sessionId"], boss_id=8, boss_mode="avtoritetny",
             combo_mode="avtoritetny", boss_api=w_b.api, db_engine=engine, step_delay_sec=0.0, retry_delay_sec=0.0, day_msk=today,
         )
+        assert to_b >= 1, "Fault hook timeout_before_server must have been triggered on poison"
         assert res_b["status"] == "done"
+        assert res_b["steps_done"] == len(seq)
         assert st_b.weapons == {"poison": 0, "gunshot": 0, "knife": 0}
         await c_b.aclose()
 
@@ -299,7 +305,8 @@ async def test_e2e_scenario_3_faults_429_and_both_timeouts():
 
         def _hook_to_applied(st: SimAccountState, path: str, body: Dict[str, Any]) -> Any:
             nonlocal to_c
-            if path == "/api/boss/use-weapon" and body.get("weaponType") == "poison":
+            weapon_name = body.get("weapon") or body.get("weaponType")
+            if path == "/api/boss/use-weapon" and weapon_name == "poison":
                 to_c += 1
                 if to_c == 1:
                     # Эмулируем: сервер принял удар, списал 1 яд и добавил в revealed, но ответ оборвался
@@ -315,7 +322,9 @@ async def test_e2e_scenario_3_faults_429_and_both_timeouts():
             account_id=33, session_id=st_c.session["sessionId"], boss_id=8, boss_mode="avtoritetny",
             combo_mode="avtoritetny", boss_api=w_c.api, db_engine=engine, step_delay_sec=0.0, retry_delay_sec=0.0, day_msk=today,
         )
+        assert to_c == 1, "Fault hook response_lost_after_apply must have been triggered exactly once"
         assert res_c["status"] == "done"
+        assert res_c["steps_done"] == len(seq)
         # Ровно 1 poison потрачен (повторно НЕ бил!)
         assert [h["weapon"] for h in st_c.hit_log] == seq
         assert st_c.weapons == {"poison": 0, "gunshot": 0, "knife": 0}

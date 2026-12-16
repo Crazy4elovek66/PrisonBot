@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import os
-from typing import Dict, Optional
+from typing import Dict, Iterable, Optional, Set
+import urllib.parse
 import uuid
 
 from sqlalchemy import select, text
@@ -16,11 +17,27 @@ from core.models import Account
 
 DEFAULT_TEST_DB_URL = "postgresql+asyncpg://postgres:postgres@127.0.0.1:5432/prisonbot_test"
 _TEST_PG_SCHEMAS: Dict[int, str] = {}
+_CREATED_RUN_SCHEMAS: Set[str] = set()
+
+
+def assert_safe_test_db_url(db_url: str) -> str:
+    """Предохранитель: запрещает тестовые CREATE/DROP операции на не-тестовой БД."""
+    normalized = normalize_db_url(db_url)
+    parsed = urllib.parse.urlparse(normalized)
+    db_name = (parsed.path or "").lstrip("/").split("/")[0].lower()
+    allow_flag = str(os.environ.get("PRISONBOT_ALLOW_TEST_DB_CLEANUP", "")).strip() == "1"
+    is_test_name = any(marker in db_name for marker in ("test", "pytest", "ci"))
+    if not is_test_name and not allow_flag:
+        raise RuntimeError(
+            f"Refusing to run test DB cleanup/schema operations on non-test database: {db_name!r}. "
+            "Use a database name containing 'test'/'pytest'/'ci' or set PRISONBOT_ALLOW_TEST_DB_CLEANUP=1."
+        )
+    return normalized
 
 
 def get_test_db_url() -> str:
     raw = os.environ.get("TEST_DB_URL") or DEFAULT_TEST_DB_URL
-    return normalize_db_url(raw)
+    return assert_safe_test_db_url(raw)
 
 
 async def create_test_pg_engine(schema: Optional[str] = None) -> AsyncEngine:
@@ -40,6 +57,7 @@ async def create_test_pg_engine(schema: Optional[str] = None) -> AsyncEngine:
         connect_args={"server_settings": {"search_path": target_schema}},
     )
     _TEST_PG_SCHEMAS[id(eng)] = target_schema
+    _CREATED_RUN_SCHEMAS.add(target_schema)
     return eng
 
 
@@ -104,6 +122,7 @@ async def dispose_test_pg_engine(eng: Optional[AsyncEngine]) -> None:
             try:
                 await _drop_schema_with_retry(admin_eng, schema)
             finally:
+                _CREATED_RUN_SCHEMAS.discard(schema)
                 await admin_eng.dispose()
 
 
@@ -142,30 +161,25 @@ async def ensure_test_account(
     return acc_id
 
 
-async def cleanup_stale_test_schemas() -> int:
-    """Удаляет зависшие временные тестовые схемы t_* в prisonbot_test и очищает public от таблиц."""
-    url = get_test_db_url()
+async def cleanup_stale_test_schemas(
+    schemas_to_clean: Optional[Iterable[str]] = None,
+    *,
+    db_url: Optional[str] = None,
+) -> int:
+    """Удаляет только временные схемы t_*, созданные текущим запуском, без затрагивания public и чужих процессов."""
+    url = assert_safe_test_db_url(db_url) if db_url else get_test_db_url()
+    target_schemas = sorted(
+        {str(s) for s in (schemas_to_clean if schemas_to_clean is not None else _CREATED_RUN_SCHEMAS) if str(s).startswith("t_")}
+    )
+    if not target_schemas:
+        return 0
     admin_eng = create_async_engine(url, poolclass=NullPool)
     dropped = 0
     try:
-        async with admin_eng.connect() as conn:
-            res = await conn.execute(
-                text("SELECT schema_name FROM information_schema.schemata")
-            )
-            schemas = [str(r[0]) for r in res.fetchall() if str(r[0]).startswith("t_")]
-        for sch in schemas:
+        for sch in target_schemas:
             await _drop_schema_with_retry(admin_eng, sch)
+            _CREATED_RUN_SCHEMAS.discard(sch)
             dropped += 1
-        async with admin_eng.connect() as conn:
-            tbl_res = await conn.execute(
-                text("SELECT tablename FROM pg_tables WHERE schemaname = 'public'")
-            )
-            public_tables = [str(r[0]) for r in tbl_res.fetchall()]
-        if public_tables:
-            async with admin_eng.begin() as conn:
-                for tbl in public_tables:
-                    safe_tbl = tbl.replace('"', '""')
-                    await conn.execute(text(f'DROP TABLE IF EXISTS public."{safe_tbl}" CASCADE'))
     finally:
         await admin_eng.dispose()
     return dropped

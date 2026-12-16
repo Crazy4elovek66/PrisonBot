@@ -28,6 +28,7 @@ _ASSET_LRU_CACHE: OrderedDict[str, tuple[bytes, str]] = OrderedDict()
 _MAX_LRU_ITEMS = 500
 
 _ASSET_CACHE_MANAGER = get_asset_cache_manager()
+_DEFAULT_ASSET_CACHE_MANAGER = _ASSET_CACHE_MANAGER
 ASSET_CACHE_DIR = _ASSET_CACHE_MANAGER.cache_dir
 
 ROOMS_STATIC_DIR = _WEB_DIR / "static" / "assets" / "rooms"
@@ -51,22 +52,9 @@ _asset_client: Optional[Any] = None
 _asset_cdn_sem: Optional[asyncio.Semaphore] = None
 
 
-def _resolve_routes_override(name: str, local_default: Any) -> Any:
-    routes_mod = sys.modules.get("web.routes")
-    if routes_mod is not None and hasattr(routes_mod, name):
-        candidate = getattr(routes_mod, name)
-        if candidate is not local_default:
-            return candidate
-    return local_default
-
-
 def _resolve_asset_manager() -> Any:
-    mgr_fn = _resolve_routes_override("get_asset_cache_manager", get_asset_cache_manager)
-    if mgr_fn is not get_asset_cache_manager:
-        return mgr_fn()
-    mgr_override = _resolve_routes_override("_ASSET_CACHE_MANAGER", _ASSET_CACHE_MANAGER)
-    if mgr_override is not _ASSET_CACHE_MANAGER:
-        return mgr_override
+    if _ASSET_CACHE_MANAGER is not _DEFAULT_ASSET_CACHE_MANAGER:
+        return _ASSET_CACHE_MANAGER
     return get_asset_cache_manager()
 
 
@@ -220,8 +208,7 @@ async def _fetch_asset_from_cdn(clean_path: str) -> tuple[bytes, str, bool]:
         cdn_path = f"assets/{cdn_path}"
 
     target_url = f"{cdn_base}/{cdn_path}"
-    client_fn = _resolve_routes_override("_get_asset_client", _get_asset_client)
-    client = client_fn()
+    client = _get_asset_client()
 
     async with _get_asset_cdn_sem():
         resp = await client.get(target_url)
@@ -270,8 +257,7 @@ async def _load_asset_bytes(clean_path: str) -> tuple[bytes, str]:
 
     # 3-4. Дисковый кэш + дедуплицированный CDN fetch
     mgr = _resolve_asset_manager()
-    fetcher = _resolve_routes_override("_fetch_asset_from_cdn", _fetch_asset_from_cdn)
-    cached_file, mem_bytes, content_type = await mgr.get_or_fetch(clean_path, fetcher)
+    cached_file, mem_bytes, content_type = await mgr.get_or_fetch(clean_path, _fetch_asset_from_cdn)
     if mem_bytes is None and cached_file is not None:
         mem_bytes = await asyncio.to_thread(cached_file.read_bytes)
     content_bytes = mem_bytes or b""
@@ -367,7 +353,7 @@ async def proxy_game_asset(
 
     room_fallback = _WEB_DIR / "static" / "assets" / "icons" / "room_reward.webp"
     mgr = _resolve_asset_manager()
-    fetcher = _resolve_routes_override("_fetch_asset_from_cdn", _fetch_asset_from_cdn)
+    fetcher = _fetch_asset_from_cdn
 
     if thumb_flag == 1:
         if ext in (".json", ".atlas", ".bundle", ".skel"):
@@ -395,7 +381,7 @@ async def proxy_game_asset(
     if matched_static is not None:
         return FileResponse(matched_static, media_type="image/webp", headers={**base_headers, "X-Asset-Cache": "HIT-STATIC"})
 
-    cached_file, mem_bytes, content_type = await mgr.get_or_fetch(clean_path, fetcher)
+    cached_file, mem_bytes, content_type = await mgr.get_or_fetch(clean_path, _fetch_asset_from_cdn)
     if cached_file is not None:
         is_behind_nginx = bool(
             request.headers.get("x-forwarded-prefix")
@@ -497,8 +483,7 @@ async def serve_direct_cached_asset(
     if not raw_path:
         raise HTTPException(status_code=404, detail="Cached asset not found and no source path provided")
 
-    fetcher = _resolve_routes_override("_fetch_asset_from_cdn", _fetch_asset_from_cdn)
-    cached_file, mem_bytes, fetched_type = await mgr.get_or_fetch(raw_path, fetcher)
+    cached_file, mem_bytes, fetched_type = await mgr.get_or_fetch(raw_path, _fetch_asset_from_cdn)
     if cached_file is not None:
         return FileResponse(
             cached_file,

@@ -105,28 +105,37 @@ class AccountRuntime:
         self._social_api = value
 
     def is_paused(self) -> bool:
-        if self.scheduler is not None:
-            # 2 = STATE_PAUSED in apscheduler
-            state = getattr(self.scheduler, "state", None)
-            if state == 2:
-                return True
-        return self._is_paused
+        return bool(self._is_paused)
 
     def pause(self) -> None:
         self._is_paused = True
+        ctrl = getattr(self, "scheduler_controller", None)
+        if ctrl is not None and hasattr(ctrl, "pause"):
+            try:
+                ctrl.pause()
+            except Exception as e:
+                logger.warning("Ошибка вызова controller.pause() для account_id=%s: %s", self.account_id, e)
         if self.scheduler is not None:
             try:
-                self.scheduler.pause()
+                from core.scheduler import pause_account_jobs
+                pause_account_jobs(self.scheduler, self.account_id)
             except Exception as e:
-                logger.warning("Ошибка вызова scheduler.pause(): %s", e)
+                logger.warning("Ошибка pause_account_jobs(account_id=%s): %s", self.account_id, e)
 
     def resume(self) -> None:
         self._is_paused = False
+        ctrl = getattr(self, "scheduler_controller", None)
+        if ctrl is not None and hasattr(ctrl, "resume"):
+            try:
+                ctrl.resume()
+            except Exception as e:
+                logger.warning("Ошибка вызова controller.resume() для account_id=%s: %s", self.account_id, e)
         if self.scheduler is not None:
             try:
-                self.scheduler.resume()
+                from core.scheduler import resume_account_jobs
+                resume_account_jobs(self.scheduler, self.account_id)
             except Exception as e:
-                logger.warning("Ошибка вызова scheduler.resume(): %s", e)
+                logger.warning("Ошибка resume_account_jobs(account_id=%s): %s", self.account_id, e)
 
     async def aclose(self) -> None:
         """Мягко закрывает сетевые клиенты и провайдер авторизации аккаунта."""

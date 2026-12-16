@@ -1,4 +1,5 @@
 import asyncio
+import inspect
 import logging
 import time
 from dataclasses import dataclass, field
@@ -325,13 +326,17 @@ class ModuleRegistry:
             agg_rt["last_started_at"] = now_dt
             started_mono = time.monotonic()
             try:
+                call_kwargs = dict(kwargs)
                 if force:
                     try:
-                        res = await fn(*args, force=True, **kwargs)
-                    except TypeError:
-                        res = await fn(*args, **kwargs)
-                else:
-                    res = await fn(*args, **kwargs)
+                        sig = inspect.signature(fn)
+                        if "force" in sig.parameters or any(
+                            p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+                        ):
+                            call_kwargs["force"] = True
+                    except (TypeError, ValueError):
+                        pass
+                res = await fn(*args, **call_kwargs)
                 fin_dt = datetime.now(timezone.utc)
                 dur_ms = int(round((time.monotonic() - started_mono) * 1000))
                 last_res = str(res.get("reason") or res.get("status")) if (isinstance(res, dict) and res.get("status")) else "ok"
