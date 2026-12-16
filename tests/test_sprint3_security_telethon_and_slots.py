@@ -499,41 +499,100 @@ def test_js_xss_escaping_in_fitting_wardrobe_onboarding():
     const fs = require("fs");
     const assert = require("assert");
 
+    function isRegexStart(code, slashIdx) {
+      let j = slashIdx - 1;
+      while (j >= 0 && /\s/.test(code[j])) j--;
+      if (j < 0) return true;
+      const prev = code[j];
+      if ("([\{,;:=!&|?+-*/%~^<>".includes(prev)) return true;
+      const tail = code.slice(Math.max(0, j - 15), j + 1);
+      return /\b(return|typeof|void|delete|throw|case|in|instanceof|new|else|yield|await)$/.test(tail);
+    }
+
     function extractBalancedFunction(source, fnName) {
       const normalized = source.replace(/\r\n/g, "\n");
       const declRe = new RegExp(`function\\s+${fnName}\\s*\\([^)]*\\)\\s*\\{`);
       const match = declRe.exec(normalized);
       if (match) {
         let depth = 0;
-        let inSingle = false;
-        let inDouble = false;
-        let inTemplate = false;
-        let escaped = false;
+        let state = "code"; // code | single | double | template | line_comment | block_comment | regex
+        let inRegexClass = false;
         const startIdx = match.index;
         const braceStart = startIdx + match[0].length - 1;
+
         for (let i = braceStart; i < normalized.length; i++) {
           const ch = normalized[i];
-          if (escaped) {
-            escaped = false;
+          const next = normalized[i + 1] || "";
+
+          if (state === "line_comment") {
+            if (ch === "\n") state = "code";
             continue;
           }
-          if (ch === "\\" && (inSingle || inDouble || inTemplate)) {
-            escaped = true;
+          if (state === "block_comment") {
+            if (ch === "*" && next === "/") {
+              state = "code";
+              i++;
+            }
             continue;
           }
-          if (ch === "'" && !inDouble && !inTemplate) {
-            inSingle = !inSingle;
+          if (state === "single" || state === "double" || state === "template") {
+            if (ch === "\\") {
+              i++;
+              continue;
+            }
+            if ((state === "single" && ch === "'") || (state === "double" && ch === '"') || (state === "template" && ch === "`")) {
+              state = "code";
+            }
             continue;
           }
-          if (ch === '"' && !inSingle && !inTemplate) {
-            inDouble = !inDouble;
+          if (state === "regex") {
+            if (ch === "\\") {
+              i++;
+              continue;
+            }
+            if (ch === "[") {
+              inRegexClass = true;
+              continue;
+            }
+            if (ch === "]") {
+              inRegexClass = false;
+              continue;
+            }
+            if (ch === "/" && !inRegexClass) {
+              state = "code";
+              while (i + 1 < normalized.length && /[a-zA-Z]/.test(normalized[i + 1])) i++;
+            }
             continue;
           }
-          if (ch === "`" && !inSingle && !inDouble) {
-            inTemplate = !inTemplate;
+
+          // state === "code"
+          if (ch === "/" && next === "/") {
+            state = "line_comment";
+            i++;
             continue;
           }
-          if (inSingle || inDouble || inTemplate) continue;
+          if (ch === "/" && next === "*") {
+            state = "block_comment";
+            i++;
+            continue;
+          }
+          if (ch === "'") {
+            state = "single";
+            continue;
+          }
+          if (ch === '"') {
+            state = "double";
+            continue;
+          }
+          if (ch === "`") {
+            state = "template";
+            continue;
+          }
+          if (ch === "/" && isRegexStart(normalized, i)) {
+            state = "regex";
+            inRegexClass = false;
+            continue;
+          }
           if (ch === "{") depth++;
           else if (ch === "}") {
             depth--;
@@ -554,8 +613,24 @@ def test_js_xss_escaping_in_fitting_wardrobe_onboarding():
       const fnLf = extractBalancedFunction(raw.replace(/\r\n/g, "\n"), fnName);
       const fnCrlf = extractBalancedFunction(raw.replace(/\r?\n/g, "\r\n"), fnName);
       assert.strictEqual(fnLf, fnCrlf, `LF/CRLF mismatch for ${fnName} in ${file}`);
+      assert(fnLf.length > 0 && fnLf.length < 1000, `Unexpected extracted length (${fnLf.length}) for ${fnName} in ${file}`);
       return new Function(`return (${fnLf})`)();
     }
+
+    // Synthetic check: regexes with quotes, char classes, and comments must not break brace balancing
+    const synthetic = `
+      function _testEsc(v) {
+        // comment with } and "
+        /* block comment with { and ' */
+        return String(v ?? "")
+          .replace(/["/\\[]/g, "&quot;")
+          .replace(/'/g, "&#39;");
+      }
+      function _trailing() { return 1; }
+    `;
+    const extractedSyn = extractBalancedFunction(synthetic, "_testEsc");
+    assert(extractedSyn.length > 0 && extractedSyn.length < 300, "Synthetic extraction swallowed trailing code");
+    assert(!extractedSyn.includes("_trailing"), "Synthetic extraction leaked into next function");
 
     const escFr = loadEscapeFn("web/static/js/fitting_room.js", "_escFr");
     const escW = loadEscapeFn("web/static/js/wardrobe.js", "_escW");
@@ -567,10 +642,19 @@ def test_js_xss_escaping_in_fitting_wardrobe_onboarding():
       assert(!out.includes("<img"), "Unescaped <img");
       assert(!out.includes("<"), "Unescaped <");
       assert(out.includes("&lt;img"), "Expected &lt;img");
+      assert(out.includes("&gt;"), "Expected &gt;");
+      assert(out.includes("&amp;"), "Expected &amp;");
       assert(out.includes("&quot;"), "Expected &quot;");
     }
     """
-    proc = subprocess.run(["node", "-e", node_script], capture_output=True, text=True, check=False)
+    proc = subprocess.run(
+        ["node"],
+        input=node_script,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
     assert proc.returncode == 0, f"Node XSS check failed: {proc.stderr or proc.stdout}"
 
 
