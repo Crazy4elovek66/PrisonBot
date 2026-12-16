@@ -1,132 +1,104 @@
-# ТЕХНИЧЕСКОЕ ЗАДАНИЕ: ЭКСТРЕННАЯ СТАБИЛИЗАЦИЯ ПУЛА БД (ASYNCPG), УСТРАНЕНИЕ УТЕЧКИ IDLE IN TRANSACTION И ФИКС MIDDLEWARE
+# ТЕХНИЧЕСКОЕ ЗАДАНИЕ: БЛОК 1 - ОПТИМИЗАЦИЯ RECORD_FRIENDS_DAMAGE, СНЯТИЕ БЛОКИРОВКИ DISCOVERY LOCK И УСКОРЕНИЕ ЭКСПОРТА СЛЕПКА
 
-Ты выступаешь в роли Senior Python Backend Engineer (Python 3.10, FastAPI, Starlette ASGI, SQLAlchemy 2.0, asyncpg, PostgreSQL 18, APScheduler). Твоя задача - экстренно устранить первопричины продакшен-аварии на `v3.33.0`, приведшей к отравлению пула `asyncpg`, зависанию транзакций в `idle in transaction`, каскаду `InternalClientError` / `ConnectionDoesNotExistError` / `PendingRollbackError` / `QueuePool TimeoutError` и падениям `RuntimeError: No response returned.` в FastAPI. Изменения должны быть максимально безопасными, хирургически точными и не ломать существующую бизнес-логику.
+Ты выступаешь в роли Senior Python Backend Engineer (Python 3.10, asyncio, FastAPI, SQLAlchemy 2.0, asyncpg, PostgreSQL 18). Твоя задача - выполнить первый этап системной стабилизации проекта `v3.33.1`: устранить три подтвержденных по продакшен-логам узких места, снижающих отзывчивость и забивающих пул БД (`record_friends_damage`, глобальный лок `_GLOBAL_DISCOVERY_CURSOR_LOCK` и блокировки event loop при экспорте диагностического слепка).
+
+**КРИТИЧЕСКОЕ ОГРАНИЧЕНИЕ:** строго сохранить текущую бизнес-логику, формат данных, расчетов, API-контрактов и структуру слепка без изменений. Все правки должны быть хирургическими, обратно совместимыми и направленными исключительно на надежность, скорость и отсутствие блокировок.
 
 ---
 
 ## 1. ЦЕЛЬ И БИЗНЕС-ТРЕБОВАНИЯ
 
-### Диагностированная цепочка аварии (по логам и `pg_stat_activity`)
-1. **Зависание транзакций и переполнение пула БД (`20/20`):**
-   - В `pg_stat_activity` зафиксировано 8 соединений в состоянии `idle in transaction` при остановленном планировщике и `222` ошибки `QueuePool limit of size 10 overflow 10 reached, connection timed out, timeout 30.00`.
-   - Причина: часть воркеров держит открытую сессию/транзакцию БД во время сетевых `await` или не закрывает/не откатывает ее корректно при исключении, а фоновые джобы (`Boss Preset Scheduler`, `Fast Friend Requests Check`, `Background Profile & Obshak Enrichment`) при 29 аккаунтах и 617 задачах одновременно бьют в пул без ограничения параллелизма.
-2. **Отравление соединений `asyncpg` и каскад `InternalClientError`:**
-   - В логах зафиксированы сотни ошибок `(sqlalchemy.dialects.postgresql.asyncpg.InternalClientError): cannot switch to state 11/12/15; another operation (2) is in progress` и `ConnectionDoesNotExistError: connection was closed in the middle of operation`.
-   - Точки первого появления и массового повторения: фоновая задача `ensure_daily_resource_baseline()` (`core/db/snapshots_repo.py:290`, `Task exception was never retrieved` - 27 раз), `[ENRICHMENT]` в `workers/friend_outreach_worker.py` (432 раза), запись урона друзей по боссу в `workers/boss_worker.py` (170 раз), а также `POST /api/v1/account/register` (`PendingRollbackError`).
-   - Когда корутина отменяется (`CancelledError`) или две корутины делят одну сессию посреди SQL-операции, испорченное соединение `asyncpg` возвращается обратно в `AsyncAdaptedQueuePool` и роняет все последующие запросы других воркеров и HTTP-эндпоинтов.
-3. **Падения `BaseHTTPMiddleware` при обрыве клиента (`web/app.py:432`):**
-   - `forwarded_prefix_middleware` регулярно падает с `RuntimeError: No response returned.` на `GET /api/v1/ping` и `GET /api/v1/state` при отвале клиента по таймауту, что дополнительно генерирует `CancelledError` и обрывает SQL-запросы на полпути.
+### Проблемы из продакшен-слепка `v3.33.1` (`16.12.2026 11:21`)
+1. **Узкое место и гонка в `workers/boss/watcher.py` (`record_friends_damage`, строки ~474-502):**
+   - Под нагрузкой до 4 воркеров `Boss Worker` одновременно висят в БД на одиночных запросах `SELECT` внутри цикла (`stmt_log`, `stmt_fs`), удерживая соединения из пула `10+10`.
+   - Зафиксирована гонка при конкурентной записи урона: `IntegrityError / UniqueViolationError: duplicate key value violates unique constraint "uq_boss_friend_dmg_session_user"`.
+2. **Зависание `Social Worker` и `Friend Outreach` на `_GLOBAL_DISCOVERY_CURSOR_LOCK` (`client/api/raids.py`, строки ~577-618):**
+   - Глобальный `asyncio.Lock` (`_GLOBAL_DISCOVERY_CURSOR_LOCK`) удерживается на все время сетевых запросов к игровому API и пауз `await asyncio.sleep(random.uniform(...))`.
+   - В результате `Social Worker` («Кореша и аудит»), `Friend Outreach Worker` и `Global Candidate Discovery` выстраиваются в длинную очередь ожидания лока, модули висят в статусе `RUNNING` и замедляют работу планировщика.
+3. **Таймаут `HTTP 504` при экспорте диагностического слепка под нагрузкой:**
+   - Генерация слепка выполняет тяжелые операции (обход `19 443` файлов кэша ассетов, чтение и парсинг больших логов, опрос `psutil` и несколько DB-запросов). Синхронные дисковые/CPU-операции внутри `async def` блокируют event loop, из-за чего Nginx отваливается по `HTTP 504`, а параллельные воркеры получают задержки.
 
 ### Цели
-1. Гарантировать, что ни одно отравленное или прерванное соединение `asyncpg` никогда не возвращается в пул (автоматическая инвалидация + серверные таймауты PostgreSQL).
-2. Исключить `idle in transaction`, `PendingRollbackError` и одновременное использование одной `AsyncSession` из нескольких корутин.
-3. Убрать `RuntimeError: No response returned.` путем перевода `forwarded_prefix_middleware` на чистый ASGI middleware.
-4. Ограничить конкурентность тяжелых фоновых джобов, чтобы пул БД оставался ниже 80% загрузки при 29+ аккаунтах.
+1. Убрать N+1 запросы и полностью исключить `UniqueViolationError` в `record_friends_damage()`, сократив время удержания DB-соединения в разы при 100% сохранении логики подсчета урона и статистики друзей.
+2. Исключить удержание `_GLOBAL_DISCOVERY_CURSOR_LOCK` во время сетевого I/O и `asyncio.sleep()`, чтобы `Social Worker` и `Friend Outreach` больше не залипали в `RUNNING`.
+3. Сделать экспорт диагностического слепка неблокирующим для event loop и устойчивым к нагрузке (без `HTTP 504`), сохранив все 13 разделов и формат отчета без изменений.
 
 ---
 
 ## 2. КОНФИГУРАЦИЯ
 
-Добавить параметры защиты PostgreSQL и ограничения фонового параллелизма в `core/config.py` и `.env.example` с безопасными значениями по умолчанию (обратная совместимость при отсутствии в `.env` обязательна):
+Новые обязательные переменные `.env` не требуются (полная обратная совместимость). При необходимости допускается добавить опциональный параметр в `core/config.py` и `.env.example` с безопасным дефолтом:
 
 ```env
-# Серверные таймауты PostgreSQL (в миллисекундах) для защиты от зависших транзакций
-DB_IDLE_IN_TRANSACTION_TIMEOUT_MS=15000
-DB_STATEMENT_TIMEOUT_MS=20000
-DB_LOCK_TIMEOUT_MS=5000
-
-# Максимальное время жизни соединения в пуле (в секундах)
-DB_POOL_RECYCLE_SEC=1800
-
-# Лимит параллельных фоновых DB-джобов (enrichment, fast_friends, boss_presets)
-BG_DB_JOB_MAX_CONCURRENCY=4
+# Таймаут (в секундах) для тяжелых неблокирующих секций диагностического слепка (логи/диск)
+SNAPSHOT_IO_TIMEOUT_SEC=15
 ```
 
 ### Требования к конфигурации
-- Провалидировать значения при старте: таймауты `>= 1000`, `DB_POOL_RECYCLE_SEC >= 300`, `BG_DB_JOB_MAX_CONCURRENCY >= 1`.
-- Не менять текущие дефолты размера пула (`pool_size=10`, `max_overflow=10`), так как на VPS 2 ГБ RAM дальнейшее расширение пула нежелательно.
+- Если `SNAPSHOT_IO_TIMEOUT_SEC` добавляется, провалидировать значение `>= 3` и сохранить работу по умолчанию без правок `.env` на сервере.
 
 ---
 
 ## 3. ЛОГИКА / АРХИТЕКТУРА
 
-### 3.1. Защита движка и пула `asyncpg` (`core/db/engine.py`)
-1. **Серверные таймауты PostgreSQL в `connect_args`:**
-   - При создании `create_async_engine(...)` для PostgreSQL (`asyncpg`) передать `connect_args["server_settings"]`:
-     ```python
-     "server_settings": {
-         "idle_in_transaction_session_timeout": str(settings.DB_IDLE_IN_TRANSACTION_TIMEOUT_MS),
-         "statement_timeout": str(settings.DB_STATEMENT_TIMEOUT_MS),
-         "lock_timeout": str(settings.DB_LOCK_TIMEOUT_MS),
-     }
-     ```
-   - Убедиться, что включены `pool_pre_ping=True`, `pool_recycle=settings.DB_POOL_RECYCLE_SEC`, `pool_reset_on_return="rollback"`.
-   - Сохранить полную совместимость с SQLite (если в тестах используется `sqlite+aiosqlite`, `server_settings` передавать только для диалекта `postgresql`).
-2. **Принудительная инвалидация отравленных соединений в `get_session()` / фабрике сессий:**
-   - В контекстном менеджере `get_session()` (и в FastAPI dependency, если он отдельный):
-     - В блоке `except BaseException as exc:` (включая `asyncio.CancelledError` и `sqlalchemy.exc.DBAPIError` / `InternalError`):
-       - Если ошибка связана с поврежденным состоянием `asyncpg` (`InternalClientError`, `ConnectionDoesNotExistError`, `InterfaceError`, `CancelledError` или сообщение содержит `another operation` / `cannot switch to state` / `connection was closed`):
-         - Принудительно инвалидировать подлежащее соединение (`await conn.invalidate()` или `session.sync_session.connection().invalidate()` в `try/except`), чтобы пул **уничтожил** это TCP-соединение, а не вернул его следующему воркеру.
-       - Для остальных исключений гарантированно выполнять `await session.rollback()` внутри `try/except` (защита от `PendingRollbackError`).
-       - Пробрасывать исходное исключение дальше без замалчивания.
-     - В блоке `finally:` гарантированно закрывать сессию (`await session.close()`), безопасно перехватывая ошибки закрытия уже разорванного соединения.
+### 3.1. Оптимизация и атомарность `record_friends_damage()` (`workers/boss/watcher.py`)
+1. Изучить текущую реализацию `record_friends_damage()` в `workers/boss/watcher.py` (около строк 455-550) и модели таблиц урона друзей (`uq_boss_friend_dmg_session_user` и `FriendStats` / смежные таблицы в `core/db/`).
+2. **Гарантировать отсутствие сетевого I/O внутри сессии БД:** все данные из `bootstrap` / `friend-damage` должны быть уже получены и подготовлены в памяти **до** входа в `async with get_session(...)`.
+3. **Убрать N+1 запросы внутри цикла по друзьям:**
+   - Вместо выполнения `SELECT` на каждого друга внутри цикла загрузить существующие записи лога урона по текущей сессии (`session_id`) и существующие записи статистики друзей (`friend_user_id IN (...)`) батчем (1-2 запроса `SELECT ... WHERE ... IN (...)`) в локальные словари.
+   - Выполнить расчет дельт урона и обновление статистики в памяти ровно по тем же формулам и правилам, что сейчас.
+4. **Исключить `UniqueViolationError` по `uq_boss_friend_dmg_session_user`:**
+   - Для вставки/обновления записей с уникальным ограничением `uq_boss_friend_dmg_session_user` использовать атомарный upsert (`INSERT ... ON CONFLICT ... DO UPDATE` с поддержкой диалектов `postgresql` и `sqlite` для тестов, либо корректную пакетную синхронизацию с `on_conflict_do_update`).
+   - Убедиться, что существующий троттлинг (`dual_mode_throttling`) и логика накопления урона друзей не изменились ни на единицу.
 
-### 3.2. Изоляция `ensure_daily_resource_baseline()` и аудит `create_task` / `gather`
-1. **Исправить `core/db/snapshots_repo.py:290` (`ensure_daily_resource_baseline`):**
-   - Проверить все места вызова `ensure_daily_resource_baseline()`.
-   - Гарантировать, что функция **всегда** создает собственную короткоживущую `AsyncSession` внутри себя и никогда не принимает/не переиспользует внешнюю сессию.
-   - Обернуть тело фоновой задачи (или хелпер ее запуска через `asyncio.create_task`) в `try/except Exception` с логированием на уровне `WARNING`, и сохранять ссылку на задачу (или `add_done_callback`), чтобы полностью исключить `asyncio: Task exception was never retrieved`.
-   - Добавить дедупликацию по `(account_id, day_key)`, чтобы параллельные вызовы не плодили десятки конкурирующих фоновых задач для одного аккаунта.
-2. **Аудит точек массовых `InternalClientError` и `idle in transaction`:**
-   - Проверить следующие модули на предмет (а) шаринга одной `AsyncSession` между `asyncio.gather` / `create_task`, (б) удержания открытой сессии БД во время HTTP/MTProto запросов (`await self.http...`):
-     - `workers/friend_outreach_worker.py` (`[ENRICHMENT]`)
-     - `workers/boss_worker.py` (запись урона друзей по боссу и `get_bootstrap`)
-     - `workers/social_worker.py` (получение заявок в друзья и `ActionLog`)
-     - `web/routers/accounts.py` (`POST /api/v1/account/register` - причина `PendingRollbackError`)
-   - Везде, где найдено удержание сессии БД во время сетевого вызова, разделить поток на короткие транзакции: `read DB -> close session -> HTTP/network I/O -> open short session -> write DB & commit -> close session`.
-   - Везде, где найдено параллельное использование одной сессии в `asyncio.gather` / `create_task`, выдать каждой корутине отдельную короткую сессию или выполнять DB-операции последовательно.
+### 3.2. Освобождение `_GLOBAL_DISCOVERY_CURSOR_LOCK` до сети и сна (`client/api/raids.py`)
+1. Изучить `scan_active_guilds()` и все места использования `_GLOBAL_DISCOVERY_CURSOR_LOCK` в `client/api/raids.py` (строки ~560-660).
+2. **Убрать удержание лока поверх `await http...` и `await asyncio.sleep(...)`:**
+   - Под `_GLOBAL_DISCOVERY_CURSOR_LOCK` выполнять только короткую критическую секцию в памяти (микросекунды): чтение текущего курсора, вычисление/резервирование среза гильдий для текущего прохода (например, `batch_guilds`) и сдвиг курсора вперед.
+   - Сразу после выхода из `async with _GLOBAL_DISCOVERY_CURSOR_LOCK:` выполнять HTTP-запросы по зарезервированному срезу, паузы `asyncio.sleep(...)` и сохранение кандидатов в БД.
+3. **Защита от лишних наложений без блокировки воркеров:**
+   - Убедиться, что если `Social Worker` и `Global Candidate Discovery` вызывают `scan_active_guilds()` параллельно, они либо обрабатывают непересекающиеся зарезервированные срезы без ожидания друг друга, либо корректно обновляют общий список гильдий без гонок.
+   - Полностью сохранить логику обхода гильдий, формат логов `[DISCOVERY] source=guilds ...`, обработку `403`/`404`/`429` и паузы между запросами к игровому API.
 
-### 3.3. Перевод `forwarded_prefix_middleware` на чистый ASGI (`web/app.py:432`)
-1. В `web/app.py` переписать `forwarded_prefix_middleware` (строка ~432) с `@app.middleware("http")` (`BaseHTTPMiddleware`) на **чистый ASGI middleware класс** (например, `ForwardedPrefixMiddleware`), который модифицирует `scope["root_path"]` / путь напрямую и вызывает `await self.app(scope, receive, send)`.
-2. Это полностью устраняет известный баг Starlette `BaseHTTPMiddleware` с `RuntimeError: No response returned.` при отвале клиента во время длинного ответа и предотвращает лишние `CancelledError` в эндпоинтах.
-3. Проверить остальные `@app.middleware("http")` в `web/app.py`: если среди них есть легкие прослойки, оборачивающие все `/api/v1/*` запросы, убедиться, что они корректно работают при `ClientDisconnect` и не глотают/не ломают `response`.
-
-### 3.4. Ограничение конкурентности фоновых DB-джобов планировщика
-1. В `core/scheduler.py` / `core/module_registry.py` ввести общий `asyncio.Semaphore(settings.BG_DB_JOB_MAX_CONCURRENCY)` (дефолт `4`) для высокочастотных фоновых джобов, которые не проходят через основной воркер-семафор:
-   - `Boss Preset Scheduler`
-   - `Fast Friend Requests Check`
-   - `Background Profile & Obshak Enrichment`
-2. Захватывать семафор строго **до** открытия сессии БД (и освобождать сразу после завершения цикла или на время длинных сетевых пауз).
-3. Убедиться, что `coalesce=True` и `misfire_grace_time` в APScheduler настроены так, чтобы при кратковременной задержке не копилась лавина пропущенных запусков.
+### 3.3. Неблокирующий и быстрый экспорт диагностического слепка (фикс `HTTP 504`)
+1. Найти модуль формирования диагностического слепка (поиск по `Диагностический слепок` / `obwakbot-snapshot` в `web/` и `core/`).
+2. **Провести аудит всех синхронных операций внутри формирования слепка:**
+   - Вынести чтение и парсинг системных логов (`journalctl` / файловые логи, построение таблицы уникальных сбоев и хронологии), обход файловой системы (подсчет размера кэша ассетов `19 443` файлов и папки сессий) и сбор системных метрик (`psutil.process_iter`) из event loop в `await asyncio.to_thread(...)`.
+   - Для подсчета размера директории кэша ассетов (где ~20 тыс. файлов) добавить легкий in-memory TTL-кэш (например, на `60` секунд), чтобы повторные/нагрузочные вызовы не перебирали десятки тысяч инод заново на 1 vCPU.
+3. **Короткие сессии БД и защита от зависания секций:**
+   - Убедиться, что при сборе слепка сессия БД не держится открытой во время чтения логов, диска или `psutil`.
+   - Обернуть тяжелые I/O-секции (чтение логов / `psutil` / обход кэша) в `asyncio.wait_for(..., timeout=settings.SNAPSHOT_IO_TIMEOUT_SEC)` с мягким fallback-текстом внутри секции при таймауте, чтобы слепок **всегда** отдавался целиком за считанные секунды и никогда не приводил к `HTTP 504`.
+   - Сохранить 100% прежнюю Markdown-структуру (разделы 1-13) и заголовки слепка.
 
 ---
 
 ## 4. ТЕСТИРОВАНИЕ
 
-Создать файл тестов `tests/test_db_pool_resilience.py`, покрывающий:
-1. **Конфигурация таймаутов PostgreSQL:** проверка, что при построении `connect_args` для PostgreSQL корректно передаются `idle_in_transaction_session_timeout`, `statement_timeout`, `lock_timeout`, а для SQLite `server_settings` не добавляется.
-2. **Инвалидация отравленного соединения:** эмуляция `InternalClientError` (`another operation is in progress`) и `asyncio.CancelledError` внутри `get_session()` - проверка, что вызывается `invalidate()` соединения, сессия закрывается, а ошибка корректно пробрасывается без `PendingRollbackError`.
-3. **Гарантированный `rollback` при обычном исключении:** эмуляция ошибки внутри `get_session()` и проверка, что выполняется `rollback()`, а следующая сессия работает штатно.
-4. **Безопасность `ensure_daily_resource_baseline()`:** проверка, что задача использует изолированную сессию, не падает с необработанным исключением при сбое БД и дедуплицирует параллельные вызовы.
-5. **Чистый ASGI `ForwardedPrefixMiddleware`:** тест с заголовком `X-Forwarded-Prefix` и имитацией разрыва соединения клиента без `RuntimeError: No response returned.`.
-6. **Семафор фоновых DB-джобов:** проверка, что одновременно выполняется не более `BG_DB_JOB_MAX_CONCURRENCY` джобов.
-7. **Полный регрессионный прогон** всей существующей тестовой базы проекта.
+Создать файл тестов `tests/test_stability_block1.py`, покрывающий:
+1. **Батч-загрузка и upsert в `record_friends_damage()`:**
+   - Проверка корректного подсчета и обновления урона друзей (первая запись + повторный вызов с увеличенным уроном).
+   - Имитация конкурентного/повторного вызова `record_friends_damage()` для одной и той же пары `(session_id, user_id)` - отсутствие `UniqueViolationError` / `IntegrityError`, корректные итоговые значения в БД.
+2. **Отсутствие блокировки `_GLOBAL_DISCOVERY_CURSOR_LOCK` во время I/O и сна:**
+   - Запуск двух конкурентных вызовов `scan_active_guilds()` с замоканным `asyncio.sleep` / HTTP-запросом: второй вызов не блокируется на время сна первого, курсор корректно сдвигается и не выдает дублирующиеся срезы гильдий.
+3. **Неблокирующая генерация диагностического слепка:**
+   - Проверка, что формирование слепка возвращает валидный Markdown со всеми основными разделами, корректно использует `asyncio.to_thread` (не блокирует параллельную asyncio-корутину) и безопасно отрабатывает таймаут I/O-секции без падения эндпоинта.
+4. **Регрессионный прогон:**
+   - Прогнать `tests/test_performance_phase1c.py`, `tests/test_db_pool_resilience.py` и полный набор тестов проекта.
 
 ---
 
 ## 5. ПОРЯДОК РЕАЛИЗАЦИИ ДЛЯ АГЕНТА
 
 ### Чеклист выполнения
-- [ ] Изучить `core/db/engine.py`, `core/db/snapshots_repo.py` (около строки 290), `workers/friend_outreach_worker.py`, `workers/boss_worker.py`, `workers/social_worker.py`, `web/routers/accounts.py` и `web/app.py` (около строки 432).
-- [ ] Добавить `DB_IDLE_IN_TRANSACTION_TIMEOUT_MS`, `DB_STATEMENT_TIMEOUT_MS`, `DB_LOCK_TIMEOUT_MS`, `DB_POOL_RECYCLE_SEC` и `BG_DB_JOB_MAX_CONCURRENCY` в `core/config.py` и `.env.example`.
-- [ ] Обновить `core/db/engine.py`: добавить `server_settings` для PostgreSQL, `pool_pre_ping=True`, `pool_recycle`, `pool_reset_on_return="rollback"` и принудительную инвалидацию соединения в `get_session()` при `asyncpg`-сбоях и `CancelledError`.
-- [ ] Изолировать и защитить `ensure_daily_resource_baseline()` в `core/db/snapshots_repo.py`; устранить удержание сессий БД поверх сетевых вызовов и шаринг сессий в `enrichment`, записи урона друзей, `social_worker` и `POST /api/v1/account/register`.
-- [ ] Переписать `forwarded_prefix_middleware` в `web/app.py` на чистый ASGI middleware.
-- [ ] Добавить `BG_DB_JOB_MAX_CONCURRENCY` семафор для `Boss Preset Scheduler`, `Fast Friend Requests Check` и `Background Profile & Obshak Enrichment`.
-- [ ] Написать тесты в `tests/test_db_pool_resilience.py`, обновить `RELEASE_NOTES.md` (`<!-- bump: patch -->`) и прогнать весь набор тестов.
+- [ ] Изучить `workers/boss/watcher.py` (`record_friends_damage`), `client/api/raids.py` (`scan_active_guilds`, `_GLOBAL_DISCOVERY_CURSOR_LOCK`) и модуль генерации диагностического слепка.
+- [ ] Оптимизировать `record_friends_damage()` в `workers/boss/watcher.py`: убрать N+1 `SELECT` в цикле, перевести запись на атомарный upsert по `uq_boss_friend_dmg_session_user`, проверить отсутствие сетевых `await` внутри DB-сессии.
+- [ ] Рефакторить `_GLOBAL_DISCOVERY_CURSOR_LOCK` в `client/api/raids.py`: освобождать лок сразу после резервирования среза/сдвига курсора, до HTTP-запросов и `asyncio.sleep()`.
+- [ ] Оптимизировать экспорт диагностического слепка: вынести чтение логов, `psutil` и обход кэша ассетов в `asyncio.to_thread()` с TTL-кэшем и таймаутами `SNAPSHOT_IO_TIMEOUT_SEC`, без удержания сессий БД поверх I/O.
+- [ ] При добавлении `SNAPSHOT_IO_TIMEOUT_SEC` обновить `core/config.py` и `.env.example`.
+- [ ] Написать тесты в `tests/test_stability_block1.py`, обновить `RELEASE_NOTES.md` (`<!-- bump: patch -->`) и прогнать весь набор тестов.
 
 ### Команды для проверки
 ```bash
-pytest tests/test_db_pool_resilience.py -v
+pytest tests/test_stability_block1.py tests/test_performance_phase1c.py tests/test_db_pool_resilience.py -v
 pytest -q
 ```
