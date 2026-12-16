@@ -100,7 +100,14 @@ _MODE_ALIASES: List[Tuple[str, Tuple[str, ...]]] = [
 _HIT_SYNONYMS: List[Tuple[str, str]] = [
     ("пыром в солнышко", "punchChest"),
     ("коленом в ухо", "kneeEar"),
+    ("удар в грудь", "punchChest"),
+    ("тычок в глаза", "pokeEyes"),
+    ("тычок в глаз", "pokeEyes"),
+    ("удар в пах", "kickBalls"),
     ("по яйцам", "kickBalls"),
+    ("шмальнуть из самопала", "gunshot"),
+    ("пырнуть финкой", "knife"),
+    ("подкинуть яда", "poison"),
     ("в солнышко", "punchChest"),
     ("в грудь", "punchChest"),
     ("в глаза", "pokeEyes"),
@@ -129,7 +136,9 @@ _HIT_SYNONYMS: List[Tuple[str, str]] = [
     ("ядик", "poison"),
     ("яд", "poison"),
     ("самопалом", "gunshot"),
+    ("самапалом", "gunshot"),
     ("самопал", "gunshot"),
+    ("самапал", "gunshot"),
     ("самоп", "gunshot"),
     ("пистолет", "gunshot"),
     ("шмальнуть", "gunshot"),
@@ -295,6 +304,16 @@ def _parse_inline_steps(text: str) -> Optional[List[str]]:
     return None
 
 
+def _split_inline_numbered_lines(raw: str) -> List[str]:
+    """Разбивает строчные списки вида 'Босс авто 1. Удар в пах 2. Тычок в глаза ... 12.' на отдельные строки."""
+    expanded = re.sub(r"(?<!\d)(\d{1,2}\s*[.)\-:])", r"\n\1", raw)
+    out = [ln.strip() for ln in expanded.splitlines() if ln.strip()]
+    # Убираем висячий пустой номер в конце вроде '12.'
+    while out and re.fullmatch(r"\d{1,2}\s*[.)\-:]?", out[-1]):
+        out.pop()
+    return out
+
+
 def parse_combo_message_with_reason(
     text: Optional[str],
     *,
@@ -314,6 +333,13 @@ def parse_combo_message_with_reason(
         return None, "question"
 
     steps, reject_reason, first_list_idx = _parse_steps_from_lines(lines)
+    if not steps and len(re.findall(r"(?<!\d)\d{1,2}\s*[.)\-:]", raw)) >= 5:
+        split_lines = _split_inline_numbered_lines(raw)
+        if len(split_lines) >= 5:
+            s_steps, s_reason, s_idx = _parse_steps_from_lines(split_lines)
+            if s_steps and len(s_steps) >= 5:
+                lines = split_lines
+                steps, reject_reason, first_list_idx = s_steps, s_reason, s_idx
     if not steps and reject_reason not in ("broken_numbering", "unknown_step"):
         inline_steps = _parse_inline_steps(raw)
         if inline_steps:

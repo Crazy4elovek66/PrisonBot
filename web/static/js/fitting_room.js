@@ -2266,7 +2266,10 @@ document.getElementById("btn-apply-fitting")?.addEventListener("click", async (e
 });
 
 // Open Baul button
-document.getElementById("btn-open-baul")?.addEventListener("click", async () => {
+document.getElementById("btn-open-baul")?.addEventListener("click", async (e) => {
+  const btn = e.currentTarget;
+  if (btn && btn.disabled) return;
+  if (btn) btn.disabled = true;
   try {
     const res = await apiFetch("/actions/bauls/buy", {
       method: "POST",
@@ -2276,9 +2279,13 @@ document.getElementById("btn-open-baul")?.addEventListener("click", async () => 
       showToast("Баул успешно открыт!", "success");
       loadBauls();
       loadProfile();
+    } else if (res.error || res.stopped_reason) {
+      showToast(`Ошибка открытия баула: ${res.error || res.stopped_reason}`, "warning");
     }
-  } catch (e) {
-    showToast(`Ошибка открытия баула: ${e.message}`, "error");
+  } catch (err) {
+    showToast(`Ошибка открытия баула: ${err.message}`, "error");
+  } finally {
+    if (btn) btn.disabled = false;
   }
 });
 

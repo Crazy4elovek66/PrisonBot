@@ -552,6 +552,7 @@ class RoutineWorker:
             done_cnt = 0
             hit_limit = False
             consecutive_429 = 0
+            adaptive_delay_extra = 0.0
 
             for uid in target_list:
                 if uid in acted_set:
@@ -581,6 +582,7 @@ class RoutineWorker:
                     err_txt = (err.response.text or "").lower() if getattr(err, "response", None) is not None else ""
                     if status_code == 429:
                         consecutive_429 += 1
+                        adaptive_delay_extra = min(1.5, adaptive_delay_extra + 0.25)
                         if consecutive_429 >= 3:
                             rate_limited = True
                             logger.warning(
@@ -606,8 +608,10 @@ class RoutineWorker:
                     consecutive_429 = 0
                     logger.debug(f"auto_interactions ({action_type} -> {uid}): {e}")
 
-                if self.enable_jitter:
-                    await asyncio.sleep(random.uniform(0.25, 0.35))
+                if self.enable_jitter or adaptive_delay_extra > 0.0:
+                    min_d = float(getattr(settings, "INTERACTION_STEP_DELAY_MIN_SEC", 0.45))
+                    max_d = max(min_d, float(getattr(settings, "INTERACTION_STEP_DELAY_MAX_SEC", 0.65)))
+                    await asyncio.sleep(min(1.5, random.uniform(min_d, max_d) + adaptive_delay_extra))
 
             return done_cnt, hit_limit
 

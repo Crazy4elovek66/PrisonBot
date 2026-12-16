@@ -1,6 +1,6 @@
 from datetime import timedelta, timezone
 from typing import Dict
-from pydantic import AliasChoices, Field, field_validator
+from pydantic import AliasChoices, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 try:
@@ -138,6 +138,21 @@ class Settings(BaseSettings):
     ROUTINE_INTERVAL_MINUTES: int = 15
     JITTER_MIN_SEC: float = 1.5
     JITTER_MAX_SEC: float = 4.0
+    INTERACTION_STEP_DELAY_MIN_SEC: float = 0.45
+    INTERACTION_STEP_DELAY_MAX_SEC: float = 0.65
+
+    @field_validator("INTERACTION_STEP_DELAY_MIN_SEC")
+    @classmethod
+    def _validate_interaction_delay_min(cls, v: float) -> float:
+        if float(v) < 0.1:
+            raise ValueError("INTERACTION_STEP_DELAY_MIN_SEC must be >= 0.1")
+        return float(v)
+
+    @model_validator(mode="after")
+    def _validate_interaction_delay_range(self):
+        if float(self.INTERACTION_STEP_DELAY_MAX_SEC) < float(self.INTERACTION_STEP_DELAY_MIN_SEC):
+            raise ValueError("INTERACTION_STEP_DELAY_MAX_SEC must be >= INTERACTION_STEP_DELAY_MIN_SEC")
+        return self
 
     # Business & Boss Settings
     BUSINESS_COLLECT_MIN_MINUTES: int = 480

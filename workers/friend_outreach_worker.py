@@ -727,6 +727,13 @@ class FriendOutreachWorker:
                         self.cooldown_until_ts = get_game_now_ts() + 300.0
                         self.worker_status = f"Пауза ({self.last_error})"
                         break
+                    if "уже отправлена" in low_err or "already pending" in low_err or "already sent" in low_err:
+                        logger.info("Кандидат %s: заявка уже отправлена (HTTP 400) - установлен кулдаун 14 суток.", uid)
+                        await record_outreach_history(
+                            self.account_id, uid, nick, cand["source"], cand["damage"], cand["authority"],
+                            status="already_pending", error_message=err_str[:250], sent_at=get_game_now_ts(), engine=self.db_engine,
+                        )
+                        continue
                     if (
                         "5000" in low_err
                         or "максимальное количество друзей" in low_err

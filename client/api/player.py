@@ -334,11 +334,46 @@ class PlayerAPI:
         resp.raise_for_status()
         return resp.json()
 
-    async def buy_baul(self, baul_id: int = 1) -> Dict[str, Any]:
-        """Покупка/открытие баула."""
-        resp = await self.http.post("/api/bauls/buy", json={"baulId": baul_id})
-        resp.raise_for_status()
-        return resp.json()
+    async def buy_baul(self, baul_id: int = 1, count: int = 1) -> Dict[str, Any]:
+        """Покупка/открытие баула (с немедленной остановкой при HTTP 400 bad_request и защитой от 429)."""
+        import asyncio
+        import random
+        import httpx
+
+        target_cnt = max(1, int(count or 1))
+        last_res: Dict[str, Any] = {"success": False, "bought": 0}
+        bought = 0
+        consecutive_429 = 0
+        for idx in range(target_cnt):
+            if idx > 0:
+                await asyncio.sleep(random.uniform(0.35, 0.50))
+            try:
+                resp = await self.http.post("/api/bauls/buy", json={"baulId": baul_id})
+                resp.raise_for_status()
+                data = resp.json()
+                last_res = data if isinstance(data, dict) else {"result": data}
+                if isinstance(data, dict) and data.get("success") is False:
+                    err_txt = str(data.get("error") or data.get("message") or "").lower()
+                    if "bad_request" in err_txt or idx == 0:
+                        return {**last_res, "bought": bought, "stopped_reason": err_txt or "bad_request"}
+                    break
+                bought += 1
+                consecutive_429 = 0
+            except httpx.HTTPStatusError as he:
+                sc = int(getattr(getattr(he, "response", None), "status_code", 0) or 0)
+                if sc == 429:
+                    consecutive_429 += 1
+                    if consecutive_429 >= 2 or target_cnt == 1:
+                        raise
+                    await asyncio.sleep(1.5 * consecutive_429)
+                    continue
+                if sc == 400:
+                    # Немедленный стоп при bad_request без повторных попыток
+                    raise
+                raise
+        if isinstance(last_res, dict) and target_cnt > 1:
+            last_res.setdefault("bought", bought)
+        return last_res
 
     async def get_player_view(self, user_id: int) -> Dict[str, Any]:
         """Получение детального внешнего профиля игрока по userId (GET /api/player/view/{userId})."""

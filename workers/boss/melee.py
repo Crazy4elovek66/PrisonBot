@@ -240,7 +240,7 @@ class BossMeleeMixin:
         acc_id = int(getattr(self, "account_id", 0) or 0)
         keep_sess = str(new_session_key or "")
         for cache_key in list(_MELEE_COOLDOWN_BY_ACCOUNT.keys()):
-            if cache_key[0] == acc_id and cache_key[1] != keep_sess:
+            if cache_key[0] == acc_id and cache_key[1] not in ("", keep_sess):
                 _MELEE_COOLDOWN_BY_ACCOUNT.pop(cache_key, None)
         if new_session_key is None and self.on_melee_reschedule is not None:
             try:
@@ -397,6 +397,7 @@ class BossMeleeMixin:
                 float(self.melee_ready_at.get(w, 0.0) or 0.0),
                 float(self.melee_ready_at.get(w_low, 0.0) or 0.0),
                 float(_MELEE_COOLDOWN_BY_ACCOUNT.get((acc_id, sess_cache_key, w_low), 0.0) or 0.0),
+                float(_MELEE_COOLDOWN_BY_ACCOUNT.get((acc_id, "", w_low), 0.0) or 0.0),
             )
             rem_local = max(0.0, local_ready_ts - now_ts) if local_ready_ts > now_ts else 0.0
 
@@ -443,8 +444,9 @@ class BossMeleeMixin:
                         battle_ended = True
                         self._reset_melee_fight_state(None)
                         break
+                    is_insufficient = ("недостаточно" in low_msg or "insufficient" in low_msg)
                     msg_cd = _parse_melee_cooldown_from_message(err_msg)
-                    eff_backoff = max(msg_cd, 120.0)
+                    eff_backoff = max(msg_cd, 300.0 if is_insufficient else 120.0)
                     self._melee_reject_session_key = current_session_key
                     self._melee_reject_until[weapon_name] = time.monotonic() + eff_backoff
                     self._melee_reject_until[weapon_name.lower()] = time.monotonic() + eff_backoff
@@ -452,18 +454,28 @@ class BossMeleeMixin:
                     self._melee_next_ready_at[weapon_name] = rej_dt
                     rej_ts = rej_dt.timestamp()
                     self.melee_ready_at[weapon_name] = max(self.melee_ready_at.get(weapon_name, 0.0), rej_ts)
-                    if msg_cd > 0:
+                    if msg_cd > 0 or is_insufficient:
                         sess_cache_key = str(current_session_key or "")
                         _MELEE_COOLDOWN_BY_ACCOUNT[(acc_id, sess_cache_key, weapon_name.lower())] = max(
                             _MELEE_COOLDOWN_BY_ACCOUNT.get((acc_id, sess_cache_key, weapon_name.lower()), 0.0),
                             rej_ts,
                         )
+                        if msg_cd > 0:
+                            _MELEE_COOLDOWN_BY_ACCOUNT[(acc_id, "", weapon_name.lower())] = max(
+                                _MELEE_COOLDOWN_BY_ACCOUNT.get((acc_id, "", weapon_name.lower()), 0.0),
+                                rej_ts,
+                            )
                         parsed_target = _extract_melee_cooldown_target(err_msg)
                         if parsed_target:
                             _MELEE_COOLDOWN_BY_ACCOUNT[(acc_id, sess_cache_key, parsed_target)] = max(
                                 _MELEE_COOLDOWN_BY_ACCOUNT.get((acc_id, sess_cache_key, parsed_target), 0.0),
                                 rej_ts,
                             )
+                            if msg_cd > 0:
+                                _MELEE_COOLDOWN_BY_ACCOUNT[(acc_id, "", parsed_target)] = max(
+                                    _MELEE_COOLDOWN_BY_ACCOUNT.get((acc_id, "", parsed_target), 0.0),
+                                    rej_ts,
+                                )
                     continue
 
                 self._melee_reject_until.pop(weapon_name, None)
@@ -554,23 +566,25 @@ class BossMeleeMixin:
                         battle_ended = True
                         self._reset_melee_fight_state(None)
                         break
+                    is_insufficient = ("недостаточно" in low_err or "insufficient" in low_err)
                     msg_cd = _parse_melee_cooldown_from_message(err_text)
                     parsed_cd = 120.0
-                    try:
-                        fresh_w = await self.api.get_weapons()
-                        if isinstance(fresh_w, dict):
-                            weapons_data.update(fresh_w)
-                            recomputed = compute_melee_weapon_cooldowns(
-                                weapons_data,
-                                fight_started_at=fight_started_at,
-                                now_utc=datetime.now(timezone.utc),
-                                weapon_stats_effective=weapon_stats_effective,
-                                available_weapons=[weapon_name],
-                            )
-                            parsed_cd = float(recomputed.get(weapon_name, 0.0))
-                    except Exception:
-                        pass
-                    eff_backoff = max(msg_cd, parsed_cd, 120.0)
+                    if not is_insufficient and msg_cd <= 0:
+                        try:
+                            fresh_w = await self.api.get_weapons()
+                            if isinstance(fresh_w, dict):
+                                weapons_data.update(fresh_w)
+                                recomputed = compute_melee_weapon_cooldowns(
+                                    weapons_data,
+                                    fight_started_at=fight_started_at,
+                                    now_utc=datetime.now(timezone.utc),
+                                    weapon_stats_effective=weapon_stats_effective,
+                                    available_weapons=[weapon_name],
+                                )
+                                parsed_cd = float(recomputed.get(weapon_name, 0.0))
+                        except Exception:
+                            pass
+                    eff_backoff = max(msg_cd, parsed_cd, 300.0 if is_insufficient else 120.0)
                     self._melee_reject_session_key = current_session_key
                     self._melee_reject_until[weapon_name] = time.monotonic() + eff_backoff
                     self._melee_reject_until[weapon_name.lower()] = time.monotonic() + eff_backoff
@@ -581,17 +595,28 @@ class BossMeleeMixin:
                         self.melee_ready_at.get(weapon_name, 0.0),
                         rej_ts,
                     )
-                    if msg_cd > 0:
-                        _MELEE_COOLDOWN_BY_ACCOUNT[(acc_id, weapon_name.lower())] = max(
-                            _MELEE_COOLDOWN_BY_ACCOUNT.get((acc_id, weapon_name.lower()), 0.0),
+                    if msg_cd > 0 or is_insufficient:
+                        sess_cache_key = str(current_session_key or "")
+                        _MELEE_COOLDOWN_BY_ACCOUNT[(acc_id, sess_cache_key, weapon_name.lower())] = max(
+                            _MELEE_COOLDOWN_BY_ACCOUNT.get((acc_id, sess_cache_key, weapon_name.lower()), 0.0),
                             rej_ts,
                         )
-                        parsed_target = _extract_melee_cooldown_target(err_text)
-                        if parsed_target:
-                            _MELEE_COOLDOWN_BY_ACCOUNT[(acc_id, parsed_target)] = max(
-                                _MELEE_COOLDOWN_BY_ACCOUNT.get((acc_id, parsed_target), 0.0),
+                        if msg_cd > 0:
+                            _MELEE_COOLDOWN_BY_ACCOUNT[(acc_id, "", weapon_name.lower())] = max(
+                                _MELEE_COOLDOWN_BY_ACCOUNT.get((acc_id, "", weapon_name.lower()), 0.0),
                                 rej_ts,
                             )
+                        parsed_target = _extract_melee_cooldown_target(err_text)
+                        if parsed_target:
+                            _MELEE_COOLDOWN_BY_ACCOUNT[(acc_id, sess_cache_key, parsed_target)] = max(
+                                _MELEE_COOLDOWN_BY_ACCOUNT.get((acc_id, sess_cache_key, parsed_target), 0.0),
+                                rej_ts,
+                            )
+                            if msg_cd > 0:
+                                _MELEE_COOLDOWN_BY_ACCOUNT[(acc_id, "", parsed_target)] = max(
+                                    _MELEE_COOLDOWN_BY_ACCOUNT.get((acc_id, "", parsed_target), 0.0),
+                                    rej_ts,
+                                )
             except Exception as e:
                 logger.error(f"Ошибка при авто-ударе {weapon_name}: {e}")
                 results["errors"].append(f"hit_{weapon_name}: {str(e)}")

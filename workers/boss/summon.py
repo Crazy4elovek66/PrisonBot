@@ -437,14 +437,15 @@ class BossSummonMixin:
         mode: str,
         reason: str,
         now_msk: Optional[datetime] = None,
+        exc: Optional[BaseException] = None,
     ) -> None:
         """Персистентно блокирует докупку ключей для (boss_id, mode) до 00:00 МСК (Circuit Breaker)."""
-        if self._is_transient_or_race_reason(reason):
-            logger.info(
+        if (exc is not None and self._is_transient_infra_error(exc)) or self._is_transient_or_race_reason(reason):
+            logger.warning(
                 "Пропуск daily_blocklist_circuit_breaker для босса %s (%s): транзиентная ошибка (%s)",
                 boss_id,
                 mode,
-                str(reason or "")[:120],
+                str(reason or exc or "")[:120],
             )
             return
         from core.admin_snapshot import sanitize_guard_reason
@@ -505,8 +506,46 @@ class BossSummonMixin:
                 "too many requests",
                 "timeout",
                 "timed out",
+                "connectiondoesnotexist",
+                "connection was closed",
+                "internalclienterror",
+                "cannot switch to state",
+                "sqlalchemy",
+                "dbapierror",
+                "postgreserror",
+                "interfaceerror",
+                "connectionerror",
+                "connecterror",
+                "bad gateway",
+                "service unavailable",
+                "502",
+                "503",
+                "504",
             )
         )
+
+    @classmethod
+    def _is_transient_infra_error(cls, err: Any) -> bool:
+        """Определяет транзиентные ошибки БД, сети и HTTP 429/5xx, которые не должны заносить босса в суточный блок-лист."""
+        if err is None:
+            return False
+        if isinstance(err, (asyncio.TimeoutError, TimeoutError, ConnectionError, OSError, httpx.HTTPError)):
+            if isinstance(err, httpx.HTTPStatusError) and err.response is not None:
+                return err.response.status_code == 429 or err.response.status_code >= 500
+            return True
+        try:
+            from sqlalchemy.exc import SQLAlchemyError
+            if isinstance(err, SQLAlchemyError):
+                return True
+        except Exception:
+            pass
+        for obj in (err, getattr(err, "orig", None)):
+            if obj is None:
+                continue
+            cname = type(obj).__name__.lower()
+            if any(k in cname for k in ("postgres", "asyncpg", "interfaceerror", "connectiondoesnotexist", "internalclient", "dbapi", "timeout")):
+                return True
+        return cls._is_transient_or_race_reason(str(err))
 
     @classmethod
     def _is_business_start_rejection(cls, err: Exception) -> bool:
@@ -538,14 +577,9 @@ class BossSummonMixin:
         combined = f"{err_or_res} {err_body}".lower()
         return "pending_reward" in combined or "reward not claimed" in combined
 
-    @staticmethod
-    def _is_transient_buy_error(err: Exception) -> bool:
-        if isinstance(err, (asyncio.TimeoutError, httpx.TimeoutException, httpx.ConnectError)):
-            return True
-        if isinstance(err, httpx.HTTPStatusError) and err.response is not None:
-            return err.response.status_code == 429 or err.response.status_code >= 500
-        msg = str(err).lower()
-        return any(tok in msg for tok in ("timeout", "429", "too many requests", "bad gateway", "service unavailable"))
+    @classmethod
+    def _is_transient_buy_error(cls, err: Exception) -> bool:
+        return cls._is_transient_infra_error(err)
 
     def _read_fresh_hub_balance(self, currency: str, max_age_sec: float = 90.0) -> Optional[int]:
         """Читает актуальный баланс из LiveStateHub['profile'], если срез моложе max_age_sec."""
@@ -839,6 +873,7 @@ class BossSummonMixin:
                             mode_key,
                             buy_err_reason,
                             now_msk=now_msk,
+                            exc=err,
                         )
                         break
                     bought += 1
@@ -907,6 +942,7 @@ class BossSummonMixin:
                             mode_key,
                             buy_err_reason,
                             now_msk=now_msk,
+                            exc=err,
                         )
                     break
             if buy_err_reason:

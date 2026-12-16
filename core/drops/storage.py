@@ -70,7 +70,8 @@ class DropStorageMixin:
             rewards=rewards,
         )
         if not is_valid:
-            logger.warning(
+            log_fn = logger.debug if reason == "empty_drops" else logger.warning
+            log_fn(
                 "Отклонено некорректное уведомление (category=%s, title=%r, reason=%s)",
                 category,
                 title,
