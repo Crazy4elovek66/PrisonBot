@@ -23,25 +23,28 @@ def test_local_telegram_webapp_sdk_exists_and_valid():
     assert "tgWebAppData" in raw
 
 
-def test_index_html_loads_local_sdk_before_app_js():
+def test_index_html_loads_local_sdk_and_init_helper_before_app_js():
     html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
     assert "https://telegram.org/js/telegram-web-app.js" not in html
-    local_idx = html.find("js/telegram-web-app.js")
-    app_idx = html.find("app.js")
-    assert local_idx != -1, "Local js/telegram-web-app.js script tag not found in index.html"
+    sdk_idx = html.find('src="js/telegram-web-app.js')
+    init_idx = html.find('src="js/telegram_init.js')
+    app_idx = html.find('src="app.js')
+    assert sdk_idx != -1, "Local js/telegram-web-app.js script tag not found in index.html"
+    assert init_idx != -1, "Local js/telegram_init.js script tag not found in index.html"
     assert app_idx != -1, "app.js script tag not found in index.html"
-    assert local_idx < app_idx, "telegram-web-app.js must be loaded strictly before app.js"
+    assert sdk_idx < init_idx < app_idx, "Expected load order: telegram-web-app.js -> telegram_init.js -> app.js"
 
 
 def test_get_telegram_init_data_declared_and_used():
+    init_js = (STATIC_DIR / "js" / "telegram_init.js").read_text(encoding="utf-8")
     app_js = (STATIC_DIR / "app.js").read_text(encoding="utf-8")
     live_sse_js = (STATIC_DIR / "js" / "live_sse.js").read_text(encoding="utf-8")
     onboarding_js = (STATIC_DIR / "js" / "onboarding.js").read_text(encoding="utf-8")
 
-    assert "function getTelegramInitData()" in app_js
-    assert "window.getTelegramInitData = getTelegramInitData" in app_js
-    assert "const tgInitData = getTelegramInitData();" in app_js
-    assert "const hasTgInit = Boolean(getTelegramInitData());" in app_js
+    assert "function getTelegramInitData()" in init_js
+    assert "window.getTelegramInitData = getTelegramInitData" in init_js
+    assert "function getTelegramInitData()" not in app_js
+    assert "window.getTelegramInitData" in app_js
     assert "window.getTelegramInitData" in live_sse_js
     assert "window.getTelegramInitData" in onboarding_js
 
@@ -51,6 +54,7 @@ def test_get_telegram_init_data_runtime_fallbacks_in_node():
         pytest.skip("node binary not installed")
 
     for js_file in (
+        STATIC_DIR / "js" / "telegram_init.js",
         STATIC_DIR / "app.js",
         STATIC_DIR / "js" / "live_sse.js",
         STATIC_DIR / "js" / "onboarding.js",
@@ -62,9 +66,7 @@ def test_get_telegram_init_data_runtime_fallbacks_in_node():
     node_script = r"""
     const fs = require("fs");
     const assert = require("assert");
-    const code = fs.readFileSync("web/static/app.js", "utf8").replace(/\r\n/g, "\n");
-    const m = code.match(/function getTelegramInitData\(\) \{[\s\S]*?\n\}\nwindow\.getTelegramInitData = getTelegramInitData;/);
-    assert(m, "Could not extract getTelegramInitData()");
+    const code = fs.readFileSync("web/static/js/telegram_init.js", "utf8").replace(/\r\n/g, "\n");
 
     function runWithEnv(tgInit, hashStr, sessionJson) {
       const ctx = {
@@ -77,7 +79,7 @@ def test_get_telegram_init_data_runtime_fallbacks_in_node():
         },
         URLSearchParams,
       };
-      const fn = new Function("window", "URLSearchParams", `${m[0]}; return getTelegramInitData();`);
+      const fn = new Function("window", "URLSearchParams", `${code}; return window.getTelegramInitData();`);
       return fn(ctx.window, ctx.URLSearchParams);
     }
 
