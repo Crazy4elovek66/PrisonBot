@@ -79,6 +79,14 @@ def test_boss_menu_scroll_reset_and_sse_guard():
     assert 'src="js/modal_scroll_lock.js' in index_html
 
 
+def test_modal_scroll_lock_has_no_dangerous_global_patterns():
+    msl = (STATIC_DIR / "js" / "modal_scroll_lock.js").read_text(encoding="utf-8")
+    assert 'document.addEventListener("touchmove"' not in msl
+    assert 'doc.addEventListener("touchmove"' not in msl
+    assert 'position = "fixed"' not in msl
+    assert "position: fixed" not in msl
+
+
 def test_modal_scroll_lock_runtime_in_node():
     if not shutil.which("node"):
         pytest.skip("node binary not installed")
@@ -93,6 +101,11 @@ def test_modal_scroll_lock_runtime_in_node():
         chk = subprocess.run(["node", "--check", str(STATIC_DIR / rel)], capture_output=True, text=True, check=False)
         assert chk.returncode == 0, f"node --check failed for {rel}: {chk.stderr}"
 
+    index_html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+    # Проверяем все реальные оверлеи из index.html на старте страницы
+    assert 'id="drawer-overlay" class="drawer-overlay"' in index_html
+    assert 'id="modal-boss-menu" class="modal-overlay" style="display: none;"' in index_html
+
     node_script = r"""
     const fs = require("fs");
     const assert = require("assert");
@@ -103,24 +116,52 @@ def test_modal_scroll_lock_runtime_in_node():
       return {
         add: (c) => s.add(c),
         remove: (c) => s.delete(c),
+        toggle: (c, force) => {
+          if (force === undefined) {
+            if (s.has(c)) { s.delete(c); return false; }
+            s.add(c); return true;
+          }
+          if (force) s.add(c); else s.delete(c);
+          return Boolean(force);
+        },
         contains: (c) => s.has(c),
       };
     }
 
-    const modal1 = {
-      id: "modal-boss-menu",
-      className: "modal-overlay",
-      classList: makeClassList(["modal-overlay"]),
-      style: { display: "none" },
-      matches: (sel) => sel.includes(".modal-overlay"),
-    };
-    const modal2 = {
-      id: "modal-inapp-confirm",
-      className: "modal-overlay",
-      classList: makeClassList(["modal-overlay"]),
-      style: { display: "none" },
-      matches: (sel) => sel.includes(".modal-overlay"),
-    };
+    function makeOverlay(id, cls, styleObj) {
+      const listeners = {};
+      return {
+        id,
+        className: cls,
+        classList: makeClassList(cls.split(/\s+/).filter(Boolean)),
+        style: Object.assign({}, styleObj),
+        hasAttribute: () => false,
+        getBoundingClientRect: () => ({ width: 390, height: 844 }),
+        addEventListener: (ev, fn) => { listeners[ev] = fn; },
+        _listeners: listeners,
+      };
+    }
+
+    // Реальное стартовое состояние оверлеев из index.html + styles.css:
+    // #drawer-overlay имеет display: block, но opacity: 0 и pointer-events: none!
+    const drawerOverlay = makeOverlay("drawer-overlay", "drawer-overlay", {
+      display: "block",
+      visibility: "visible",
+      opacity: "0",
+      pointerEvents: "none",
+    });
+    const modal1 = makeOverlay("modal-boss-menu", "modal-overlay", {
+      display: "none",
+      visibility: "visible",
+      opacity: "1",
+      pointerEvents: "auto",
+    });
+    const modal2 = makeOverlay("modal-inapp-confirm", "modal-overlay", {
+      display: "none",
+      visibility: "visible",
+      opacity: "1",
+      pointerEvents: "auto",
+    });
     const bossList = {
       nodeType: 1,
       className: "boss-menu-list",
@@ -129,18 +170,15 @@ def test_modal_scroll_lock_runtime_in_node():
       clientHeight: 400,
       scrollTop: 50,
       parentElement: modal1,
-      matches: () => false,
     };
     const cardHeader = {
       nodeType: 1,
       className: "boss-modal-header",
       style: {},
       parentElement: modal1,
-      matches: () => false,
     };
 
-    const listeners = {};
-    const scrollCalls = [];
+    const docListeners = {};
     const docEl = { classList: makeClassList(), scrollTop: 0 };
     const bodyEl = { classList: makeClassList(), style: {} };
     const win = {
@@ -149,26 +187,33 @@ def test_modal_scroll_lock_runtime_in_node():
         readyState: "complete",
         documentElement: docEl,
         body: bodyEl,
-        querySelectorAll: () => [modal1, modal2],
-        addEventListener: (ev, fn) => { listeners[ev] = fn; },
+        querySelectorAll: () => [drawerOverlay, modal1, modal2],
+        addEventListener: (ev, fn) => { docListeners[ev] = fn; },
       },
-      scrollTo: (x, y) => scrollCalls.push([x, y]),
       getComputedStyle: (el) => el.style || {},
     };
 
     const fn = new Function("window", "setTimeout", `${code}; return window.ModalScrollLock;`);
     const ctrl = fn(win, setTimeout);
 
-    // 1. Открытие первой модалки
+    // 0. На старте скролл НЕ заблокирован, даже несмотря на #drawer-overlay (opacity: 0, pointer-events: none)
+    assert.strictEqual(ctrl.getVisibleOverlays().length, 0);
+    assert.strictEqual(ctrl.isLocked(), false);
+    assert.strictEqual(docEl.classList.contains("modal-open"), false);
+    assert.strictEqual(bodyEl.classList.contains("modal-open"), false);
+    assert.notStrictEqual(bodyEl.style.position, "fixed");
+    assert.strictEqual(docListeners.touchmove, undefined);
+
+    // 1. Открытие реально видимой модалки включает modal-open (без body.style.position = fixed)
     modal1.style.display = "flex";
     ctrl.sync();
+    assert.strictEqual(ctrl.getVisibleOverlays().length, 1);
     assert.strictEqual(ctrl.isLocked(), true);
     assert.strictEqual(docEl.classList.contains("modal-open"), true);
     assert.strictEqual(bodyEl.classList.contains("modal-open"), true);
-    assert.strictEqual(bodyEl.style.position, "fixed");
-    assert.strictEqual(bodyEl.style.top, "-320px");
+    assert.notStrictEqual(bodyEl.style.position, "fixed");
 
-    // 2. Открытие второй модалки поверх первой и закрытие одной
+    // 2. Открытие второй модалки поверх первой и закрытие одной сохраняет modal-open
     modal2.style.display = "flex";
     ctrl.sync();
     modal2.style.display = "none";
@@ -176,10 +221,9 @@ def test_modal_scroll_lock_runtime_in_node():
     assert.strictEqual(ctrl.isLocked(), true);
     assert.strictEqual(bodyEl.classList.contains("modal-open"), true);
 
-    // 3. touchmove на подложке/шапке блокируется, а внутри boss-menu-list разрешен
+    // 3. touchmove на подложке/шапке самого оверлея блокируется, а внутри boss-menu-list разрешен
     let preventedBackdrop = false;
-    listeners.touchstart({ touches: [{ clientY: 200 }] });
-    listeners.touchmove({
+    modal1._listeners.touchmove({
       target: cardHeader,
       touches: [{ clientY: 180 }],
       preventDefault: () => { preventedBackdrop = true; },
@@ -187,21 +231,20 @@ def test_modal_scroll_lock_runtime_in_node():
     assert.strictEqual(preventedBackdrop, true);
 
     let preventedList = false;
-    listeners.touchstart({ touches: [{ clientY: 200 }] });
-    listeners.touchmove({
+    modal1._listeners.touchmove({
       target: bossList,
       touches: [{ clientY: 180 }],
       preventDefault: () => { preventedList = true; },
     });
     assert.strictEqual(preventedList, false);
 
-    // 4. Закрытие последней модалки снимает блокировку и восстанавливает scrollY
+    // 4. Закрытие последней модалки полностью снимает modal-open
     modal1.style.display = "none";
     ctrl.sync();
+    assert.strictEqual(ctrl.getVisibleOverlays().length, 0);
     assert.strictEqual(ctrl.isLocked(), false);
     assert.strictEqual(docEl.classList.contains("modal-open"), false);
-    assert.strictEqual(bodyEl.style.position, "");
-    assert.deepStrictEqual(scrollCalls[0], [0, 320]);
+    assert.strictEqual(bodyEl.classList.contains("modal-open"), false);
     """
     proc = subprocess.run(
         ["node"],

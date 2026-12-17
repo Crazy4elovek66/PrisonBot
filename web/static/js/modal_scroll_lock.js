@@ -1,119 +1,75 @@
 /* ============================================================================
-   CENTRALIZED MODAL SCROLL LOCK & TOUCH SCROLL-CHAINING GUARD (iOS + Android)
+   SIMPLE & SAFE MODAL SCROLL LOCK (Overlay-Scoped, No body position:fixed)
    ============================================================================ */
 (function (globalScope) {
-  const MODAL_SELECTOR = ".modal-overlay, #terms-modal-overlay, #auth-modal, #cleanup-modal, #drawer-overlay";
+  const OVERLAY_SELECTOR = ".modal-overlay, #terms-modal-overlay, #auth-modal, #friends-cleanup-modal, #poker-soap-modal, #drawer-overlay";
   const SCROLLABLE_CLASS_RE = /\b(boss-menu-list|modal-body|version-modal-body|terms-modal-body|boss-strategy-chain|drawer-nav)\b/;
 
   let _isLocked = false;
-  let _savedScrollY = 0;
-  let _lastTouchY = 0;
   let _observer = null;
   let _initialized = false;
+  const _boundOverlays = typeof WeakSet === "function" ? new WeakSet() : null;
 
   function _getDoc() {
     return globalScope.document || null;
   }
 
-  function _isElementVisible(el) {
+  function isOverlayTrulyVisible(el) {
     if (!el) return false;
     try {
-      if (el.classList && (el.classList.contains("is-open") || el.classList.contains("open"))) {
-        return true;
-      }
-      const inlineDisplay = el.style ? String(el.style.display || "").trim().toLowerCase() : "";
-      if (inlineDisplay && inlineDisplay !== "none") {
-        return true;
-      }
-      if (inlineDisplay === "none") {
+      if (typeof el.hasAttribute === "function" && el.hasAttribute("hidden")) {
         return false;
       }
+      if (el.classList && el.classList.contains("hidden")) {
+        return false;
+      }
+      let cs = null;
       if (typeof globalScope.getComputedStyle === "function") {
-        const cs = globalScope.getComputedStyle(el);
-        return Boolean(cs && cs.display && cs.display !== "none" && cs.visibility !== "hidden");
+        cs = globalScope.getComputedStyle(el);
       }
-    } catch (_) {}
-    return false;
+      const styleObj = cs || el.style || {};
+      const displayVal = String(styleObj.display || (el.style && el.style.display) || "").trim().toLowerCase();
+      if (!displayVal || displayVal === "none") {
+        return false;
+      }
+      const visVal = String(styleObj.visibility || (el.style && el.style.visibility) || "visible").trim().toLowerCase();
+      if (visVal === "hidden" || visVal === "collapse") {
+        return false;
+      }
+      const peVal = String(styleObj.pointerEvents || (el.style && el.style.pointerEvents) || "auto").trim().toLowerCase();
+      if (peVal === "none") {
+        return false;
+      }
+      const rawOpacity = styleObj.opacity !== undefined && styleObj.opacity !== ""
+        ? styleObj.opacity
+        : (el.style && el.style.opacity !== undefined && el.style.opacity !== "" ? el.style.opacity : "1");
+      const opacityNum = parseFloat(String(rawOpacity));
+      if (!Number.isNaN(opacityNum) && opacityNum <= 0.05) {
+        return false;
+      }
+      if (typeof el.getBoundingClientRect === "function") {
+        const rect = el.getBoundingClientRect();
+        if (!rect || rect.width <= 0 || rect.height <= 0) {
+          return false;
+        }
+      }
+      return true;
+    } catch (_) {
+      return false;
+    }
   }
 
-  function hasOpenModal() {
+  function getVisibleOverlays() {
     const doc = _getDoc();
-    if (!doc || typeof doc.querySelectorAll !== "function") return false;
-    const nodes = doc.querySelectorAll(MODAL_SELECTOR);
+    if (!doc || typeof doc.querySelectorAll !== "function") return [];
+    const nodes = doc.querySelectorAll(OVERLAY_SELECTOR);
+    const visible = [];
     for (let i = 0; i < nodes.length; i += 1) {
-      if (_isElementVisible(nodes[i])) {
-        return true;
+      if (isOverlayTrulyVisible(nodes[i])) {
+        visible.push(nodes[i]);
       }
     }
-    return false;
-  }
-
-  function _readScrollY(doc) {
-    if (typeof globalScope.scrollY === "number") return globalScope.scrollY;
-    if (typeof globalScope.pageYOffset === "number") return globalScope.pageYOffset;
-    if (doc && doc.documentElement && typeof doc.documentElement.scrollTop === "number") {
-      return doc.documentElement.scrollTop;
-    }
-    return 0;
-  }
-
-  function _applyLock(doc) {
-    if (_isLocked) return;
-    _isLocked = true;
-    _savedScrollY = Math.max(0, Math.round(_readScrollY(doc)));
-    if (doc.documentElement && doc.documentElement.classList) {
-      doc.documentElement.classList.add("modal-open");
-    }
-    if (doc.body) {
-      if (doc.body.classList) {
-        doc.body.classList.add("modal-open");
-      }
-      if (doc.body.style) {
-        doc.body.style.position = "fixed";
-        doc.body.style.top = `${-_savedScrollY}px`;
-        doc.body.style.left = "0";
-        doc.body.style.right = "0";
-        doc.body.style.width = "100%";
-      }
-    }
-  }
-
-  function _releaseLock(doc) {
-    if (!_isLocked) return;
-    _isLocked = false;
-    const restoreY = _savedScrollY;
-    if (doc.documentElement && doc.documentElement.classList) {
-      doc.documentElement.classList.remove("modal-open");
-    }
-    if (doc.body) {
-      if (doc.body.classList) {
-        doc.body.classList.remove("modal-open");
-      }
-      if (doc.body.style) {
-        doc.body.style.position = "";
-        doc.body.style.top = "";
-        doc.body.style.left = "";
-        doc.body.style.right = "";
-        doc.body.style.width = "";
-      }
-    }
-    if (typeof globalScope.scrollTo === "function") {
-      try {
-        globalScope.scrollTo(0, restoreY);
-      } catch (_) {}
-    }
-  }
-
-  function syncModalScrollLock() {
-    const doc = _getDoc();
-    if (!doc) return false;
-    const shouldLock = hasOpenModal();
-    if (shouldLock && !_isLocked) {
-      _applyLock(doc);
-    } else if (!shouldLock && _isLocked) {
-      _releaseLock(doc);
-    }
-    return _isLocked;
+    return visible;
   }
 
   function _isScrollableNode(el) {
@@ -137,12 +93,9 @@
     return sh > ch + 1;
   }
 
-  function _findScrollableContainer(target, doc) {
+  function _findScrollableInsideOverlay(target, overlayEl, doc) {
     let cur = target;
-    while (cur && cur !== doc && cur !== doc.body && cur !== doc.documentElement) {
-      if (cur.matches && cur.matches(MODAL_SELECTOR)) {
-        return null;
-      }
+    while (cur && cur !== overlayEl && cur !== doc && cur !== doc.body && cur !== doc.documentElement) {
       if (_isScrollableNode(cur)) {
         return cur;
       }
@@ -151,39 +104,50 @@
     return null;
   }
 
-  function _onTouchStart(e) {
-    if (!_isLocked) return;
-    const t = e && e.touches && e.touches[0];
-    if (t && typeof t.clientY === "number") {
-      _lastTouchY = t.clientY;
+  function _handleOverlayScrollEvent(e, overlayEl) {
+    if (!e || !isOverlayTrulyVisible(overlayEl)) return;
+    if (e.touches && e.touches.length > 1) return;
+    const doc = _getDoc();
+    if (!doc) return;
+    const scrollable = _findScrollableInsideOverlay(e.target, overlayEl, doc);
+    if (!scrollable) {
+      if (typeof e.preventDefault === "function") {
+        e.preventDefault();
+      }
     }
   }
 
-  function _onTouchMove(e) {
-    if (!_isLocked || !e) return;
+  function _bindOverlayElement(el) {
+    if (!el || typeof el.addEventListener !== "function") return;
+    if (_boundOverlays && _boundOverlays.has(el)) return;
+    if (_boundOverlays) _boundOverlays.add(el);
+
+    el.addEventListener("touchmove", (e) => _handleOverlayScrollEvent(e, el), { passive: false });
+    el.addEventListener("wheel", (e) => _handleOverlayScrollEvent(e, el), { passive: false });
+  }
+
+  function _bindAllOverlays() {
     const doc = _getDoc();
-    if (!doc) return;
-    if (e.touches && e.touches.length > 1) return;
-
-    const scrollable = _findScrollableContainer(e.target, doc);
-    if (!scrollable) {
-      if (typeof e.preventDefault === "function") e.preventDefault();
-      return;
+    if (!doc || typeof doc.querySelectorAll !== "function") return;
+    const nodes = doc.querySelectorAll(OVERLAY_SELECTOR);
+    for (let i = 0; i < nodes.length; i += 1) {
+      _bindOverlayElement(nodes[i]);
     }
+  }
 
-    const t = e.touches && e.touches[0];
-    if (t && typeof t.clientY === "number") {
-      const deltaY = t.clientY - _lastTouchY;
-      _lastTouchY = t.clientY;
-      const top = Number(scrollable.scrollTop || 0);
-      const ch = Number(scrollable.clientHeight || 0);
-      const sh = Number(scrollable.scrollHeight || 0);
-      const atTop = top <= 0 && deltaY > 0;
-      const atBottom = top + ch >= sh - 1 && deltaY < 0;
-      if (atTop || atBottom) {
-        if (typeof e.preventDefault === "function") e.preventDefault();
-      }
+  function syncModalScrollLock() {
+    const doc = _getDoc();
+    if (!doc) return false;
+    _bindAllOverlays();
+    const shouldLock = getVisibleOverlays().length > 0;
+    _isLocked = shouldLock;
+    if (doc.documentElement && doc.documentElement.classList) {
+      doc.documentElement.classList.toggle("modal-open", shouldLock);
     }
+    if (doc.body && doc.body.classList) {
+      doc.body.classList.toggle("modal-open", shouldLock);
+    }
+    return _isLocked;
   }
 
   function initModalScrollLock() {
@@ -191,9 +155,9 @@
     if (!doc || _initialized) return;
     _initialized = true;
 
+    _bindAllOverlays();
+
     if (typeof doc.addEventListener === "function") {
-      doc.addEventListener("touchstart", _onTouchStart, { passive: true });
-      doc.addEventListener("touchmove", _onTouchMove, { passive: false });
       doc.addEventListener("keydown", (ev) => {
         if (ev && ev.key === "Escape") {
           setTimeout(syncModalScrollLock, 0);
@@ -207,7 +171,7 @@
       });
       _observer.observe(doc.body, {
         attributes: true,
-        attributeFilter: ["style", "class"],
+        attributeFilter: ["style", "class", "hidden"],
         subtree: true,
       });
     }
@@ -220,10 +184,11 @@
   globalScope.ModalScrollLock = {
     init: initModalScrollLock,
     sync: syncModalScrollLock,
-    hasOpenModal,
+    isOverlayTrulyVisible,
+    getVisibleOverlays,
+    hasOpenModal: () => getVisibleOverlays().length > 0,
     isLocked: () => _isLocked,
-    _onTouchStart,
-    _onTouchMove,
+    _handleOverlayScrollEvent,
   };
 
   const doc = _getDoc();
