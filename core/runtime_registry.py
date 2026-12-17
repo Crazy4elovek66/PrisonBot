@@ -259,11 +259,17 @@ async def cleanup_account_runtime(account_id: int) -> Dict[str, Any]:
 
     if rt is not None:
         ctrl = getattr(rt, "scheduler_controller", None)
-        if ctrl is not None and hasattr(ctrl, "shutdown"):
-            try:
-                ctrl.shutdown()
-            except Exception:
-                pass
+        if ctrl is not None:
+            if hasattr(ctrl, "stop_live_loop"):
+                try:
+                    await ctrl.stop_live_loop()
+                except Exception:
+                    pass
+            if hasattr(ctrl, "shutdown"):
+                try:
+                    ctrl.shutdown()
+                except Exception:
+                    pass
         hc = getattr(rt, "http_client", None)
         if hc is not None and hasattr(hc, "aclose"):
             try:

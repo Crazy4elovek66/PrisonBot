@@ -341,6 +341,7 @@ class BossAutoComboMixin:
                 boss_api=self.api,
                 db_engine=self.db_engine,
                 bootstrap=bootstrap,
+                weapons_state=before_weapons,
                 allow_paid_resets=allow_paid,
                 max_rubles_per_combo=int(max_rub_cfg) if max_rub_cfg is not None else None,
                 reserve_rubles=reserve_rub,

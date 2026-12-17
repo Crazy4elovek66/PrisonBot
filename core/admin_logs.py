@@ -6,7 +6,7 @@ from collections import deque
 from datetime import datetime, timezone
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
-from typing import Any, Deque, Dict, Iterator, List, Optional, Set, Tuple
+from typing import Any, Deque, Dict, Iterable, Iterator, List, Optional, Set, Tuple
 
 from core.config import settings
 
@@ -228,13 +228,73 @@ def _parse_utc_ts(ts_str: str) -> Optional[datetime]:
         return None
 
 
+def _read_last_lines_fast(file_p: Path, max_lines: int) -> List[str]:
+    """Быстро читает последние max_lines строк с конца файла через seek без загрузки всего файла в память."""
+    if max_lines <= 0:
+        return []
+    chunk_size = 65536
+    try:
+        with file_p.open("rb") as fh:
+            fh.seek(0, 2)
+            file_size = fh.tell()
+            if file_size <= 0:
+                return []
+            pos = file_size
+            chunks: List[bytes] = []
+            newlines = 0
+            while pos > 0 and newlines <= max_lines:
+                read_sz = min(chunk_size, pos)
+                pos -= read_sz
+                fh.seek(pos)
+                data = fh.read(read_sz)
+                chunks.append(data)
+                newlines += data.count(b"\n")
+            raw_bytes = b"".join(reversed(chunks))
+            lines = raw_bytes.decode("utf-8", errors="replace").splitlines()
+            if pos > 0 and lines:
+                lines = lines[1:]
+            return lines[-max_lines:]
+    except OSError:
+        return []
+
+
+def _parse_lines_iter(lines: Iterable[str], since_dt: datetime) -> Iterator[Dict[str, Any]]:
+    current: Optional[Dict[str, Any]] = None
+    for raw_line in lines:
+        line = raw_line.rstrip("\r\n")
+        m = _LOG_LINE_RE.match(line)
+        if m:
+            if current is not None and current["ts_dt"] >= since_dt:
+                yield current
+            ts_str, lvl, lgr, msg = m.groups()
+            ts_dt = _parse_utc_ts(ts_str)
+            if ts_dt is None:
+                current = None
+                continue
+            current = {
+                "ts": ts_str,
+                "ts_dt": ts_dt,
+                "level": lvl.upper(),
+                "logger": lgr.strip(),
+                "message": msg,
+                "raw": line,
+            }
+        elif current is not None:
+            current["message"] = f"{current['message']}\n{line}" if current["message"] else line
+            current["raw"] = f"{current['raw']}\n{line}"
+    if current is not None and current["ts_dt"] >= since_dt:
+        yield current
+
+
 def iter_sanitized_logs_since(
     since_utc: datetime,
     log_path: Optional[Path] = None,
+    max_lines: Optional[int] = None,
 ) -> Iterator[Dict[str, Any]]:
     """
     Потоково читает ротированные файлы runtime.log.2 -> runtime.log.1 -> runtime.log
     без загрузки всего файла в RAM, склеивает Traceback и отсекает записи старше since_utc.
+    При заданном max_lines читает свежий хвост с конца самых новых файлов.
     При отсутствии файловых логов безопасно откатывается на admin_log_buffer.
     """
     since_dt = since_utc.replace(tzinfo=timezone.utc) if since_utc.tzinfo is None else since_utc.astimezone(timezone.utc)
@@ -248,38 +308,33 @@ def iter_sanitized_logs_since(
 
     yielded_any = False
     if existing_files:
-        current: Optional[Dict[str, Any]] = None
-        for file_p in existing_files:
-            try:
-                with file_p.open("r", encoding="utf-8", errors="replace") as fh:
-                    for raw_line in fh:
-                        line = raw_line.rstrip("\r\n")
-                        m = _LOG_LINE_RE.match(line)
-                        if m:
-                            if current is not None and current["ts_dt"] >= since_dt:
-                                yielded_any = True
-                                yield current
-                            ts_str, lvl, lgr, msg = m.groups()
-                            ts_dt = _parse_utc_ts(ts_str)
-                            if ts_dt is None:
-                                current = None
-                                continue
-                            current = {
-                                "ts": ts_str,
-                                "ts_dt": ts_dt,
-                                "level": lvl.upper(),
-                                "logger": lgr.strip(),
-                                "message": msg,
-                                "raw": line,
-                            }
-                        elif current is not None:
-                            current["message"] = f"{current['message']}\n{line}" if current["message"] else line
-                            current["raw"] = f"{current['raw']}\n{line}"
-            except OSError:
-                continue
-        if current is not None and current["ts_dt"] >= since_dt:
-            yielded_any = True
-            yield current
+        if max_lines is not None and int(max_lines) > 0:
+            remaining = int(max_lines)
+            chunks_by_file: List[List[str]] = []
+            for file_p in reversed(existing_files):
+                if remaining <= 0:
+                    break
+                tail = _read_last_lines_fast(file_p, remaining)
+                if tail:
+                    chunks_by_file.append(tail)
+                    remaining -= len(tail)
+            ordered_lines = [ln for chunk in reversed(chunks_by_file) for ln in chunk]
+            for entry in _parse_lines_iter(ordered_lines, since_dt):
+                yielded_any = True
+                yield entry
+        else:
+            def _all_file_lines() -> Iterator[str]:
+                for file_p in existing_files:
+                    try:
+                        with file_p.open("r", encoding="utf-8", errors="replace") as fh:
+                            for raw_line in fh:
+                                yield raw_line
+                    except OSError:
+                        continue
+
+            for entry in _parse_lines_iter(_all_file_lines(), since_dt):
+                yielded_any = True
+                yield entry
 
     if not yielded_any:
         for item in admin_log_buffer.get_recent(level="ALL", limit=1000):

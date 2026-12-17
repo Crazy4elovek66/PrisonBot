@@ -78,6 +78,7 @@ class SchedulerController:
         self._is_paused: bool = False
         self._account_job_ids: List[str] = []
         self._first_sub_cb: Optional[Any] = None
+        self._live_loop_task: Optional[asyncio.Task] = None
 
     def _resolve_job_id(self, primary_id: str, legacy_id: Optional[str] = None) -> str:
         if self.scheduler is not None:
@@ -93,6 +94,8 @@ class SchedulerController:
     def pause(self) -> int:
         self._is_paused = True
         self.set_boss_fast_mode(False)
+        if self._live_loop_task is not None and not self._live_loop_task.done():
+            self._live_loop_task.cancel()
         if self.scheduler is None:
             return 0
         return pause_account_jobs(self.scheduler, self.account_id)
@@ -151,7 +154,13 @@ class SchedulerController:
 
         try:
             loop = asyncio.get_running_loop()
-            self._wakeup_tasks[worker_name] = loop.create_task(_runner())
+            t = loop.create_task(_runner(), name=f"wakeup_{self.account_id}_{worker_name}")
+            self._wakeup_tasks[worker_name] = t
+            t.add_done_callback(
+                lambda done_t, wn=worker_name: self._wakeup_tasks.pop(wn, None)
+                if self._wakeup_tasks.get(wn) is done_t
+                else None
+            )
         except RuntimeError:
             pass
 
@@ -578,11 +587,14 @@ class SchedulerController:
             self._melee_timer_task,
             self._business_timer_task,
             self._katala_timer_task,
+            self._live_loop_task,
             *self._wakeup_tasks.values(),
         ]
         for t in tasks:
             if t is not None and not t.done():
                 t.cancel()
+        self._live_loop_task = None
+        self._wakeup_tasks.clear()
 
     def reschedule_module_interval(self, module_key: str, interval_minutes: int) -> bool:
         """Динамически перенастраивает интервал запуска модуля в APScheduler."""
@@ -646,10 +658,58 @@ class SchedulerController:
             return
         await self.refresh_tier3()
 
+    def ensure_live_loop(self) -> Optional[asyncio.Task]:
+        """Лениво запускает фоновый цикл live_t1..t3 только при наличии активного UI/SSE-подписчика."""
+        if self._is_paused:
+            return None
+        if self._live_loop_task is not None and not self._live_loop_task.done():
+            return self._live_loop_task
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return None
+        task = loop.create_task(self._live_tiers_loop(), name=f"live_tiers_acc_{self.account_id}")
+        self._live_loop_task = task
+        task.add_done_callback(
+            lambda done_t: setattr(self, "_live_loop_task", None) if self._live_loop_task is done_t else None
+        )
+        return task
+
+    async def stop_live_loop(self) -> None:
+        """Чисто отменяет и дожидается завершения on-demand цикла live_t1..t3."""
+        task = self._live_loop_task
+        self._live_loop_task = None
+        if task is not None and not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    async def _live_tiers_loop(self) -> None:
+        """Ленивый цикл live_t1..t3: работает только пока есть подписчики (или grace), затем сам завершается."""
+        tick = 0
+        t1_interval = max(0.05, float(self.TIER1_IDLE_SEC))
+        try:
+            while not self._is_paused:
+                await asyncio.sleep(t1_interval)
+                if self._is_paused:
+                    break
+                if self.state_hub is not None and not self.state_hub.has_active_subscribers(
+                    self.account_id, grace_sec=self._subscriber_grace_sec
+                ):
+                    break
+                tick += 1
+                await self.refresh_tier1_periodic()
+                if tick % 3 == 0:
+                    await self.refresh_tier2_periodic()
+                if tick % 12 == 0:
+                    await self.refresh_tier3_periodic()
+        except asyncio.CancelledError:
+            return
+
     async def on_ui_client_connected(self) -> None:
-        """Мягко освежает устаревшие срезы Tier 1 при первом подключении SSE-клиента (0 -> 1)."""
+        """Мягко освежает устаревшие срезы Tier 1 при первом подключении SSE-клиента (0 -> 1) и будит live_t1..t3."""
         if self._is_paused:
             return
+        self.ensure_live_loop()
         now = time.monotonic()
         if (now - self._last_ui_connect_refresh_mono) < 5.0:
             return
@@ -1119,36 +1179,15 @@ def register_account_jobs(
         def _on_first_sse(connected_acc_id: int) -> None:
             if connected_acc_id == acc_id:
                 try:
-                    asyncio.get_running_loop().create_task(controller.on_ui_client_connected())
+                    controller.ensure_live_loop()
+                    asyncio.get_running_loop().create_task(
+                        controller.on_ui_client_connected(),
+                        name=f"ui_connect_acc_{acc_id}",
+                    )
                 except RuntimeError:
                     pass
         controller._first_sub_cb = _on_first_sse
         state_hub.register_on_first_subscriber(_on_first_sse)
-
-    _add_interval_job(
-        f"acc_{acc_id}_live_t1",
-        controller.refresh_tier1_periodic,
-        extra_delay=float((acc_id * 7) % 25),
-        seconds=SchedulerController.TIER1_IDLE_SEC,
-        jitter=5,
-        name=f"LiveStateHub Tier 1 for account {acc_id}",
-    )
-    _add_interval_job(
-        f"acc_{acc_id}_live_t2",
-        controller.refresh_tier2_periodic,
-        extra_delay=float((acc_id * 13) % 45),
-        seconds=SchedulerController.TIER2_INTERVAL_SEC,
-        jitter=10,
-        name=f"LiveStateHub Tier 2 for account {acc_id}",
-    )
-    _add_interval_job(
-        f"acc_{acc_id}_live_t3",
-        controller.refresh_tier3_periodic,
-        extra_delay=float((acc_id * 23) % 90),
-        seconds=SchedulerController.TIER3_INTERVAL_SEC,
-        jitter=15,
-        name=f"LiveStateHub Tier 3 for account {acc_id}",
-    )
 
     if getattr(routine_worker, "db_engine", None) is not None:
         from core.database import cleanup_old_notifications

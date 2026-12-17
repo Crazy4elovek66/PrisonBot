@@ -114,11 +114,30 @@ def collect_memory_diagnostics() -> Dict[str, Any]:
     except Exception:
         pass
 
+    asyncio_tasks_total = 0
+    asyncio_tasks_top: List[Dict[str, Any]] = []
+    try:
+        from collections import Counter
+        all_tasks = list(asyncio.all_tasks())
+        asyncio_tasks_total = len(all_tasks)
+        task_counts: Counter = Counter()
+        for t in all_tasks:
+            t_name = str(t.get_name() or "").strip() if hasattr(t, "get_name") else ""
+            if not t_name or t_name.startswith("Task-"):
+                coro = t.get_coro() if hasattr(t, "get_coro") else None
+                t_name = str(getattr(coro, "__qualname__", None) or getattr(coro, "__name__", None) or type(coro).__name__)
+            task_counts[t_name] += 1
+        asyncio_tasks_top = [{"name": n, "count": c} for n, c in task_counts.most_common(5)]
+    except Exception:
+        pass
+
     return {
         "rss_mb": rss_mb,
         "active_runtimes": active_runtimes,
         "caches": caches,
         "db_pool": db_pool,
+        "asyncio_tasks_total": asyncio_tasks_total,
+        "asyncio_tasks_top": asyncio_tasks_top,
     }
 
 
@@ -334,12 +353,17 @@ def analyze_24h_logs_streaming(
     significant_events: List[str] = []
     total_lines_scanned = 0
     last_httpx_err: Optional[Dict[str, Any]] = None
+    last_entry_ts: Optional[datetime] = None
 
-    for entry in iter_sanitized_logs_since(since_utc, log_path=log_path):
+    for entry in iter_sanitized_logs_since(
+        since_utc,
+        log_path=log_path,
+        max_lines=max_lines if max_lines > 0 else None,
+    ):
         total_lines_scanned += 1
-        if max_lines > 0 and total_lines_scanned > max_lines:
-            break
         ts_dt: datetime = entry["ts_dt"]
+        if last_entry_ts is None or ts_dt > last_entry_ts:
+            last_entry_ts = ts_dt
         ts_msk_str = ts_dt.astimezone(MSK_TZ).strftime("%d.%m %H:%M:%S")
         lvl = str(entry.get("level") or "INFO").upper()
         lgr = str(entry.get("logger") or "root")
@@ -442,6 +466,28 @@ def analyze_24h_logs_streaming(
 
         prev_window.append(raw_fmt)
 
+    if log_path is None and (
+        last_entry_ts is None or (datetime.now(timezone.utc) - last_entry_ts).total_seconds() > 300.0
+    ):
+        try:
+            import shutil
+            import subprocess
+            if shutil.which("journalctl"):
+                proc = subprocess.run(
+                    ["journalctl", "-u", "prisonbot.service", "-n", "250", "--no-pager", "-o", "short-iso"],
+                    capture_output=True,
+                    text=True,
+                    timeout=1.0,
+                )
+                if proc.returncode == 0 and proc.stdout:
+                    for jline in proc.stdout.splitlines():
+                        clean_j = sanitize_log_message(jline.strip())
+                        if clean_j:
+                            tail_lines.append(clean_j)
+                            significant_events.append(clean_j)
+        except Exception:
+            pass
+
     if len(significant_events) > 1500:
         omitted = len(significant_events) - 1500
         significant_events = (
@@ -527,7 +573,7 @@ async def build_admin_diagnostic_snapshot_md(
                 health_monitor=shm,
                 scheduler=scheduler,
             ),
-            timeout=min(io_timeout, 2.0),
+            timeout=min(io_timeout, 5.0),
         )
     except Exception:
         telemetry = {"host": {}, "obwakbot": {}, "other_services": {"services": []}, "table_counts": {}}
@@ -676,6 +722,10 @@ async def build_admin_diagnostic_snapshot_md(
         f"overflow=`{mem_diag['db_pool'].get('overflow', 0)}`"
     )
     lines.append(f"- Кэши в памяти: `{mem_diag['caches']}`")
+    lines.append(
+        f"- Активные asyncio-задачи: `{mem_diag.get('asyncio_tasks_total', 0)}`, "
+        f"топ-5: `{mem_diag.get('asyncio_tasks_top', [])}`"
+    )
     lines.append("")
 
     lines.append("## 3. Общая база игроков и аккаунты платформы")

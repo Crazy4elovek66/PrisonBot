@@ -453,7 +453,7 @@ class GameHttpClient:
 
                 if response.status_code < 500:
                     self._consecutive_429 = 0
-                    self.proxy_coordinator.record_success()
+                    self.proxy_coordinator.record_success(endpoint_group=ep_group)
 
                 # Логирование 4xx ошибок клиента
                 if 400 <= response.status_code < 500:

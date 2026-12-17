@@ -74,17 +74,38 @@ class PlayerAPI:
     async def init_player(
         self,
         force: bool = False,
-        ttl_sec: float = 6.0,
+        ttl_sec: Optional[float] = None,
         bypass_inflight: bool = False,
     ) -> Dict[str, Any]:
-        """Инициализация состояния игрока и получение балансов (single-flight + TTL-кэш; force=True всегда запрашивает свежий ответ)."""
+        """Инициализация состояния игрока и получение балансов (single-flight + адаптивный TTL-кэш; force=True всегда запрашивает свежий ответ)."""
+        raw_acc = getattr(getattr(self.http, "auth_provider", None), "account_id", None)
+        resolved_acc_id: Optional[int] = None
+        if raw_acc is not None:
+            try:
+                resolved_acc_id = int(raw_acc)
+            except (TypeError, ValueError):
+                resolved_acc_id = None
+
+        if force:
+            eff_ttl = 0.0
+        elif ttl_sec is not None:
+            eff_ttl = max(0.0, float(ttl_sec))
+        elif resolved_acc_id is not None:
+            try:
+                from core.state_hub import state_hub
+                eff_ttl = state_hub.get_adaptive_player_ttl(resolved_acc_id)
+            except Exception:
+                eff_ttl = 6.0
+        else:
+            eff_ttl = 6.0
+
         now = time.monotonic()
         if (
             not force
             and not bypass_inflight
-            and ttl_sec > 0
+            and eff_ttl > 0
             and self._init_cache_data is not None
-            and (now - self._init_cache_ts) < ttl_sec
+            and (now - self._init_cache_ts) < eff_ttl
         ):
             return copy.deepcopy(self._init_cache_data)
 
@@ -97,21 +118,12 @@ class PlayerAPI:
             resp.raise_for_status()
             return resp.json()
 
-        acc_id = getattr(getattr(getattr(self.http, "auth_provider", None), "account_id", None), "__int__", None)
-        resolved_acc_id: Optional[int] = None
-        raw_acc = getattr(getattr(self.http, "auth_provider", None), "account_id", None)
-        if raw_acc is not None:
-            try:
-                resolved_acc_id = int(raw_acc)
-            except (TypeError, ValueError):
-                resolved_acc_id = None
-
-        if not force and not bypass_inflight and ttl_sec > 0 and resolved_acc_id is not None:
+        if not force and not bypass_inflight and eff_ttl > 0 and resolved_acc_id is not None:
             try:
                 from core.state_hub import state_hub
                 hub_data = await state_hub.get_fresh_player_state(
                     resolved_acc_id,
-                    max_age_sec=ttl_sec,
+                    max_age_sec=eff_ttl,
                     fetcher=_do_init,
                     source="player_api",
                 )

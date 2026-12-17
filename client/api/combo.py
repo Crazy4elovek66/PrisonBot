@@ -453,12 +453,14 @@ def _extract_weapons_inventory(weapons_payload: Optional[Dict[str, Any]]) -> Dic
 
     for src in sources:
         if isinstance(src, dict):
+            src_low = {str(k).strip().lower(): v for k, v in src.items()}
             for canon, aliases in _WEAPON_FIELD_ALIASES.items():
                 if canon in out:
                     continue
                 for alias in aliases:
-                    if alias in src and src[alias] is not None:
-                        val = _extract_int_val(src[alias])
+                    val_raw = src_low.get(alias.lower())
+                    if val_raw is not None:
+                        val = _extract_int_val(val_raw)
                         if val is not None:
                             out[canon] = val
                             break
@@ -1633,8 +1635,10 @@ def is_combo_wrong_hit_error(err_or_res: Any) -> bool:
         skip in text
         for skip in (
             "not_enough",
+            "not enough",
             "insufficient",
             "не хватает",
+            "недостаточно",
             "cooldown",
             "кулдаун",
             "session",
@@ -1659,6 +1663,28 @@ def is_combo_wrong_hit_error(err_or_res: Any) -> bool:
             "combo_failed",
             "combo_broken",
             "fail",
+        )
+    )
+
+
+def is_insufficient_weapon_error(err_or_res: Any) -> bool:
+    """Распознает отказ сервера из-за нехватки платного оружия (HTTP 400 / success=False)."""
+    if isinstance(err_or_res, dict):
+        code = str(err_or_res.get("code") or err_or_res.get("error") or "").lower()
+        msg = str(err_or_res.get("message") or err_or_res.get("detail") or "").lower()
+        text = f"{code} {msg}"
+    else:
+        resp = getattr(err_or_res, "response", None)
+        body = str(getattr(resp, "text", "") or "") if resp is not None else ""
+        text = f"{err_or_res} {body}".lower()
+    return any(
+        tok in text
+        for tok in (
+            "недостаточно",
+            "не хватает",
+            "insufficient",
+            "not enough",
+            "not_enough",
         )
     )
 
@@ -1780,6 +1806,11 @@ async def run_auto_combo_execution(
             weapons_state = {}
 
     cd_map = (weapons_state or {}).get("cooldowns") or (weapons_state or {}).get("meleeCooldowns") or {}
+    weapons_inv = _extract_weapons_inventory(weapons_state)
+    if isinstance(bootstrap, dict):
+        for w_k, w_cnt in _extract_weapons_inventory(bootstrap).items():
+            if w_k not in weapons_inv:
+                weapons_inv[w_k] = w_cnt
     melee_used_counts: Dict[str, int] = {}
     for prev_s in applied_steps[:step_idx]:
         if prev_s in COMBO_MELEE_KEYS:
@@ -1806,6 +1837,19 @@ async def run_auto_combo_execution(
                 return {"status": "paused_waiting_fix", "execution": execution, "executed_steps": executed_now}
 
         step = steps[step_idx]
+
+        # Pre-flight проверка остатка платного оружия до отправки POST /api/boss/use-weapon
+        if step in ("poison", "gunshot", "knife") and bool(weapons_inv) and weapons_inv.get(step, 0) <= 0:
+            execution = await upsert_execution(
+                db_engine,
+                account_id=account_id,
+                session_id=sess_str,
+                status="failed",
+                current_step=step_idx,
+                applied_steps=applied_steps,
+                error_reason=f"insufficient_weapon:{step}",
+            )
+            return {"status": "failed", "execution": execution, "executed_steps": executed_now}
 
         # Проверка КД рукопашки внутри комбо (если удар уже на КД или повторно в этом бою)
         if step in COMBO_MELEE_KEYS:
@@ -1914,6 +1958,17 @@ async def run_auto_combo_execution(
                             error_reason="battle_ended_early",
                         )
                         return {"status": "aborted", "execution": execution, "executed_steps": executed_now}
+                    if is_insufficient_weapon_error(use_resp):
+                        execution = await upsert_execution(
+                            db_engine,
+                            account_id=account_id,
+                            session_id=sess_str,
+                            status="failed",
+                            current_step=step_idx,
+                            applied_steps=applied_steps,
+                            error_reason=f"insufficient_weapon:{step}",
+                        )
+                        return {"status": "failed", "execution": execution, "executed_steps": executed_now}
                     if is_combo_wrong_hit_error(use_resp):
                         err_msg = str(use_resp.get("message") or use_resp.get("error") or "combo_wrong_hit")
                         execution = await upsert_execution(
@@ -2026,6 +2081,17 @@ async def run_auto_combo_execution(
                         error_reason="battle_ended_early",
                     )
                     return {"status": "aborted", "execution": execution, "executed_steps": executed_now}
+                if is_insufficient_weapon_error(http_exc):
+                    execution = await upsert_execution(
+                        db_engine,
+                        account_id=account_id,
+                        session_id=sess_str,
+                        status="failed",
+                        current_step=step_idx,
+                        applied_steps=applied_steps,
+                        error_reason=f"insufficient_weapon:{step}",
+                    )
+                    return {"status": "failed", "execution": execution, "executed_steps": executed_now}
                 if is_combo_wrong_hit_error(http_exc):
                     err_msg = str(getattr(http_exc.response, "text", "") or http_exc)[:240]
                     execution = await upsert_execution(
@@ -2078,6 +2144,8 @@ async def run_auto_combo_execution(
         if step in COMBO_MELEE_KEYS:
             melee_used_counts[step] = melee_used_counts.get(step, 0) + 1
             cd_map[step] = True
+        elif step in ("poison", "gunshot", "knife") and step in weapons_inv:
+            weapons_inv[step] = max(0, int(weapons_inv[step]) - 1)
         applied_steps.append(step)
         step_idx += 1
         executed_now += 1

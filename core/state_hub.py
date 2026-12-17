@@ -659,16 +659,37 @@ class LiveStateHub:
             "source": str(source or "init_player"),
         }
 
+    def get_adaptive_player_ttl(
+        self,
+        account_id: int,
+        *,
+        ui_ttl_sec: float = 6.0,
+        bg_ttl_sec: float = 18.0,
+        force_fresh: bool = False,
+    ) -> float:
+        """Возвращает короткий TTL при открытом Mini App/SSE и более длинный в тихом фоне."""
+        if force_fresh:
+            return 0.0
+        if self.has_active_subscribers(int(account_id)):
+            return min(6.0, max(0.0, float(ui_ttl_sec)))
+        return max(float(ui_ttl_sec), float(bg_ttl_sec))
+
     async def get_fresh_player_state(
         self,
         account_id: int,
         *,
-        max_age_sec: float = 10.0,
+        max_age_sec: Optional[float] = None,
+        force_fresh: bool = False,
         fetcher: Optional[Callable[[], Awaitable[Any]]] = None,
         source: str = "worker",
     ) -> Optional[Dict[str, Any]]:
         acc_id = int(account_id)
-        eff_age = max(0.0, float(max_age_sec))
+        if force_fresh:
+            eff_age = 0.0
+        elif max_age_sec is None:
+            eff_age = self.get_adaptive_player_ttl(acc_id)
+        else:
+            eff_age = max(0.0, float(max_age_sec))
         entry = self._player_snapshots.get(acc_id)
         if entry is not None and eff_age > 0.0 and (time.monotonic() - entry["monotonic_ts"]) <= eff_age:
             return entry["data"]

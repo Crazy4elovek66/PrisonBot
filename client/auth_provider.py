@@ -95,7 +95,7 @@ class AuthProvider:
             if resp.status_code == 429:
                 self.proxy_coordinator.record_429(resp.headers.get("Retry-After"), endpoint_group="auth")
             elif resp.status_code < 500:
-                self.proxy_coordinator.record_success()
+                self.proxy_coordinator.record_success(endpoint_group="auth")
             return resp
         except (httpx.LocalProtocolError, httpx.RemoteProtocolError) as proto_err:
             logger.warning(

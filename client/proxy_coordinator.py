@@ -124,9 +124,13 @@ class ProxyTransportCoordinator:
         self.heavy_limiter = _AsyncTokenBucket(rate_per_sec=2.5, capacity=5.0)
         self.cooldown_until_ts: float = 0.0
         self.endpoint_cooldowns: Dict[str, float] = {}
-        self.consecutive_429: int = 0
+        self.consecutive_429_by_group: Dict[str, int] = {}
         self._transport: Optional[httpx.AsyncHTTPTransport] = None
         self._transport_lock = asyncio.Lock()
+
+    @property
+    def consecutive_429(self) -> int:
+        return max(self.consecutive_429_by_group.values(), default=0)
 
     def get_transport(self) -> _NonClosingTransportProxy:
         if self._transport is None:
@@ -185,19 +189,21 @@ class ProxyTransportCoordinator:
         now_ts: Optional[float] = None,
     ) -> float:
         now = float(now_ts) if now_ts is not None else time.time()
-        self.consecutive_429 += 1
+        grp = str(endpoint_group or "other")
+        grp_cnt = self.consecutive_429_by_group.get(grp, 0) + 1
+        self.consecutive_429_by_group[grp] = grp_cnt
         wait_sec = _parse_retry_after_seconds(retry_after_header, now)
         if wait_sec <= 0.0:
-            base = min(60.0, 2.0 * (2 ** min(self.consecutive_429 - 1, 5)))
+            base = min(60.0, 2.0 * (2 ** min(grp_cnt - 1, 5)))
             wait_sec = min(60.0, base + random.uniform(0.1, 0.5))
         wait_sec = max(0.5, min(wait_sec, 60.0))
         target_until = now + wait_sec
         self.cooldown_until_ts = max(self.cooldown_until_ts, target_until)
-        self.endpoint_cooldowns[endpoint_group] = max(self.endpoint_cooldowns.get(endpoint_group, 0.0), target_until)
+        self.endpoint_cooldowns[grp] = max(self.endpoint_cooldowns.get(grp, 0.0), target_until)
         return wait_sec
 
-    def record_success(self) -> None:
-        self.consecutive_429 = 0
+    def record_success(self, endpoint_group: str = "other") -> None:
+        self.consecutive_429_by_group[str(endpoint_group or "other")] = 0
 
     async def aclose(self) -> None:
         await self.reset_transport()
