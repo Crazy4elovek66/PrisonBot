@@ -1,107 +1,63 @@
-# ТЕХНИЧЕСКОЕ ЗАДАНИЕ: ДИАГНОСТИКА И ПОЛНОЕ ИСПРАВЛЕНИЕ КНОПКИ ПЕРЕЗАГРУЗКИ ПРИ ВЫХОДЕ НОВОЙ ВЕРСИИ (HARD RELOAD В WEBVIEW И БРАУЗЕРЕ)
+# ТЕХНИЧЕСКОЕ ЗАДАНИЕ: ИСПРАВЛЕНИЕ ДВУХ ПАДАЮЩИХ ТЕСТОВ В CI ПОСЛЕ ФИКСА ПЕРЕЗАГРУЗКИ (RELEASE_NOTES И CACHE-CONTROL ДЛЯ /ADMIN)
 
-Ты выступаешь в роли Senior Frontend / Full-Stack Engineer (Vanilla JS / Telegram Mini Apps / FastAPI). Твоя задача - найти точную причину, почему нажатие на кнопку перезагрузки в уведомлении о выходе новой версии Mini App «Общак Бот» не приводит к перезагрузке страницы, и реализовать надежный механизм принудительного обновления (эквивалент `Ctrl+Shift+R`), который стабильно работает в браузере, Telegram Desktop, Android WebView и iOS WebView без потери `tgWebAppData`.
+Ты выступаешь в роли Senior Python / FastAPI / Pytest Engineer. Твоя задача - исправить 2 падения, возникших в GitHub Actions после фикса кнопки перезагрузки версии, не ломая сам фикс перезагрузки в Mini App.
 
 ---
 
 ## 1. ЦЕЛЬ И БИЗНЕС-ТРЕБОВАНИЯ
 
-- **Проблема в продакшене:** После деплоя новой версии приложение корректно обнаруживает обновление и показывает уведомление с кнопкой перезагрузки, но нажатие на эту кнопку **не перезагружает страницу** (пользователю приходится вручную делать `Ctrl+Shift+R` / переоткрывать приложение).
+- **Контекст:** В полном прогоне CI (`900` тестов) упали ровно 2 проверки:
+  1. `tests/test_admin_observability.py::test_release_notes_neutral_and_admin_zero_emoji` - в `RELEASE_NOTES.md` попало запрещенное слово `"кэш"` (`"сброс кэша"`).
+  2. `tests/test_admin_panel.py::test_admin_auth_cookie_logout_bruteforce_and_acl` - для `/admin` и `/admin/` тест ожидает точный заголовок `Cache-Control: no-store`, а изменение в `web/app.py` заменило его на `no-store, no-cache, must-revalidate, max-age=0`.
 - **Цель:**
-  1. Найти точную корневую причину, почему клик по кнопке перезагрузки сейчас не срабатывает (отсутствие/ошибка привязки обработчика, исключение или зависание `await` в `caches`/`serviceWorker`, блокировка клика оверлеем/z-index, зависание из-за открытого SSE-соединения или нерабочий `location.reload()` в WebView).
-  2. Обеспечить гарантированную принудительную перезагрузку с обходом кэша (эквивалент `Ctrl+Shift+R`) по одному нажатию на кнопку во всех клиентах (Desktop, iOS, Android).
-  3. Сохранить `window.location.hash` (включая `#tgWebAppData=...` в Telegram Mini App), чтобы после перезагрузки не слетала авторизация.
-  4. Проверить и при необходимости усилить HTTP-заголовки `Cache-Control` для `index.html` на бэкенде, чтобы при перезагрузке всегда подтягивался свежий `index.html` с новыми версиями `?v=...` скриптов и стилей.
-- **Ограничения:**
-  - Бюджет строк `web/static/app.js` должен остаться строго `< 1200` строк (сейчас `1197` - не добавлять новую логику в `app.js`, использовать профильный JS-модуль).
-  - Не затрагивать каталог `storage/`.
-  - Не ломать работу `modal_scroll_lock.js` и скролл основной страницы.
+  1. Заменить формулировку в `RELEASE_NOTES.md` на нейтральную пользовательскую без запрещенных слов.
+  2. Согласовать заголовок `Cache-Control`: сохранить строгий `no-store, no-cache, must-revalidate, max-age=0` для пользовательского `index.html` (или вернуть `no-store` для `/admin` и `/admin/`, не меняя старый тест), чтобы одновременно работала и принудительная перезагрузка в Mini App, и контракт админ-панели.
+  3. Подтвердить прохождение затронутых и смежных сьютов.
 
 ---
 
 ## 2. КОНФИГУРАЦИЯ
 
-- Области аудита и правок:
-  - `web/static/index.html` (разметка баннера/модалки обновления и кнопки перезагрузки)
-  - Профильные JS-модули в `web/static/js/` и `web/static/app.js` (поиск обработчика уведомления о новой версии, функции перезагрузки, `EventSource` / `live_sse.js`)
-  - `web/app.py` / `web/routes.py` / роутер раздачи `index.html` и эндпоинт версии (проверка `Cache-Control` заголовков)
-  - `tests/test_version_reload_flow.py` (новый или существующий профильный тест)
-  - `RELEASE_NOTES.md` (`<!-- bump: patch -->`)
+- Изменяемые файлы:
+  - `RELEASE_NOTES.md`
+  - `web/app.py` (либо разделить заголовки: `no-store` для `/admin`, `no-store, no-cache, must-revalidate, max-age=0` для `/`, `/prison/`, `index.html`)
+- Ограничения:
+  - Не менять логику `web/static/js/profile_routine.js`, `web/static/js/live_sse.js` и `web/static/app.js`.
+  - Не ослаблять и не пропускать тесты `test_release_notes_neutral_and_admin_zero_emoji` и `test_admin_auth_cookie_logout_bruteforce_and_acl`.
+  - Не затрагивать каталог `storage/`.
 
 ---
 
 ## 3. ЛОГИКА / АРХИТЕКТУРА
 
-### 3.1. Обязательная диагностика (проверить ВСЕ точки отказа)
-
-1. **Привязка и доставка клика:**
-   - Найти в `web/static/` разметку уведомления о новой версии и кнопку перезагрузки (по `id`, `class`, `onclick` или `addEventListener`).
-   - Проверить:
-     - не пересоздается ли DOM уведомления без повторной привязки обработчика;
-     - не перехватывает ли клик/тап родительский контейнер, `modal_scroll_lock.js` или прозрачный слой с более высоким `z-index`;
-     - не вызывает ли кнопка глобальную функцию, которая не экспортирована в `window` (ошибка `ReferenceError` в модуле).
-2. **Выполнение самого обработчика перезагрузки:**
-   - Проверить тело функции перезагрузки:
-     - нет ли неперехваченного `await caches.keys()` / `navigator.serviceWorker.getRegistrations()` (в части WebView и HTTP-контекстов `caches` может быть `undefined` или бросать `SecurityError`, либо `await` может зависать);
-     - закрывается ли активное SSE-соединение (`EventSource.close()`) перед навигацией (открытый SSE-стрим в мобильных WebView может блокировать переход/перезагрузку);
-     - что именно вызывается: `window.location.reload()` (часто отдает кэшированный `index.html` в WebView) или смена `window.location.href` / `window.location.replace(...)`.
-3. **Серверные заголовки кэширования:**
-   - Проверить, какие заголовки `Cache-Control` / `Pragma` / `Expires` отдает FastAPI для `index.html` (и корневого маршрута `/prison/`). Если нет `no-store, no-cache, must-revalidate`, WebView может брать старый `index.html` из кэша даже при навигации.
-
-### 3.2. Надежный механизм принудительной перезагрузки (Hard Reload)
-
-Реализовать (в профильном модуле вне `web/static/app.js`, например там, где живет проверка версии) единую функцию `forceHardReloadApp(targetVersion)` и привязать ее к кнопке перезагрузки:
-
-1. **Мгновенный визуальный отклик и защита от двойного клика:**
-   - При нажатии сразу переводить кнопку в состояние `disabled` и менять текст на `"Обновляем..."`, чтобы пользователь видел реакцию мгновенно.
-2. **Безопасная очистка кэшей с жестким таймаутом (не может упасть или зависнуть):**
-   - Закрыть активный SSE-поток (`EventSource.close()`), если доступен глобальный хук/инстанс в `live_sse.js`.
-   - Запустить очистку `window.caches` и обновление/снятие `navigator.serviceWorker` внутри `try { ... } catch (_) {}`, обернутую в `Promise.race([cleanupPromise, delay(400)])`, чтобы сбой или зависание Cache API **никогда** не блокировали перезагрузку дольше `400` мс.
-3. **Гарантированная навигация с обходом кэша и сохранением `tgWebAppData`:**
-   - Сформировать новый URL на базе `new URL(window.location.href)`:
-     - выставить cache-busting query-параметр `url.searchParams.set("_r", String(Date.now()))` (и при наличии новой версии `targetVersion` - очистить/обновить параметр версии);
-     - **строго сохранить** все остальные query-параметры и `url.hash` (где Telegram Mini App хранит `#tgWebAppData=...`).
-   - Выполнить `window.location.replace(url.toString())`.
-   - На случай, если окружение заблокирует `replace` или URL не изменился, предусмотреть страховочный fallback через `setTimeout(..., 600)`: `window.location.href = url.toString()` и `window.location.reload()`.
-4. **Серверные заголовки для `index.html`:**
-   - Убедиться, что эндпоинт отдачи `index.html` (и `/api/v1/version` / аналог) возвращает:
-     ```http
-     Cache-Control: no-store, no-cache, must-revalidate, max-age=0
-     Pragma: no-cache
-     Expires: 0
-     ```
+1. **`RELEASE_NOTES.md`:**
+   - Сохранить метку `<!-- bump: patch -->`.
+   - Заменить фразу со словом `"кэш"` на нейтральную (например: `"Исправлена кнопка обновления версии: страница теперь перезагружается стабильно и не зависает в мобильном приложении и браузере."`).
+   - Убедиться, что в файле нет ни одного слова из списка запрещенных: `"админ"`, `"admin"`, `"statusguard"`, `"мысль"`, `"cookie"`, `"телеметр"`, `"кэш"`, `"реестр"`, `"лог"`.
+2. **`web/app.py` (`Cache-Control`):**
+   - Оставить `Cache-Control: no-store` для `/admin` и `/admin/` (чтобы `test_admin_auth_cookie_logout_bruteforce_and_acl` проходил без изменения его контракта).
+   - Для пользовательских маршрутов отдачи `index.html` (`/` и `/prison/`) сохранить `Cache-Control: no-store, no-cache, must-revalidate, max-age=0`, `Pragma: no-cache`, `Expires: 0` (чтобы принудительное обновление версии всегда подтягивало свежий `index.html`).
 
 ---
 
 ## 4. ТЕСТИРОВАНИЕ
 
-Создать тест `tests/test_version_reload_flow.py`, покрывающий:
-
-1. **Проверка реальной разметки и привязки кнопки:**
-   - В `web/static/index.html` (и/или JS-модуле рендера уведомления) кнопка перезагрузки реально существует и корректно привязана к функции перезагрузки (без мертвых ID и неэкспортированных глобальных имен).
-2. **JS-тест функции `forceHardReloadApp` в `node`:**
-   - Проверяет, что при клике на кнопку выполняется `window.location.replace(...)` с новым query-параметром `_r=...` и **полностью сохраненным** `hash` (`#tgWebAppData=user%3D123&tgWebAppVersion=7.0`).
-   - Проверяет, что если `window.caches.keys()` выбрасывает `SecurityError` или зависает навсегда, перезагрузка все равно выполняется не позже таймаута (`<= 500` мс).
-   - Проверяет, что кнопка переходит в состояние `disabled` при нажатии.
-3. **Серверный тест `Cache-Control`:**
-   - Запрос к `index.html` возвращает заголовок `Cache-Control` с `no-store` / `no-cache`.
-4. **Синтаксис и бюджет строк:**
-   - `node --check` для всех затронутых JS-файлов и прохождение `tests/test_phase2d_frontend_modules.py`, `tests/test_versioning.py`, `tests/test_modal_scroll_and_webview_compat.py`.
+Выполнить прогон:
+- `tests/test_admin_observability.py::test_release_notes_neutral_and_admin_zero_emoji`
+- `tests/test_admin_panel.py::test_admin_auth_cookie_logout_bruteforce_and_acl`
+- `tests/test_version_reload_flow.py`
+- `tests/test_versioning.py`
 
 ---
 
 ## 5. ПОРЯДОК РЕАЛИЗАЦИИ ДЛЯ АГЕНТА
 
-- [ ] Найти в `web/static/` и `web/` весь контур обнаружения новой версии, показа уведомления и обработки клика по кнопке перезагрузки; зафиксировать точную первопричину отказа кнопки (`файл:строка`).
-- [ ] Реализовать надежный `forceHardReloadApp` (закрытие SSE, неблокирующая очистка кэшей с таймаутом `400` мс, `window.location.replace` с `_r=<timestamp>` и сохранением `hash`, fallback на `href`/`reload`, визуальный отклик кнопки).
-- [ ] Проверить и при необходимости выставить `Cache-Control: no-store, no-cache, must-revalidate, max-age=0` на отдачу `index.html`.
-- [ ] Убедиться, что `web/static/app.js` остался строго `< 1200` строк.
-- [ ] Написать тесты в `tests/test_version_reload_flow.py` и обновить `RELEASE_NOTES.md` (`<!-- bump: patch -->`).
-- [ ] Выполнить проверки:
+- [ ] Переписать строку в `RELEASE_NOTES.md` без слова `"кэш"` и других запрещенных слов.
+- [ ] Разделить `Cache-Control` в `web/app.py`: `no-store` для `/admin` и `/admin/`, `no-store, no-cache, must-revalidate, max-age=0` для пользовательского `index.html`.
+- [ ] Запустить контрольные тесты:
 
 ```bash
-node --check web/static/app.js web/static/js/*.js
-python -m pytest tests/test_version_reload_flow.py tests/test_modal_scroll_and_webview_compat.py tests/test_phase2d_frontend_modules.py tests/test_versioning.py -v
+python -m pytest tests/test_admin_observability.py::test_release_notes_neutral_and_admin_zero_emoji tests/test_admin_panel.py::test_admin_auth_cookie_logout_bruteforce_and_acl tests/test_version_reload_flow.py tests/test_versioning.py -v
 ```
 
 - [ ] Очистить временные кэши (`.pytest_cache`, `__pycache__`), проверить `git status -s` (`storage/` не затронута) и выдать финальный отчет строго по формату Verification Receipt из `AGENTS.md`.
