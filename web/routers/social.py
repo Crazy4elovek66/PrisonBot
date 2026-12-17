@@ -117,7 +117,7 @@ def _sync_social_request_decision(account_id: int, target_uid: int, accepted: bo
         hub.update_slice(account_id, "friend_requests", new_payload, source_tag=tag)
     if accepted:
         hub.invalidate_slice(account_id, "friends")
-    _flight_cache.invalidate("friends", "social", f"friends:{account_id}")
+    _flight_cache.invalidate("friends", "social", account_id=account_id)
     hub.notify_mutation(account_id, "social_changed", extra_domains=["social", "player"])
     social_patch: Dict[str, Any] = {
         "accepted_ids": [int(target_uid)] if accepted else [],

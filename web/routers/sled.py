@@ -364,7 +364,7 @@ async def patch_sled_config(
         res_power = normalize_sled_push_power(getattr(cfg, "sled_push_power", "normal"))
         is_paused = bool(getattr(cfg, "is_paused", False))
 
-    _flight_cache.invalidate("state", "config")
+    _flight_cache.invalidate("state", "config", account_id=account_id)
     hub = _get_hub(account_id)
     hub.invalidate_slice(account_id, "config")
     hub.emit_change(

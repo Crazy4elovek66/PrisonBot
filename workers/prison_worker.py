@@ -18,6 +18,9 @@ from workers.routine_worker import parse_iso_utc
 logger = logging.getLogger(__name__)
 
 
+PRISON_MAX_SLEEP_SEC = 7200.0
+
+
 def compute_next_stage_wait_seconds(
     current_energy: int,
     stage_cost: int,
@@ -694,7 +697,7 @@ class PrisonWorker:
             )
             if self.on_reschedule is not None:
                 try:
-                    self.on_reschedule(max(15.0, min(next_wait_sec, 300.0)))
+                    self.on_reschedule(max(15.0, min(next_wait_sec, PRISON_MAX_SLEEP_SEC)))
                 except Exception:
                     pass
 

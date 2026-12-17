@@ -67,7 +67,7 @@ async def _sync_after_inventory_mutation(account_id: int, refresh_poker: bool = 
     hub = _get_hub(account_id)
     hub.invalidate_slice(account_id, "state")
     hub.invalidate_slice(account_id, "profile")
-    _flight_cache.invalidate("state", "profile")
+    _flight_cache.invalidate("state", "profile", account_id=account_id)
 
     rt = get_runtime(account_id)
     if refresh_poker:
@@ -154,15 +154,17 @@ async def post_poker_play(payload: Dict[str, Any] = Body(default_factory=dict), 
             raise HTTPException(status_code=503, detail="PokerAPI not available")
         poker_api = PokerAPI(hc)
     import httpx
+    from core.runtime_registry import get_account_currency_lock
     try:
-        res = await play_free_poker_game(
-            poker_api=poker_api,
-            player_api=getattr(get_runtime(account_id), "player_api", None),
-            account_id=account_id,
-            allow_paid=allow_paid,
-            mode=mode,
-            db_engine=get_runtime(account_id).db_engine,
-        )
+        async with get_account_currency_lock(account_id):
+            res = await play_free_poker_game(
+                poker_api=poker_api,
+                player_api=getattr(get_runtime(account_id), "player_api", None),
+                account_id=account_id,
+                allow_paid=allow_paid,
+                mode=mode,
+                db_engine=get_runtime(account_id).db_engine,
+            )
     except httpx.HTTPStatusError as e:
         detail = "Ошибка игры в Покер"
         if e.response is not None:
@@ -246,8 +248,10 @@ async def get_fartovy_state(account_id: int = 1) -> Dict[str, Any]:
 @router.post("/fartovy/spin")
 async def post_fartovy_spin(account_id: int = 1) -> Dict[str, Any]:
     from client.api.fartovy import FartovyAPI, analyze_spin_bonuses, parse_fartovy_state
+    from core.runtime_registry import get_account_currency_lock
     f_api = getattr(get_runtime(account_id), "fartovy_api", None) or FartovyAPI(_get_game_http_client(account_id))
-    res = await f_api.spin(bet=1, allow_paid=False)
+    async with get_account_currency_lock(account_id):
+        res = await f_api.spin(bet=1, allow_paid=False)
     if isinstance(res, dict) and res.get("skipped"):
         return {"success": False, "skipped": True, "reason": res.get("reason"), "message": "Нет зеленых спичек"}
     bon = analyze_spin_bonuses(res)
@@ -306,8 +310,10 @@ async def get_wheel_state(account_id: int = 1) -> Dict[str, Any]:
 @router.post("/wheel/spin")
 async def post_wheel_spin(account_id: int = 1) -> Dict[str, Any]:
     from client.api.wheel import WheelAPI, parse_wheel_state
+    from core.runtime_registry import get_account_currency_lock
     w_api = getattr(get_runtime(account_id), "wheel_api", None) or WheelAPI(_get_game_http_client(account_id))
-    res = await w_api.spin(allow_buy=False)
+    async with get_account_currency_lock(account_id):
+        res = await w_api.spin(allow_buy=False)
     if isinstance(res, dict) and res.get("skipped"):
         return {"success": False, "skipped": True, "reason": res.get("reason"), "message": "Нет билетиков Колеса фортуны"}
     parsed = parse_wheel_state(await w_api.get_state())

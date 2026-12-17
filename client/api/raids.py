@@ -42,9 +42,6 @@ def _get_dungeon_cd_key(social_api: Any, endpoint_name: str) -> tuple[int, str]:
 
 def _is_dungeon_endpoint_on_cooldown(social_api: Any, endpoint_name: str) -> bool:
     now_m = time.monotonic()
-    global_until = _DUNGEON_ENDPOINT_COOLDOWNS.get((0, str(endpoint_name)), 0.0)
-    if global_until > now_m:
-        return True
     key = _get_dungeon_cd_key(social_api, endpoint_name)
     until = _DUNGEON_ENDPOINT_COOLDOWNS.get(key, 0.0)
     return until > now_m
@@ -58,8 +55,8 @@ def _handle_dungeon_endpoint_error(social_api: Any, endpoint_name: str, exc: Exc
     key = _get_dungeon_cd_key(social_api, endpoint_name)
     now_m = time.monotonic()
     if status_code == 404:
-        _DUNGEON_ENDPOINT_COOLDOWNS[(0, str(endpoint_name))] = now_m + _DUNGEON_404_COOLDOWN_SEC
-        logger.info("[DISCOVERY] %s вернул 404 - установлен глобальный кулдаун 60 мин.", endpoint_name)
+        _DUNGEON_ENDPOINT_COOLDOWNS[key] = now_m + _DUNGEON_404_COOLDOWN_SEC
+        logger.info("[DISCOVERY] %s вернул 404 для account_id=%s - установлен кулдаун 60 мин.", endpoint_name, key[0])
         return
     if status_code == 403:
         _DUNGEON_ENDPOINT_COOLDOWNS[key] = now_m + _DUNGEON_403_COOLDOWN_SEC

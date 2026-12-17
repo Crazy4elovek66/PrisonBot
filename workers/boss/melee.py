@@ -226,8 +226,25 @@ def compute_melee_weapon_cooldowns(
 
 
 
+def clear_melee_cooldowns_for_account(account_id: int, new_session_key: Optional[str] = None) -> int:
+    """Очищает кэш серверного КД рукопашки для аккаунта (при смене или завершении боя)."""
+    acc_id = int(account_id or 0)
+    keep_sess = str(new_session_key) if new_session_key is not None else None
+    removed = 0
+    for cache_key in list(_MELEE_COOLDOWN_BY_ACCOUNT.keys()):
+        if cache_key[0] == acc_id and (keep_sess is None or cache_key[1] != keep_sess):
+            _MELEE_COOLDOWN_BY_ACCOUNT.pop(cache_key, None)
+            removed += 1
+    return removed
+
+
 class BossMeleeMixin:
     """Управление рукопашными ударами и расчетом КД оружия."""
+
+    def on_boss_session_finished(self, session_id: Optional[str] = None) -> None:
+        """Единая очистка состояния рукопашки при завершении боя или сборе награды."""
+        clear_melee_cooldowns_for_account(int(getattr(self, "account_id", 0) or 0), new_session_key=None)
+        self._reset_melee_fight_state(None)
 
     def _reset_melee_fight_state(self, new_session_key: Optional[str] = None) -> None:
         """Сбрасывает все кэшированные КД и reject-таймеры рукопашки при смене или завершении боя."""
@@ -239,10 +256,7 @@ class BossMeleeMixin:
         self._melee_reject_until.clear()
         self._scheduled_melee_target_ts = None
         acc_id = int(getattr(self, "account_id", 0) or 0)
-        keep_sess = str(new_session_key or "")
-        for cache_key in list(_MELEE_COOLDOWN_BY_ACCOUNT.keys()):
-            if cache_key[0] == acc_id and cache_key[1] not in ("", keep_sess):
-                _MELEE_COOLDOWN_BY_ACCOUNT.pop(cache_key, None)
+        clear_melee_cooldowns_for_account(acc_id, new_session_key=new_session_key)
         if new_session_key is None and self.on_melee_reschedule is not None:
             try:
                 self.on_melee_reschedule(0.0)
@@ -526,7 +540,7 @@ class BossMeleeMixin:
                                 results["claim_after_wardrobe"] = after_inv
                         except Exception:
                             pass
-                    self._reset_melee_fight_state(None)
+                    self.on_boss_session_finished(None)
                     break
                 await self._jitter()
             except httpx.HTTPStatusError as err:

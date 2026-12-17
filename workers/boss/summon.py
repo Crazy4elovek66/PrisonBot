@@ -862,7 +862,9 @@ class BossSummonMixin:
             retried_reward_claim = False
             while True:
                 try:
-                    res = await self.api.buy_key(target_boss_id)
+                    from core.runtime_registry import get_account_currency_lock
+                    async with get_account_currency_lock(self.account_id):
+                        res = await self.api.buy_key(target_boss_id)
                     if isinstance(res, dict) and res.get("success") is False:
                         buy_err_reason = str(res.get("message") or "success=false")
                         if "reward not claimed" in buy_err_reason.lower():

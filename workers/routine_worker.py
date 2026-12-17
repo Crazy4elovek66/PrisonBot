@@ -1019,7 +1019,9 @@ class RoutineWorker:
             cost = 15
             if cur_balance >= cost:
                 try:
-                    kolsik_res = await self.api.roll_kolsik(currency)
+                    from core.runtime_registry import get_account_currency_lock
+                    async with get_account_currency_lock(self.account_id):
+                        kolsik_res = await self.api.roll_kolsik(currency)
                     results["kolsik_rolled"] = True
                     endpoint = "/api/kolsik/roll" if currency == "rubles" else "/api/kolsik/roll-paper"
                     await self._log_action("kolsik_roll", endpoint, 200, True, kolsik_res)

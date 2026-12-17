@@ -83,8 +83,7 @@ class BossRewardsMixin:
                     extra.append("wardrobe")
                 try:
                     from web.routes import _flight_cache
-                    _flight_cache.invalidate("wardrobe_overview")
-                    _flight_cache.invalidate(f"profile:{self.account_id}")
+                    _flight_cache.invalidate("wardrobe_overview", "profile", account_id=self.account_id)
                 except Exception:
                     pass
             if hasattr(hub, "notify_mutation"):
@@ -154,6 +153,8 @@ class BossRewardsMixin:
                     logger.info(f"Награда за босса (claimId={cid}) еще финализируется сервером (not_ready), повторим на следующем тике.")
                     continue
                 claimed_keys_in_cycle.add(dedup_key)
+                if hasattr(self, "on_boss_session_finished"):
+                    self.on_boss_session_finished(cid)
 
                 cached_ctx = {
                     "boss_id": self._last_active_boss_id,

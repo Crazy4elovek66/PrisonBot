@@ -2,6 +2,7 @@ import time
 import asyncio
 import importlib.util
 import logging
+import random
 from typing import Optional, Dict, Any
 import httpx
 from sqlalchemy import select
@@ -81,6 +82,31 @@ class AuthProvider:
             await self._http_client.aclose()
             self._http_client = None
 
+    async def _reset_http_client(self) -> None:
+        if self._http_client is not None and self._http_client is not self._custom_http:
+            try:
+                if not self._http_client.is_closed:
+                    await self._http_client.aclose()
+            except Exception:
+                pass
+            self._http_client = None
+
+    async def _post_with_h2_recovery(self, path: str, *, json: Dict[str, Any], headers: Dict[str, str]) -> httpx.Response:
+        client = await self._get_client()
+        try:
+            return await client.post(path, json=json, headers=headers)
+        except (httpx.LocalProtocolError, httpx.RemoteProtocolError) as proto_err:
+            logger.warning(
+                "HTTP/2 protocol error in AuthProvider (%s, account_id=%s), resetting client and retrying once: %s",
+                path,
+                self.account_id,
+                proto_err,
+            )
+            await self._reset_http_client()
+            await asyncio.sleep(random.uniform(0.2, 0.5))
+            fresh_client = await self._get_client()
+            return await fresh_client.post(path, json=json, headers=headers)
+
     async def get_valid_token(self) -> str:
         """Возвращает действующий access_token, обновляя его при необходимости."""
         async with self._lock:
@@ -133,7 +159,7 @@ class AuthProvider:
         if refresh_token:
             logger.info(f"Попытка обновления токена через refresh для аккаунта {self.account_id}...")
             try:
-                resp = await client.post(
+                resp = await self._post_with_h2_recovery(
                     "/api/auth/refresh",
                     json={"refresh": refresh_token},
                     headers=settings.default_headers,
@@ -193,7 +219,7 @@ class AuthProvider:
         except TypeError:
             fresh_init_data = await self.webview_extractor.fetch_fresh_init_data(session_path=acc_session_name)
 
-        resp = await client.post(
+        resp = await self._post_with_h2_recovery(
             "/api/auth/login",
             json={"initData": fresh_init_data},
             headers=settings.default_headers,

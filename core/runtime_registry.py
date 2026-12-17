@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import threading
 from typing import Any, Dict, List, Optional
@@ -55,6 +56,7 @@ class AccountRuntime:
 
         self._is_paused: bool = False
         self._is_running_manual: bool = False
+        self.currency_tx_lock: asyncio.Lock = asyncio.Lock()
 
     @property
     def controller(self):
@@ -224,6 +226,23 @@ class AccountRuntimeRegistry:
 
 runtime_registry = AccountRuntimeRegistry()
 _lifecycle_manager: Optional[Any] = None
+_FALLBACK_CURRENCY_LOCKS: Dict[int, asyncio.Lock] = {}
+
+
+def get_account_currency_lock(account_id: Optional[int] = None) -> asyncio.Lock:
+    """Возвращает per-account asyncio.Lock для сериализации трат валюты и проверок баланса."""
+    target_id = int(account_id or 1)
+    rt = runtime_registry.get(target_id, fallback_default=False)
+    if rt is not None:
+        lock = getattr(rt, "currency_tx_lock", None)
+        if isinstance(lock, asyncio.Lock):
+            return lock
+    with runtime_registry._lock:
+        lock = _FALLBACK_CURRENCY_LOCKS.get(target_id)
+        if lock is None:
+            lock = asyncio.Lock()
+            _FALLBACK_CURRENCY_LOCKS[target_id] = lock
+        return lock
 
 
 def set_lifecycle_manager(manager: Optional[Any]) -> None:

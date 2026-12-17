@@ -178,7 +178,11 @@ class _SingleFlightCache:
                     for k in [k for k in self._cache if k.startswith(p)]:
                         self._cache.pop(k, None)
                 else:
-                    for k in [k for k in self._cache if k == p or k.startswith(f"{p}:{acc_id}")]:
+                    for k in [
+                        k
+                        for k in self._cache
+                        if k == f"{p}:{acc_id}" or k.startswith(f"{p}:{acc_id}:") or k.startswith(f"acc:{acc_id}:{p}")
+                    ]:
                         self._cache.pop(k, None)
                 base_slice = p.split(":", 1)[0]
                 for s_name in list(hub._slices.get(acc_id, {}).keys()):
@@ -186,29 +190,26 @@ class _SingleFlightCache:
                         hub.invalidate_slice(acc_id, s_name)
             return
 
-        hub = _get_hub()
+        # Без account_id: разрешаем только явные префиксы с :<id> или глобальные не-tenant ключи,
+        # никогда не сбрасываем кэш чужих аккаунтов при передаче голого домена ("boss", "profile" и т.п.).
         if not prefixes:
             self._cache.clear()
-            hub.clear()
             return
-        keys_to_del = [k for k in self._cache if any(k.startswith(p) for p in prefixes)]
-        for k in keys_to_del:
-            self._cache.pop(k, None)
-        # Синхронно очищаем соответствующие срезы LiveStateHub (сохраняя монотонные версии)
         for p in prefixes:
             if ":" in p:
-                base_slice, raw_acc = p.split(":", 1)
-                if raw_acc.isdigit():
-                    target_aid = int(raw_acc)
-                    for s_name in list(hub._slices.get(target_aid, {}).keys()):
+                for k in [k for k in self._cache if k.startswith(p)]:
+                    self._cache.pop(k, None)
+                parts = p.split(":", 1)
+                if parts[1].isdigit():
+                    acc_id = int(parts[1])
+                    hub = _get_hub(acc_id)
+                    base_slice = parts[0]
+                    for s_name in list(hub._slices.get(acc_id, {}).keys()):
                         if s_name.startswith(base_slice) or base_slice.startswith(s_name):
-                            hub.invalidate_slice(target_aid, s_name)
-                    continue
-            for acc_id in list(hub._slices.keys()):
-                acc_map = hub._slices.get(acc_id, {})
-                for s_name in list(acc_map.keys()):
-                    if s_name.startswith(p) or p.startswith(s_name):
-                        hub.invalidate_slice(acc_id, s_name)
+                            hub.invalidate_slice(acc_id, s_name)
+            else:
+                for k in [k for k in self._cache if k == p]:
+                    self._cache.pop(k, None)
 
 
 _flight_cache = _SingleFlightCache()
@@ -273,18 +274,18 @@ async def _log_action(
             await session.commit()
         if success:
             if "boss" in action_type:
-                _flight_cache.invalidate("boss", "profile")
+                _flight_cache.invalidate("boss", "profile", account_id=account_id)
                 invalidate_subcaches(account_id, "boss_list", "boss_weapons", "wardrobe_inv")
             elif "prison" in action_type or "master" in action_type:
-                _flight_cache.invalidate("prisons", "profile")
+                _flight_cache.invalidate("prisons", "profile", account_id=account_id)
                 invalidate_subcaches(account_id, "prisons_all")
             elif "wardrobe" in action_type or "kolsik" in action_type or "baul" in action_type:
-                _flight_cache.invalidate("wardrobe", "profile")
+                _flight_cache.invalidate("wardrobe", "profile", account_id=account_id)
                 invalidate_subcaches(account_id, "wardrobe_inv")
             elif "friend" in action_type:
-                _flight_cache.invalidate("friends")
+                _flight_cache.invalidate("friends", account_id=account_id)
             elif "routine" in action_type or "business" in action_type:
-                _flight_cache.invalidate("profile", "boss", "prisons")
+                _flight_cache.invalidate("profile", "boss", "prisons", account_id=account_id)
     except Exception as e:
         logger.warning("Не удалось сохранить ActionLog: %s", e)
 

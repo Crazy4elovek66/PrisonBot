@@ -252,14 +252,24 @@ class FartovyWorker:
                     return {"status": "skipped", "reason": "guard_tripped"}
 
             try:
-                rubles_before = await _fetch_rubles_safe(self.player_api)
-                spins_done = 0
-                free_spins_done = 0
-                bonuses_triggered = 0
-                opened_box_ids: set[int] = set()
-                bonus_sync_retries = 0
+                from core.runtime_registry import get_account_currency_lock
+                async with get_account_currency_lock(self.account_id):
+                    return await self._run_cycle_locked(config)
+            except GameMaintenanceError:
+                return {"status": "skipped", "reason": "maintenance"}
+            except Exception as e:
+                logger.warning("FartovyWorker error: %s", e)
+                return {"status": "error", "error": str(e)}
 
-                for _ in range(30):
+    async def _run_cycle_locked(self, config: Optional[Any]) -> Dict[str, Any]:
+        rubles_before = await _fetch_rubles_safe(self.player_api)
+        spins_done = 0
+        free_spins_done = 0
+        bonuses_triggered = 0
+        opened_box_ids: set[int] = set()
+        bonus_sync_retries = 0
+
+        for _ in range(30):
                     raw_info = await self.fartovy_api.get_state()
                     st = parse_fartovy_state(raw_info)
                     await notify_fartovy_goat_bonus_if_needed(
@@ -409,27 +419,22 @@ class FartovyWorker:
                             pass
                     break
 
-                if (spins_done > 0 or free_spins_done > 0):
-                    try:
-                        from core.state_hub import state_hub
-                        state_hub.notify_mutation(self.account_id, "fartovy_spun", reason="fartovy_worker")
-                    except Exception:
-                        pass
-                rubles_after = await _fetch_rubles_safe(self.player_api)
-                if rubles_before is not None and rubles_after is not None and rubles_after < rubles_before:
-                    cb_msg = f"rubles {rubles_before}->{rubles_after}"
-                    logger.critical("CRITICAL: Фартовый списал рубли! %s", cb_msg)
-                    if self.db_engine is not None:
-                        await trip_game_guard(self.account_id, "fartovy", cb_msg, engine=self.db_engine)
+        if (spins_done > 0 or free_spins_done > 0):
+            try:
+                from core.state_hub import state_hub
+                state_hub.notify_mutation(self.account_id, "fartovy_spun", reason="fartovy_worker")
+            except Exception:
+                pass
+        rubles_after = await _fetch_rubles_safe(self.player_api)
+        if rubles_before is not None and rubles_after is not None and rubles_after < rubles_before:
+            cb_msg = f"rubles {rubles_before}->{rubles_after}"
+            logger.critical("CRITICAL: Фартовый списал рубли! %s", cb_msg)
+            if self.db_engine is not None:
+                await trip_game_guard(self.account_id, "fartovy", cb_msg, engine=self.db_engine)
 
-                return {
-                    "status": "ok",
-                    "spins_done": spins_done,
-                    "free_spins_done": free_spins_done,
-                    "bonuses_triggered": bonuses_triggered,
-                }
-            except GameMaintenanceError:
-                return {"status": "skipped", "reason": "maintenance"}
-            except Exception as e:
-                logger.warning("FartovyWorker error: %s", e)
-                return {"status": "error", "error": str(e)}
+        return {
+            "status": "ok",
+            "spins_done": spins_done,
+            "free_spins_done": free_spins_done,
+            "bonuses_triggered": bonuses_triggered,
+        }

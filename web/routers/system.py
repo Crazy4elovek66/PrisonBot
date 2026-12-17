@@ -521,7 +521,7 @@ async def accept_terms(
 
     hub = _get_hub(account_id)
     hub.invalidate_slice(account_id, "state")
-    _flight_cache.invalidate("state")
+    _flight_cache.invalidate("state", account_id=account_id)
     return {
         "success": True,
         "terms_required": False,
@@ -967,7 +967,7 @@ async def update_config(payload: Dict[str, Any] = Body(...), account_id: int = 1
         "prison_target_id", "master_target_id", "prison_prefer_night", "auto_prison", "auto_masters",
     }
     if any(k in updates for k in prison_cfg_keys):
-        _flight_cache.invalidate("prisons", f"prisons:{account_id}")
+        _flight_cache.invalidate("prisons", account_id=account_id)
         hub.invalidate_slice(account_id, "prisons")
         hub.notify_mutation(account_id, "prisons_config_updated", extra_domains=["prisons"])
 

@@ -74,10 +74,31 @@ def _get_asset_client() -> Any:
         use_http2 = importlib.util.find_spec("h2") is not None
         _asset_client = httpx.AsyncClient(
             http2=use_http2,
+            follow_redirects=False,
             limits=httpx.Limits(max_connections=60, max_keepalive_connections=30, keepalive_expiry=120.0),
             timeout=httpx.Timeout(15.0, connect=4.0),
         )
     return _asset_client
+
+
+_SAFE_ASSET_PATH_RE = re.compile(r"^[A-Za-z0-9_.\-/]+$")
+
+
+def _validate_safe_asset_path(raw_path: str) -> str:
+    clean = str(raw_path or "").lstrip("/").strip()
+    if (
+        not clean
+        or ".." in clean
+        or "\\" in clean
+        or "://" in clean
+        or "#" in clean
+        or "?" in clean
+        or "//" in clean
+        or any(ord(ch) < 32 for ch in clean)
+        or not _SAFE_ASSET_PATH_RE.fullmatch(clean)
+    ):
+        raise HTTPException(status_code=400, detail="Invalid asset path: traversal and external urls forbidden")
+    return clean
 
 
 async def close_asset_client() -> None:
@@ -202,16 +223,21 @@ async def _fetch_asset_from_cdn(clean_path: str) -> tuple[bytes, str, bool]:
         _ASSET_NEGATIVE_CACHE.pop(clean_path, None)
 
     ext = Path(clean_path).suffix.lower() or ".png"
+    import urllib.parse
+    clean_path = _validate_safe_asset_path(clean_path)
     cdn_base = "https://oldprison-prod-assets-cdn-yandex.luckygem.online"
     cdn_path = clean_path
     if not (cdn_path.startswith("assets/") or cdn_path.startswith("avatars/")):
         cdn_path = f"assets/{cdn_path}"
 
-    target_url = f"{cdn_base}/{cdn_path}"
+    encoded_path = "/".join(urllib.parse.quote(seg, safe="") for seg in cdn_path.split("/") if seg)
+    target_url = f"{cdn_base}/{encoded_path}"
     client = _get_asset_client()
 
     async with _get_asset_cdn_sem():
         resp = await client.get(target_url)
+    if 300 <= resp.status_code < 400:
+        raise HTTPException(status_code=502, detail="Upstream CDN redirect rejected")
     if resp.status_code != 200:
         if resp.status_code in (403, 404):
             _ASSET_NEGATIVE_CACHE[clean_path] = time.monotonic() + _ASSET_NEGATIVE_TTL_SEC
@@ -236,7 +262,17 @@ async def _load_asset_bytes(clean_path: str) -> tuple[bytes, str]:
     4. HTTP/2 keep-alive скачивание с CDN (с дедупликацией)
     """
     clean_path = clean_path.lstrip("/").strip()
-    if ".." in clean_path or "://" in clean_path or clean_path.startswith("http:") or clean_path.startswith("https:"):
+    if (
+        ".." in clean_path
+        or "://" in clean_path
+        or clean_path.startswith("http:")
+        or clean_path.startswith("https:")
+        or "\\" in clean_path
+        or "#" in clean_path
+        or "?" in clean_path
+        or "//" in clean_path
+        or not _SAFE_ASSET_PATH_RE.fullmatch(clean_path)
+    ):
         raise HTTPException(status_code=400, detail="Invalid asset path: traversal and external urls forbidden")
 
     ext = Path(clean_path).suffix.lower() or ".png"
@@ -316,7 +352,17 @@ async def proxy_game_asset(
 
     from fastapi.responses import FileResponse, Response
 
-    if ".." in clean_path or "://" in clean_path or clean_path.startswith("http:") or clean_path.startswith("https:"):
+    if (
+        ".." in clean_path
+        or "://" in clean_path
+        or clean_path.startswith("http:")
+        or clean_path.startswith("https:")
+        or "\\" in clean_path
+        or "#" in clean_path
+        or "?" in clean_path
+        or "//" in clean_path
+        or not _SAFE_ASSET_PATH_RE.fullmatch(clean_path)
+    ):
         raise HTTPException(status_code=400, detail="Invalid asset path: traversal and external urls forbidden")
 
     client_ip = get_client_ip(request)

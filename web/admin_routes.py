@@ -218,10 +218,10 @@ def _update_state_hub_status(account_id: int, status_text: str) -> None:
     _notify_hub(account_id, "player_updated", ["player", "state"])
 
 
-def _invalidate_web_cache() -> None:
+def _invalidate_web_cache(account_id: Optional[int] = None) -> None:
     try:
         from web.routes import _flight_cache
-        _flight_cache.invalidate("state", "config")
+        _flight_cache.invalidate("state", "config", account_id=account_id)
     except Exception:
         pass
 

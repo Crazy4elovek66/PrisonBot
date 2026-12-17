@@ -266,9 +266,11 @@ class SchedulerController:
                 except Exception:
                     pass
 
+    PRISON_MAX_SLEEP_SEC = 7200.0
+
     def reschedule_prison_in(self, wait_seconds: float) -> None:
         """Планирует следующее пробуждение PrisonWorker точно к моменту накопления энергии на 1 этап."""
-        clamped = max(15.0, min(float(wait_seconds), 300.0))
+        clamped = max(15.0, min(float(wait_seconds), self.PRISON_MAX_SLEEP_SEC))
         job_id = self._resolve_job_id(f"acc_{self.account_id}_prison", f"prison_worker_{self.account_id}")
         try:
             job = self.scheduler.get_job(job_id)

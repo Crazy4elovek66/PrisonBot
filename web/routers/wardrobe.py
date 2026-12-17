@@ -679,7 +679,7 @@ async def action_wardrobe_equip(
             raise HTTPException(status_code=400, detail=f"Неизвестный kind: {kind}")
 
         async def _refresh_wardrobe_ownership() -> None:
-            _flight_cache.invalidate("wardrobe_overview")
+            _flight_cache.invalidate("wardrobe_overview", account_id=account_id)
             if hasattr(player_api, "get_wardrobe_inventory"):
                 try:
                     await player_api.get_wardrobe_inventory()
@@ -708,8 +708,7 @@ async def action_wardrobe_equip(
             await _refresh_wardrobe_ownership()
             res = await _execute_equip()
 
-        _flight_cache.invalidate("wardrobe_overview")
-        _flight_cache.invalidate(f"profile:{account_id}")
+        _flight_cache.invalidate("wardrobe_overview", "profile", account_id=account_id)
 
         if isinstance(res, dict) and res.get("success") is False:
             fallback_err = "Не удалось применить комплект наколок" if kind == "tattoo_set" else "Сервер игры отклонил изменение гардероба"
@@ -824,7 +823,7 @@ async def action_wardrobe_equip(
                     failed_items.append(str(item_id))
                 msg = "Хата выбрана" if ok else "Сервер игры не подтвердил смену хаты"
 
-        _flight_cache.invalidate("wardrobe", "profile")
+        _flight_cache.invalidate("wardrobe", "profile", account_id=account_id)
         try:
             patch_data: Dict[str, Any] = {}
             if equipped_snapshot:

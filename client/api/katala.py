@@ -496,7 +496,39 @@ async def play_free_daily_game(
                 "message": "Бесплатная суточная попытка у Каталы недоступна или уже использована",
             }
 
-    rubles_before = await _fetch_rubles_safe(player_api)
+    async def _run_locked_game() -> Dict[str, Any]:
+        rubles_before = await _fetch_rubles_safe(player_api)
+        return await _execute_katala_game_locked(
+            katala_api=katala_api,
+            player_api=player_api,
+            account_id=account_id,
+            allow_paid=allow_paid,
+            db_engine=db_engine,
+            state=state,
+            reason=reason,
+            now_utc=now_utc,
+            today_msk=today_msk,
+            rubles_before=rubles_before,
+        )
+
+    from core.runtime_registry import get_account_currency_lock
+    async with get_account_currency_lock(account_id):
+        return await _run_locked_game()
+
+
+async def _execute_katala_game_locked(
+    *,
+    katala_api: KatalaAPI,
+    player_api: Optional[Any],
+    account_id: int,
+    allow_paid: bool,
+    db_engine: Optional[Any],
+    state: Dict[str, Any],
+    reason: str,
+    now_utc: datetime,
+    today_msk: str,
+    rubles_before: Optional[int],
+) -> Dict[str, Any]:
 
     # Старт игры (строго allow_paid=False по умолчанию)
     try:

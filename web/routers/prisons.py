@@ -382,7 +382,7 @@ async def drain_prison_energy_endpoint(
     if result.get("status") == "error":
         raise HTTPException(status_code=502, detail=result.get("error", "Drain error"))
 
-    _flight_cache.invalidate()
+    _flight_cache.invalidate(account_id=account_id)
     _schedule_hub_refresh(account_id, "prisons")
     if get_runtime(account_id).player_api is not None:
         _schedule_hub_refresh(account_id, "profile")
@@ -518,7 +518,7 @@ async def action_prison_work(payload: Dict[str, Any] = Body(...), account_id: in
 
     if isinstance(last_res, dict) and last_res.get("energy") is not None:
         _get_hub(account_id).patch_profile_resources(account_id, energy=last_res.get("energy"), lastEnergyRestoreTime=last_res.get("lastEnergyRestoreTime"))
-    _flight_cache.invalidate()
+    _flight_cache.invalidate(account_id=account_id)
     _schedule_hub_refresh(account_id, "prisons", "profile")
 
     return {
@@ -632,7 +632,7 @@ async def action_master_drain(
     result = await prison_worker.drain_master_energy(master_id=payload.masterId, source="manual")
     if isinstance(result, dict) and result.get("energy") is not None:
         hub.patch_profile_resources(account_id, energy=result.get("energy"))
-    _flight_cache.invalidate("prisons")
+    _flight_cache.invalidate("prisons", account_id=account_id)
     _schedule_hub_refresh(account_id, "prisons", "profile")
     return {"success": True, **result}
 

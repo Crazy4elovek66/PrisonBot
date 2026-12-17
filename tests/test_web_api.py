@@ -2348,9 +2348,10 @@ async def test_boss_58_availability_locks_and_reasons(web_setup):
     """
     import asyncio
     from unittest.mock import AsyncMock, MagicMock
-    from web.routes import bot_context
+    from web.routes import _flight_cache, bot_context
 
     client, engine = web_setup
+    _flight_cache.invalidate(account_id=1)
     headers = {"X-Admin-Token": "test_admin_token"}
 
     # Мокируем boss_api для эндпоинта /api/v1/live/boss
@@ -2400,9 +2401,10 @@ async def test_boss_presets_crud_and_run_api(web_setup):
     """
     import asyncio
     from unittest.mock import AsyncMock, MagicMock
-    from web.routes import bot_context
+    from web.routes import _flight_cache, bot_context
 
     client, engine = web_setup
+    _flight_cache.invalidate(account_id=1)
     headers = {"X-Admin-Token": "test_admin_token"}
 
     # 1. Валидация: неверный формат времени -> 400

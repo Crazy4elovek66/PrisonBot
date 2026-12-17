@@ -338,7 +338,13 @@ async def get_live_boss(account_id: int = 1, force: bool = Query(False)) -> Dict
     if isinstance(session_data, dict):
         session_data["isSolo"] = is_solo_active
 
+    if not isinstance(weapons_data, dict):
+        weapons_data = {}
+    if not isinstance(bootstrap, dict):
+        bootstrap = {}
     weapon_stats = weapons_data.get("weaponStatsEffective") or bootstrap.get("weaponStatsEffective") or {}
+    if not isinstance(weapon_stats, dict):
+        weapon_stats = {}
 
     def _pick_freshest_iso(*candidates: Optional[str]) -> Optional[str]:
         best_val: Optional[str] = None
@@ -797,7 +803,9 @@ async def action_boss_buy_key(payload: Dict[str, Any] = Body(...), account_id: i
         raise HTTPException(status_code=400, detail="Покупка ключей для этого босса запрещена")
 
     try:
-        res = await boss_api.buy_key(boss_id)
+        from core.runtime_registry import get_account_currency_lock
+        async with get_account_currency_lock(account_id):
+            res = await boss_api.buy_key(boss_id)
         if get_runtime(account_id).player_api and hasattr(get_runtime(account_id).player_api, "invalidate_init_cache"):
             get_runtime(account_id).player_api.invalidate_init_cache()
         await _log_action(account_id, "buy_boss_key", "/api/boss/buy-keys", 200, True, {
@@ -806,7 +814,7 @@ async def action_boss_buy_key(payload: Dict[str, Any] = Body(...), account_id: i
             "currency": spec["currency"],
             "price": spec["price"],
         })
-        _flight_cache.invalidate("boss", "state")
+        _flight_cache.invalidate("boss", "state", account_id=account_id)
         invalidate_subcaches(account_id, "boss_list", "boss_weapons", "boss_catalog_full", "combo_user_context", "combo_boot", "combo_player")
         _schedule_hub_refresh(account_id, "boss")
         if get_runtime(account_id).player_api is not None:
@@ -818,6 +826,39 @@ async def action_boss_buy_key(payload: Dict[str, Any] = Body(...), account_id: i
             "error": str(e),
         })
         raise HTTPException(status_code=502, detail=f"Ошибка покупки ключа: {e}")
+
+
+BOSS_ACTION_LOCK_TIMEOUT_SEC = 5.0
+
+
+class _BossCycleLockGuard:
+    """Асинхронный контекстный менеджер для безопасного захвата boss_worker._cycle_lock с таймаутом."""
+
+    def __init__(self, account_id: int, timeout_sec: float = BOSS_ACTION_LOCK_TIMEOUT_SEC) -> None:
+        self.account_id = int(account_id or 1)
+        self.timeout_sec = float(timeout_sec)
+        self._lock: Optional[asyncio.Lock] = None
+        self._acquired: bool = False
+
+    async def __aenter__(self) -> None:
+        bw = getattr(get_runtime(self.account_id), "boss_worker", None)
+        lock = getattr(bw, "_cycle_lock", None) if bw is not None else None
+        if lock is None:
+            return
+        self._lock = lock
+        try:
+            await asyncio.wait_for(lock.acquire(), timeout=self.timeout_sec)
+            self._acquired = True
+        except asyncio.TimeoutError:
+            raise HTTPException(
+                status_code=409,
+                detail="Босс сейчас обрабатывается фоновым модулем, повторите через пару секунд",
+            )
+
+    async def __aexit__(self, exc_type, exc, tb) -> None:
+        if self._acquired and self._lock is not None and self._lock.locked():
+            self._lock.release()
+            self._acquired = False
 
 
 @router.post("/actions/boss/hit")
@@ -834,6 +875,12 @@ async def action_boss_hit(payload: Dict[str, Any] = Body(...), account_id: int =
     boss_api = get_runtime(account_id).boss_api
     if not boss_api:
         raise HTTPException(status_code=503, detail="BossAPI not available")
+
+    async with _BossCycleLockGuard(account_id):
+        return await _execute_action_boss_hit(account_id, boss_api, weapon, count)
+
+
+async def _execute_action_boss_hit(account_id: int, boss_api: Any, weapon: str, count: int) -> Dict[str, Any]:
 
     try:
         res = await boss_api.hit_boss(weapon, count)
@@ -955,6 +1002,8 @@ async def action_boss_start(payload: Dict[str, Any] = Body(...), account_id: int
             "message": "Запуск боя уже выполняется, подождите 2 сек.",
         }
 
+    lock_guard = _BossCycleLockGuard(account_id)
+    await lock_guard.__aenter__()
     _MANUAL_BOSS_START_INFLIGHT.add(account_id)
     boot_cached: Optional[Dict[str, Any]] = None
     try:
@@ -1054,6 +1103,7 @@ async def action_boss_start(payload: Dict[str, Any] = Body(...), account_id: int
         })
         raise HTTPException(status_code=int(status_code or 500), detail=str(e))
     finally:
+        await lock_guard.__aexit__(None, None, None)
         _MANUAL_BOSS_START_INFLIGHT.discard(account_id)
         _MANUAL_BOSS_START_LAST_TS[account_id] = time.monotonic()
         _flight_cache.invalidate(f"boss:{account_id}", f"boss_bootstrap:{account_id}", f"boss_weapons:{account_id}", f"boss_list:{account_id}", f"boss_catalog_full:{account_id}", f"combo_user_context:{account_id}", f"combo_boot:{account_id}")
@@ -1071,6 +1121,17 @@ async def action_boss_claim(payload: Optional[Dict[str, Any]] = Body(None), acco
     claim_id = payload.get("claimId") if payload else None
     boss_name = payload.get("bossName") if payload else None
     mode = payload.get("mode") if payload else None
+    async with _BossCycleLockGuard(account_id):
+        return await _execute_action_boss_claim(account_id, boss_api, claim_id, boss_name, mode)
+
+
+async def _execute_action_boss_claim(
+    account_id: int,
+    boss_api: Any,
+    claim_id: Optional[Any],
+    boss_name: Optional[str],
+    mode: Optional[str],
+) -> Dict[str, Any]:
     try:
         if not boss_name:
             try:
@@ -1087,6 +1148,12 @@ async def action_boss_claim(payload: Optional[Dict[str, Any]] = Body(None), acco
             except Exception:
                 before_inv = None
         res = await boss_api.claim_reward(claim_id)
+        bw = getattr(get_runtime(account_id), "boss_worker", None)
+        if bw is not None and hasattr(bw, "on_boss_session_finished"):
+            bw.on_boss_session_finished(str(claim_id) if claim_id is not None else None)
+        else:
+            from workers.boss.melee import clear_melee_cooldowns_for_account
+            clear_melee_cooldowns_for_account(account_id, new_session_key=None)
         invalidate_subcaches(account_id, "wardrobe_inv", "boss_list", "boss_weapons", "boss_catalog_full", "combo_user_context", "combo_boot", "combo_player")
         parsed = DropParser.parse_boss_claim(res, boss_name=boss_name, mode=mode)
         if isinstance(before_inv, dict) and get_runtime(account_id).player_api and hasattr(get_runtime(account_id).player_api, "get_wardrobe_inventory"):
@@ -1162,8 +1229,7 @@ async def action_boss_claim(payload: Optional[Dict[str, Any]] = Body(None), acco
             tg_text=tg_msg or None,
             dedup_keys=notified_keys if isinstance(notified_keys, set) else None,
         )
-        _flight_cache.invalidate("wardrobe_overview")
-        _flight_cache.invalidate(f"profile:{account_id}")
+        _flight_cache.invalidate("wardrobe_overview", "profile", account_id=account_id)
         _get_hub(account_id).notify_mutation(account_id, "boss_claimed", extra_domains=["boss", "profile", "notifications", "wardrobe"])
         await _log_action(account_id, "manual_boss_claim", "/api/boss/claim", 200, True, {
             "result": res, "parsed": parsed

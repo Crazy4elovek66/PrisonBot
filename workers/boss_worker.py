@@ -290,6 +290,8 @@ class BossWorker(BossAutoComboMixin, BossWatcherMixin, BossMeleeMixin, BossRewar
                     and int(current_hp) > 0
                 )
                 if not is_battle_alive:
+                    if self._active_melee_session_key is not None or is_defeat:
+                        self.on_boss_session_finished(None)
                     if night_paused:
                         logger.info("Ночной режим (МСК): автопризыв боссов на паузе.")
                         results["night_mode_paused"] = True
