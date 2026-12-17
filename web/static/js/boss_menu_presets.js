@@ -305,6 +305,9 @@ async function openBossMenu() {
   const modal = document.getElementById("modal-boss-menu");
   if (!modal) return;
   modal.style.display = "flex";
+  if (typeof window.syncModalScrollLock === "function") {
+    window.syncModalScrollLock();
+  }
 
   if (!bossQueueSaveInFlight && !bossQueuePendingSave) {
     const currentTargets = (botConfig && botConfig.boss_targets) || [];
@@ -314,11 +317,22 @@ async function openBossMenu() {
   }
   updateBossQueueUI(bossTargetsWorkingCopy);
   const listEl = document.getElementById("boss-menu-list");
+  const resetBossListScroll = () => {
+    if (!listEl) return;
+    listEl.scrollTop = 0;
+    if (typeof requestAnimationFrame === "function") {
+      requestAnimationFrame(() => {
+        if (listEl) listEl.scrollTop = 0;
+      });
+    }
+  };
   if (bossCatalog.length > 0) {
     renderBossMenuList();
+    resetBossListScroll();
     setBossQueueSyncStatus("saving", "Обновление...");
   } else if (listEl) {
     listEl.innerHTML = '<div style="color: var(--muted-foreground); text-align: center; padding: 24px; font-size: 12px;">Загрузка списка боссов...</div>';
+    resetBossListScroll();
   }
 
   try {
@@ -335,6 +349,7 @@ async function openBossMenu() {
   }
 
   renderBossMenuList();
+  resetBossListScroll();
 }
 
 function closeBossMenu() {
@@ -347,6 +362,9 @@ function closeBossMenu() {
   }
   const modal = document.getElementById("modal-boss-menu");
   if (modal) modal.style.display = "none";
+  if (typeof window.syncModalScrollLock === "function") {
+    window.syncModalScrollLock();
+  }
 }
 
 function renderBossDropHtml(b, mode) {
@@ -565,7 +583,7 @@ function renderBossMenuList() {
     item.innerHTML = `
       <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px;">
         <div style="display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1;">
-          <input type="checkbox" class="boss-queue-toggle" data-boss-id="${b.id}" ${isEnabled ? 'checked' : ''} ${isLocked ? 'disabled' : ''} style="width: 16px; height: 16px; cursor: pointer; accent-color: var(--primary);">
+          <input type="checkbox" class="boss-queue-toggle" data-boss-id="${b.id}" ${isEnabled ? 'checked' : ''} ${isLocked ? 'disabled' : ''}>
           <img src="${b.avatarUrl || '/static/assets/icons/boss.webp'}" class="game-icon-sm" alt="${b.name}" onerror="this.src='/static/assets/icons/boss.webp'">
           <div style="min-width: 0;">
             <div style="font-weight: 700; font-size: 13px; color: #fff; display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">

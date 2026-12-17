@@ -181,7 +181,7 @@ class _SingleFlightCache:
                     for k in [
                         k
                         for k in self._cache
-                        if k == f"{p}:{acc_id}" or k.startswith(f"{p}:{acc_id}:") or k.startswith(f"acc:{acc_id}:{p}")
+                        if (k.startswith(p) and (k.endswith(f":{acc_id}") or f":{acc_id}:" in k)) or k.startswith(f"acc:{acc_id}:{p}")
                     ]:
                         self._cache.pop(k, None)
                 base_slice = p.split(":", 1)[0]

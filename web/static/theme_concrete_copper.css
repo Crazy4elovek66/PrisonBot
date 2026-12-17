@@ -1459,6 +1459,8 @@ html[data-theme="concrete-copper"] #terms-modal-overlay {
   padding: 16px;
   background: rgba(8, 9, 11, 0.84);
   backdrop-filter: blur(6px);
+  overscroll-behavior: none;
+  touch-action: none;
 }
 
 html[data-theme="concrete-copper"] #terms-modal-overlay.is-open {
@@ -1468,6 +1470,11 @@ html[data-theme="concrete-copper"] #terms-modal-overlay.is-open {
 html[data-theme="concrete-copper"] .terms-modal-card {
   width: 100%;
   max-width: 440px;
+  max-height: 88vh;
+  max-height: 88dvh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
   background: linear-gradient(180deg, #1b1c1f 0%, #131416 100%);
   border: 1px solid var(--cc-border-strong, rgba(212, 148, 88, 0.32));
   border-radius: 14px;
@@ -1501,6 +1508,12 @@ html[data-theme="concrete-copper"] .terms-modal-body {
   line-height: 1.5;
   color: var(--cc-muted, #b5bac3);
   margin-bottom: 14px;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
 }
 
 html[data-theme="concrete-copper"] .terms-modal-body ul {

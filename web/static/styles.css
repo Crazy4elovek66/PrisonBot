@@ -2211,6 +2211,12 @@ body {
 /* ==========================================================================
    FITTING ROOM MODAL (ПРИМЕРОЧНАЯ)
    ========================================================================== */
+html.modal-open,
+body.modal-open {
+  overflow: hidden !important;
+  overscroll-behavior: none !important;
+}
+
 .modal-overlay {
   position: fixed;
   inset: 0;
@@ -2221,6 +2227,8 @@ body {
   align-items: center;
   justify-content: center;
   padding: 12px;
+  overscroll-behavior: none;
+  touch-action: none;
 }
 
 .modal-card {
@@ -2231,6 +2239,21 @@ body {
   width: 100%;
   padding: 14px;
   box-shadow: 0 10px 30px rgba(0, 0, 0, 0.7);
+  display: flex;
+  flex-direction: column;
+  max-height: 88vh;
+  max-height: 88dvh;
+  overflow: hidden;
+}
+
+.modal-body,
+.version-modal-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
 }
 
 .modal-card .card-header-row {
@@ -3821,7 +3844,8 @@ body {
   width: 100%;
   display: flex;
   flex-direction: column;
-  max-height: 90dvh;
+  max-height: 88vh;
+  max-height: 88dvh;
   overflow: hidden;
 }
 
@@ -3866,6 +3890,9 @@ body {
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -6907,12 +6934,43 @@ svg.ui-svg-icon {
 }
 
 .boss-queue-toggle {
-  min-width: 36px;
-  min-height: 36px;
+  -webkit-appearance: none;
+  appearance: none;
+  width: 22px !important;
+  height: 22px !important;
+  min-width: 22px;
+  min-height: 22px;
+  flex-shrink: 0;
+  border-radius: 6px;
+  border: 1.5px solid rgba(255, 255, 255, 0.32);
+  background: rgba(255, 255, 255, 0.06);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  position: relative;
   touch-action: manipulation;
   cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
 }
-.boss-menu-item,
+.boss-queue-toggle:checked {
+  background: var(--primary, #f59e0b);
+  border-color: var(--primary, #f59e0b);
+}
+.boss-queue-toggle:checked::after {
+  content: "";
+  width: 6px;
+  height: 11px;
+  border: solid #0d0e10;
+  border-width: 0 2.2px 2.2px 0;
+  transform: rotate(45deg) translate(-1px, -1px);
+}
+.boss-queue-toggle:disabled {
+  opacity: 0.38;
+  cursor: not-allowed;
+}
+.boss-menu-item {
+  touch-action: pan-y;
+}
 .boss-mode-pill {
   touch-action: manipulation;
 }

@@ -2167,7 +2167,7 @@ async def test_friends_summary_deltas_and_conversion(web_setup):
         await session.commit()
 
     from web.routes import _flight_cache
-    _flight_cache.invalidate("friends")
+    _flight_cache.invalidate("friends", account_id=1)
 
     resp_neg = await client.get("/api/v1/friends/summary", headers=headers)
     assert resp_neg.status_code == 200
@@ -2181,7 +2181,7 @@ async def test_friends_summary_deltas_and_conversion(web_setup):
         snap_zero.friends_count = 1200
         await session.commit()
 
-    _flight_cache.invalidate("friends")
+    _flight_cache.invalidate("friends", account_id=1)
 
     resp_zero = await client.get("/api/v1/friends/summary", headers=headers)
     assert resp_zero.status_code == 200
@@ -2508,7 +2508,7 @@ async def test_friends_summary_initial_snapshot_auto_created(web_setup):
 
     # Сбрасываем SingleFlightCache для summary
     from web.routes import _flight_cache
-    _flight_cache.invalidate("friends")
+    _flight_cache.invalidate("friends", account_id=1)
 
     mock_social = MagicMock(spec=SocialAPI)
     mock_social.get_all_friend_ids = AsyncMock(return_value={9000000000100001, 9000000000100002, 9000000000100003})
