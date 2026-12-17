@@ -19,7 +19,7 @@ function _obEscapeHtml(str) {
 
 function _obHeaders(extra) {
   const h = Object.assign({ "Content-Type": "application/json" }, extra || {});
-  const tgInit = window.Telegram && window.Telegram.WebApp ? window.Telegram.WebApp.initData : "";
+  const tgInit = typeof window.getTelegramInitData === "function" ? window.getTelegramInitData() : (window.Telegram && window.Telegram.WebApp ? window.Telegram.WebApp.initData : "");
   if (tgInit) h["X-Telegram-Init-Data"] = tgInit;
   let adm = "";
   try {
@@ -1022,7 +1022,7 @@ async function checkOnboardingGate(options) {
     return { allowed: true };
   }
 
-  const tgInit = window.Telegram && window.Telegram.WebApp ? window.Telegram.WebApp.initData : "";
+  const tgInit = typeof window.getTelegramInitData === "function" ? window.getTelegramInitData() : (window.Telegram && window.Telegram.WebApp ? window.Telegram.WebApp.initData : "");
   if (!tgInit) {
     _obHideGate();
     return { allowed: true };

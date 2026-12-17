@@ -362,7 +362,11 @@ const liveSyncClient = (() => {
         headers: getAuthHeaders(),
       });
       if (resp.status === 401 || resp.status === 403) {
-        const hasTgInit = Boolean(window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.initData);
+        const hasTgInit = Boolean(
+          typeof window.getTelegramInitData === "function"
+            ? window.getTelegramInitData()
+            : (window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.initData)
+        );
         if (hasTgInit) {
           started = false;
           stopDeltaFallback();
