@@ -1,121 +1,175 @@
-# ТЕХНИЧЕСКОЕ ЗАДАНИЕ: СПРИНТ 2.1 - НОРМАЛИЗАЦИЯ AUTO_COMBO, ИЗОЛЯЦИЯ BACKOFF PLAYER_INIT, АУДИТ 617 ASYNCIO-ЗАДАЧ И СВЕЖЕСТЬ ЛОГОВ В ADMIN_SNAPSHOT
+# ТЕХНИЧЕСКОЕ ЗАДАНИЕ: СПРИНТ 2.2 - МОДУЛЬ PROXYPOOL (ГИБРИДНЫЙ ПУЛ ПРОКСИ) И БЛОК УПРАВЛЕНИЯ В АДМИН-ПАНЕЛИ
 
-Ты выступаешь в роли Senior Python / AsyncIO / FastAPI Systems Engineer. Твоя задача - устранить 4 конкретные проблемы, выявленные на продакшене по итогам диагностического слепка `v3.34.0`, без снижения скорости и «живого» отклика интерфейса Mini App.
+Ты выступаешь в роли Senior Python / AsyncIO / FastAPI Systems Architect & Full-Stack Engineer. Твоя задача - спроектировать и реализовать на продакшен-уровне модуль `ProxyPool` для разгрузки прямого IP сервера от фоновых запросов к игровому API, интегрировать его в существующий `ProxyTransportCoordinator` и `HttpClient`, а также добавить в админ-панель отдельный блок управления `ProxyPool` с двумя зависимыми тумблерами и полностью обратимым жизненным циклом (вкл -> выкл -> повторное вкл без перезапуска сервиса и с нулевой фоновой нагрузкой в выключенном состоянии).
 
 ---
 
 ## 1. ЦЕЛЬ И БИЗНЕС-ТРЕБОВАНИЯ
 
-- **Проблемы в продакшене, которые закрывает Спринт 2.1:**
-  1. **Спам `AUTO_COMBO` при нехватке оружия:** аккаунт `140` за 20 минут `181` раз подряд отправил `POST /api/boss/use-weapon` и получил `API 400: Недостаточно poison (0)`. Модуль автокомбо не остановил серию после исчерпания оружия, тратил лимиты API и забивал логи.
-  2. **Сброс backoff `429` на `/api/player/init` другими эндпоинтами:** в `ProxyTransportCoordinator` счетчик `consecutive_429` общий на весь `proxy_key`. Успешный запрос другого эндпоинта (например, боссов) сбрасывает его в `0`, из-за чего `/api/player/init` продолжает получать `429` с паузой `2.1-2.5` с. При этом замедлять живой UI при открытом Mini App нельзя.
-  3. **Скачок числа активных `asyncio`-задач до `617`:** ранее на `29` активных аккаунтах максимум задач был `121-242`, после Спринта 2 стало `617` (~21 задача на аккаунт). Необходимо найти точную причину роста и исключить утечку или лишние простаивающие корутины.
-  4. **Застывшие логи в `admin_snapshot.py`:** в слепке, снятом в `22:55 МСК`, секции 9, 12 и 13 заканчиваются на `10:05 МСК` (`07:05 UTC`), хотя сервис продолжал активно писать в `journalctl`.
-- **Цель:**
-  1. Нормализовать `AUTO_COMBO`: жесткая проверка реального остатка оружия перед стартом и каждым шагом + немедленная остановка серии на текущую боевую сессию при ответе сервера `Недостаточно <weapon>` со снятием замка рукопашки.
-  2. Изолировать `consecutive_429` по `endpoint_group` в `ProxyTransportCoordinator` и ввести раздельный TTL в `StateHub` (короткий при открытом Mini App/SSE и ручных действиях, более длинный `15-20` с для тихих фоновых воркеров).
-  3. Найти и устранить источник лишних `asyncio`-задач (вернуть стабильный уровень без роста со временем) и добавить в `memory_diagnostics` компактную разбивку топ-5 групп задач.
-  4. Восстановить актуальность логов в секциях 9, 12 и 13 `admin_snapshot.py`.
+- **Контекст текущей архитектуры (по результатам аудита репозитория):**
+  - В проекте уже реализован `client/proxy_coordinator.py` (`ProxyTransportCoordinator`) с общим `httpx.AsyncHTTPTransport` по `proxy_key`, per-group `consecutive_429_by_group` и строгой изоляцией `CookieJar` и auth-заголовков на каждый аккаунт.
+  - В `requirements.txt` установлен `httpx[http2]==0.28.1` без `socksio`, поэтому транспорт из коробки поддерживает `http://` прокси с HTTPS `CONNECT`-туннелированием и полной проверкой TLS-сертификата (`verify=True`).
+  - Глобальные переключатели и настройки хранятся в БД через `core/feature_flags.py` / `core/db/config_repo.py`.
+  - В проекте действует строгий автотест `tests/test_admin_observability.py::test_release_notes_neutral_and_admin_zero_emoji` (запрещены эмодзи в UI админки и запрещенные слова в `RELEASE_NOTES.md`).
+- **Бизнес-требования:**
+  1. **Нейминг:** модуль, классы, API и блок в админ-панели называются строго `ProxyPool` (без упоминания «FreeProxyPool» в названиях классов, эндпоинтов и интерфейса).
+  2. **Два зависимых тумблера в админ-панели:**
+     - **Тумблер 1 (`checker_enabled`) - Парсинг и проверка прокси:** отвечает за загрузку списков, проверку живости/пинга и поддержание «теплого» пула. Может быть включен самостоятельно (при выключенном редиректе), чтобы предварительно прогреть пул и проверить его качество без влияния на боевой трафик.
+     - **Тумблер 2 (`redirect_enabled`) - Редирект фонового трафика:** включает маршрутизацию фоновых запросов через `ProxyPool`. **Жесткий инвариант (на бэкенде и в UI):** включить `redirect_enabled` при выключенном `checker_enabled` невозможно; при выключении `checker_enabled` тумблер `redirect_enabled` автоматически выключается.
+  3. **Чистый обратимый жизненный цикл (Start / Stop / Restart):**
+     - При выключении `checker_enabled` фоновая задача проверки корректно останавливается, все динамические транспорты пула закрываются, и модуль переходит в полностью пассивное состояние (**0 фоновых задач, 0 таймеров, 0 сетевых запросов, 0 нагрузки на CPU/RAM**).
+     - При повторном включении `checker_enabled` (сколько угодно раз подряд, без рестарта `prisonbot.service`) модуль штатно запускает новую фоновую задачу, пересоздает события остановки и начинает прогрев пула с чистого листа.
+     - Состояние обоих тумблеров сохраняется в БД (по умолчанию оба `False`), чтобы переживать штатный деплой/рестарт сервиса.
+  4. **Сохранение «живого» отклика UI и безопасности сессий:**
+     - Интерактивные действия пользователя (открытый Mini App / активный SSE, ручные удары по боссам, покупки, игры, auth/refresh) **всегда** идут через `direct` (или статический `account.proxy_url`), чтобы не было задержек.
+     - Через `ProxyPool` при включенном `redirect_enabled` идут только фоновые запросы (фоновый `/api/player/init` при `0` активных UI-подписчиков, `raids` discovery/enrichment, фоновые циклы рутины/социалки).
+     - Любой сбой прокси из пула (таймаут, разрыв, `407`/`429`/`5xx`) мгновенно отправляет этот прокси в карантин и выполняет прозрачный `fail-open` повтор через `direct` без потери действия.
+     - Строгий `verify=True` для TLS на всех проверках и запросах через прокси.
 - **Жесткие ограничения:**
-  - Не ухудшать отклик открытого Mini App (SSE и ручные действия пользователя должны оставаться быстрыми).
+  - Не добавлять новые тяжелые зависимости в `requirements.txt` (работать через штатный `httpx` + `http://` CONNECT-туннели для HTTPS).
   - Не трогать `web/static/app.js` (бюджет `< 1200` строк) и каталог `storage/`.
-  - Не нарушать multi-tenant изоляцию по `account_id` и контракты Спринтов 1-2.
+  - **Ноль эмодзи** в новых элементах админ-панели (HTML/JS/CSS) и в отдаваемых админских текстах.
   - В `RELEASE_NOTES.md` строго запрещены слова: `"админ"`, `"admin"`, `"statusguard"`, `"мысль"`, `"cookie"`, `"телеметр"`, `"кэш"`, `"реестр"`, `"лог"`.
 
 ---
 
 ## 2. КОНФИГУРАЦИЯ
 
-- Основные области аудита и изменений:
-  - Автокомбо и боссы: `workers/boss/auto_combo.py`, `workers/boss_worker.py` (и смежные хелперы оружия/инвентаря).
-  - Сетевой координатор и `StateHub`: `client/proxy_coordinator.py`, `client/http_client.py`, `core/state_hub.py`, `client/api/player.py`.
-  - Планировщик и жизненный цикл задач: `core/scheduler.py`, `core/runtime_registry.py`, `web/live_sync.py` (или модуль `live_t1..t3`).
-  - Логирование и диагностический слепок: `core/admin_snapshot.py`, конфигурация файлового логгера (`core/logger.py` / `main.py`).
-  - Тесты: `tests/test_sprint2_1_combo_tasks_logs.py` (новый профильный сьют).
-  - Релизные заметки: `RELEASE_NOTES.md` (`<!-- bump: patch -->`, нейтральный пользовательский текст без запрещенных слов).
+- Новые файлы:
+  - `core/proxy_pool.py` (`ProxyPoolManager`, `ProxyEntry`, глобальный синглтон `proxy_pool_manager`)
+  - `tests/test_sprint2_2_proxy_pool.py` (полный набор юнит- и API-тестов)
+- Изменяемые файлы (уточнить точные пути админских роутеров и шаблонов в `web/` перед правкой):
+  - `core/config.py` (параметры `PROXY_POOL_SOURCES`, `PROXY_POOL_COUNTRIES`, `PROXY_POOL_TARGET_SIZE`, `PROXY_POOL_MAX_LATENCY_MS`, `PROXY_POOL_CHECK_INTERVAL_SEC`, `PROXY_POOL_CHECK_CONCURRENCY`, `PROXY_POOL_CANDIDATE_SAMPLE`, `PROXY_POOL_QUARANTINE_SEC`)
+  - `core/feature_flags.py` / `core/db/config_repo.py` (персистентное хранение `proxy_pool_checker_enabled` и `proxy_pool_redirect_enabled`, дефолт `False`)
+  - `client/proxy_coordinator.py` (метод `evict_proxy(proxy_url)` для чистого закрытия и удаления динамических транспортов пула без затрагивания `direct` и статических прокси аккаунтов)
+  - `client/http_client.py` (гибридная маршрутизация фоновых запросов через `proxy_pool_manager` + мгновенный `fail-open` fallback в `direct`)
+  - `main.py` (инициализация состояния из БД при старте + graceful `await proxy_pool_manager.stop_checker()` при остановке)
+  - `core/admin_snapshot.py` (компактная строка статуса `ProxyPool` в диагностическом слепке)
+  - Админский роутер и фронтенд админ-панели в `web/` (эндпоинты `/api/admin/proxy-pool/*` и UI-карточка `ProxyPool` без эмодзи)
+  - `RELEASE_NOTES.md` (`<!-- bump: minor -->` или `<!-- bump: patch -->`, нейтральный пользовательский текст без запрещенных слов)
 
 ---
 
 ## 3. ЛОГИКА / АРХИТЕКТУРА
 
-### 3.1. Нормализация `AUTO_COMBO` (проверка оружия и стоп при нехватке)
+### 3.1. Модуль `core/proxy_pool.py` (`ProxyPoolManager`)
 
-1. **Актуальная проверка остатка оружия до удара:**
-   - Перед запуском/возобновлением серии и перед **каждым** шагом комбо проверять фактическое количество требуемого оружия по свежему состоянию инвентаря оружия (нормализовать имена ключей регистронезависимо, например `poison` / `Poison`).
-   - После каждого успешного удара в серии декрементировать локальный счетчик этого оружия (`count -= 1`), чтобы многошаговая серия не била в `0`.
-   - Если для очередного шага остаток `<= 0` - **не отправлять** `POST /api/boss/use-weapon`, сразу завершать серию для этой `session_id` со статусом нехватки оружия и снимать замок рукопашки.
-2. **Мгновенный стоп при серверном `HTTP 400 Недостаточно <weapon>`:**
-   - Если игровой сервер вернул `400` с признаком нехватки оружия (например, `"недостаточно"` / `"insufficient"` / `"not enough"` в теле ответа):
-     - немедленно зафиксировать терминальный статус для `(account_id, session_id)` (например, `insufficient_weapon`), чтобы последующие тики `BossWorker` в рамках этого же боя **больше не пытались** повторять автокомбо;
-     - снять замок рукопашки, чтобы штатная авто-рукопашка могла работать дальше, если она включена;
-     - залогировать причину остановки **один раз** за боевую сессию (без спама каждые 5-8 секунд).
+1. **Источники и легковесный парсинг:**
+   - По умолчанию тянуть компактные страновые `data.txt` из `proxifly/free-proxy-list` по странам из `PROXY_POOL_COUNTRIES` (дефолт `("DE", "NL", "FI")`):
+     - основной URL: `https://raw.githubusercontent.com/proxifly/free-proxy-list/main/proxies/countries/{cc}/data.txt`
+     - резервный URL: `https://cdn.jsdelivr.net/gh/proxifly/free-proxy-list@main/proxies/countries/{cc}/data.txt`
+   - Также поддерживать опциональный список статических/кастомных URL через `PROXY_POOL_SOURCES` (чтобы в будущем можно было подключить любые платные/приватные прокси-списки без смены архитектуры).
+   - Фильтровать строки строго по схеме `http://host:port` (валидный IPv4/host и порт `1..65535`), игнорируя `socks4://`/`socks5://` (т.к. `socksio` не установлен) и мусорные строки.
+2. **Экономный чекер с ранней остановкой (Low CPU/RAM):**
+   - Из собранного списка исключать адреса, находящиеся в карантине (`_quarantine: Dict[str, float]` с TTL `PROXY_POOL_QUARANTINE_SEC=1800` и ограниченным размером `maxsize=1000`).
+   - Брать случайную выборку не более `PROXY_POOL_CANDIDATE_SAMPLE=40` кандидатов за цикл (а не проверять тысячи IP).
+   - Проверять кандидатов асинхронно с `asyncio.Semaphore(PROXY_POOL_CHECK_CONCURRENCY=8)` через `httpx.AsyncClient(proxy=candidate_url, verify=True, timeout=httpx.Timeout(1.5))` легким HTTPS `HEAD`/`GET` запросом к игровому хосту (или настраиваемому `probe_url`), измеряя latency.
+   - Принимать прокси только если TLS-рукопожатие прошло успешно (`verify=True`), ответ получен (не `407`/`502`/`503`/`504`) и `latency_ms <= PROXY_POOL_MAX_LATENCY_MS` (дефолт `800` мс).
+   - **Early stop:** как только в активном пуле набрано `PROXY_POOL_TARGET_SIZE` (дефолт `8`) живых быстрых прокси - прерывать проверку оставшихся кандидатов текущего цикла.
+   - Если пул уже полон, в очередном цикле сначала быстро перепроверять текущие живые прокси и добирать только выбывшие слоты.
+3. **Строгий обратимый жизненный цикл (`_lifecycle_lock = asyncio.Lock()`):**
+   - Внутри `ProxyPoolManager`:
+     - `checker_enabled: bool = False`
+     - `redirect_enabled: bool = False`
+     - `_stop_event: Optional[asyncio.Event] = None`
+     - `_checker_task: Optional[asyncio.Task] = None`
+   - `async def configure(self, *, checker_enabled: bool, redirect_enabled: bool) -> dict`:
+     - Если `redirect_enabled and not checker_enabled`: выбросить `ValueError("Нельзя включить редирект при выключенной проверке прокси")` (API отдает `HTTP 400`).
+     - Под `async with self._lifecycle_lock`:
+       - Если `checker_enabled` переходит `False -> True`:
+         - установить `self.checker_enabled = True`, `self.redirect_enabled = bool(redirect_enabled)`;
+         - создать новый `self._stop_event = asyncio.Event()` и запустить `self._checker_task = asyncio.create_task(self._checker_loop(), name="proxy_pool_checker")`.
+       - Если `checker_enabled` остается `True` и меняется только `redirect_enabled`:
+         - атомарно обновить `self.redirect_enabled = bool(redirect_enabled)` (не перезапуская чекер и не сбрасывая прогретый пул).
+       - Если `checker_enabled` переходит `True -> False`:
+         - немедленно выставить `self.redirect_enabled = False`, `self.checker_enabled = False`;
+         - если `self._stop_event`: вызвать `self._stop_event.set()`;
+         - если `self._checker_task` активна: отменить (`cancel()`), дождаться завершения через `asyncio.wait_for(..., timeout=3.0)` (перехватывая `CancelledError` / `TimeoutError`), обнулить `self._checker_task = None`, `self._stop_event = None`;
+         - закрыть и выгрузить все динамические транспорты пула через `proxy_coordinator_registry.evict_proxy(...)` и очистить список активных прокси в памяти (счетчики статистики можно сохранить или сбросить по выбору, но в памяти не должно оставаться ни сокетов, ни висящих задач).
+   - Убедиться, что многократное переключение `ON -> OFF -> ON -> OFF -> ON` работает безупречно без утечки задач и без состояния «невозможно включить обратно».
+4. **Выбор прокси и карантин:**
+   - `acquire_proxy() -> Optional[str]`: возвращает `None`, если `not (self.checker_enabled and self.redirect_enabled)` или пул пуст. Иначе выбирает живой прокси (round-robin / least-latency среди топ-живых).
+   - `report_success(proxy_url, latency_ms)` / `report_failure(proxy_url, reason)`: обновляет метрики; при ошибке немедленно удаляет прокси из активного пула, помещает в `_quarantine` на `PROXY_POOL_QUARANTINE_SEC` и вызывает `evict_proxy(proxy_url)`.
 
-### 3.2. Изоляция `consecutive_429` и раздельный TTL в `StateHub`
+### 3.2. Гибридная маршрутизация в `client/http_client.py` и `client/proxy_coordinator.py`
 
-1. **Per-group счетчик в `client/proxy_coordinator.py`:**
-   - Заменить общий счетчик `consecutive_429` на словарь `consecutive_429_by_group: dict[str, int]`.
-   - В `record_429(..., endpoint_group=...)` инкрементировать только `consecutive_429_by_group[endpoint_group]` и рассчитывать экспоненциальный backoff по счетчику этой группы.
-   - В `record_success(..., endpoint_group=...)` сбрасывать в `0` только `consecutive_429_by_group[endpoint_group]`, чтобы успешные вызовы `boss`/`raids` не сбрасывали backoff группы `player_init`.
-   - Общий `cooldown_until_ts` при этом продолжает защищать IP от шторма, а `endpoint_cooldowns[endpoint_group]` удерживает паузу конкретной перегруженной группы.
-2. **Адаптивный TTL `StateHub` без потери живости UI:**
-   - В `core/state_hub.py` и `client/api/player.py`:
-     - когда у аккаунта есть активный UI/SSE-подписчик (`has_active_subscribers(account_id) == True`) или запрос идет с `force_fresh=True` / ручным действием пользователя - использовать короткий TTL (`<= 6.0` с), сохраняя живой отклик;
-     - когда у аккаунта `0` активных UI/SSE-подписчиков (тихий фон) - использовать фоновый TTL (`18.0` с), чтобы фоновые воркеры (`routine`, `boss`, `prison`, `fartovy`, `combo`) переиспользовали общий срез и в 2-3 раза реже дергали `POST /api/player/init`.
+1. **Очистка динамических транспортов в `client/proxy_coordinator.py`:**
+   - Добавить метод `async def evict_proxy(proxy_url: str) -> None` в реестр координаторов: закрывает `httpx.AsyncHTTPTransport` и удаляет запись из реестра **только** если `proxy_key != "direct"`.
+2. **Безопасная маршрутизация в `client/http_client.py`:**
+   - Если у аккаунта задан собственный статический `self.proxy_url` - всегда использовать его (не подменять на `ProxyPool`).
+   - Использовать `proxy_pool_manager.acquire_proxy()` **только** когда одновременно выполнены все условия:
+     - `proxy_pool_manager.is_redirect_active()` (`checker_enabled and redirect_enabled` и есть живые прокси);
+     - запрос относится к фоновой категории (например, `endpoint_group in ("player_init", "raids")` или фоновый цикл при `not state_hub.has_active_subscribers(self.account_id)`);
+     - запрос **не** относится к `auth` (`/api/auth/*`), **не** помечен как интерактивный/ручной (`direct_only=True`) и не идет от активного открытого Mini App (`has_active_subscribers == False`).
+   - **Мгновенный `fail-open` fallback:**
+     - При отправке через динамический прокси использовать отдельный `httpx.AsyncClient` поверх общего транспорта этого прокси из `ProxyTransportCoordinator` (со строго изолированным `CookieJar` аккаунта и `verify=True`, жестким таймаутом `connect=2.5s, read=4.0s`).
+     - Если запрос через динамический прокси завершился сетевой ошибкой, таймаутом, `HTTP 407/429/502/503/504`:
+       - вызвать `proxy_pool_manager.report_failure(dynamic_proxy, reason=...)` и увеличить счетчик `fallback_to_direct_total`;
+       - немедленно выполнить этот же запрос напрямую через `direct` в рамках текущего вызова (без задержки и без проброса сбоя пользователю).
 
-### 3.3. Аудит и устранение скачка до `617` `asyncio`-задач
+### 3.3. Интеграция в админ-панель и `admin_snapshot.py`
 
-1. **Диагностика источника:**
-   - Проверить все места создания `asyncio.create_task` и планирования циклов в `core/scheduler.py`, `core/state_hub.py`, `core/runtime_registry.py`, `workers/`.
-   - Установить точную причину, почему на `29` активных аккаунтах стало `617` задач вместо `121-242` (например, постоянно висящие задачи ожидания `live_t1..t3` на каждого неактивного пользователя, дублирующиеся задачи при перепланировании или незавершенные waiter-корутины). Зафиксировать причину в отчете.
-2. **Устранение лишних фоновых задач:**
-   - Перевести `live_t1..t3` (и любые другие on-demand циклы) на ленивый запуск: при `0` активных UI/SSE-подписчиков не держать простаивающие бесконечные таски на каждый аккаунт - запускать их только при подключении подписчика и чисто отменять (`cancel()` + `await`) по истечении `grace_sec` после отключения последнего подписчика.
-   - Убедиться, что при повторном запуске/перепланировании воркеров старые задачи гарантированно отменяются и не накапливаются.
-3. **Наблюдаемость задач в `core/admin_snapshot.py`:**
-   - В секцию `memory_diagnostics` добавить компактную метрику `asyncio_tasks_top` (топ-5 имен задач/корутин по количеству из `asyncio.all_tasks()`), чтобы в будущем любой рост числа задач был сразу виден по источнику.
-
-### 3.4. Починка свежести логов в `core/admin_snapshot.py`
-
-1. **Диагностика застывания на `10:05 МСК`:**
-   - Проверить, из какого файла/источника `core/admin_snapshot.py` собирает секции 9 (сырой хвост), 12 (черный ящик) и 13 (хронология), и как настроен файловый хендлер логов (`RotatingFileHandler` / `TimedRotatingFileHandler` / ротация / буферизация / путь к файлу).
-   - Найти точную причину, почему в `22:55 МСК` слепок показал записи только до `07:05 UTC` (`10:05 МСК`), и зафиксировать ее в отчете.
-2. **Надежное чтение свежих логов:**
-   - Исправить первопричину в логгере и/или ридере `admin_snapshot.py` (например: корректное чтение хвоста с конца файла через `seek` без залипания на старом/ротированном файле или лимите чтения с начала файла; при использовании файловой ротации учитывать актуальный активный файл + fallback на `journalctl -u prisonbot.service`, если файловый лог устарел более чем на 5 минут).
-   - Сохранить быстрый бюджет времени сборки `admin_snapshot` (`< 2` с) и защиту по таймауту.
+1. **Бэкенд API админки (защищено существующей admin-авторизацией и CSRF/ACL):**
+   - `GET /api/admin/proxy-pool/status`:
+     - возвращает JSON: `checker_enabled`, `redirect_enabled`, `state` (`"off" | "warming" | "ready" | "active"`), `active_count`, `target_size`, `quarantined_count`, `avg_latency_ms`, `last_check_at`, `last_check_duration_ms`, `next_check_in_sec`, `routed_requests_total`, `fallback_to_direct_total`, `proxy_429_total`, `countries`, `proxies` (список активных: `proxy`, `country`, `latency_ms`, `ok_count`, `fail_count`).
+   - `POST /api/admin/proxy-pool/config`:
+     - принимает `{"checker_enabled": bool, "redirect_enabled": bool}`;
+     - валидирует инвариант (`redirect_enabled=True` при `checker_enabled=False` -> `HTTP 400`);
+     - сохраняет оба флага в БД (`config_repo` / `feature_flags`) и применяет в `proxy_pool_manager.configure(...)`;
+     - возвращает актуальный status JSON.
+   - `POST /api/admin/proxy-pool/refresh`:
+     - если `not checker_enabled` -> `HTTP 400`;
+     - запускает внеочередной цикл проверки пула (неблокирующий или с защитой от параллельного запуска) и возвращает обновленный status JSON.
+2. **UI-блок `ProxyPool` в админ-панели (СТРОГО БЕЗ ЭМОДЗИ):**
+   - Добавить отдельную карточку **«ProxyPool»** в стиле существующих блоков админки.
+   - Внутри карточки:
+     - Индикатор состояния (`ВЫКЛЮЧЕН` / `ПРОГРЕВ` / `ГОТОВ` / `АКТИВЕН`).
+     - **Тумблер 1:** «Сбор и проверка прокси» (`checker_enabled`) с подписью, что при выключении фоновая проверка полностью останавливается.
+     - **Тумблер 2:** «Редирект фонового трафика» (`redirect_enabled`) - визуально и через атрибут `disabled` заблокирован, пока Тумблер 1 выключен; при выключении Тумблера 1 автоматически сбрасывается в `OFF`.
+     - Кнопка «Проверить пул сейчас» (активна только когда Тумблер 1 включен).
+     - Компактная сводка метрик: живые прокси (`N / target`), средний пинг (`ms`), карантин, редиректы / fallback в direct, время последней проверки.
+     - Компактная таблица/список активных прокси (адрес, страна, пинг, успешные запросы) - отображается, если пул не пуст.
+   - Убедиться, что при клике по тумблерам состояние обновляется атомарно с сервера, и повторное включение после выключения всегда работает с первого клика.
+3. **Строка в `core/admin_snapshot.py`:**
+   - В `memory_diagnostics` или секции системы добавить краткую строку `ProxyPool: state=..., checker=..., redirect=..., active=N/M, routed=..., fallback=...`.
 
 ---
 
 ## 4. ТЕСТИРОВАНИЕ
 
-Создать профильный тест-файл `tests/test_sprint2_1_combo_tasks_logs.py`, покрывающий все 4 блока:
+Создать профильный тест-файл `tests/test_sprint2_2_proxy_pool.py`, покрывающий все критические сценарии:
 
-1. **`AUTO_COMBO` - pre-flight и серверный отказ:**
-   - При остатке `poison == 0` в инвентаре автокомбо не делает ни одного вызова `/api/boss/use-weapon`, фиксирует пропуск/остановку и снимает замок рукопашки.
-   - При ответе сервера `HTTP 400 {"success": false, "message": "Недостаточно poison (0)"}` серия немедленно останавливается для текущей `session_id`, замок рукопашки снимается, а повторный тик `BossWorker` в той же сессии не отправляет повторный запрос.
-   - В новой боевой сессии (`session_id` изменился) при наличии оружия автокомбо снова работает штатно.
-2. **Изоляция `consecutive_429` и адаптивный TTL `StateHub`:**
-   - `429` на `player_init`, затем успешный `200` на `boss` НЕ сбрасывают `consecutive_429` для `player_init`: следующий `429` на `player_init` дает увеличенную паузу backoff.
-   - `StateHub.get_fresh_player_state`: при `0` активных SSE-подписчиков срез возрастом `10` с переиспользуется без сетевого вызова, а при активном подписчике (`>= 1`) срез возрастом `10` с обновляется заново.
-3. **Жизненный цикл on-demand задач и отсутствие утечки:**
-   - При `0` подписчиков у 10 аккаунтов on-demand `live_t1..t3` не держат висящих фоновых задач; после подключения и последующего отключения (с истечением grace) задачи полностью отменяются и число задач возвращается к базовому.
-4. **Свежесть логов и `asyncio_tasks_top` в `admin_snapshot.py`:**
-   - При записи новых строк в конец большого/ротированного лог-файла `admin_snapshot` возвращает именно самые свежие строки в секциях 9/12/13 (не застревая на старых записях в начале файла).
-   - В `memory_diagnostics` присутствует поле `asyncio_tasks_top`.
+1. **Инвариант двух тумблеров и обратимость цикла (Start -> Stop -> Start):**
+   - Попытка включить `redirect_enabled=True` при `checker_enabled=False` отклоняется (`ValueError` / `HTTP 400`).
+   - Включение `checker_enabled=True` запускает ровно 1 фоновую задачу; выключение `checker_enabled=False` автоматически выключает `redirect_enabled`, отменяет задачу (`_checker_task is None`), очищает пул и вызывает `evict_proxy` для динамических транспортов.
+   - Повторное включение `checker_enabled=True` после выключения (`ON -> OFF -> ON -> OFF -> ON`) снова успешно запускает чекер и наполняет пул без ошибок.
+2. **Парсинг и фильтрация `proxifly` формата:**
+   - Парсер принимает только валидные `http://ip:port`, отбрасывает `socks4://`, `socks5://` и битые строки, соблюдает лимит выборки и раннюю остановку при достижении `target_size`.
+   - Медленные прокси (`> max_latency_ms`) и упавшие прокси попадают в карантин и не берутся повторно.
+3. **Гибридная маршрутизация и `fail-open` fallback:**
+   - При активном UI/SSE-подписчике или для `/api/auth/*` запросы идут строго через `direct` даже при `redirect_enabled=True`.
+   - Фоновый запрос при `redirect_enabled=True` идет через `ProxyPool`; при сбое/таймауте прокси он уходит в карантин, а запрос прозрачно завершается успехом через `direct` (`fallback_to_direct_total += 1`).
+   - Аккаунт со статическим `account.proxy_url` никогда не переводится на `ProxyPool`.
+4. **API админ-панели и персистентность:**
+   - `GET /api/admin/proxy-pool/status` и `POST /api/admin/proxy-pool/config` требуют admin-авторизацию, корректно сохраняют флаги в БД и восстанавливают их при перезапуске `ProxyPoolManager`.
+5. **Обязательные регрессионные проверки:**
+   - `tests/test_admin_observability.py` (включая `test_release_notes_neutral_and_admin_zero_emoji` - 0 эмодзи в админке, 0 запрещенных слов в `RELEASE_NOTES.md`), `tests/test_admin_panel.py`, `tests/test_phase2d_frontend_modules.py`, `tests/test_versioning.py` и полный прогон `tests/`.
 
 ---
 
 ## 5. ПОРЯДОК РЕАЛИЗАЦИИ ДЛЯ АГЕНТА
 
-- [ ] Провести диагностику всех 4 проблем в коде и зафиксировать в отчете точные первопричины: почему `AUTO_COMBO` спамил `poison (0)`, откуда взялись `617` `asyncio`-задач и почему логи в `admin_snapshot.py` застыли на `10:05 МСК`.
-- [ ] Реализовать нормализацию `AUTO_COMBO` (pre-flight проверка остатка оружия, декремент после удара, мгновенный стоп на `session_id` при `400 Недостаточно ...` и снятие замка рукопашки).
-- [ ] Реализовать per-group `consecutive_429_by_group` в `client/proxy_coordinator.py` и адаптивный TTL (UI vs background) в `core/state_hub.py` / `client/api/player.py`.
-- [ ] Устранить лишние простаивающие/утекающие `asyncio`-задачи и добавить `asyncio_tasks_top` в `core/admin_snapshot.py`.
-- [ ] Исправить свежесть чтения логов в `core/admin_snapshot.py` (секции 9, 12, 13).
-- [ ] Написать тесты в `tests/test_sprint2_1_combo_tasks_logs.py` и обновить `RELEASE_NOTES.md` (`<!-- bump: patch -->`, без запрещенных слов).
-- [ ] Запустить профильные тесты и **полный прогон всего `tests/`**:
+- [ ] Изучить существующие админские роутеры/шаблоны в `web/`, `core/feature_flags.py`, `core/db/config_repo.py`, `client/proxy_coordinator.py` и `client/http_client.py`.
+- [ ] Реализовать `core/proxy_pool.py` (`ProxyPoolManager`) с обратимым жизненным циклом, карантином, ранней остановкой чекера, `verify=True` и строгим инвариантом двух тумблеров.
+- [ ] Добавить `evict_proxy()` в `client/proxy_coordinator.py` и гибридную маршрутизацию + `fail-open` fallback в `client/http_client.py`.
+- [ ] Подключить персистентность флагов (`checker_enabled`, `redirect_enabled`) и graceful start/stop в `main.py`, а также строку статуса в `core/admin_snapshot.py`.
+- [ ] Добавить админские эндпоинты `/api/admin/proxy-pool/*` и UI-блок `ProxyPool` в админ-панель (строго без эмодзи, с блокировкой тумблера `redirect` при выключенном `checker`).
+- [ ] Написать профильные тесты `tests/test_sprint2_2_proxy_pool.py` и обновить `RELEASE_NOTES.md` без запрещенных слов.
+- [ ] Запустить профильные, админские и полный прогон тестов:
 
 ```bash
-python -m pytest tests/test_sprint2_1_combo_tasks_logs.py -v
-python -m pytest tests/test_sprint2_transport_statehub_memory.py tests/test_sprint1_stability_and_isolation.py tests/test_admin_observability.py tests/test_versioning.py -v
+node --check web/static/app.js web/static/js/*.js
+python -m pytest tests/test_sprint2_2_proxy_pool.py tests/test_admin_observability.py tests/test_admin_panel.py tests/test_phase2d_frontend_modules.py tests/test_versioning.py -v
 python -m pytest -q tests/
 ```
 
