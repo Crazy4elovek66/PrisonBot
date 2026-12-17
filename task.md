@@ -1,93 +1,107 @@
-# ТЕХНИЧЕСКОЕ ЗАДАНИЕ: СРОЧНОЕ ВОССТАНОВЛЕНИЕ СКРОЛЛА ОСНОВНОЙ СТРАНИЦЫ И УПРОЩЕНИЕ БЛОКИРОВКИ ФОНА ПОД МОДАЛКАМИ
+# ТЕХНИЧЕСКОЕ ЗАДАНИЕ: ДИАГНОСТИКА И ПОЛНОЕ ИСПРАВЛЕНИЕ КНОПКИ ПЕРЕЗАГРУЗКИ ПРИ ВЫХОДЕ НОВОЙ ВЕРСИИ (HARD RELOAD В WEBVIEW И БРАУЗЕРЕ)
 
-Ты выступаешь в роли Senior Frontend / Mobile WebView Engineer (Vanilla JS / CSS / Telegram Mini Apps). Твоя задача - срочно исправить критический регресс, из-за которого после добавления `web/static/js/modal_scroll_lock.js` полностью пропал скролл на всех основных страницах Mini App даже без открытых модальных окон, убрать переусложненную логику и оставить максимально простой, надежный и физически неспособный сломать основную страницу механизм.
+Ты выступаешь в роли Senior Frontend / Full-Stack Engineer (Vanilla JS / Telegram Mini Apps / FastAPI). Твоя задача - найти точную причину, почему нажатие на кнопку перезагрузки в уведомлении о выходе новой версии Mini App «Общак Бот» не приводит к перезагрузке страницы, и реализовать надежный механизм принудительного обновления (эквивалент `Ctrl+Shift+R`), который стабильно работает в браузере, Telegram Desktop, Android WebView и iOS WebView без потери `tgWebAppData`.
 
 ---
 
 ## 1. ЦЕЛЬ И БИЗНЕС-ТРЕБОВАНИЯ
 
-- **Критическая проблема в продакшене:** После последнего релиза у пользователей полностью перестал работать скролл на всех основных страницах приложения, даже когда ни одно модальное окно не открыто.
-- **Наиболее вероятная корневая причина (обязательно проверить в коде):**
-  - В `web/static/js/modal_scroll_lock.js` реализована переусложненная схема с `body.style.position = "fixed"`, `html.modal-open { overflow: hidden !important }` и глобальным перехватом `document.addEventListener("touchmove", ..., { passive: false })`.
-  - При старте страницы какой-то из скрытых элементов в `web/static/index.html` (скрытый через `opacity: 0` / `visibility: hidden` / `pointer-events: none` или класс, а не `display: none`, либо имеющий `display: flex` по умолчанию в `styles.css`) ошибочно определяется как «открытая модалка». В итоге `modal-open` и глобальный блок `touchmove` вешаются сразу при загрузке и намертво замораживают всю страницу.
-- **Простое и единственно правильное требование:**
-  1. Когда **нет** реально видимого модального окна - скролл основной страницы должен работать на 100% нативно, без `position: fixed` на `body` и без каких-либо глобальных перехватчиков `touchmove` на `document`.
-  2. Когда **есть** реально видимое модальное окно поверх - пользователь взаимодействует только с ним (скроллит список внутри модалки, а при касании темной подложки/шапки/футера модалки основная страница на фоне не прокручивается).
-  3. Сохранить рабочие фиксы прошлого релиза для Android WebView (`vh`-fallback перед `dvh`, `min-height: 0`, сброс `scrollTop = 0` в меню боссов, кастомный чекбокс `.boss-queue-toggle`) и бюджет строк `web/static/app.js` (`< 1200` строк).
+- **Проблема в продакшене:** После деплоя новой версии приложение корректно обнаруживает обновление и показывает уведомление с кнопкой перезагрузки, но нажатие на эту кнопку **не перезагружает страницу** (пользователю приходится вручную делать `Ctrl+Shift+R` / переоткрывать приложение).
+- **Цель:**
+  1. Найти точную корневую причину, почему клик по кнопке перезагрузки сейчас не срабатывает (отсутствие/ошибка привязки обработчика, исключение или зависание `await` в `caches`/`serviceWorker`, блокировка клика оверлеем/z-index, зависание из-за открытого SSE-соединения или нерабочий `location.reload()` в WebView).
+  2. Обеспечить гарантированную принудительную перезагрузку с обходом кэша (эквивалент `Ctrl+Shift+R`) по одному нажатию на кнопку во всех клиентах (Desktop, iOS, Android).
+  3. Сохранить `window.location.hash` (включая `#tgWebAppData=...` в Telegram Mini App), чтобы после перезагрузки не слетала авторизация.
+  4. Проверить и при необходимости усилить HTTP-заголовки `Cache-Control` для `index.html` на бэкенде, чтобы при перезагрузке всегда подтягивался свежий `index.html` с новыми версиями `?v=...` скриптов и стилей.
+- **Ограничения:**
+  - Бюджет строк `web/static/app.js` должен остаться строго `< 1200` строк (сейчас `1197` - не добавлять новую логику в `app.js`, использовать профильный JS-модуль).
+  - Не затрагивать каталог `storage/`.
+  - Не ломать работу `modal_scroll_lock.js` и скролл основной страницы.
 
 ---
 
 ## 2. КОНФИГУРАЦИЯ
 
-- Изменяемые файлы:
-  - `web/static/js/modal_scroll_lock.js`
-  - `web/static/styles.css` (и `web/static/theme_concrete_copper.css`, если затронуто)
-  - `tests/test_modal_scroll_and_webview_compat.py`
+- Области аудита и правок:
+  - `web/static/index.html` (разметка баннера/модалки обновления и кнопки перезагрузки)
+  - Профильные JS-модули в `web/static/js/` и `web/static/app.js` (поиск обработчика уведомления о новой версии, функции перезагрузки, `EventSource` / `live_sse.js`)
+  - `web/app.py` / `web/routes.py` / роутер раздачи `index.html` и эндпоинт версии (проверка `Cache-Control` заголовков)
+  - `tests/test_version_reload_flow.py` (новый или существующий профильный тест)
   - `RELEASE_NOTES.md` (`<!-- bump: patch -->`)
-- Ограничения:
-  - Не трогать `web/static/app.js` (бюджет `< 1200` строк) и каталог `storage/`.
-  - Не откатывать фиксы `max-height: 88vh; max-height: 88dvh;`, `.boss-queue-toggle` и `scrollTop = 0` в `boss_menu_presets.js`.
 
 ---
 
 ## 3. ЛОГИКА / АРХИТЕКТУРА
 
-### 3.1. Диагностика конкретной причины блокировки
+### 3.1. Обязательная диагностика (проверить ВСЕ точки отказа)
 
-1. Проверить в `web/static/index.html` и `web/static/styles.css` **все** элементы, которые попадают под селекторы в `web/static/js/modal_scroll_lock.js` (`.modal-overlay`, `#terms-modal-overlay` и др.):
-   - Найти конкретный элемент, который при обычной загрузке страницы без открытых модалок прошел проверку `isOpen` в `modal_scroll_lock.js`, и зафиксировать его `id` / `class` и CSS-свойства в отчете.
+1. **Привязка и доставка клика:**
+   - Найти в `web/static/` разметку уведомления о новой версии и кнопку перезагрузки (по `id`, `class`, `onclick` или `addEventListener`).
+   - Проверить:
+     - не пересоздается ли DOM уведомления без повторной привязки обработчика;
+     - не перехватывает ли клик/тап родительский контейнер, `modal_scroll_lock.js` или прозрачный слой с более высоким `z-index`;
+     - не вызывает ли кнопка глобальную функцию, которая не экспортирована в `window` (ошибка `ReferenceError` в модуле).
+2. **Выполнение самого обработчика перезагрузки:**
+   - Проверить тело функции перезагрузки:
+     - нет ли неперехваченного `await caches.keys()` / `navigator.serviceWorker.getRegistrations()` (в части WebView и HTTP-контекстов `caches` может быть `undefined` или бросать `SecurityError`, либо `await` может зависать);
+     - закрывается ли активное SSE-соединение (`EventSource.close()`) перед навигацией (открытый SSE-стрим в мобильных WebView может блокировать переход/перезагрузку);
+     - что именно вызывается: `window.location.reload()` (часто отдает кэшированный `index.html` в WebView) или смена `window.location.href` / `window.location.replace(...)`.
+3. **Серверные заголовки кэширования:**
+   - Проверить, какие заголовки `Cache-Control` / `Pragma` / `Expires` отдает FastAPI для `index.html` (и корневого маршрута `/prison/`). Если нет `no-store, no-cache, must-revalidate`, WebView может брать старый `index.html` из кэша даже при навигации.
 
-### 3.2. Максимально простое и надежное решение в `web/static/js/modal_scroll_lock.js`
+### 3.2. Надежный механизм принудительной перезагрузки (Hard Reload)
 
-1. **Убрать все хрупкие хаки:**
-   - **Полностью удалить** выставление `body.style.position = "fixed"`, `body.style.top = ...` и `window.scrollTo(...)` - в Telegram WebView это ломает скролл и viewport.
-   - **Полностью удалить** глобальный `document.addEventListener("touchmove", ..., { passive: false })` - перехват жестов на уровне `document` не должен существовать, чтобы при отсутствии открытой модалки основную страницу было физически невозможно заблокировать.
-2. **Строгая проверка реальной видимости модального оверлея (`isOverlayTrulyVisible(el)`):**
-   - Элемент считается открытой модалкой **только** если выполнены **все** условия одновременно:
-     - `el` не имеет атрибута `hidden` и класса `hidden`;
-     - `getComputedStyle(el)`:
-       - `display !== "none"`
-       - `visibility !== "hidden"` и `visibility !== "collapse"`
-       - `pointerEvents !== "none"`
-       - `parseFloat(opacity || "1") > 0.05`
-     - `el.getBoundingClientRect()` имеет `width > 0 && height > 0`.
-3. **Изолированная блокировка прокрутки фона (только пока модалка реально видна):**
-   - **CSS-уровень:** добавлять класс `modal-open` на `html` и `body` (`overflow: hidden !important; overscroll-behavior: none !important;`) **только** когда `getVisibleOverlays().length > 0`. Как только видимых оверлеев `0` - гарантированно снимать `modal-open`.
-   - **Уровень самого оверлея (а не `document`):** вешать обработчик `touchmove` (`{ passive: false }`) и `wheel` (`{ passive: false }`) **непосредственно на сами элементы оверлеев** (`.modal-overlay`, `#terms-modal-overlay`):
-     - Если жест/колесико происходит **внутри** прокручиваемого контейнера модалки (элемент внутри этого оверлея, у которого `overflow-y: auto|scroll` и `scrollHeight > clientHeight`) - **не вызывать `preventDefault()`** (разрешить штатный скролл списка внутри модалки).
-     - Если жест/колесико происходит на темной подложке оверлея, шапке или футере модалки (вне прокручиваемого списка) - вызывать `e.preventDefault()`, чтобы фон под модалкой не двигался.
-     - Когда модалка закрыта (`display: none` или `pointer-events: none`), ее элемент физически не получает никаких событий `touchmove`/`wheel`, поэтому скролл основной страницы **ни при каких условиях не может быть заблокирован**.
+Реализовать (в профильном модуле вне `web/static/app.js`, например там, где живет проверка версии) единую функцию `forceHardReloadApp(targetVersion)` и привязать ее к кнопке перезагрузки:
+
+1. **Мгновенный визуальный отклик и защита от двойного клика:**
+   - При нажатии сразу переводить кнопку в состояние `disabled` и менять текст на `"Обновляем..."`, чтобы пользователь видел реакцию мгновенно.
+2. **Безопасная очистка кэшей с жестким таймаутом (не может упасть или зависнуть):**
+   - Закрыть активный SSE-поток (`EventSource.close()`), если доступен глобальный хук/инстанс в `live_sse.js`.
+   - Запустить очистку `window.caches` и обновление/снятие `navigator.serviceWorker` внутри `try { ... } catch (_) {}`, обернутую в `Promise.race([cleanupPromise, delay(400)])`, чтобы сбой или зависание Cache API **никогда** не блокировали перезагрузку дольше `400` мс.
+3. **Гарантированная навигация с обходом кэша и сохранением `tgWebAppData`:**
+   - Сформировать новый URL на базе `new URL(window.location.href)`:
+     - выставить cache-busting query-параметр `url.searchParams.set("_r", String(Date.now()))` (и при наличии новой версии `targetVersion` - очистить/обновить параметр версии);
+     - **строго сохранить** все остальные query-параметры и `url.hash` (где Telegram Mini App хранит `#tgWebAppData=...`).
+   - Выполнить `window.location.replace(url.toString())`.
+   - На случай, если окружение заблокирует `replace` или URL не изменился, предусмотреть страховочный fallback через `setTimeout(..., 600)`: `window.location.href = url.toString()` и `window.location.reload()`.
+4. **Серверные заголовки для `index.html`:**
+   - Убедиться, что эндпоинт отдачи `index.html` (и `/api/v1/version` / аналог) возвращает:
+     ```http
+     Cache-Control: no-store, no-cache, must-revalidate, max-age=0
+     Pragma: no-cache
+     Expires: 0
+     ```
 
 ---
 
 ## 4. ТЕСТИРОВАНИЕ
 
-Обновить `tests/test_modal_scroll_and_webview_compat.py`, добавив критическую регрессионную проверку на реальной разметке:
+Создать тест `tests/test_version_reload_flow.py`, покрывающий:
 
-1. **Тест стартового состояния реального `index.html` + `styles.css`:**
-   - Прочитать реальные элементы-оверлеи из `web/static/index.html` и их дефолтные правила из `web/static/styles.css`.
-   - Проверить, что при загрузке страницы без открытых модалок `modal_scroll_lock.js` находит **ровно 0 открытых модалок**, НЕ добавляет класс `modal-open` на `html`/`body` и НЕ выставляет `body.style.position = "fixed"`.
-2. **Тест реального открытия и закрытия модалки:**
-   - Оверлей со стилем `display: flex; opacity: 0; pointer-events: none` (скрытый через opacity/pointer-events) НЕ активирует `modal-open`.
-   - Реально видимый оверлей (`display: flex; opacity: 1; visibility: visible; pointer-events: auto; rect > 0`) активирует `modal-open`, блокирует `touchmove` на своей подложке, разрешает `touchmove` внутри прокручиваемого списка и полностью снимает `modal-open` после закрытия.
-3. **Отсутствие опасных паттернов:**
-   - В `web/static/js/modal_scroll_lock.js` нет `document.addEventListener("touchmove"` и нет `body.style.position = "fixed"`.
+1. **Проверка реальной разметки и привязки кнопки:**
+   - В `web/static/index.html` (и/или JS-модуле рендера уведомления) кнопка перезагрузки реально существует и корректно привязана к функции перезагрузки (без мертвых ID и неэкспортированных глобальных имен).
+2. **JS-тест функции `forceHardReloadApp` в `node`:**
+   - Проверяет, что при клике на кнопку выполняется `window.location.replace(...)` с новым query-параметром `_r=...` и **полностью сохраненным** `hash` (`#tgWebAppData=user%3D123&tgWebAppVersion=7.0`).
+   - Проверяет, что если `window.caches.keys()` выбрасывает `SecurityError` или зависает навсегда, перезагрузка все равно выполняется не позже таймаута (`<= 500` мс).
+   - Проверяет, что кнопка переходит в состояние `disabled` при нажатии.
+3. **Серверный тест `Cache-Control`:**
+   - Запрос к `index.html` возвращает заголовок `Cache-Control` с `no-store` / `no-cache`.
 4. **Синтаксис и бюджет строк:**
-   - `node --check` и тесты модульности/версионирования проходят на 100%.
+   - `node --check` для всех затронутых JS-файлов и прохождение `tests/test_phase2d_frontend_modules.py`, `tests/test_versioning.py`, `tests/test_modal_scroll_and_webview_compat.py`.
 
 ---
 
 ## 5. ПОРЯДОК РЕАЛИЗАЦИИ ДЛЯ АГЕНТА
 
-- [ ] Найти в `web/static/index.html`, `web/static/styles.css` и `web/static/js/modal_scroll_lock.js` конкретный элемент, который ложно сработал как открытая модалка на старте, и указать его в отчете.
-- [ ] Переписать `web/static/js/modal_scroll_lock.js` по простой и надежной схеме из раздела `3.2` (без `position: fixed` на `body`, без `document`-слушателя `touchmove`, со строгой проверкой видимости и обработчиками только на самих оверлеях).
-- [ ] Проверить `web/static/styles.css` на отсутствие правил, блокирующих скролл основной страницы без класса `modal-open`.
-- [ ] Обновить `tests/test_modal_scroll_and_webview_compat.py` и `RELEASE_NOTES.md` (`<!-- bump: patch -->`).
-- [ ] Запустить проверки:
+- [ ] Найти в `web/static/` и `web/` весь контур обнаружения новой версии, показа уведомления и обработки клика по кнопке перезагрузки; зафиксировать точную первопричину отказа кнопки (`файл:строка`).
+- [ ] Реализовать надежный `forceHardReloadApp` (закрытие SSE, неблокирующая очистка кэшей с таймаутом `400` мс, `window.location.replace` с `_r=<timestamp>` и сохранением `hash`, fallback на `href`/`reload`, визуальный отклик кнопки).
+- [ ] Проверить и при необходимости выставить `Cache-Control: no-store, no-cache, must-revalidate, max-age=0` на отдачу `index.html`.
+- [ ] Убедиться, что `web/static/app.js` остался строго `< 1200` строк.
+- [ ] Написать тесты в `tests/test_version_reload_flow.py` и обновить `RELEASE_NOTES.md` (`<!-- bump: patch -->`).
+- [ ] Выполнить проверки:
 
 ```bash
-node --check web/static/js/modal_scroll_lock.js web/static/js/boss_menu_presets.js web/static/app.js
-python -m pytest tests/test_modal_scroll_and_webview_compat.py tests/test_phase2d_frontend_modules.py tests/test_versioning.py -v
+node --check web/static/app.js web/static/js/*.js
+python -m pytest tests/test_version_reload_flow.py tests/test_modal_scroll_and_webview_compat.py tests/test_phase2d_frontend_modules.py tests/test_versioning.py -v
 ```
 
-- [ ] Очистить временные кэши (`.pytest_cache`, `__pycache__`) и проверить `git status -s` (убедиться, что `storage/` и `web/static/app.js` не затронуты).
+- [ ] Очистить временные кэши (`.pytest_cache`, `__pycache__`), проверить `git status -s` (`storage/` не затронута) и выдать финальный отчет строго по формату Verification Receipt из `AGENTS.md`.
