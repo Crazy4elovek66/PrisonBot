@@ -531,6 +531,9 @@ const liveSyncClient = (() => {
     syncHubEpoch,
   };
 })();
+if (typeof window !== "undefined") {
+  window.liveSyncClient = liveSyncClient;
+}
 
 function tickAllTimers() {
   updateMeleeTimers();

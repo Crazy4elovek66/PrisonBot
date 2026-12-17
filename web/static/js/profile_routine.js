@@ -430,63 +430,143 @@ function checkUiAssetVersion(serverAssetVersion, serverFrontendHash) {
   banner.style.display = "flex";
 }
 
-async function applyUiUpdateNow() {
-  const btn = document.getElementById("btn-ui-update-apply");
-  if (btn) btn.disabled = true;
-  const banner = typeof document !== "undefined" ? document.getElementById("ui-update-banner") : null;
-  const targetBuildId =
-    (banner && (banner.dataset?.serverFrontendHash || banner.dataset?.serverAssetVersion)) ||
-    _initialFrontendHash ||
-    "";
+let _hardReloadInProgress = false;
+
+async function forceHardReloadApp(targetVersion) {
+  if (_hardReloadInProgress) return;
+  _hardReloadInProgress = true;
+
+  const doc = typeof document !== "undefined" ? document : null;
+  const btn = doc ? doc.getElementById("btn-ui-update-apply") : null;
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "Обновляем...";
+  }
+
+  const banner = doc ? doc.getElementById("ui-update-banner") : null;
+  const targetBuildId = String(
+    targetVersion ||
+      (banner && (banner.dataset?.serverFrontendHash || banner.dataset?.serverAssetVersion)) ||
+      _initialFrontendHash ||
+      ""
+  ).trim();
   _writeUiReloadGuard(targetBuildId);
 
   try {
-    if ("serviceWorker" in navigator) {
-      const reg = await navigator.serviceWorker.getRegistration();
-      if (reg) {
-        await reg.update().catch(() => { });
-        const swWaiting = reg.waiting;
-        if (swWaiting) {
-          await new Promise((resolve) => {
-            let done = false;
-            const finish = () => {
-              if (!done) {
-                done = true;
-                resolve();
+    if (typeof window !== "undefined" && window.liveSyncClient && typeof window.liveSyncClient.stop === "function") {
+      window.liveSyncClient.stop();
+    } else if (typeof liveSyncClient !== "undefined" && typeof liveSyncClient.stop === "function") {
+      liveSyncClient.stop();
+    }
+  } catch (_) {}
+
+  const cleanupPromise = (async () => {
+    try {
+      if (typeof navigator !== "undefined" && "serviceWorker" in navigator && navigator.serviceWorker) {
+        const reg = await navigator.serviceWorker.getRegistration().catch(() => null);
+        if (reg) {
+          await reg.update().catch(() => {});
+          const swWaiting = reg.waiting;
+          if (swWaiting) {
+            await new Promise((resolve) => {
+              let done = false;
+              const finish = () => {
+                if (!done) {
+                  done = true;
+                  resolve();
+                }
+              };
+              try {
+                navigator.serviceWorker.addEventListener("controllerchange", finish, { once: true });
+                swWaiting.postMessage({ type: "SKIP_WAITING" });
+              } catch (_) {
+                finish();
               }
-            };
-            navigator.serviceWorker.addEventListener("controllerchange", finish, { once: true });
-            swWaiting.postMessage({ type: "SKIP_WAITING" });
-            setTimeout(finish, 1500);
-          });
+              setTimeout(finish, 250);
+            });
+          }
         }
       }
-      if (typeof caches !== "undefined" && caches.keys) {
-        const keys = await caches.keys().catch(() => []);
-        await Promise.all(
-          keys.filter((k) => k.startsWith("prisonbot-assets-")).map((k) => caches.delete(k).catch(() => { }))
-        );
+    } catch (_) {}
+
+    try {
+      const cacheApi = (typeof window !== "undefined" && window.caches) || (typeof caches !== "undefined" ? caches : null);
+      if (cacheApi && typeof cacheApi.keys === "function") {
+        const keys = await cacheApi.keys().catch(() => []);
+        if (Array.isArray(keys) && keys.length > 0) {
+          await Promise.all(
+            keys
+              .filter((k) => String(k).startsWith("prisonbot-assets-"))
+              .map((k) => cacheApi.delete(k).catch(() => {}))
+          );
+        }
       }
-    }
-  } catch (e) {
-    console.debug("applyUiUpdateNow:", e);
-  }
+    } catch (_) {}
+  })();
+
+  await Promise.race([
+    cleanupPromise,
+    new Promise((resolve) => setTimeout(resolve, 400)),
+  ]);
+
+  let targetHref = "";
   try {
     if (typeof window !== "undefined" && typeof window.getTelegramInitData === "function") {
       window.getTelegramInitData();
     }
     if (typeof window !== "undefined" && window.location && window.location.href) {
       const nextUrl = new URL(window.location.href);
-      const bustVal = String(targetBuildId || Date.now());
-      nextUrl.searchParams.set("_v", bustVal);
+      nextUrl.searchParams.set("_r", String(Date.now()));
+      if (targetBuildId) {
+        nextUrl.searchParams.set("_v", targetBuildId);
+      }
       if (window.location.hash) {
         nextUrl.hash = window.location.hash;
       }
-      window.location.replace(nextUrl.toString());
-      return;
+      targetHref = nextUrl.toString();
+      if (typeof window.location.replace === "function") {
+        window.location.replace(targetHref);
+      } else {
+        window.location.href = targetHref;
+      }
     }
   } catch (_) {}
-  window.location.reload();
+
+  setTimeout(() => {
+    try {
+      if (typeof window !== "undefined" && window.location) {
+        if (targetHref) {
+          window.location.href = targetHref;
+        } else if (typeof window.location.reload === "function") {
+          window.location.reload();
+        }
+      }
+    } catch (_) {}
+  }, 600);
+}
+
+async function applyUiUpdateNow() {
+  return forceHardReloadApp();
+}
+
+if (typeof window !== "undefined") {
+  window.forceHardReloadApp = forceHardReloadApp;
+  window.applyUiUpdateNow = applyUiUpdateNow;
+}
+if (typeof document !== "undefined") {
+  const _bindReloadBtnImmediate = () => {
+    const btn = document.getElementById("btn-ui-update-apply");
+    if (btn && !btn.dataset?.updBound) {
+      if (!btn.dataset) btn.dataset = {};
+      btn.dataset.updBound = "1";
+      btn.addEventListener("click", applyUiUpdateNow);
+    }
+  };
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", _bindReloadBtnImmediate);
+  } else {
+    _bindReloadBtnImmediate();
+  }
 }
 
 function openSleepSettings() {

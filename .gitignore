@@ -58,6 +58,7 @@ github_setup_keys.txt
 new_admin_token.txt
 encr.txt
 audit_report.md
+AGENTS.md
 *audit*.md
 repomix-output*.xml
 *.log
@@ -76,3 +77,4 @@ parsed_js/
 .DS_Store
 Thumbs.db
 
+AGENTS.md

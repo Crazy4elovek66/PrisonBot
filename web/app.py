@@ -857,7 +857,7 @@ def create_app() -> FastAPI:
             content = content.replace("</head>", f"  {hash_script}\n</head>", 1)
         _index_html_cache["mtime"] = max_mtime
         _index_html_cache["content"] = content
-        return HTMLResponse(content=content, headers={"Cache-Control": "no-store"})
+        return HTMLResponse(content=content, headers=dict(_NO_STORE_HTML_HEADERS))
 
     _admin_html_cache: Dict[str, Any] = {"mtime": None, "content": None}
 
@@ -892,7 +892,7 @@ def create_app() -> FastAPI:
             if idx > 0:
                 fwd_prefix = raw_path[:idx].rstrip("/")
         content = base_content.replace("__ADMIN_PREFIX__", fwd_prefix)
-        return HTMLResponse(content=content, headers={"Cache-Control": "no-store"})
+        return HTMLResponse(content=content, headers=dict(_NO_STORE_HTML_HEADERS))
 
     app.mount("/static", StaticFiles(directory=str(static_dir)), name="static_assets")
     app.mount("/", StaticFiles(directory=str(static_dir), html=True), name="static_root")
