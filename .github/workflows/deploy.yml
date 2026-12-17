@@ -41,12 +41,49 @@ jobs:
           --health-interval 10s
           --health-timeout 5s
           --health-retries 5
+          --tmpfs /var/lib/postgresql/data:rw,noexec,nosuid,size=512m
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+
+      - name: Detect changed paths
+        id: filter
+        uses: dorny/paths-filter@v3
+        with:
+          filters: |
+            backend:
+              - 'core/**'
+              - 'client/**'
+              - 'workers/**'
+              - 'web/*.py'
+              - 'web/routers/**'
+              - 'bot/**'
+              - 'telegram/**'
+              - 'alembic/**'
+              - 'main.py'
+              - 'requirements.txt'
+              - 'pytest.ini'
+              - '.github/workflows/deploy.yml'
+              - 'scripts/**'
+              - 'tests/**'
+              - '!tests/test_phase2d_frontend_modules.py'
+              - '!tests/test_admin_observability.py'
+              - '!tests/test_admin_panel.py'
+              - '!tests/test_versioning.py'
+              - '!tests/test_version_reload_flow.py'
+              - '!tests/test_sprint2_2_proxy_pool.py'
+            frontend_only:
+              - 'web/static/**'
+              - 'RELEASE_NOTES.md'
+              - 'tests/test_phase2d_frontend_modules.py'
+              - 'tests/test_admin_observability.py'
+              - 'tests/test_admin_panel.py'
+              - 'tests/test_versioning.py'
+              - 'tests/test_version_reload_flow.py'
+              - 'tests/test_sprint2_2_proxy_pool.py'
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -67,14 +104,45 @@ jobs:
       - name: Check frontend JS syntax
         run: |
           node --check web/static/app.js
+          node --check web/static/admin/admin.js
           for f in web/static/js/*.js; do node --check "$f"; done
           node --check web/static/sw.js
 
+      - name: Tune PostgreSQL test container
+        run: |
+          python -c "import asyncio, asyncpg
+          async def main():
+              conn = await asyncpg.connect('postgresql://postgres:postgres@127.0.0.1:5432/prisonbot_test')
+              try:
+                  await conn.execute('ALTER SYSTEM SET synchronous_commit = off')
+                  await conn.execute('ALTER SYSTEM SET fsync = off')
+                  await conn.execute('ALTER SYSTEM SET full_page_writes = off')
+                  await conn.execute('SELECT pg_reload_conf()')
+              finally:
+                  await conn.close()
+          asyncio.run(main())"
+
       - name: Run pytest suite
+        if: github.event_name == 'workflow_dispatch' || steps.filter.outputs.backend == 'true'
         env:
           TEST_DB_URL: postgresql+asyncpg://postgres:postgres@127.0.0.1:5432/prisonbot_test
           DB_URL: postgresql+asyncpg://postgres:postgres@127.0.0.1:5432/prisonbot_test
-        run: python -m pytest -q tests/
+        run: python -m pytest -n auto -q tests/
+
+      - name: Run fast frontend pytest suite
+        if: github.event_name != 'workflow_dispatch' && steps.filter.outputs.backend != 'true'
+        env:
+          TEST_DB_URL: postgresql+asyncpg://postgres:postgres@127.0.0.1:5432/prisonbot_test
+          DB_URL: postgresql+asyncpg://postgres:postgres@127.0.0.1:5432/prisonbot_test
+        run: >-
+          python -m pytest -q
+          tests/test_phase2d_frontend_modules.py
+          tests/test_admin_observability.py
+          tests/test_admin_panel.py
+          tests/test_versioning.py
+          tests/test_version_reload_flow.py
+          tests/test_sprint2_2_proxy_pool.py
+          tests/test_ci_workflow.py
 
   deploy:
     name: Deploy to VPS

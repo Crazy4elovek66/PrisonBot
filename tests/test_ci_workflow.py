@@ -101,3 +101,17 @@ def test_deploy_workflow_binds_test_and_db_url_to_prisonbot_test():
     assert str(step_env.get("TEST_DB_URL", "")).endswith("/prisonbot_test")
     assert str(step_env.get("DB_URL", "")).endswith("/prisonbot_test")
 
+
+
+def test_deploy_workflow_fast_frontend_and_xdist_pg_tuning():
+    raw = WORKFLOW_PATH.read_text(encoding="utf-8")
+    data = yaml.safe_load(raw)
+    test_job = data["jobs"]["test"]
+    pg_opts = str(test_job["services"]["postgres"].get("options") or "")
+    assert "--tmpfs /var/lib/postgresql/data" in pg_opts
+    assert "dorny/paths-filter@v3" in raw
+    assert "synchronous_commit = off" in raw
+    assert "pytest -n auto -q tests/" in raw
+    step_names = [s.get("name") for s in test_job.get("steps", [])]
+    assert "Run pytest suite" in step_names
+    assert "Run fast frontend pytest suite" in step_names

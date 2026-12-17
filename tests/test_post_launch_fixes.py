@@ -111,6 +111,9 @@ async def test_goat_bonus_single_tg_notification_per_round():
 async def test_prison_tg_notification_only_on_full_circle(monkeypatch):
     from workers.prison_worker import PrisonWorker
 
+    monkeypatch.setattr("asyncio.sleep", AsyncMock())
+    monkeypatch.setattr(PrisonWorker, "DEFAULT_MAX_RUNS", 2)
+
     notifier = MagicMock()
     notifier.notify = AsyncMock(return_value=True)
 
@@ -144,6 +147,7 @@ async def test_prison_tg_notification_only_on_full_circle(monkeypatch):
         notifier=notifier,
         enable_jitter=False,
     )
+    worker.max_iterations = 2
     worker._load_fresh_config = AsyncMock(return_value=cfg)
     await worker.drain_all_energy(prison_id=1, mode="day", source="auto")
     assert notifier.notify.await_count == 0

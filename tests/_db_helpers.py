@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import os
-from typing import Dict, Iterable, Optional, Set
+from typing import Dict, Iterable, List, Optional, Set
 import urllib.parse
 import uuid
 
@@ -12,12 +12,16 @@ from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 from sqlalchemy.pool import NullPool
 
-from core.db.engine import get_session, normalize_db_url, reset_engine_cache
+from core.db.engine import _FAST_TEST_SCHEMA_ENGINES, get_session, init_db, normalize_db_url, reset_engine_cache
 from core.models import Account
 
 DEFAULT_TEST_DB_URL = "postgresql+asyncpg://postgres:postgres@127.0.0.1:5432/prisonbot_test"
 _TEST_PG_SCHEMAS: Dict[int, str] = {}
 _CREATED_RUN_SCHEMAS: Set[str] = set()
+_ENSURED_WORKER_DBS: Set[str] = set()
+_WORKER_SCHEMA_NAME = "s_worker"
+_WORKER_SCHEMA_READY: bool = False
+_WORKER_TABLES_CACHE: List[str] = []
 
 
 def assert_safe_test_db_url(db_url: str) -> str:
@@ -37,27 +41,102 @@ def assert_safe_test_db_url(db_url: str) -> str:
 
 def get_test_db_url() -> str:
     raw = os.environ.get("TEST_DB_URL") or DEFAULT_TEST_DB_URL
-    return assert_safe_test_db_url(raw)
+    normalized = assert_safe_test_db_url(raw)
+    worker = os.environ.get("PYTEST_XDIST_WORKER", "").strip()
+    if worker:
+        parsed = urllib.parse.urlsplit(normalized)
+        base_db = (parsed.path or "/prisonbot_test").lstrip("/").split("/")[0] or "prisonbot_test"
+        if not base_db.endswith(f"_{worker}"):
+            worker_db = f"{base_db}_{worker}"
+            normalized = urllib.parse.urlunsplit(
+                (parsed.scheme, parsed.netloc, f"/{worker_db}", parsed.query, parsed.fragment)
+            )
+    return assert_safe_test_db_url(normalized)
 
 
-async def create_test_pg_engine(schema: Optional[str] = None) -> AsyncEngine:
-    """Создает изолированную схему t_<hex10> в prisonbot_test и возвращает AsyncEngine с NullPool."""
-    url = get_test_db_url()
-    target_schema = schema or f"t_{uuid.uuid4().hex[:10]}"
-    admin_eng = create_async_engine(url, poolclass=NullPool)
+async def _ensure_worker_database_exists(url: str) -> None:
+    if url in _ENSURED_WORKER_DBS:
+        return
+    parsed = urllib.parse.urlsplit(url)
+    db_name = (parsed.path or "").lstrip("/").split("/")[0]
+    if not db_name:
+        return
+    maint_url = urllib.parse.urlunsplit((parsed.scheme, parsed.netloc, "/postgres", parsed.query, parsed.fragment))
+    maint_eng = create_async_engine(maint_url, poolclass=NullPool, isolation_level="AUTOCOMMIT")
     try:
-        async with admin_eng.begin() as conn:
-            await conn.execute(text(f'CREATE SCHEMA IF NOT EXISTS "{target_schema}"'))
+        async with maint_eng.connect() as conn:
+            exists = (
+                await conn.execute(text("SELECT 1 FROM pg_database WHERE datname = :d"), {"d": db_name})
+            ).scalar_one_or_none()
+            if not exists:
+                safe_db = db_name.replace('"', '""')
+                try:
+                    await conn.execute(text(f'CREATE DATABASE "{safe_db}"'))
+                except Exception as exc:
+                    if "already exists" not in str(exc).lower() and "duplicate" not in str(exc).lower():
+                        raise
+        _ENSURED_WORKER_DBS.add(url)
     finally:
-        await admin_eng.dispose()
+        await maint_eng.dispose()
+
+
+async def create_test_pg_engine(
+    schema: Optional[str] = None,
+    *,
+    isolated_schema: bool = False,
+) -> AsyncEngine:
+    """Создает изолированный AsyncEngine: fast worker-схема + TRUNCATE по умолчанию или отдельная схема при isolated_schema=True."""
+    global _WORKER_SCHEMA_READY, _WORKER_TABLES_CACHE
+
+    url = get_test_db_url()
+    await _ensure_worker_database_exists(url)
+
+    if schema is not None or isolated_schema:
+        target_schema = schema or f"t_{uuid.uuid4().hex[:10]}"
+        admin_eng = create_async_engine(url, poolclass=NullPool)
+        try:
+            async with admin_eng.begin() as conn:
+                await conn.execute(text(f'CREATE SCHEMA IF NOT EXISTS "{target_schema}"'))
+        finally:
+            await admin_eng.dispose()
+
+        eng = create_async_engine(
+            url,
+            poolclass=NullPool,
+            connect_args={"server_settings": {"search_path": target_schema}},
+        )
+        _TEST_PG_SCHEMAS[id(eng)] = target_schema
+        _CREATED_RUN_SCHEMAS.add(target_schema)
+        return eng
 
     eng = create_async_engine(
         url,
         poolclass=NullPool,
-        connect_args={"server_settings": {"search_path": target_schema}},
+        connect_args={"server_settings": {"search_path": _WORKER_SCHEMA_NAME}},
     )
-    _TEST_PG_SCHEMAS[id(eng)] = target_schema
-    _CREATED_RUN_SCHEMAS.add(target_schema)
+    if not _WORKER_SCHEMA_READY:
+        async with eng.begin() as conn:
+            await conn.execute(text(f'CREATE SCHEMA IF NOT EXISTS "{_WORKER_SCHEMA_NAME}"'))
+        await init_db(eng)
+        async with eng.connect() as conn:
+            rows = (
+                await conn.execute(
+                    text("SELECT tablename FROM pg_tables WHERE schemaname = :sch ORDER BY tablename"),
+                    {"sch": _WORKER_SCHEMA_NAME},
+                )
+            ).scalars().all()
+        _WORKER_TABLES_CACHE = [str(r) for r in rows]
+        if _WORKER_TABLES_CACHE:
+            tables_sql = ", ".join(f'"{_WORKER_SCHEMA_NAME}"."{t}"' for t in _WORKER_TABLES_CACHE)
+            async with eng.begin() as conn:
+                await conn.execute(text(f"TRUNCATE TABLE {tables_sql} RESTART IDENTITY CASCADE"))
+        _WORKER_SCHEMA_READY = True
+    else:
+        if _WORKER_TABLES_CACHE:
+            tables_sql = ", ".join(f'"{_WORKER_SCHEMA_NAME}"."{t}"' for t in _WORKER_TABLES_CACHE)
+            async with eng.begin() as conn:
+                await conn.execute(text(f"TRUNCATE TABLE {tables_sql} RESTART IDENTITY CASCADE"))
+    _FAST_TEST_SCHEMA_ENGINES.add(id(eng))
     return eng
 
 
@@ -112,6 +191,7 @@ async def dispose_test_pg_engine(eng: Optional[AsyncEngine]) -> None:
     if eng is None:
         return
     schema = _TEST_PG_SCHEMAS.pop(id(eng), None)
+    _FAST_TEST_SCHEMA_ENGINES.discard(id(eng))
     try:
         await eng.dispose()
     finally:

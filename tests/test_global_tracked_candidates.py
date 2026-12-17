@@ -24,7 +24,7 @@ from tests._db_helpers import create_test_pg_engine, dispose_test_pg_engine
 @pytest.mark.asyncio
 async def test_global_tracked_candidates_idempotent_migration_and_dedup():
     """1. Идемпотентная миграция старой tracked_candidates с account_id -> дедупликация, удаление account_id и UNIQUE(user_id)."""
-    eng = await create_test_pg_engine()
+    eng = await create_test_pg_engine(isolated_schema=True)
     try:
         async with eng.begin() as conn:
             await conn.execute(
@@ -94,7 +94,7 @@ async def test_global_tracked_candidates_idempotent_migration_and_dedup():
 @pytest.mark.asyncio
 async def test_global_tracked_candidates_shared_pool_and_personal_exclusions():
     """2. Общий пул кандидатов для #1 и #2, но строгая изоляция self_game_user_id, друзей и отправленных заявок."""
-    eng = await create_test_pg_engine()
+    eng = await create_test_pg_engine(isolated_schema=True)
     try:
         await init_db(eng)
         async with get_session(eng) as session:
@@ -142,7 +142,7 @@ async def test_global_tracked_candidates_shared_pool_and_personal_exclusions():
 @pytest.mark.asyncio
 async def test_global_tracked_candidates_anti_stampede_and_shared_enrichment():
     """3. Перемешивание топ-окна (anti-stampede) и общее обогащение профилей с TTL."""
-    eng = await create_test_pg_engine()
+    eng = await create_test_pg_engine(isolated_schema=True)
     try:
         await init_db(eng)
         async with get_session(eng) as session:
@@ -184,7 +184,7 @@ async def test_global_tracked_candidates_anti_stampede_and_shared_enrichment():
 @pytest.mark.asyncio
 async def test_global_tracked_candidates_survives_account_delete_and_90d_prune():
     """4. Удаление аккаунта #2 не трогает tracked_candidates, а prune_old_records(stale_candidate_days=90) чистит старых."""
-    eng = await create_test_pg_engine()
+    eng = await create_test_pg_engine(isolated_schema=True)
     try:
         await init_db(eng)
         now_dt = datetime.utcnow()
@@ -219,7 +219,7 @@ async def test_global_bulk_upsert_dedup_and_per_account_daily_limit_unchanged():
     from core.db.social_repo import bulk_upsert_tracked_candidates
     from client.api.raids import OutreachRateGuard
 
-    eng = await create_test_pg_engine()
+    eng = await create_test_pg_engine(isolated_schema=True)
     try:
         await init_db(eng)
         async with get_session(eng) as session:
@@ -271,7 +271,7 @@ async def test_bulk_upsert_handles_dict_camp_activity_and_malformed_items():
     assert _extract_camp_activity({"campActivity": "350"}) == 350
     assert _extract_camp_activity({"campActivity": 180}) == 180
 
-    eng = await create_test_pg_engine()
+    eng = await create_test_pg_engine(isolated_schema=True)
     try:
         await init_db(eng)
         players = [
@@ -328,7 +328,7 @@ async def test_enrichment_queue_priority_sql_order_and_cache_bounds():
     from core.db.social_repo import get_candidates_needing_profile_enrichment, count_candidates_needing_enrichment
     from client.api.prison import _MASTER_ENTER_CACHE, _MAX_MASTER_CACHE, set_cached_master_enter, invalidate_master_enter_cache
 
-    eng = await create_test_pg_engine()
+    eng = await create_test_pg_engine(isolated_schema=True)
     try:
         await init_db(eng)
         stale_ts = _t.time() - (8 * 86400)

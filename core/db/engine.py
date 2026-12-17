@@ -145,7 +145,13 @@ def get_session_factory(engine: Optional[AsyncEngine] = None) -> async_sessionma
     return _session_factory
 
 
+_FAST_TEST_SCHEMA_ENGINES: set[int] = set()
+
+
 async def init_db(engine: Optional[AsyncEngine] = None) -> None:
+    if engine is not None and id(engine) in _FAST_TEST_SCHEMA_ENGINES:
+        _FAST_TEST_SCHEMA_ENGINES.discard(id(engine))
+        return
     eng = engine or get_engine()
 
     async with eng.begin() as conn:

@@ -144,6 +144,7 @@ async def test_prison_worker_energy_drain_cycle(prison_setup, monkeypatch):
         db_engine=engine,
         enable_jitter=False,
     )
+    worker.max_iterations = 2
 
     res = await worker.run_cycle()
 
@@ -200,6 +201,7 @@ async def test_prison_worker_skip_low_energy(prison_setup):
         db_engine=engine,
         enable_jitter=False,
     )
+    worker.max_iterations = 2
 
     res = await worker.run_cycle()
 
@@ -210,9 +212,15 @@ async def test_prison_worker_skip_low_energy(prison_setup):
 
 
 @pytest.mark.asyncio
-async def test_prison_worker_night_mode(prison_setup):
+async def test_prison_worker_night_mode(prison_setup, monkeypatch):
     """При prison_prefer_night=True запрос ходки отправляется с параметром isDay=false."""
     from core.models import BotConfig
+
+    async def _fast_sleep(_=0):
+        return None
+
+    monkeypatch.setattr("asyncio.sleep", _fast_sleep)
+    monkeypatch.setattr("workers.prison_worker.PrisonWorker.DEFAULT_MAX_RUNS", 2)
 
     engine, acc_id = prison_setup
     async with get_session(engine) as session:
@@ -261,6 +269,7 @@ async def test_prison_worker_night_mode(prison_setup):
         db_engine=engine,
         enable_jitter=False,
     )
+    worker.max_iterations = 2
 
     res = await worker.run_cycle()
 
@@ -315,6 +324,7 @@ async def test_prison_worker_single_hit_energy_drain(prison_setup):
         db_engine=engine,
         enable_jitter=False,
     )
+    worker.max_iterations = 2
 
     res = await worker.run_cycle()
 
@@ -387,6 +397,7 @@ async def test_prison_worker_checkpoint_claim(prison_setup, monkeypatch):
         db_engine=engine,
         enable_jitter=False,
     )
+    worker.max_iterations = 2
 
     res = await worker.run_cycle()
 

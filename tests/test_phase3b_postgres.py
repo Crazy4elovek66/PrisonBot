@@ -54,7 +54,7 @@ async def test_phase3b_postgres_engine_pools_and_version():
 
 @pytest.mark.asyncio
 async def test_phase3b_idempotent_legacy_schema_migration_on_postgres():
-    eng = await create_test_pg_engine()
+    eng = await create_test_pg_engine(isolated_schema=True)
     try:
         async with eng.begin() as conn:
             await conn.execute(
@@ -151,7 +151,7 @@ async def test_phase3b_idempotent_legacy_schema_migration_on_postgres():
 
 @pytest.mark.asyncio
 async def test_phase3b_postgres_bigint_double_fk_and_vacuum():
-    eng = await create_test_pg_engine()
+    eng = await create_test_pg_engine(isolated_schema=True)
     try:
         await init_db(eng)
         await ensure_test_account(eng, 1)
@@ -324,7 +324,7 @@ async def test_phase3b_e2e_migrate_sqlite_to_postgres(tmp_path):
     finally:
         con.close()
 
-    eng = await create_test_pg_engine()
+    eng = await create_test_pg_engine(isolated_schema=True)
     try:
         res1 = await migrate_sqlite_to_postgres(
             str(legacy_db),

@@ -9,6 +9,7 @@ pydantic-settings==2.15.0
 python-dotenv==1.2.2
 pytest==9.1.1
 pytest-asyncio==1.4.0
+pytest-xdist>=3.6.0
 jsbeautifier==2.0.3
 aiogram==3.29.1
 fastapi>=0.115.0,<0.162.6

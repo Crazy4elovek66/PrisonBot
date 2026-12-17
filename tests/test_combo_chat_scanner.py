@@ -597,7 +597,7 @@ async def test_scanner_handles_edited_messages_media_caption_and_multi_combo(mon
 async def test_scanner_recovers_from_flood_wait_and_session_fallback(monkeypatch, tmp_path: Path):
     """При FloodWaitError на сервисном аккаунте #30 сканер выставляет cooldown, не пробивается force=True и восстанавливается после cooldown."""
     _reset_scanner_v2_state()
-    sess30 = tmp_path / "service_30.session"
+    sess30 = tmp_path / "s30.session"
     sess30.write_text("dummy30", encoding="utf-8")
 
     engine = await create_test_pg_engine()

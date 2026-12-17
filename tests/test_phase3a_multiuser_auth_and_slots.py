@@ -57,7 +57,7 @@ def _make_tg_init_data(user_id: int, bot_token: str, *, username: str = "", firs
 @pytest.mark.asyncio
 async def test_phase3a_idempotent_accounts_migration_and_primary_admin(tmp_path, monkeypatch):
     db_path = tmp_path / "legacy_accounts.db"
-    engine = await create_test_pg_engine()
+    engine = await create_test_pg_engine(isolated_schema=True)
 
     async with engine.begin() as conn:
         await conn.execute(
@@ -119,7 +119,7 @@ async def test_phase3a_idempotent_accounts_migration_and_primary_admin(tmp_path,
 @pytest.mark.asyncio
 async def test_phase3a_open_registration_slots_waitlist_and_priority_promotion(tmp_path, monkeypatch):
     db_path = tmp_path / "slots_waitlist.db"
-    engine = await create_test_pg_engine()
+    engine = await create_test_pg_engine(isolated_schema=True)
     await init_db(engine)
 
     monkeypatch.setattr(settings, "ADMIN_TG_ID", 999999)
@@ -184,7 +184,7 @@ async def test_phase3a_open_registration_slots_waitlist_and_priority_promotion(t
 @pytest.mark.asyncio
 async def test_phase3a_account_api_and_strict_tenant_isolation_and_sse(tmp_path, monkeypatch):
     db_path = tmp_path / "tenant_isolation.db"
-    engine = await create_test_pg_engine()
+    engine = await create_test_pg_engine(isolated_schema=True)
     await init_db(engine)
 
     bot_token = "123456:TEST_PHASE3A_BOT_TOKEN"
@@ -305,7 +305,7 @@ async def test_phase3a_account_api_and_strict_tenant_isolation_and_sse(tmp_path,
 @pytest.mark.asyncio
 async def test_phase3a_public_start_handler_and_admin_filter_preserved(tmp_path, monkeypatch):
     db_path = tmp_path / "public_start.db"
-    engine = await create_test_pg_engine()
+    engine = await create_test_pg_engine(isolated_schema=True)
     await init_db(engine)
 
     monkeypatch.setattr(settings, "ADMIN_TG_ID", 555000)

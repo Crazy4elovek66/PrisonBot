@@ -68,7 +68,7 @@ async def test_t1_safe_db_guard_and_scoped_schema_cleanup():
             await conn.execute(text(f'CREATE SCHEMA IF NOT EXISTS "{foreign_schema}"'))
             await conn.execute(text(f'CREATE TABLE IF NOT EXISTS public."{control_table}" (id INT)'))
 
-        own_eng = await create_test_pg_engine()
+        own_eng = await create_test_pg_engine(isolated_schema=True)
         await init_db(own_eng)
 
         # Очистка текущего запуска удаляет только собственную схему own_eng, не трогая foreign_schema и public
@@ -99,7 +99,7 @@ async def test_t1_safe_db_guard_and_scoped_schema_cleanup():
 @pytest.mark.asyncio
 async def test_a1_per_account_pause_isolation_and_restart_persistence():
     """A1: пауза аккаунта A не останавливает общий APScheduler и аккаунт B, а статус паузы переживает рестарт."""
-    engine = await create_test_pg_engine()
+    engine = await create_test_pg_engine(isolated_schema=True)
     await init_db(engine)
     scheduler = AsyncIOScheduler()
     scheduler.start()
@@ -176,7 +176,7 @@ async def test_a2_collections_admin_run_module_registry_and_idor(monkeypatch):
     from web.app import app
     from web.routers import system as system_router
 
-    engine = await create_test_pg_engine()
+    engine = await create_test_pg_engine(isolated_schema=True)
     await init_db(engine)
     try:
         await ensure_test_account(engine, 1)
@@ -283,7 +283,7 @@ async def test_p0_3_no_fail_open_when_admin_tg_id_zero(monkeypatch):
     """P0-3: при ADMIN_TG_ID=0 и owner_tg_id=None незарегистрированный пользователь блокируется на защищенных роутах."""
     from web.app import app
 
-    engine = await create_test_pg_engine()
+    engine = await create_test_pg_engine(isolated_schema=True)
     await init_db(engine)
     try:
         await ensure_test_account(engine, 1)

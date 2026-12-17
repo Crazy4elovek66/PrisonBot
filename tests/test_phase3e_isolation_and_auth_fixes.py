@@ -35,7 +35,7 @@ from workers.boss_worker import BossWorker, compute_melee_weapon_cooldowns
 @pytest.mark.asyncio
 async def test_phase3e_daily_resource_deltas_isolation_and_legacy_migration():
     """1. Изоляция daily_resource_snapshots и дельт между account_id=1 и account_id=2 + идемпотентная миграция."""
-    eng = await create_test_pg_engine()
+    eng = await create_test_pg_engine(isolated_schema=True)
     try:
         # Эмулируем старую таблицу без account_id с записью для аккаунта 1
         async with eng.begin() as conn:
@@ -105,7 +105,7 @@ async def test_phase3e_daily_resource_deltas_isolation_and_legacy_migration():
 @pytest.mark.asyncio
 async def test_phase3e_katala_and_monthly_tasks_isolation():
     """2. Изоляция katala_guard_state и monthly_tasks_schedule строго по account_id."""
-    eng = await create_test_pg_engine()
+    eng = await create_test_pg_engine(isolated_schema=True)
     try:
         await init_db(eng)
         async with get_session(eng) as session:
@@ -168,7 +168,7 @@ async def test_phase3e_phone_normalization_telethon_meta_and_background_qr(monke
     assert meta["system_version"] == "Web"
     assert meta["app_version"] == expected_ver
 
-    eng = await create_test_pg_engine()
+    eng = await create_test_pg_engine(isolated_schema=True)
     monkeypatch.setattr(settings, "TG_API_ID", 123456)
     monkeypatch.setattr(settings, "TG_API_HASH", "test_hash")
     try:
@@ -281,7 +281,7 @@ async def test_phase3e_knee_ear_cooldown_case_insensitive_and_http_400_cache():
     )
     assert cd["kneeEar"] > 25000
 
-    eng = await create_test_pg_engine()
+    eng = await create_test_pg_engine(isolated_schema=True)
     try:
         await init_db(eng)
         async with get_session(eng) as session:

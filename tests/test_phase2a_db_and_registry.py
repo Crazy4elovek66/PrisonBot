@@ -134,7 +134,7 @@ def test_facade_reexports_all_52_functions_and_constants():
 @pytest.mark.asyncio
 async def test_db_lifecycle_and_multi_account_isolation(tmp_path):
     db_file = tmp_path / "phase2a_test.db"
-    eng = await create_test_pg_engine()
+    eng = await create_test_pg_engine(isolated_schema=True)
     try:
         await legacy_db.init_db(eng)
         await ensure_test_account(eng, 1)
