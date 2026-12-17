@@ -1439,6 +1439,40 @@ const _PP_STATE_LABELS = {
   active: "АКТИВЕН",
 };
 
+function formatProxyPoolLastCheck(isoValue) {
+  if (!isoValue) {
+    return "-";
+  }
+
+  const parsedDate = new Date(isoValue);
+  if (Number.isNaN(parsedDate.getTime())) {
+    return "-";
+  }
+
+  const formatter = new Intl.DateTimeFormat("ru-RU", {
+    timeZone: "Europe/Moscow",
+    day: "2-digit",
+    month: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  });
+
+  const parts = Object.fromEntries(
+    formatter
+      .formatToParts(parsedDate)
+      .filter((part) => part.type !== "literal")
+      .map((part) => [part.type, part.value])
+  );
+
+  if (!parts.day || !parts.month || !parts.hour || !parts.minute) {
+    return "-";
+  }
+
+  const hour = parts.hour === "24" ? "00" : parts.hour;
+  return `${parts.day}.${parts.month} ${hour}:${parts.minute}`;
+}
+
 function renderProxyPoolStatus(st) {
   if (!st) return;
   const chkEl = document.getElementById("pp-checker-toggle");
@@ -1469,15 +1503,20 @@ function renderProxyPoolStatus(st) {
   }
 
   if (metricsEl) {
+    const rawLastCheck = st.last_check_at || st.last_checked_at || "";
+    const formattedLastCheck = formatProxyPoolLastCheck(rawLastCheck);
     const metricRows = [
-      ["Живые прокси", `${st.active_count ?? 0} / ${st.target_size ?? 8}`],
-      ["Средний пинг", `${st.avg_latency_ms ?? 0} мс`],
-      ["Карантин", `${st.quarantined_count ?? 0}`],
-      ["Редиректы / Direct fallback", `${st.routed_requests_total ?? 0} / ${st.fallback_to_direct_total ?? 0}`],
-      ["Последняя проверка", String(st.last_check_at || "-")],
+      ["Живые прокси", `${st.active_count ?? 0} / ${st.target_size ?? 8}`, ""],
+      ["Средний пинг", `${st.avg_latency_ms ?? 0} мс`, ""],
+      ["Карантин", `${st.quarantined_count ?? 0}`, ""],
+      ["Редиректы / Direct fallback", `${st.routed_requests_total ?? 0} / ${st.fallback_to_direct_total ?? 0}`, ""],
+      ["Последняя проверка", formattedLastCheck, rawLastCheck ? String(rawLastCheck) : ""],
     ];
     metricsEl.innerHTML = metricRows
-      .map(([lbl, val]) => `<div class="proxy-pool-metric-item"><span class="proxy-pool-metric-label">${esc(lbl)}</span><span class="proxy-pool-metric-value">${esc(val)}</span></div>`)
+      .map(([lbl, val, titleAttr]) => {
+        const titleHtml = titleAttr ? ` title="${esc(titleAttr)}"` : "";
+        return `<div class="proxy-pool-metric-item"><span class="proxy-pool-metric-label">${esc(lbl)}</span><span class="proxy-pool-metric-value"${titleHtml}>${esc(val)}</span></div>`;
+      })
       .join("");
   }
 

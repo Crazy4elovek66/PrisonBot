@@ -194,7 +194,8 @@ async def test_admin_proxy_pool_api_auth_invariant_and_db_persistence(monkeypatc
         proxy_pool_manager._custom_fetch_fn = AsyncMock(return_value=[])
         monkeypatch.setattr("core.config.settings.WEB_ADMIN_TOKEN", "test_secret_admin_token")
 
-        with patch("web.admin_routes.get_engine", return_value=eng):
+        monkeypatch.setattr("web.admin_routes._get_engine", lambda: eng)
+        if True:
             app = create_app()
             client = TestClient(app)
 
@@ -281,3 +282,38 @@ def test_admin_proxy_pool_layout_isolated_and_no_pipes():
         "pp-proxies-tbody",
     ):
         assert f'id="{req_id}"' in html_text
+
+
+def test_admin_proxy_pool_last_check_formatting_and_css():
+    import subprocess
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parent.parent
+    css_text = (root / "web" / "static" / "admin" / "admin.css").read_text(encoding="utf-8")
+    js_text = (root / "web" / "static" / "admin" / "admin.js").read_text(encoding="utf-8")
+
+    assert "font-variant-numeric: tabular-nums;" in css_text
+    assert "flex-shrink: 0;" in css_text
+    assert "formatProxyPoolLastCheck(" in js_text
+
+    fn_start = js_text.index("function formatProxyPoolLastCheck")
+    fn_end = js_text.index("function renderProxyPoolStatus", fn_start)
+    fn_src = js_text[fn_start:fn_end]
+
+    script = fn_src + """
+const assert = (cond, msg) => { if (!cond) throw new Error(msg); };
+const c1 = formatProxyPoolLastCheck("2026-12-17T23:27:55.998994+00:00");
+assert(c1 === "18.12 02:27", "c1=" + c1);
+const c2 = formatProxyPoolLastCheck("2026-12-31T21:05:00+00:00");
+assert(c2 === "01.01 00:05", "c2=" + c2);
+const c3 = formatProxyPoolLastCheck("2026-12-17T10:09:12Z");
+assert(c3 === "17.12 13:09", "c3=" + c3);
+assert(formatProxyPoolLastCheck(null) === "-", "null");
+assert(formatProxyPoolLastCheck(undefined) === "-", "undefined");
+assert(formatProxyPoolLastCheck("") === "-", "empty");
+assert(formatProxyPoolLastCheck("invalid-date") === "-", "invalid");
+assert(!c1.includes("2026") && !c1.includes(",") && !c1.includes("МСК"), "artifacts");
+console.log("JS_FORMAT_OK");
+"""
+    proc = subprocess.run(["node", "-"], input=script, capture_output=True, text=True, encoding="utf-8", check=True)
+    assert "JS_FORMAT_OK" in proc.stdout

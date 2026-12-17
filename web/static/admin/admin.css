@@ -933,7 +933,8 @@ svg.ui-svg-icon {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
+  min-width: 0;
   padding: 8px 10px;
   border-radius: 8px;
   border: 1px solid rgba(255, 255, 255, 0.08);
@@ -942,11 +943,15 @@ svg.ui-svg-icon {
 }
 .proxy-pool-metric-label {
   color: var(--muted);
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .proxy-pool-metric-value {
   font-weight: 600;
   color: var(--text);
   white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
 }
 .proxy-pool-table-wrap {
   overflow-x: auto;
