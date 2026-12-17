@@ -2653,6 +2653,75 @@ async def get_admin_catalog_status() -> Dict[str, Any]:
     }
 
 
+class ProxyPoolConfigPayload(BaseModel):
+    checker_enabled: bool
+    redirect_enabled: bool
+
+
+@admin_router.get("/proxy-pool/status")
+async def get_admin_proxy_pool_status() -> Dict[str, Any]:
+    """Возвращает текущее состояние и метрики ProxyPool."""
+    from core.proxy_pool import proxy_pool_manager
+
+    return proxy_pool_manager.get_status()
+
+
+@admin_router.post("/proxy-pool/config")
+async def post_admin_proxy_pool_config(payload: ProxyPoolConfigPayload, request: Request) -> Dict[str, Any]:
+    """Обновляет тумблеры ProxyPool, сохраняет их в БД и возвращает актуальный статус."""
+    from core.proxy_pool import proxy_pool_manager
+
+    if payload.redirect_enabled and not payload.checker_enabled:
+        raise HTTPException(status_code=400, detail="Нельзя включить редирект при выключенной проверке прокси")
+
+    before = proxy_pool_manager.get_status()
+    try:
+        after = await proxy_pool_manager.configure(
+            checker_enabled=payload.checker_enabled,
+            redirect_enabled=payload.redirect_enabled,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    engine = _get_engine()
+    await proxy_pool_manager.save_to_db(engine=engine)
+    actor = await get_admin_actor(request=request) or "admin"
+    await log_admin_action(
+        engine,
+        1,
+        actor,
+        "proxy_pool_config",
+        target="proxy_pool",
+        before={"checker_enabled": before.get("checker_enabled"), "redirect_enabled": before.get("redirect_enabled")},
+        after={"checker_enabled": after.get("checker_enabled"), "redirect_enabled": after.get("redirect_enabled")},
+        ip_address=get_client_ip(request),
+    )
+    return after
+
+
+@admin_router.post("/proxy-pool/refresh")
+async def post_admin_proxy_pool_refresh(request: Request) -> Dict[str, Any]:
+    """Запускает внеочередной цикл проверки ProxyPool."""
+    from core.proxy_pool import proxy_pool_manager
+
+    if not proxy_pool_manager.checker_enabled:
+        raise HTTPException(status_code=400, detail="Сначала включите сбор и проверку прокси")
+
+    st = await proxy_pool_manager.run_check_cycle()
+    engine = _get_engine()
+    actor = await get_admin_actor(request=request) or "admin"
+    await log_admin_action(
+        engine,
+        1,
+        actor,
+        "proxy_pool_refresh",
+        target="proxy_pool",
+        after={"active_count": st.get("active_count"), "quarantined_count": st.get("quarantined_count")},
+        ip_address=get_client_ip(request),
+    )
+    return st
+
+
 @admin_router.post("/catalog/sync")
 async def post_admin_catalog_sync(request: Request) -> Dict[str, Any]:
     """Запускает синхронизацию боссов, режимов и наград из game_api и @itheprison."""

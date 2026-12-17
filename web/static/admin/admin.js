@@ -1033,6 +1033,55 @@ function initAdminUi() {
   });
   document.getElementById("btn-telemetry-refresh")?.addEventListener("click", loadAdminTelemetry);
 
+  const _applyProxyPoolCfg = async (chk, red) => {
+    const st = await adminFetch("/proxy-pool/config", {
+      method: "POST",
+      body: JSON.stringify({ checker_enabled: Boolean(chk), redirect_enabled: Boolean(chk && red) }),
+    });
+    renderProxyPoolStatus(st);
+  };
+
+  document.getElementById("pp-checker-toggle")?.addEventListener("change", async (e) => {
+    const chk = Boolean(e.target.checked);
+    const redEl = document.getElementById("pp-redirect-toggle");
+    const red = chk ? Boolean(redEl?.checked) : false;
+    try {
+      await _applyProxyPoolCfg(chk, red);
+      showAdminToast(chk ? "Проверка ProxyPool включена" : "ProxyPool полностью остановлен");
+    } catch (err) {
+      showAdminToast(err.message || "Ошибка настройки ProxyPool", "err");
+      loadProxyPoolStatus().catch(() => {});
+    }
+  });
+
+  document.getElementById("pp-redirect-toggle")?.addEventListener("change", async (e) => {
+    const chkEl = document.getElementById("pp-checker-toggle");
+    const chk = Boolean(chkEl?.checked);
+    const red = Boolean(e.target.checked);
+    if (!chk && red) {
+      e.target.checked = false;
+      showAdminToast("Сначала включите сбор и проверку прокси", "err");
+      return;
+    }
+    try {
+      await _applyProxyPoolCfg(chk, red);
+      showAdminToast(red ? "Редирект фонового трафика включен" : "Редирект фонового трафика выключен");
+    } catch (err) {
+      showAdminToast(err.message || "Ошибка переключения редиректа", "err");
+      loadProxyPoolStatus().catch(() => {});
+    }
+  });
+
+  document.getElementById("btn-pp-refresh")?.addEventListener("click", async () => {
+    try {
+      const st = await adminFetch("/proxy-pool/refresh", { method: "POST" });
+      renderProxyPoolStatus(st);
+      showAdminToast("Проверка ProxyPool завершена");
+    } catch (err) {
+      showAdminToast(err.message || "Ошибка проверки ProxyPool", "err");
+    }
+  });
+
   document.querySelectorAll(".btn-maint-act").forEach((btn) => {
     btn.addEventListener("click", async () => {
       const act = btn.getAttribute("data-maint");
@@ -1377,9 +1426,76 @@ async function loadAdminTelemetry() {
   try {
     const data = await adminFetch("/system");
     renderAdminTelemetry(data);
+    loadProxyPoolStatus().catch(() => {});
   } catch (err) {
     showAdminToast(err.message, "err");
   }
+}
+
+const _PP_STATE_LABELS = {
+  off: "ВЫКЛЮЧЕН",
+  warming: "ПРОГРЕВ",
+  ready: "ГОТОВ",
+  active: "АКТИВЕН",
+};
+
+function renderProxyPoolStatus(st) {
+  if (!st) return;
+  const chkEl = document.getElementById("pp-checker-toggle");
+  const redEl = document.getElementById("pp-redirect-toggle");
+  const btnRef = document.getElementById("btn-pp-refresh");
+  const badge = document.getElementById("proxy-pool-state-badge");
+  const metricsEl = document.getElementById("pp-metrics");
+  const wrap = document.getElementById("pp-proxies-wrap");
+  const tbody = document.getElementById("pp-proxies-tbody");
+
+  const chk = Boolean(st.checker_enabled);
+  const red = chk && Boolean(st.redirect_enabled);
+  if (chkEl) chkEl.checked = chk;
+  if (redEl) {
+    redEl.checked = red;
+    redEl.disabled = !chk;
+  }
+  if (btnRef) btnRef.disabled = !chk;
+
+  const stateKey = String(st.state || "off").toLowerCase();
+  if (badge) {
+    badge.textContent = _PP_STATE_LABELS[stateKey] || "ВЫКЛЮЧЕН";
+    badge.className = `admin-badge ${stateKey === "active" || stateKey === "ready" ? "admin-badge-ok" : stateKey === "warming" ? "admin-badge-warn" : "admin-badge-muted"}`;
+  }
+
+  if (metricsEl) {
+    metricsEl.innerHTML = [
+      `Живые прокси: <b>${st.active_count ?? 0} / ${st.target_size ?? 8}</b>`,
+      `Средний пинг: <b>${st.avg_latency_ms ?? 0} мс</b>`,
+      `Карантин: <b>${st.quarantined_count ?? 0}</b>`,
+      `Редиректы / Direct fallback: <b>${st.routed_requests_total ?? 0} / ${st.fallback_to_direct_total ?? 0}</b>`,
+      `Последняя проверка: <b>${esc(st.last_check_at || "-")}</b>`,
+    ].join(" | ");
+  }
+
+  const list = Array.isArray(st.proxies) ? st.proxies : [];
+  if (wrap && tbody) {
+    if (list.length === 0) {
+      wrap.style.display = "none";
+      tbody.innerHTML = "";
+    } else {
+      wrap.style.display = "block";
+      tbody.innerHTML = list.map((p) => `
+        <tr>
+          <td><code>${esc(p.proxy)}</code></td>
+          <td>${esc(p.country || "-")}</td>
+          <td>${p.latency_ms ?? 0}</td>
+          <td>${p.ok_count ?? 0}</td>
+        </tr>
+      `).join("");
+    }
+  }
+}
+
+async function loadProxyPoolStatus() {
+  const st = await adminFetch("/proxy-pool/status");
+  renderProxyPoolStatus(st);
 }
 
 function startTelemetryTimer() {

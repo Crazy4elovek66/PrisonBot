@@ -226,6 +226,71 @@ class GameHttpClient:
         else:
             self._ewma_ping_ms = self._ewma_ping_ms * 0.7 + val * 0.3
 
+    def _should_use_proxy_pool(self, url: str, ep_group: str, direct_only: bool) -> bool:
+        """Проверяет, можно ли безопасно направить фоновый запрос через ProxyPool."""
+        if self.proxy_url or direct_only:
+            return False
+        low_url = str(url or "").lower()
+        if ep_group == "auth" or "/api/auth/" in low_url:
+            return False
+        if ep_group == "boss":
+            return False
+        try:
+            from core.proxy_pool import proxy_pool_manager
+            if not proxy_pool_manager.is_redirect_active():
+                return False
+        except Exception:
+            return False
+        try:
+            from core.state_hub import state_hub
+            acc_id = int(getattr(self.auth_provider, "account_id", 1) or 1)
+            if state_hub.has_active_subscribers(acc_id):
+                return False
+        except Exception:
+            pass
+        return ep_group in ("player_init", "raids", "routine", "social", "other")
+
+    async def _send_via_dynamic_proxy(
+        self,
+        dynamic_proxy: str,
+        *,
+        method: str,
+        url: str,
+        headers: Dict[str, str],
+        **kwargs: Any,
+    ) -> Optional[httpx.Response]:
+        """Отправляет запрос через прокси из пула с изолированным CookieJar и fail-open в direct при сбое."""
+        from core.proxy_pool import proxy_pool_manager
+
+        coord = get_proxy_coordinator(dynamic_proxy)
+        transport = coord.get_transport()
+        t0 = time.perf_counter()
+        try:
+            async with httpx.AsyncClient(
+                transport=transport,
+                base_url=self.base_url,
+                headers=settings.default_headers,
+                timeout=httpx.Timeout(connect=2.5, read=4.0, write=4.0, pool=2.5),
+                follow_redirects=False,
+            ) as dyn_client:
+                resp = await dyn_client.request(
+                    method=method,
+                    url=url,
+                    headers=headers,
+                    **kwargs,
+                )
+            rtt_ms = (time.perf_counter() - t0) * 1000.0
+            if resp.status_code in (407, 429, 502, 503, 504):
+                await proxy_pool_manager.report_failure(dynamic_proxy, reason=f"http_{resp.status_code}")
+                proxy_pool_manager.record_direct_fallback()
+                return None
+            proxy_pool_manager.report_success(dynamic_proxy, latency_ms=rtt_ms)
+            return resp
+        except Exception as exc:
+            await proxy_pool_manager.report_failure(dynamic_proxy, reason=type(exc).__name__)
+            proxy_pool_manager.record_direct_fallback()
+            return None
+
     async def _get_client(self) -> httpx.AsyncClient:
         async with self._client_lock:
             if self._closed:
@@ -365,6 +430,7 @@ class GameHttpClient:
             if k not in req_headers:
                 req_headers[k] = v
 
+        direct_only = bool(kwargs.pop("direct_only", False))
         quiet_statuses = kwargs.pop("quiet_statuses", None)
         if quiet_statuses is not None:
             quiet_set = {int(s) for s in quiet_statuses}
@@ -396,20 +462,33 @@ class GameHttpClient:
                 await self._rate_limiter.acquire()
 
             try:
-                client = await self._get_client()
+                response: Optional[httpx.Response] = None
                 attempt += 1
-                t0 = time.perf_counter()
-                async with self._sem:
-                    response = await client.request(
-                        method=method,
-                        url=url,
-                        headers=req_headers,
-                        **kwargs,
-                    )
-                rtt_ms = (time.perf_counter() - t0) * 1000.0
+                if self._should_use_proxy_pool(str(url), ep_group, direct_only):
+                    from core.proxy_pool import proxy_pool_manager
+                    dyn_proxy = proxy_pool_manager.acquire_proxy()
+                    if dyn_proxy:
+                        response = await self._send_via_dynamic_proxy(
+                            dyn_proxy,
+                            method=method,
+                            url=url,
+                            headers=req_headers,
+                            **kwargs,
+                        )
+                if response is None:
+                    client = await self._get_client()
+                    t0 = time.perf_counter()
+                    async with self._sem:
+                        response = await client.request(
+                            method=method,
+                            url=url,
+                            headers=req_headers,
+                            **kwargs,
+                        )
+                    rtt_ms = (time.perf_counter() - t0) * 1000.0
+                    if response.status_code < 500:
+                        self._record_ping_sample(rtt_ms)
                 record_http_traffic(method, str(url), response.status_code)
-                if response.status_code < 500:
-                    self._record_ping_sample(rtt_ms)
                 update_game_server_clock(response.headers.get("Date"))
 
                 # Обработка 401 Unauthorized (истек токен во время запроса)

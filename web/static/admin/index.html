@@ -258,6 +258,48 @@
           <button id="btn-telemetry-refresh" type="button" class="admin-btn admin-btn-secondary admin-btn-sm">Обновить телеметрию</button>
         </div>
         <div id="admin-telemetry-grid" class="admin-modules-grid"></div>
+        <div class="admin-card" id="admin-proxy-pool-card" style="margin-top: 12px;">
+          <div class="admin-card-head">
+            <div>
+              <h2 class="admin-card-title">ProxyPool</h2>
+              <p class="admin-card-sub">Гибридный пул прокси для разгрузки прямого IP от фоновых запросов</p>
+            </div>
+            <div style="display:flex; align-items:center; gap:8px;">
+              <span id="proxy-pool-state-badge" class="admin-badge admin-badge-muted">ВЫКЛЮЧЕН</span>
+              <button id="btn-pp-refresh" type="button" class="admin-btn admin-btn-secondary admin-btn-sm" disabled>Проверить пул сейчас</button>
+            </div>
+          </div>
+          <div style="display:flex; flex-direction:column; gap:10px; margin-top:8px;">
+            <label class="admin-switch" style="display:flex; align-items:center; justify-content:space-between; gap:12px;">
+              <span>
+                <b>Сбор и проверка прокси</b>
+                <small style="display:block; color:var(--muted);">При выключении фоновая проверка полностью останавливается</small>
+              </span>
+              <input id="pp-checker-toggle" type="checkbox" />
+            </label>
+            <label class="admin-switch" style="display:flex; align-items:center; justify-content:space-between; gap:12px;">
+              <span>
+                <b>Редирект фонового трафика</b>
+                <small style="display:block; color:var(--muted);">Доступно только при включенной проверке прокси; при ее выключении сбрасывается</small>
+              </span>
+              <input id="pp-redirect-toggle" type="checkbox" disabled />
+            </label>
+          </div>
+          <div id="pp-metrics" class="module-meta" style="margin-top:10px;">Загрузка статуса ProxyPool...</div>
+          <div id="pp-proxies-wrap" style="display:none; margin-top:10px; overflow-x:auto;">
+            <table class="admin-table">
+              <thead>
+                <tr>
+                  <th>Прокси</th>
+                  <th>Страна</th>
+                  <th>Пинг (мс)</th>
+                  <th>Успешно</th>
+                </tr>
+              </thead>
+              <tbody id="pp-proxies-tbody"></tbody>
+            </table>
+          </div>
+        </div>
         <div class="admin-card" style="margin-top: 12px;">
           <div class="admin-card-head">
             <div>

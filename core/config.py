@@ -266,6 +266,16 @@ class Settings(BaseSettings):
     GRACEFUL_SHUTDOWN_TIMEOUT_SEC: int = 25
     SERVER_HEALTH_PROBE_DEADLINE_SEC: float = 10.0
 
+    # ProxyPool Configuration
+    PROXY_POOL_SOURCES: tuple[str, ...] = ()
+    PROXY_POOL_COUNTRIES: tuple[str, ...] = ("DE", "NL", "FI")
+    PROXY_POOL_TARGET_SIZE: int = 8
+    PROXY_POOL_MAX_LATENCY_MS: int = 800
+    PROXY_POOL_CHECK_INTERVAL_SEC: float = 180.0
+    PROXY_POOL_CHECK_CONCURRENCY: int = 8
+    PROXY_POOL_CANDIDATE_SAMPLE: int = 40
+    PROXY_POOL_QUARANTINE_SEC: float = 1800.0
+
     @field_validator("GRACEFUL_SHUTDOWN_TIMEOUT_SEC")
     @classmethod
     def _validate_graceful_shutdown_timeout(cls, v: int) -> int:

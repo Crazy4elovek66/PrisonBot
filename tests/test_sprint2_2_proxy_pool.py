@@ -1,0 +1,235 @@
+"""Профильный сьют Спринта 2.2: ProxyPool (жизненный цикл, парсер, маршрутизация, fail-open, админ API)."""
+
+from __future__ import annotations
+
+import asyncio
+from unittest.mock import AsyncMock, patch
+
+from fastapi.testclient import TestClient
+import httpx
+import pytest
+
+
+# ---------------------------------------------------------------------------
+# 1. Инвариант двух тумблеров и обратимость цикла (ON -> OFF -> ON -> OFF -> ON)
+# ---------------------------------------------------------------------------
+@pytest.mark.asyncio
+async def test_proxy_pool_two_toggles_invariant_and_reversible_lifecycle(monkeypatch):
+    from core.proxy_pool import ProxyEntry, ProxyPoolManager
+
+    mgr = ProxyPoolManager()
+    evicted: list[str] = []
+
+    async def _fake_evict(url: str) -> None:
+        evicted.append(url)
+
+    monkeypatch.setattr(mgr, "_evict_transport", _fake_evict)
+    mgr._custom_fetch_fn = AsyncMock(return_value=[])
+    monkeypatch.setattr("core.config.settings.PROXY_POOL_CHECK_INTERVAL_SEC", 5.0)
+
+    # Нельзя включить redirect при выключенном checker
+    with pytest.raises(ValueError):
+        await mgr.configure(checker_enabled=False, redirect_enabled=True)
+
+    # Многократное переключение ON -> OFF -> ON -> OFF -> ON
+    for _ in range(3):
+        st_on = await mgr.configure(checker_enabled=True, redirect_enabled=True)
+        assert st_on["checker_enabled"] is True
+        assert st_on["redirect_enabled"] is True
+        assert mgr._checker_task is not None and not mgr._checker_task.done()
+
+        # Симулируем живой прокси в пуле
+        mgr._active_proxies["http://1.2.3.4:8080"] = ProxyEntry("http://1.2.3.4:8080", "DE", 120.0)
+
+        st_off = await mgr.configure(checker_enabled=False, redirect_enabled=False)
+        assert st_off["checker_enabled"] is False
+        assert st_off["redirect_enabled"] is False
+        assert mgr._checker_task is None
+        assert mgr._stop_event is None
+        assert len(mgr._active_proxies) == 0
+
+    assert len(evicted) == 3
+
+
+# ---------------------------------------------------------------------------
+# 2. Парсинг proxifly формата, ранняя остановка и карантин медленных/упавших
+# ---------------------------------------------------------------------------
+@pytest.mark.asyncio
+async def test_proxy_pool_parsing_early_stop_and_quarantine(monkeypatch):
+    from core.proxy_pool import ProxyPoolManager, parse_proxy_lines
+
+    raw = """
+    # comment
+    socks4://10.0.0.1:1080
+    socks5://10.0.0.2:1080
+    http://bad..host:8080
+    http://1.1.1.1:99999
+    http://10.10.10.1:8080
+    http://10.10.10.2:3128
+    http://10.10.10.1:8080
+    not-a-proxy
+    """
+    parsed = parse_proxy_lines(raw, country="DE")
+    assert parsed == [("http://10.10.10.1:8080", "DE"), ("http://10.10.10.2:3128", "DE")]
+
+    mgr = ProxyPoolManager()
+    monkeypatch.setattr("core.config.settings.PROXY_POOL_TARGET_SIZE", 2)
+    monkeypatch.setattr("core.config.settings.PROXY_POOL_MAX_LATENCY_MS", 500)
+    monkeypatch.setattr("core.config.settings.PROXY_POOL_CHECK_CONCURRENCY", 2)
+
+    candidates = [
+        ("http://10.0.0.1:8080", "DE"),  # быстрый
+        ("http://10.0.0.2:8080", "NL"),  # медленный > 500ms -> карантин
+        ("http://10.0.0.3:8080", "FI"),  # упавший (None) -> карантин
+        ("http://10.0.0.4:8080", "DE"),  # быстрый (достигает target_size=2)
+        ("http://10.0.0.5:8080", "DE"),  # лишний после early stop
+    ]
+    mgr._custom_fetch_fn = AsyncMock(return_value=candidates)
+
+    probed: list[str] = []
+
+    async def _probe(url: str, _target: str):
+        probed.append(url)
+        if url.endswith(".2:8080"):
+            return 950.0
+        if url.endswith(".3:8080"):
+            return None
+        return 110.0
+
+    mgr._custom_probe_fn = _probe
+    mgr.checker_enabled = True
+    st = await mgr.run_check_cycle()
+
+    assert st["active_count"] == 2
+    assert "http://10.0.0.2:8080" in mgr._quarantine
+    assert "http://10.0.0.3:8080" in mgr._quarantine
+    assert mgr._is_quarantined("http://10.0.0.2:8080") is True
+
+
+# ---------------------------------------------------------------------------
+# 3. Гибридная маршрутизация и fail-open fallback в direct
+# ---------------------------------------------------------------------------
+@pytest.mark.asyncio
+async def test_hybrid_routing_and_fail_open_fallback(monkeypatch):
+    from client.auth_provider import AuthProvider
+    from client.http_client import GameHttpClient
+    from core.config import settings
+    from core.proxy_pool import ProxyEntry, proxy_pool_manager
+    from core.state_hub import state_hub
+
+    await proxy_pool_manager.stop_checker()
+    proxy_pool_manager.fallback_to_direct_total = 0
+    proxy_pool_manager.routed_requests_total = 0
+    proxy_pool_manager.checker_enabled = True
+    proxy_pool_manager.redirect_enabled = True
+    proxy_pool_manager._active_proxies["http://9.9.9.9:8080"] = ProxyEntry("http://9.9.9.9:8080", "DE", 90.0)
+
+    try:
+        direct_calls: list[str] = []
+
+        def direct_handler(request: httpx.Request) -> httpx.Response:
+            direct_calls.append(request.url.path)
+            return httpx.Response(200, json={"via": "direct", "path": request.url.path})
+
+        mock_direct = httpx.AsyncClient(transport=httpx.MockTransport(direct_handler), base_url=settings.API_BASE_URL)
+        auth = AuthProvider(account_id=701)
+        auth._access_token = "tok"
+        auth._access_exp = 9999999999
+        auth.get_valid_token = AsyncMock(return_value="tok")
+
+        # 1) Аккаунт со статическим proxy_url никогда не использует ProxyPool
+        static_client = GameHttpClient(auth_provider=auth, proxy_url="http://127.0.0.1:9999")
+        assert static_client._should_use_proxy_pool("/api/player/init", "player_init", False) is False
+
+        # 2) Обычный аккаунт: /api/auth/* всегда direct
+        cli = GameHttpClient(auth_provider=auth, custom_client=mock_direct)
+        assert cli._should_use_proxy_pool("/api/auth/login", "auth", False) is False
+
+        # 3) При активном SSE-подписчике запросы идут строго через direct
+        q = state_hub.subscribe(701)
+        try:
+            assert cli._should_use_proxy_pool("/api/player/init", "player_init", False) is False
+        finally:
+            state_hub.unsubscribe(701, q)
+
+        # 4) Фоновый запрос (0 подписчиков) идет через ProxyPool; при сбое прокси -> карантин + fail-open в direct
+        assert cli._should_use_proxy_pool("/api/player/init", "player_init", False) is True
+
+        async def _failing_dyn_proxy(dyn_proxy: str, *, method: str, url: str, headers: dict, **kwargs):
+            await proxy_pool_manager.report_failure(dyn_proxy, reason="ConnectTimeout")
+            proxy_pool_manager.record_direct_fallback()
+            return None
+
+        monkeypatch.setattr(cli, "_send_via_dynamic_proxy", _failing_dyn_proxy)
+
+        resp = await cli.post("/api/player/init", json={})
+        assert resp.status_code == 200
+        assert resp.json()["via"] == "direct"
+        assert "/api/player/init" in direct_calls
+        assert proxy_pool_manager.fallback_to_direct_total == 1
+        assert proxy_pool_manager._is_quarantined("http://9.9.9.9:8080") is True
+    finally:
+        await proxy_pool_manager.stop_checker()
+
+
+# ---------------------------------------------------------------------------
+# 4. Админ API и персистентность в БД
+# ---------------------------------------------------------------------------
+@pytest.mark.asyncio
+async def test_admin_proxy_pool_api_auth_invariant_and_db_persistence(monkeypatch):
+    from core.database import init_db
+    from core.proxy_pool import ProxyPoolManager, proxy_pool_manager
+    from tests._db_helpers import create_test_pg_engine, dispose_test_pg_engine
+    from web.app import create_app
+
+    eng = await create_test_pg_engine()
+    try:
+        await init_db(eng)
+        from core.database import get_session
+        from core.models import Account
+        async with get_session(eng) as s:
+            s.add(Account(id=1, phone="+70000000001", status="active"))
+            await s.commit()
+        await proxy_pool_manager.stop_checker()
+        proxy_pool_manager._custom_fetch_fn = AsyncMock(return_value=[])
+        monkeypatch.setattr("core.config.settings.WEB_ADMIN_TOKEN", "test_secret_admin_token")
+
+        with patch("web.admin_routes.get_engine", return_value=eng):
+            app = create_app()
+            client = TestClient(app)
+
+            # Без авторизации -> 401/403
+            unauth = client.get("/api/v1/admin/proxy-pool/status")
+            assert unauth.status_code in (401, 403)
+
+            headers = {"X-Admin-Token": "test_secret_admin_token"}
+
+            # Нарушение инварианта -> 400
+            bad = client.post(
+                "/api/v1/admin/proxy-pool/config",
+                headers=headers,
+                json={"checker_enabled": False, "redirect_enabled": True},
+            )
+            assert bad.status_code == 400
+
+            # Включаем checker + redirect -> 200 и сохраняется в БД
+            ok = client.post(
+                "/api/v1/admin/proxy-pool/config",
+                headers=headers,
+                json={"checker_enabled": True, "redirect_enabled": True},
+            )
+            assert ok.status_code == 200
+            body = ok.json()
+            assert body["checker_enabled"] is True
+            assert body["redirect_enabled"] is True
+
+            # Новый ProxyPoolManager восстанавливает состояние из БД после рестарта
+            restored = ProxyPoolManager()
+            restored._custom_fetch_fn = AsyncMock(return_value=[])
+            st_restored = await restored.load_from_db(engine=eng)
+            assert st_restored["checker_enabled"] is True
+            assert st_restored["redirect_enabled"] is True
+            await restored.stop_checker()
+            await proxy_pool_manager.stop_checker()
+    finally:
+        await dispose_test_pg_engine(eng)

@@ -726,6 +726,16 @@ async def build_admin_diagnostic_snapshot_md(
         f"- Активные asyncio-задачи: `{mem_diag.get('asyncio_tasks_total', 0)}`, "
         f"топ-5: `{mem_diag.get('asyncio_tasks_top', [])}`"
     )
+    try:
+        from core.proxy_pool import proxy_pool_manager
+        pp = proxy_pool_manager.get_status()
+        lines.append(
+            f"- ProxyPool: state=`{pp['state']}`, checker=`{pp['checker_enabled']}`, "
+            f"redirect=`{pp['redirect_enabled']}`, active=`{pp['active_count']}/{pp['target_size']}`, "
+            f"routed=`{pp['routed_requests_total']}`, fallback=`{pp['fallback_to_direct_total']}`"
+        )
+    except Exception:
+        pass
     lines.append("")
 
     lines.append("## 3. Общая база игроков и аккаунты платформы")

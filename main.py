@@ -78,6 +78,11 @@ async def run_bot(once_mode: bool = False) -> None:
     logger.info("Инициализация базы данных...")
     Path("storage").mkdir(parents=True, exist_ok=True)
     await init_db()
+    try:
+        from core.proxy_pool import proxy_pool_manager
+        await proxy_pool_manager.load_from_db(get_engine())
+    except Exception as pp_err:
+        logger.warning(f"ProxyPool init skipped: {pp_err}")
 
     account = await ensure_default_account()
     await ensure_primary_admin_account()
@@ -523,7 +528,12 @@ async def perform_graceful_shutdown(
         except Exception:
             pass
 
-    # 4. Закрытие HTTP-клиентов, бота и пула БД в самом конце
+    # 4. Закрытие ProxyPool, HTTP-клиентов, бота и пула БД в самом конце
+    try:
+        from core.proxy_pool import proxy_pool_manager
+        await proxy_pool_manager.stop_checker()
+    except Exception:
+        pass
     if bot_context is not None and hasattr(bot_context, "aclose"):
         await bot_context.aclose()
     if bot is not None and getattr(bot, "session", None) is not None:

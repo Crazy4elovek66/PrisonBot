@@ -226,6 +226,16 @@ def get_proxy_coordinator(proxy_url: Optional[str] = None) -> ProxyTransportCoor
     return coord
 
 
+async def evict_proxy(proxy_url: str) -> None:
+    """Закрывает и удаляет динамический транспорт пула, не затрагивая direct."""
+    key = normalize_proxy_url(proxy_url)
+    if not key or key == "direct":
+        return
+    coord = _PROXY_COORDINATORS.pop(key, None)
+    if coord is not None:
+        await coord.aclose()
+
+
 async def close_all_proxy_coordinators() -> None:
     for coord in list(_PROXY_COORDINATORS.values()):
         await coord.aclose()
