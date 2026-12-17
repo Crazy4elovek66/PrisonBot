@@ -233,3 +233,51 @@ async def test_admin_proxy_pool_api_auth_invariant_and_db_persistence(monkeypatc
             await proxy_pool_manager.stop_checker()
     finally:
         await dispose_test_pg_engine(eng)
+
+
+# ---------------------------------------------------------------------------
+# 5. Регрессия верстки карточки ProxyPool в реальных файлах админки
+# ---------------------------------------------------------------------------
+def test_admin_proxy_pool_layout_isolated_and_no_pipes():
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parent.parent
+    html_text = (root / "web" / "static" / "admin" / "index.html").read_text(encoding="utf-8")
+    css_text = (root / "web" / "static" / "admin" / "admin.css").read_text(encoding="utf-8")
+    js_text = (root / "web" / "static" / "admin" / "admin.js").read_text(encoding="utf-8")
+
+    pp_start = html_text.index('id="admin-proxy-pool-card"')
+    pp_end = html_text.index("Сервисные инструменты обслуживания", pp_start)
+    pp_html = html_text[pp_start:pp_end]
+
+    # Изолированные классы, текстовые заголовки НЕ внутри .admin-switch / .proxy-pool-switch
+    assert 'class="proxy-pool-toggle-card"' in pp_html
+    assert 'class="proxy-pool-switch"' in pp_html
+    assert 'class="proxy-pool-slider"' in pp_html
+    assert '<label class="admin-switch"' not in pp_html
+    assert ".proxy-pool-switch" in css_text
+    assert ".proxy-pool-toggle-card" in css_text
+    assert ".proxy-pool-metrics" in css_text
+
+    # Отсутствуют мусорные разделители " | " в строках метрик ProxyPool
+    pp_js_start = js_text.index("function renderProxyPoolStatus")
+    pp_js_end = js_text.index("async function loadProxyPoolStatus", pp_js_start)
+    pp_js = js_text[pp_js_start:pp_js_end]
+    for bad in ("| Живые прокси", "| Средний пинг", "| Карантин", "| Редиректы", "| Последняя проверка"):
+        assert bad not in pp_html
+        assert bad not in pp_js
+    assert '.join(" | ")' not in pp_js
+
+    # Все ID из admin.js присутствуют в index.html
+    for req_id in (
+        "admin-proxy-pool-card",
+        "proxy-pool-state-badge",
+        "btn-pp-refresh",
+        "pp-checker-toggle",
+        "pp-redirect-toggle",
+        "pp-redirect-card",
+        "pp-metrics",
+        "pp-proxies-wrap",
+        "pp-proxies-tbody",
+    ):
+        assert f'id="{req_id}"' in html_text

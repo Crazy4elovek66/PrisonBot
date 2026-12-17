@@ -259,41 +259,53 @@
         </div>
         <div id="admin-telemetry-grid" class="admin-modules-grid"></div>
         <div class="admin-card" id="admin-proxy-pool-card" style="margin-top: 12px;">
-          <div class="admin-card-head">
+          <div class="proxy-pool-header">
             <div>
               <h2 class="admin-card-title">ProxyPool</h2>
-              <p class="admin-card-sub">Гибридный пул прокси для разгрузки прямого IP от фоновых запросов</p>
+              <p class="admin-card-sub">Пул прокси для разгрузки прямого IP от фоновых запросов</p>
             </div>
-            <div style="display:flex; align-items:center; gap:8px;">
-              <span id="proxy-pool-state-badge" class="admin-badge admin-badge-muted">ВЫКЛЮЧЕН</span>
+            <div class="proxy-pool-actions">
+              <span id="proxy-pool-state-badge" class="proxy-pool-badge is-off">ВЫКЛЮЧЕН</span>
               <button id="btn-pp-refresh" type="button" class="admin-btn admin-btn-secondary admin-btn-sm" disabled>Проверить пул сейчас</button>
             </div>
           </div>
-          <div style="display:flex; flex-direction:column; gap:10px; margin-top:8px;">
-            <label class="admin-switch" style="display:flex; align-items:center; justify-content:space-between; gap:12px;">
-              <span>
-                <b>Сбор и проверка прокси</b>
-                <small style="display:block; color:var(--muted);">При выключении фоновая проверка полностью останавливается</small>
-              </span>
-              <input id="pp-checker-toggle" type="checkbox" />
-            </label>
-            <label class="admin-switch" style="display:flex; align-items:center; justify-content:space-between; gap:12px;">
-              <span>
-                <b>Редирект фонового трафика</b>
-                <small style="display:block; color:var(--muted);">Доступно только при включенной проверке прокси; при ее выключении сбрасывается</small>
-              </span>
-              <input id="pp-redirect-toggle" type="checkbox" disabled />
-            </label>
+          <div class="proxy-pool-toggles">
+            <div class="proxy-pool-toggle-card" id="pp-checker-card">
+              <div class="proxy-pool-toggle-info">
+                <div class="proxy-pool-toggle-title">Сбор и проверка прокси</div>
+                <div class="proxy-pool-toggle-desc">При выключении фоновая проверка полностью останавливается</div>
+              </div>
+              <label class="proxy-pool-switch" aria-label="Сбор и проверка прокси">
+                <input id="pp-checker-toggle" type="checkbox" />
+                <span class="proxy-pool-slider"></span>
+              </label>
+            </div>
+            <div class="proxy-pool-toggle-card is-disabled" id="pp-redirect-card">
+              <div class="proxy-pool-toggle-info">
+                <div class="proxy-pool-toggle-title">Редирект фонового трафика</div>
+                <div class="proxy-pool-toggle-desc">Доступно только при включенной проверке прокси; при ее выключении сбрасывается</div>
+              </div>
+              <label class="proxy-pool-switch" aria-label="Редирект фонового трафика">
+                <input id="pp-redirect-toggle" type="checkbox" disabled />
+                <span class="proxy-pool-slider"></span>
+              </label>
+            </div>
           </div>
-          <div id="pp-metrics" class="module-meta" style="margin-top:10px;">Загрузка статуса ProxyPool...</div>
-          <div id="pp-proxies-wrap" style="display:none; margin-top:10px; overflow-x:auto;">
+          <div id="pp-metrics" class="proxy-pool-metrics">
+            <div class="proxy-pool-metric-item"><span class="proxy-pool-metric-label">Живые прокси</span><span class="proxy-pool-metric-value">0 / 8</span></div>
+            <div class="proxy-pool-metric-item"><span class="proxy-pool-metric-label">Средний пинг</span><span class="proxy-pool-metric-value">0 мс</span></div>
+            <div class="proxy-pool-metric-item"><span class="proxy-pool-metric-label">Карантин</span><span class="proxy-pool-metric-value">0</span></div>
+            <div class="proxy-pool-metric-item"><span class="proxy-pool-metric-label">Редиректы / Direct fallback</span><span class="proxy-pool-metric-value">0 / 0</span></div>
+            <div class="proxy-pool-metric-item"><span class="proxy-pool-metric-label">Последняя проверка</span><span class="proxy-pool-metric-value">-</span></div>
+          </div>
+          <div id="pp-proxies-wrap" class="proxy-pool-table-wrap" style="display:none;">
             <table class="admin-table">
               <thead>
                 <tr>
-                  <th>Прокси</th>
+                  <th>Адрес</th>
                   <th>Страна</th>
-                  <th>Пинг (мс)</th>
-                  <th>Успешно</th>
+                  <th>Пинг</th>
+                  <th>Успехи / Ошибки</th>
                 </tr>
               </thead>
               <tbody id="pp-proxies-tbody"></tbody>

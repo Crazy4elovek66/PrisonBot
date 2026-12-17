@@ -1443,6 +1443,7 @@ function renderProxyPoolStatus(st) {
   if (!st) return;
   const chkEl = document.getElementById("pp-checker-toggle");
   const redEl = document.getElementById("pp-redirect-toggle");
+  const redCard = document.getElementById("pp-redirect-card");
   const btnRef = document.getElementById("btn-pp-refresh");
   const badge = document.getElementById("proxy-pool-state-badge");
   const metricsEl = document.getElementById("pp-metrics");
@@ -1456,22 +1457,28 @@ function renderProxyPoolStatus(st) {
     redEl.checked = red;
     redEl.disabled = !chk;
   }
+  if (redCard) {
+    redCard.classList.toggle("is-disabled", !chk);
+  }
   if (btnRef) btnRef.disabled = !chk;
 
   const stateKey = String(st.state || "off").toLowerCase();
   if (badge) {
     badge.textContent = _PP_STATE_LABELS[stateKey] || "ВЫКЛЮЧЕН";
-    badge.className = `admin-badge ${stateKey === "active" || stateKey === "ready" ? "admin-badge-ok" : stateKey === "warming" ? "admin-badge-warn" : "admin-badge-muted"}`;
+    badge.className = `proxy-pool-badge is-${stateKey}`;
   }
 
   if (metricsEl) {
-    metricsEl.innerHTML = [
-      `Живые прокси: <b>${st.active_count ?? 0} / ${st.target_size ?? 8}</b>`,
-      `Средний пинг: <b>${st.avg_latency_ms ?? 0} мс</b>`,
-      `Карантин: <b>${st.quarantined_count ?? 0}</b>`,
-      `Редиректы / Direct fallback: <b>${st.routed_requests_total ?? 0} / ${st.fallback_to_direct_total ?? 0}</b>`,
-      `Последняя проверка: <b>${esc(st.last_check_at || "-")}</b>`,
-    ].join(" | ");
+    const metricRows = [
+      ["Живые прокси", `${st.active_count ?? 0} / ${st.target_size ?? 8}`],
+      ["Средний пинг", `${st.avg_latency_ms ?? 0} мс`],
+      ["Карантин", `${st.quarantined_count ?? 0}`],
+      ["Редиректы / Direct fallback", `${st.routed_requests_total ?? 0} / ${st.fallback_to_direct_total ?? 0}`],
+      ["Последняя проверка", String(st.last_check_at || "-")],
+    ];
+    metricsEl.innerHTML = metricRows
+      .map(([lbl, val]) => `<div class="proxy-pool-metric-item"><span class="proxy-pool-metric-label">${esc(lbl)}</span><span class="proxy-pool-metric-value">${esc(val)}</span></div>`)
+      .join("");
   }
 
   const list = Array.isArray(st.proxies) ? st.proxies : [];
@@ -1485,8 +1492,8 @@ function renderProxyPoolStatus(st) {
         <tr>
           <td><code>${esc(p.proxy)}</code></td>
           <td>${esc(p.country || "-")}</td>
-          <td>${p.latency_ms ?? 0}</td>
-          <td>${p.ok_count ?? 0}</td>
+          <td>${p.latency_ms ?? 0} мс</td>
+          <td>${p.ok_count ?? 0} / ${p.fail_count ?? 0}</td>
         </tr>
       `).join("");
     }
