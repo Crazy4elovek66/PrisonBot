@@ -1,44 +1,35 @@
-# ТЕХНИЧЕСКОЕ ЗАДАНИЕ: ЛОКАЛЬНЫЙ TELEGRAM WEBAPP SDK И РЕЗЕРВНОЕ ЧТЕНИЕ INITDATA
+# ТЕХНИЧЕСКОЕ ЗАДАНИЕ: ВЫНОС GETTELEGRAMINITDATA В ОТДЕЛЬНЫЙ МОДУЛЬ ДЛЯ СОБЛЮДЕНИЯ ЛИМИТА СТРОК APP.JS
 
-Ты выступаешь в роли Senior Full-Stack разработчика (Python / FastAPI / Vanilla JS / Telegram Mini Apps). Твоя задача - устранить зависимость Mini App «Общак Бот» от внешнего CDN `https://telegram.org/js/telegram-web-app.js` и добавить надежное резервное извлечение `initData` на клиенте, не ослабляя серверную валидацию авторизации.
+Ты выступаешь в роли Senior Full-Stack разработчика (Python / FastAPI / Vanilla JS). Твоя задача - исправить падение CI-тестов по бюджету строк в `web/static/app.js` (1230 строк при лимите `< 1200`), вынеся хелпер `getTelegramInitData()` в отдельный модуль `web/static/js/telegram_init.js` без ослабления лимитов в тестах и без изменения логики авторизации.
 
 ---
 
 ## 1. ЦЕЛЬ И БИЗНЕС-ТРЕБОВАНИЯ
 
-- **Проблема:** В `web/static/index.html` (строка 15) Telegram WebApp SDK подключается с внешнего домена `https://telegram.org/js/telegram-web-app.js`. У части пользователей с VPN или ограничениями мобильных операторов (например, t2) загрузка скрипта с `telegram.org` блокируется или зависает. В результате `window.Telegram.WebApp.initData` остается пустым, запросы к API уходят без заголовка `X-Telegram-Init-Data`, сервер возвращает `401`, а клиент в `web/static/app.js` открывает модалку «Требуется авторизация / Код доступа».
+- **Проблема:** После добавления `getTelegramInitData()` в `web/static/app.js` размер файла вырос до 1230 строк. В CI упали 2 теста из 878, контролирующие бюджет строк:
+  - `tests/test_phase2d_frontend_modules.py::test_phase2d_module_files_and_line_budget` (`assert app_lines < 1200`)
+  - `tests/test_versioning.py::test_index_and_version_no_store_cache_headers_and_stable_hash` (`assert len(app_js_lines) < 1200`)
 - **Цель:**
-  1. Разместить официальный `telegram-web-app.js` локально в статике проекта (`web/static/js/telegram-web-app.js`) и отдавать его напрямую с нашего сервера `zvezdoed.space` без блокирующих обращений к `telegram.org`.
-  2. Добавить на фронтенде единый хелпер `getTelegramInitData()` с резервным чтением `tgWebAppData` из `window.location.hash` и `sessionStorage`, чтобы `initData` не терялся при особенностях Android/iOS WebView.
-  3. Сохранить 100% обратную совместимость: вход по коду доступа в обычном браузере должен продолжать работать, а серверная HMAC-SHA256 проверка в `web/auth.py` не должна ослабляться.
+  1. Вынести `getTelegramInitData()` из `web/static/app.js` в отдельный модуль `web/static/js/telegram_init.js`.
+  2. Вернуть количество строк в `web/static/app.js` строго ниже `1200` (без изменения порогов в существующих тестах и без минификации кода в одну строку).
+  3. Сохранить полную работоспособность локального `telegram-web-app.js` и резервного чтения `initData` во всех модулях (`app.js`, `live_sse.js`, `onboarding.js`).
 
 ---
 
 ## 2. КОНФИГУРАЦИЯ
 
-- Новые переменные окружения в `.env` не требуются.
-- Локальный файл SDK: `web/static/js/telegram-web-app.js` (скачать актуальную официальную версию с `https://telegram.org/js/telegram-web-app.js`).
-- Подключение в `web/static/index.html` должно использовать точно такой же префикс пути и механизм версионирования/cache-busting (например, `?v=...` или шаблонный плейсхолдер), который уже применяется для остальных локальных скриптов в `web/static/index.html` (проверить перед правкой).
-- Серверные настройки CSP / Nginx (если есть в репозитории) не должны блокировать загрузку локального `web/static/js/telegram-web-app.js`.
+- Новые переменные окружения не требуются.
+- Новый JS-модуль: `web/static/js/telegram_init.js`.
+- Подключение в `web/static/index.html` с тем же префиксом пути и параметром версионирования (`?v=...`), что и у `js/telegram-web-app.js` и других локальных модулей (проверить совместимость с `core/version.py` и `scripts/bump_version.py`, если они сканируют `web/static/js/`).
+- Пороги `< 1200` в `tests/test_phase2d_frontend_modules.py` и `tests/test_versioning.py` **не менять**.
 
 ---
 
 ## 3. ЛОГИКА / АРХИТЕКТУРА
 
-### 3.1. Локальный хостинг `telegram-web-app.js`
+### 3.1. Создание модуля `web/static/js/telegram_init.js`
 
-1. Скачать официальный скрипт `https://telegram.org/js/telegram-web-app.js` и сохранить его в `web/static/js/telegram-web-app.js`.
-   - Проверить, что файл скачался полностью (не HTML-заглушка и не пустой файл), содержит инициализацию `window.Telegram` и `WebApp`.
-2. В `web/static/index.html` заменить внешнее подключение:
-   ```html
-   <script src="[https://telegram.org/js/telegram-web-app.js](https://telegram.org/js/telegram-web-app.js)"></script>
-   ```
-   на локальное подключение `web/static/js/telegram-web-app.js` (с тем же префиксом пути и параметром версии, как у соседних `<script>` тегов в `web/static/index.html`), расположив его строго до `app.js` и всех остальных модулей, использующих `window.Telegram.WebApp`.
-   - Не оставлять синхронный `<script src="https://telegram.org/js/telegram-web-app.js">`, так как при блокировке домена он подвешивает загрузку всего WebView.
-
-### 3.2. Единый хелпер `getTelegramInitData()` на фронтенде
-
-1. В `web/static/app.js` (до `getAuthHeaders()`) реализовать и экспортировать в `window` функцию `getTelegramInitData()`:
+1. Создать файл `web/static/js/telegram_init.js` и перенести в него функцию `getTelegramInitData()` из `web/static/app.js` с экспортом в `window`:
    ```javascript
    function getTelegramInitData() {
      try {
@@ -71,55 +62,57 @@
 
      return "";
    }
+
    window.getTelegramInitData = getTelegramInitData;
    ```
-2. Обновить использование `initData` в следующих файлах, чтобы везде использовался `getTelegramInitData()` (с безопасным fallback на `window.Telegram?.WebApp?.initData`, если файл грузится изолированно):
-   - `web/static/app.js`:
-     - в `getAuthHeaders()` заменить `const tgInitData = tg?.initData;` на `const tgInitData = getTelegramInitData();`
-     - в `apiFetch()` заменить `const hasTgInit = Boolean(window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.initData);` на `const hasTgInit = Boolean(getTelegramInitData());`
-   - `web/static/js/live_sse.js`:
-     - в `buildStreamUrl()` заменить проверку `hasTgInit` на `Boolean(typeof window.getTelegramInitData === "function" ? window.getTelegramInitData() : (window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.initData))`
-   - `web/static/js/onboarding.js`:
-     - в местах чтения `window.Telegram.WebApp.initData` (строки ~22 и ~1025 - сверить актуальные номера строк) использовать `typeof window.getTelegramInitData === "function" ? window.getTelegramInitData() : (window.Telegram && window.Telegram.WebApp ? window.Telegram.WebApp.initData : "")`.
 
-### 3.3. Ограничения и безопасность
+### 3.2. Подключение в `web/static/index.html`
 
-- **Не менять** логику валидации HMAC-SHA256, проверки `auth_date` и прав доступа в `web/auth.py`.
-- **Не менять** логику модалки `auth-modal` при реальном отсутствии `initData` (вход из обычного браузера по коду доступа должен работать как раньше).
-- Если в проекте используется `scripts/bump_version.py` или централизованное обновление `?v=` статики, убедиться, что новая строка `<script>` в `web/static/index.html` корректно с ним совместима.
+1. В `web/static/index.html` подключить `js/telegram_init.js` сразу после `js/telegram-web-app.js` и строго до `app.js`, `live_sse.js` и `onboarding.js`:
+   ```html
+   <script src="js/telegram-web-app.js?v=20261207_03"></script>
+   <script src="js/telegram_init.js?v=20261207_03"></script>
+   ```
+   (использовать актуальное значение `?v=...`, которое сейчас стоит у `js/telegram-web-app.js` в `web/static/index.html`).
+
+### 3.3. Очистка `web/static/app.js`
+
+1. Удалить определение `function getTelegramInitData()` и строку `window.getTelegramInitData = getTelegramInitData;` из `web/static/app.js`.
+2. В `getAuthHeaders()` и `apiFetch()` в `web/static/app.js` оставить вызов через безопасный fallback на `window.getTelegramInitData`:
+   ```javascript
+   const tgInitData = typeof window.getTelegramInitData === "function" ? window.getTelegramInitData() : (tg?.initData || "");
+   ```
+   и в `apiFetch()`:
+   ```javascript
+   const hasTgInit = Boolean(typeof window.getTelegramInitData === "function" ? window.getTelegramInitData() : (window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.initData));
+   ```
+3. Проверить, что общее число строк `web/static/app.js` стало строго меньше `1200`.
+4. Проверить `web/static/js/live_sse.js` и `web/static/js/onboarding.js` - они уже вызывают `window.getTelegramInitData()`, дополнительных правок там не требуется (убедиться, что ничего не сломалось).
 
 ---
 
 ## 4. ТЕСТИРОВАНИЕ
 
-Создать новый тест-файл `tests/test_telegram_webapp_sdk_local.py` (либо дополнить профильный тестовый модуль в `tests/`), покрывающий следующие проверки:
-
-1. **Наличие и валидность локального SDK:**
-   - Файл `web/static/js/telegram-web-app.js` существует, имеет размер > 10 КБ и содержит маркеры официального Telegram WebApp SDK (`Telegram`, `WebApp`, `tgWebAppData`).
-2. **Подключение в `web/static/index.html`:**
-   - В `web/static/index.html` отсутствует внешняя ссылка `https://telegram.org/js/telegram-web-app.js`.
-   - В `web/static/index.html` присутствует локальное подключение `telegram-web-app.js`, и оно стоит в документе раньше подключения `app.js`.
-3. **Наличие и использование `getTelegramInitData()`:**
-   - В `web/static/app.js` объявлена `function getTelegramInitData()` и присваивание `window.getTelegramInitData = getTelegramInitData`.
-   - В `web/static/app.js` (`getAuthHeaders`, `apiFetch`), `web/static/js/live_sse.js` (`buildStreamUrl`) и `web/static/js/onboarding.js` используется `getTelegramInitData`.
-4. **Проверка синтаксиса JS (если доступен `node`):**
-   - Проверить через `node --check` файлы `web/static/app.js`, `web/static/js/live_sse.js`, `web/static/js/onboarding.js`, `web/static/js/telegram-web-app.js`.
-5. **Регрессия авторизации:**
-   - Запустить существующие тесты авторизации и фронтенда/безопасности в `tests/`.
+1. Обновить `tests/test_telegram_webapp_sdk_local.py`:
+   - Проверять существование `web/static/js/telegram_init.js`, объявление `function getTelegramInitData()` и экспорт `window.getTelegramInitData = getTelegramInitData` в `telegram_init.js`.
+   - Проверять в `web/static/index.html` порядок загрузки скриптов: `telegram-web-app.js` -> `telegram_init.js` -> `app.js`.
+   - Runtime-тест fallback-цепочки `getTelegramInitData()` в `node` запускать против `web/static/js/telegram_init.js`.
+   - Проверять синтаксис `web/static/js/telegram_init.js` и `web/static/app.js` через `node --check`.
+2. Убедиться, что оба ранее упавших CI-теста проходят без изменения их исходного кода:
+   - `tests/test_phase2d_frontend_modules.py::test_phase2d_module_files_and_line_budget`
+   - `tests/test_versioning.py::test_index_and_version_no_store_cache_headers_and_stable_hash`
 
 ---
 
 ## 5. ПОРЯДОК РЕАЛИЗАЦИИ ДЛЯ АГЕНТА
 
-- [ ] Проверить в `web/static/index.html` текущую схему путей и версионирования (`?v=`) для локальных JS-файлов в `web/static/js/`.
-- [ ] Скачать актуальный официальный `https://telegram.org/js/telegram-web-app.js` в `web/static/js/telegram-web-app.js` и проверить его содержимое.
-- [ ] Заменить внешнее подключение `https://telegram.org/js/telegram-web-app.js` в `web/static/index.html` на локальный `telegram-web-app.js` с сохранением порядка загрузки до `app.js`.
-- [ ] Добавить `getTelegramInitData()` в `web/static/app.js` и подключить ее в `getAuthHeaders()`, `apiFetch()`, `web/static/js/live_sse.js` и `web/static/js/onboarding.js`.
-- [ ] Проверить JS-синтаксис измененных файлов (если в окружении установлен `node`).
-- [ ] Написать тесты в `tests/test_telegram_webapp_sdk_local.py`.
-- [ ] Запустить тесты и убедиться, что все проверки проходят без регрессий:
+- [ ] Создать `web/static/js/telegram_init.js` с функцией `getTelegramInitData()` и экспортом `window.getTelegramInitData`.
+- [ ] Подключить `js/telegram_init.js` в `web/static/index.html` сразу после `js/telegram-web-app.js` и до `app.js`.
+- [ ] Удалить определение `getTelegramInitData()` из `web/static/app.js` и убедиться, что файл содержит `< 1200` строк.
+- [ ] Обновить `tests/test_telegram_webapp_sdk_local.py` под новый модуль `web/static/js/telegram_init.js`.
+- [ ] Проверить синтаксис `node --check` для `web/static/js/telegram_init.js`, `web/static/app.js`, `web/static/js/live_sse.js`, `web/static/js/onboarding.js`.
+- [ ] Запустить тесты и убедиться, что все проверки проходят:
 
 ```bash
-pytest tests/test_telegram_webapp_sdk_local.py -v
-pytest tests/ -k "auth or security or static or web" -v
+python -m pytest tests/test_telegram_webapp_sdk_local.py tests/test_phase2d_frontend_modules.py tests/test_versioning.py -v
 ```
