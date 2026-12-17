@@ -1,80 +1,93 @@
-# ТЕХНИЧЕСКОЕ ЗАДАНИЕ: ОБНОВЛЕНИЕ УСТАРЕВШИХ ТЕСТОВ ПОД НОВЫЕ КОНТРАКТЫ СПРИНТА 1 (ИЗОЛЯЦИЯ 404-КУЛДАУНА И СБРОС КД РУКОПАШКИ)
+# ТЕХНИЧЕСКОЕ ЗАДАНИЕ: СРОЧНОЕ ВОССТАНОВЛЕНИЕ СКРОЛЛА ОСНОВНОЙ СТРАНИЦЫ И УПРОЩЕНИЕ БЛОКИРОВКИ ФОНА ПОД МОДАЛКАМИ
 
-Ты выступаешь в роли Senior Python / Pytest Backend Engineer. Твоя задача - актуализировать два устаревших теста, упавших в CI после внедрения Спринта 1, приведя их в соответствие с новыми контрактами multi-tenant изоляции (`AUD-34-02`) и сброса КД рукопашки между боями (`AUD-31-02`), а также подтвердить прохождение всех трех ранее упавших в CI тестов.
+Ты выступаешь в роли Senior Frontend / Mobile WebView Engineer (Vanilla JS / CSS / Telegram Mini Apps). Твоя задача - срочно исправить критический регресс, из-за которого после добавления `web/static/js/modal_scroll_lock.js` полностью пропал скролл на всех основных страницах Mini App даже без открытых модальных окон, убрать переусложненную логику и оставить максимально простой, надежный и физически неспособный сломать основную страницу механизм.
 
 ---
 
 ## 1. ЦЕЛЬ И БИЗНЕС-ТРЕБОВАНИЯ
 
-- **Контекст:** В полном прогоне CI (`892` теста) упали 3 теста:
-  1. `tests/test_web_api.py::test_friends_summary_deltas_and_conversion` - уже исправлен в предыдущем коммите (требуется только контрольная проверка).
-  2. `tests/test_db_pool_and_background_fixes.py::test_discovery_global_404_cooldown_shared_across_accounts` - проверяет старое поведение, где `404` на `/api/dungeons/guild-damage` у аккаунта `1` ставил глобальный кулдаун на аккаунт `2`. В Спринте 1 (`AUD-34-02`) кулдаун осознанно изолирован строго по `account_id`.
-  3. `tests/test_stability_block2.py::test_melee_server_cooldown_and_insufficient_weapon_stops_repeats` (строка 134) - проверяет старое поведение, где КД рукопашки `kneeEar` с первого боя (`s_cd_1`) переносился на новый бой (`s_cd_2`). По новому железному правилу Спринта 1 (`AUD-31-02`) КД рукопашки сбрасывается при смене/завершении боя.
-- **Цель:**
-  1. Обновить оба устаревших теста под актуальные контракты Спринта 1 без отката продакшен-исправлений.
-  2. Подтвердить прохождение всех трех ранее упавших в CI тестов и сопутствующих регрессий.
+- **Критическая проблема в продакшене:** После последнего релиза у пользователей полностью перестал работать скролл на всех основных страницах приложения, даже когда ни одно модальное окно не открыто.
+- **Наиболее вероятная корневая причина (обязательно проверить в коде):**
+  - В `web/static/js/modal_scroll_lock.js` реализована переусложненная схема с `body.style.position = "fixed"`, `html.modal-open { overflow: hidden !important }` и глобальным перехватом `document.addEventListener("touchmove", ..., { passive: false })`.
+  - При старте страницы какой-то из скрытых элементов в `web/static/index.html` (скрытый через `opacity: 0` / `visibility: hidden` / `pointer-events: none` или класс, а не `display: none`, либо имеющий `display: flex` по умолчанию в `styles.css`) ошибочно определяется как «открытая модалка». В итоге `modal-open` и глобальный блок `touchmove` вешаются сразу при загрузке и намертво замораживают всю страницу.
+- **Простое и единственно правильное требование:**
+  1. Когда **нет** реально видимого модального окна - скролл основной страницы должен работать на 100% нативно, без `position: fixed` на `body` и без каких-либо глобальных перехватчиков `touchmove` на `document`.
+  2. Когда **есть** реально видимое модальное окно поверх - пользователь взаимодействует только с ним (скроллит список внутри модалки, а при касании темной подложки/шапки/футера модалки основная страница на фоне не прокручивается).
+  3. Сохранить рабочие фиксы прошлого релиза для Android WebView (`vh`-fallback перед `dvh`, `min-height: 0`, сброс `scrollTop = 0` в меню боссов, кастомный чекбокс `.boss-queue-toggle`) и бюджет строк `web/static/app.js` (`< 1200` строк).
 
 ---
 
 ## 2. КОНФИГУРАЦИЯ
 
 - Изменяемые файлы:
-  - `tests/test_db_pool_and_background_fixes.py`
-  - `tests/test_stability_block2.py`
-- Запрещено:
-  - Откатывать или ослаблять исправления Спринта 1 в `client/api/raids.py`, `workers/boss/melee.py`, `web/deps.py`.
-  - Изменять `web/static/app.js` и каталог `storage/`.
-  - Пропускать или отключать тесты через `skip` / `xfail`.
+  - `web/static/js/modal_scroll_lock.js`
+  - `web/static/styles.css` (и `web/static/theme_concrete_copper.css`, если затронуто)
+  - `tests/test_modal_scroll_and_webview_compat.py`
+  - `RELEASE_NOTES.md` (`<!-- bump: patch -->`)
+- Ограничения:
+  - Не трогать `web/static/app.js` (бюджет `< 1200` строк) и каталог `storage/`.
+  - Не откатывать фиксы `max-height: 88vh; max-height: 88dvh;`, `.boss-queue-toggle` и `scrollTop = 0` в `boss_menu_presets.js`.
 
 ---
 
 ## 3. ЛОГИКА / АРХИТЕКТУРА
 
-### 3.1. Обновление `tests/test_db_pool_and_background_fixes.py`
+### 3.1. Диагностика конкретной причины блокировки
 
-1. В тесте `test_discovery_global_404_cooldown_shared_across_accounts` (около строки 225-240):
-   - Обновить docstring и проверки под per-account изоляцию (`AUD-34-02`):
-     - после `_handle_dungeon_endpoint_error(api1, "guild_damage", err_404)` проверять:
-       - `assert _is_dungeon_endpoint_on_cooldown(api1, "guild_damage") is True`
-       - `assert _is_dungeon_endpoint_on_cooldown(api2, "guild_damage") is False` (404 у аккаунта `1` не должен блокировать аккаунт `2`).
-   - Убедиться, что `_DUNGEON_ENDPOINT_COOLDOWNS.clear()` выполняется в `try ... finally`, чтобы тест не оставлял мусор для соседних тестов.
+1. Проверить в `web/static/index.html` и `web/static/styles.css` **все** элементы, которые попадают под селекторы в `web/static/js/modal_scroll_lock.js` (`.modal-overlay`, `#terms-modal-overlay` и др.):
+   - Найти конкретный элемент, который при обычной загрузке страницы без открытых модалок прошел проверку `isOpen` в `modal_scroll_lock.js`, и зафиксировать его `id` / `class` и CSS-свойства в отчете.
 
-### 3.2. Обновление `tests/test_stability_block2.py`
+### 3.2. Максимально простое и надежное решение в `web/static/js/modal_scroll_lock.js`
 
-1. В тесте `test_melee_server_cooldown_and_insufficient_weapon_stops_repeats` (около строки 125-145):
-   - Сохранить проверку внутри одного боя `s_cd_1`:
-     - первый вызов `trigger_auto_melee(bootstrap=bs, config=cfg)` бьет `kneeEar` и фиксирует серверный КД;
-     - второй вызов для того же `bs` (`s_cd_1`) блокируется локальным КД: `assert hit_calls == ["kneeEar"]`.
-   - Обновить проверку при переходе к новому бою `bs2` (`sessionId="s_cd_2"`):
-     - в новом бою КД от `s_cd_1` не должен блокировать первый удар: после `await w.trigger_auto_melee(bootstrap=bs2, config=cfg)` проверять `assert hit_calls == ["kneeEar", "kneeEar"]`;
-     - повторный вызов в рамках того же `bs2` (`s_cd_2`) снова должен блокироваться новым КД: `await w.trigger_auto_melee(bootstrap=bs2, config=cfg)` -> `assert hit_calls == ["kneeEar", "kneeEar"]`.
-   - Убедиться, что `_MELEE_COOLDOWN_BY_ACCOUNT.clear()` выполняется и в `finally` блока теста.
-
-### 3.3. Контроль `tests/test_web_api.py`
-
-1. Проверить, что `tests/test_web_api.py::test_friends_summary_deltas_and_conversion` проходит без дополнительных правок. Если обнаружится остаточная проблема с кэшем - устранить ее без нарушения multi-tenant изоляции в `web/deps.py`.
+1. **Убрать все хрупкие хаки:**
+   - **Полностью удалить** выставление `body.style.position = "fixed"`, `body.style.top = ...` и `window.scrollTo(...)` - в Telegram WebView это ломает скролл и viewport.
+   - **Полностью удалить** глобальный `document.addEventListener("touchmove", ..., { passive: false })` - перехват жестов на уровне `document` не должен существовать, чтобы при отсутствии открытой модалки основную страницу было физически невозможно заблокировать.
+2. **Строгая проверка реальной видимости модального оверлея (`isOverlayTrulyVisible(el)`):**
+   - Элемент считается открытой модалкой **только** если выполнены **все** условия одновременно:
+     - `el` не имеет атрибута `hidden` и класса `hidden`;
+     - `getComputedStyle(el)`:
+       - `display !== "none"`
+       - `visibility !== "hidden"` и `visibility !== "collapse"`
+       - `pointerEvents !== "none"`
+       - `parseFloat(opacity || "1") > 0.05`
+     - `el.getBoundingClientRect()` имеет `width > 0 && height > 0`.
+3. **Изолированная блокировка прокрутки фона (только пока модалка реально видна):**
+   - **CSS-уровень:** добавлять класс `modal-open` на `html` и `body` (`overflow: hidden !important; overscroll-behavior: none !important;`) **только** когда `getVisibleOverlays().length > 0`. Как только видимых оверлеев `0` - гарантированно снимать `modal-open`.
+   - **Уровень самого оверлея (а не `document`):** вешать обработчик `touchmove` (`{ passive: false }`) и `wheel` (`{ passive: false }`) **непосредственно на сами элементы оверлеев** (`.modal-overlay`, `#terms-modal-overlay`):
+     - Если жест/колесико происходит **внутри** прокручиваемого контейнера модалки (элемент внутри этого оверлея, у которого `overflow-y: auto|scroll` и `scrollHeight > clientHeight`) - **не вызывать `preventDefault()`** (разрешить штатный скролл списка внутри модалки).
+     - Если жест/колесико происходит на темной подложке оверлея, шапке или футере модалки (вне прокручиваемого списка) - вызывать `e.preventDefault()`, чтобы фон под модалкой не двигался.
+     - Когда модалка закрыта (`display: none` или `pointer-events: none`), ее элемент физически не получает никаких событий `touchmove`/`wheel`, поэтому скролл основной страницы **ни при каких условиях не может быть заблокирован**.
 
 ---
 
 ## 4. ТЕСТИРОВАНИЕ
 
-Выполнить прогон всех трех ранее упавших тестов вместе в одном процессе, а также ключевых сьютов Спринта 1 и фронтенда:
+Обновить `tests/test_modal_scroll_and_webview_compat.py`, добавив критическую регрессионную проверку на реальной разметке:
 
-1. Совместный прогон трех ранее упавших в CI тестов (`0 failed`).
-2. Прогон `tests/test_sprint1_stability_and_isolation.py`, `tests/test_modal_scroll_and_webview_compat.py`, `tests/test_phase2d_frontend_modules.py`, `tests/test_versioning.py` (`0 failed`).
-3. Прогон полных файлов `tests/test_db_pool_and_background_fixes.py` и `tests/test_stability_block2.py` (`0 failed`).
+1. **Тест стартового состояния реального `index.html` + `styles.css`:**
+   - Прочитать реальные элементы-оверлеи из `web/static/index.html` и их дефолтные правила из `web/static/styles.css`.
+   - Проверить, что при загрузке страницы без открытых модалок `modal_scroll_lock.js` находит **ровно 0 открытых модалок**, НЕ добавляет класс `modal-open` на `html`/`body` и НЕ выставляет `body.style.position = "fixed"`.
+2. **Тест реального открытия и закрытия модалки:**
+   - Оверлей со стилем `display: flex; opacity: 0; pointer-events: none` (скрытый через opacity/pointer-events) НЕ активирует `modal-open`.
+   - Реально видимый оверлей (`display: flex; opacity: 1; visibility: visible; pointer-events: auto; rect > 0`) активирует `modal-open`, блокирует `touchmove` на своей подложке, разрешает `touchmove` внутри прокручиваемого списка и полностью снимает `modal-open` после закрытия.
+3. **Отсутствие опасных паттернов:**
+   - В `web/static/js/modal_scroll_lock.js` нет `document.addEventListener("touchmove"` и нет `body.style.position = "fixed"`.
+4. **Синтаксис и бюджет строк:**
+   - `node --check` и тесты модульности/версионирования проходят на 100%.
 
 ---
 
 ## 5. ПОРЯДОК РЕАЛИЗАЦИИ ДЛЯ АГЕНТА
 
-- [ ] Открыть `tests/test_db_pool_and_background_fixes.py` и обновить `test_discovery_global_404_cooldown_shared_across_accounts` под per-account изоляцию 404-кулдауна (с очисткой в `finally`).
-- [ ] Открыть `tests/test_stability_block2.py` и обновить `test_melee_server_cooldown_and_insufficient_weapon_stops_repeats` под сброс КД рукопашки при смене боя `s_cd_1 -> s_cd_2` и повторную блокировку внутри `s_cd_2` (с очисткой в `finally`).
-- [ ] Запустить контрольные тесты и убедиться, что все проверки зеленые:
+- [ ] Найти в `web/static/index.html`, `web/static/styles.css` и `web/static/js/modal_scroll_lock.js` конкретный элемент, который ложно сработал как открытая модалка на старте, и указать его в отчете.
+- [ ] Переписать `web/static/js/modal_scroll_lock.js` по простой и надежной схеме из раздела `3.2` (без `position: fixed` на `body`, без `document`-слушателя `touchmove`, со строгой проверкой видимости и обработчиками только на самих оверлеях).
+- [ ] Проверить `web/static/styles.css` на отсутствие правил, блокирующих скролл основной страницы без класса `modal-open`.
+- [ ] Обновить `tests/test_modal_scroll_and_webview_compat.py` и `RELEASE_NOTES.md` (`<!-- bump: patch -->`).
+- [ ] Запустить проверки:
 
 ```bash
-python -m pytest tests/test_db_pool_and_background_fixes.py tests/test_stability_block2.py tests/test_web_api.py::test_friends_summary_deltas_and_conversion -v
-python -m pytest tests/test_sprint1_stability_and_isolation.py tests/test_modal_scroll_and_webview_compat.py tests/test_phase2d_frontend_modules.py tests/test_versioning.py -q
+node --check web/static/js/modal_scroll_lock.js web/static/js/boss_menu_presets.js web/static/app.js
+python -m pytest tests/test_modal_scroll_and_webview_compat.py tests/test_phase2d_frontend_modules.py tests/test_versioning.py -v
 ```
 
-- [ ] Очистить временные кэши (`.pytest_cache`, `__pycache__`) и проверить `git status -s` (убедиться, что изменены только нужные тестовые файлы, а `storage/` не затронута).
+- [ ] Очистить временные кэши (`.pytest_cache`, `__pycache__`) и проверить `git status -s` (убедиться, что `storage/` и `web/static/app.js` не затронуты).
