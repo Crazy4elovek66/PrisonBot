@@ -108,7 +108,8 @@ def test_deploy_workflow_fast_frontend_and_xdist_pg_tuning():
     data = yaml.safe_load(raw)
     test_job = data["jobs"]["test"]
     pg_opts = str(test_job["services"]["postgres"].get("options") or "")
-    assert "--tmpfs /var/lib/postgresql/data" in pg_opts
+    assert "pg_isready" in pg_opts
+    assert "--tmpfs" not in pg_opts
     assert "dorny/paths-filter@v3" in raw
     assert "synchronous_commit = off" in raw
     assert "pytest -n auto -q tests/" in raw
