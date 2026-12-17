@@ -892,7 +892,7 @@ def create_app() -> FastAPI:
             if idx > 0:
                 fwd_prefix = raw_path[:idx].rstrip("/")
         content = base_content.replace("__ADMIN_PREFIX__", fwd_prefix)
-        return HTMLResponse(content=content, headers=dict(_NO_STORE_HTML_HEADERS))
+        return HTMLResponse(content=content, headers={"Cache-Control": "no-store"})
 
     app.mount("/static", StaticFiles(directory=str(static_dir)), name="static_assets")
     app.mount("/", StaticFiles(directory=str(static_dir), html=True), name="static_root")
