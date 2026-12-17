@@ -2140,6 +2140,9 @@ async def test_friends_summary_deltas_and_conversion(web_setup):
             ))
         await session.commit()
 
+    from web.routes import _flight_cache
+    _flight_cache.invalidate("friends", account_id=1)
+
     resp = await client.get("/api/v1/friends/summary", headers=headers)
     assert resp.status_code == 200
     data = resp.json()

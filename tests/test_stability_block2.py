@@ -128,10 +128,12 @@ async def test_melee_server_cooldown_and_insufficient_weapon_stops_repeats():
         await w.trigger_auto_melee(bootstrap=bs, config=cfg)
         assert hit_calls == ["kneeEar"]  # 2nd cycle blocked by parsed server cooldown
 
-        # Also test across new fight sessionId: cooldown still blocks
+        # При смене боя (s_cd_1 -> s_cd_2) старый КД сбрасывается, а повторный вызов внутри s_cd_2 снова блокируется новым КД
         bs2 = {"state": "active", "session": {"sessionId": "s_cd_2", "bossId": 2, "currentHp": 10000}}
         await w.trigger_auto_melee(bootstrap=bs2, config=cfg)
-        assert hit_calls == ["kneeEar"]
+        assert hit_calls == ["kneeEar", "kneeEar"]
+        await w.trigger_auto_melee(bootstrap=bs2, config=cfg)
+        assert hit_calls == ["kneeEar", "kneeEar"]
     finally:
         _MELEE_COOLDOWN_BY_ACCOUNT.clear()
         await dispose_test_pg_engine(eng)

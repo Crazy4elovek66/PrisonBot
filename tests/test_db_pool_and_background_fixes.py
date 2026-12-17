@@ -223,20 +223,22 @@ async def test_catalog_sync_clothing_zones_1_to_8(tmp_path):
 
 
 def test_discovery_global_404_cooldown_shared_across_accounts():
-    """404 на /api/dungeons/guild-damage ставит глобальный кулдаун: второй аккаунт не делает повторный запрос."""
+    """404 на /api/dungeons/guild-damage изолирован по account_id: 404 у аккаунта 1 не блокирует аккаунт 2."""
     from client.api.raids import _DUNGEON_ENDPOINT_COOLDOWNS, _handle_dungeon_endpoint_error, _is_dungeon_endpoint_on_cooldown
 
     _DUNGEON_ENDPOINT_COOLDOWNS.clear()
-    api1 = SimpleNamespace(http=SimpleNamespace(auth_provider=SimpleNamespace(account_id=1)))
-    api2 = SimpleNamespace(http=SimpleNamespace(auth_provider=SimpleNamespace(account_id=2)))
+    try:
+        api1 = SimpleNamespace(http=SimpleNamespace(auth_provider=SimpleNamespace(account_id=1)))
+        api2 = SimpleNamespace(http=SimpleNamespace(auth_provider=SimpleNamespace(account_id=2)))
 
-    req = httpx.Request("GET", "https://oldprison-prod.luckygem.online/api/dungeons/guild-damage")
-    err_404 = httpx.HTTPStatusError("404 Not Found", request=req, response=httpx.Response(404, request=req))
+        req = httpx.Request("GET", "https://oldprison-prod.luckygem.online/api/dungeons/guild-damage")
+        err_404 = httpx.HTTPStatusError("404 Not Found", request=req, response=httpx.Response(404, request=req))
 
-    _handle_dungeon_endpoint_error(api1, "guild_damage", err_404)
-    assert _is_dungeon_endpoint_on_cooldown(api1, "guild_damage") is True
-    assert _is_dungeon_endpoint_on_cooldown(api2, "guild_damage") is True
-    _DUNGEON_ENDPOINT_COOLDOWNS.clear()
+        _handle_dungeon_endpoint_error(api1, "guild_damage", err_404)
+        assert _is_dungeon_endpoint_on_cooldown(api1, "guild_damage") is True
+        assert _is_dungeon_endpoint_on_cooldown(api2, "guild_damage") is False
+    finally:
+        _DUNGEON_ENDPOINT_COOLDOWNS.clear()
 
 
 def test_http_traffic_telemetry_section11_preserved_and_scheduler_noise_suppressed():
