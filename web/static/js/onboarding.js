@@ -44,6 +44,7 @@ async function _obRequest(path, options) {
   if (!resp.ok) {
     const msg = (data && (data.detail || data.message || data.error)) || `Ошибка сервера (${resp.status})`;
     const err = new Error(msg);
+    err.status = resp.status;
     if (data && data.flood_wait_sec != null) err.floodWaitSec = Number(data.flood_wait_sec);
     if (data && data.code) err.code = data.code;
     throw err;
@@ -1065,6 +1066,13 @@ async function checkOnboardingGate(options) {
     return { allowed: false, me };
   } catch (e) {
     _obClearLocalAccountCaches();
+    const errMsg = String((e && e.message) || "");
+    const isAuthErr = e && (e.status === 401 || e.status === 403);
+    const isUnregistered = errMsg.includes("account_deleted_or_unregistered");
+    if (isAuthErr && !isUnregistered && typeof window.showAuthRecoveryModal === "function" && typeof window.isTelegramMiniAppContext === "function" && window.isTelegramMiniAppContext()) {
+      window.showAuthRecoveryModal({ inTelegram: true });
+      return { allowed: false };
+    }
     renderOnboardingGate({ registered: false, status: "pending_auth", slots: {} }, false);
     return { allowed: false };
   }

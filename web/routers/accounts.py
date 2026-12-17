@@ -50,27 +50,56 @@ async def _require_account_caller(
     x_telegram_init_data: Optional[str],
     x_admin_token: Optional[str],
 ) -> AuthPrincipal:
+    from web.auth import _log_auth_failure, _verify_init_data_hmac_and_date_with_reason
+
     if x_admin_token:
         if not is_admin_token_allowed():
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Forbidden: Admin access disabled with insecure default token",
-            )
-        if settings.WEB_ADMIN_TOKEN and hmac.compare_digest(x_admin_token, settings.WEB_ADMIN_TOKEN):
+            if not x_telegram_init_data:
+                _log_auth_failure(request, status.HTTP_403_FORBIDDEN, "invalid_admin_token")
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Forbidden: Admin access disabled with insecure default token",
+                )
+        elif settings.WEB_ADMIN_TOKEN and hmac.compare_digest(x_admin_token, settings.WEB_ADMIN_TOKEN):
             principal = await resolve_auth_principal(request=request, x_admin_token=x_admin_token)
             if principal is not None:
                 return principal
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Unauthorized: Invalid admin token")
+        if not x_telegram_init_data:
+            _log_auth_failure(request, status.HTTP_401_UNAUTHORIZED, "invalid_admin_token")
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Unauthorized: Invalid admin token")
 
     if x_telegram_init_data:
         principal = await resolve_auth_principal(request=request, x_telegram_init_data=x_telegram_init_data)
         if principal is None:
+            _, reason, tg_id_hint, age_sec = _verify_init_data_hmac_and_date_with_reason(
+                x_telegram_init_data, settings.TG_BOT_TOKEN
+            )
+            if reason in ("expired_auth_date", "future_auth_date"):
+                _log_auth_failure(
+                    request,
+                    status.HTTP_401_UNAUTHORIZED,
+                    reason,
+                    tg_id=tg_id_hint,
+                    auth_date_age_sec=age_sec,
+                )
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    detail=f"Unauthorized: {reason}",
+                )
+            _log_auth_failure(
+                request,
+                status.HTTP_403_FORBIDDEN,
+                reason if reason != "ok" else "bad_hmac",
+                tg_id=tg_id_hint,
+                auth_date_age_sec=age_sec,
+            )
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Forbidden: Invalid Telegram WebApp signature",
             )
         return principal
 
+    _log_auth_failure(request, status.HTTP_401_UNAUTHORIZED, "missing_init_data")
     raise HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
         detail="Unauthorized: Authentication required (X-Telegram-Init-Data or X-Admin-Token)",

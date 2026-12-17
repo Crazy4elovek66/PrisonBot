@@ -100,3 +100,53 @@ def test_get_telegram_init_data_runtime_fallbacks_in_node():
         check=False,
     )
     assert proc.returncode == 0, f"Node runtime fallback test failed: {proc.stderr or proc.stdout}"
+
+
+def test_telegram_init_data_persists_backup_and_detects_context():
+    if not shutil.which("node"):
+        pytest.skip("node binary not installed")
+
+    node_script = r"""
+    const fs = require("fs");
+    const assert = require("assert");
+    const code = fs.readFileSync("web/static/js/telegram_init.js", "utf8").replace(/\r\n/g, "\n");
+
+    const store = {};
+    const win = {
+      Telegram: { WebApp: { initData: "", platform: "ios" } },
+      location: { hash: "#tgWebAppData=query_id%3D1%26user%3D%257B%2522id%2522%253A123%257D%26auth_date%3D1700000000%26hash%3Dabc", search: "" },
+      sessionStorage: {
+        getItem: (k) => (Object.prototype.hasOwnProperty.call(store, k) ? store[k] : null),
+        setItem: (k, v) => { store[k] = String(v); },
+      },
+      navigator: { userAgent: "Mozilla/5.0 (iPhone)" },
+    };
+
+    const fn = new Function("window", "URLSearchParams", `${code}; return { init: window.getTelegramInitData(), isTg: window.isTelegramMiniAppContext() };`);
+    const res1 = fn(win, URLSearchParams);
+    assert.strictEqual(res1.isTg, true);
+    assert.ok(res1.init.includes("query_id=1"));
+    assert.strictEqual(store["__obwak_tg_init_data"], res1.init);
+
+    // После перезагрузки без хэша и без Telegram.WebApp.initData восстанавливается из __obwak_tg_init_data
+    win.location.hash = "#main";
+    const res2 = fn(win, URLSearchParams);
+    assert.strictEqual(res2.init, res1.init);
+    assert.strictEqual(res2.isTg, true);
+    """
+    proc = subprocess.run(
+        ["node"],
+        input=node_script,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert proc.returncode == 0, f"Node backup/context test failed: {proc.stderr or proc.stdout}"
+
+
+def test_profile_routine_preserves_hash_and_app_js_does_not_clobber_tg_hash():
+    pr_js = (STATIC_DIR / "js" / "profile_routine.js").read_text(encoding="utf-8")
+    app_js = (STATIC_DIR / "app.js").read_text(encoding="utf-8")
+    assert "nextUrl.hash = window.location.hash;" in pr_js
+    assert 'includes("tgWebAppData=")' in app_js

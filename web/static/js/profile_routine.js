@@ -472,10 +472,16 @@ async function applyUiUpdateNow() {
     console.debug("applyUiUpdateNow:", e);
   }
   try {
+    if (typeof window !== "undefined" && typeof window.getTelegramInitData === "function") {
+      window.getTelegramInitData();
+    }
     if (typeof window !== "undefined" && window.location && window.location.href) {
       const nextUrl = new URL(window.location.href);
       const bustVal = String(targetBuildId || Date.now());
       nextUrl.searchParams.set("_v", bustVal);
+      if (window.location.hash) {
+        nextUrl.hash = window.location.hash;
+      }
       window.location.replace(nextUrl.toString());
       return;
     }

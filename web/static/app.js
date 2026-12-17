@@ -557,7 +557,7 @@ async function apiFetch(endpoint, options = {}) {
       if (hasTgInit) {
         if (typeof _obClearLocalAccountCaches === "function") _obClearLocalAccountCaches();
         if (typeof checkOnboardingGate === "function") checkOnboardingGate();
-      } else { const modal = document.getElementById("auth-modal"); if (modal) modal.style.display = "flex"; }
+      } else if (typeof window.showAuthRecoveryModal === "function") { window.showAuthRecoveryModal(); } else { const modal = document.getElementById("auth-modal"); if (modal) modal.style.display = "flex"; }
       throw new Error("Unauthorized");
     }
 
@@ -867,7 +867,7 @@ function switchSection(secName) {
   try {
     document.documentElement.setAttribute("data-active-sec", secName);
     localStorage.setItem("prison_active_section", secName);
-    window.location.hash = secName;
+    if (!String(window.location.hash || "").includes("tgWebAppData=")) window.location.hash = secName;
   } catch (e) { }
 
   document.querySelectorAll(".drawer-item").forEach(item => {

@@ -374,6 +374,12 @@ const liveSyncClient = (() => {
           if (typeof checkOnboardingGate === "function") checkOnboardingGate();
           return "__ABORT_SSE__";
         }
+        if (typeof window.showAuthRecoveryModal === "function") {
+          started = false;
+          stopDeltaFallback();
+          window.showAuthRecoveryModal();
+          return "__ABORT_SSE__";
+        }
       }
       if (resp.ok) {
         const data = await resp.json();
@@ -633,8 +639,18 @@ window.addEventListener("DOMContentLoaded", async () => {
 
   // Quick health check
   measurePing();
-  await refreshState();
-  await loadProfile();
+  try {
+    await Promise.all([refreshState(), loadProfile()]);
+  } catch (startupErr) {
+    console.warn("Initial load failed:", startupErr);
+    const pingEl = document.getElementById("hud-ping");
+    if (pingEl && pingEl.textContent === "-- мс") {
+      pingEl.textContent = "Ошибка";
+    }
+    if (typeof showToast === "function") {
+      showToast("Не удалось загрузить данные. Попробуйте обновить приложение.", "error");
+    }
+  }
   loadKatalaStatus();
   if (typeof loadMenyalaState === "function") loadMenyalaState();
   if (typeof loadPokerState === "function") loadPokerState();

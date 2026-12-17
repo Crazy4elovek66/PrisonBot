@@ -369,6 +369,88 @@ def revoke_live_tickets_for_account(account_id: int) -> int:
     return len(to_del)
 
 
+def _extract_tg_id_hint(params: Dict[str, str]) -> Optional[int]:
+    try:
+        user_raw = params.get("user")
+        if not user_raw:
+            return None
+        user_data = json.loads(user_raw)
+        if isinstance(user_data, dict) and user_data.get("id") is not None:
+            uid = int(user_data["id"])
+            return uid if uid > 0 else None
+    except Exception:
+        return None
+    return None
+
+
+def _log_auth_failure(
+    request: Optional[Request],
+    status_code: int,
+    reason: str,
+    *,
+    tg_id: Optional[int] = None,
+    auth_date_age_sec: Optional[int] = None,
+) -> None:
+    path = str(getattr(getattr(request, "url", None), "path", "") or "-")
+    ua = ""
+    if request is not None:
+        ua = str(request.headers.get("user-agent") or "")[:120]
+    logger.warning(
+        "WebApp auth rejected: path=%s status=%s reason=%s tg_id=%s auth_date_age_sec=%s ua=%r",
+        path,
+        int(status_code),
+        reason,
+        tg_id if tg_id is not None else "-",
+        auth_date_age_sec if auth_date_age_sec is not None else "-",
+        ua,
+    )
+
+
+def _verify_init_data_hmac_and_date_with_reason(
+    init_data: str,
+    bot_token: str,
+    *,
+    max_age_sec: Optional[int] = None,
+    now_ts: Optional[int] = None,
+) -> Tuple[Optional[Tuple[Dict[str, str], int]], str, Optional[int], Optional[int]]:
+    if not init_data or not bot_token:
+        return None, "missing_init_data", None, None
+    try:
+        parsed = urllib.parse.parse_qsl(init_data, keep_blank_values=True)
+        params = dict(parsed)
+        tg_id_hint = _extract_tg_id_hint(params)
+        received_hash = params.pop("hash", None)
+        if not received_hash:
+            return None, "missing_hash", tg_id_hint, None
+
+        data_check_string = "\n".join(f"{k}={v}" for k, v in sorted(params.items()))
+        secret_key = hmac.new(b"WebAppData", bot_token.encode("utf-8"), hashlib.sha256).digest()
+        calculated_hash = hmac.new(secret_key, data_check_string.encode("utf-8"), hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(calculated_hash, received_hash):
+            return None, "bad_hmac", tg_id_hint, None
+
+        auth_date_raw = params.get("auth_date")
+        if not auth_date_raw:
+            return None, "missing_auth_date", tg_id_hint, None
+        try:
+            auth_date = int(auth_date_raw)
+        except (TypeError, ValueError):
+            return None, "bad_auth_date", tg_id_hint, None
+
+        effective_now = int(now_ts if now_ts is not None else time.time())
+        age_sec = effective_now - auth_date
+        effective_max_age = int(
+            max_age_sec if max_age_sec is not None else getattr(settings, "TG_INIT_DATA_MAX_AGE_SEC", 86400)
+        )
+        if auth_date > effective_now + 120:
+            return None, "future_auth_date", tg_id_hint, age_sec
+        if effective_max_age > 0 and age_sec > effective_max_age:
+            return None, "expired_auth_date", tg_id_hint, age_sec
+        return (params, auth_date), "ok", tg_id_hint, age_sec
+    except Exception:
+        return None, "malformed_init_data", None, None
+
+
 def _verify_init_data_hmac_and_date(
     init_data: str,
     bot_token: str,
@@ -376,40 +458,13 @@ def _verify_init_data_hmac_and_date(
     max_age_sec: Optional[int] = None,
     now_ts: Optional[int] = None,
 ) -> Optional[Tuple[Dict[str, str], int]]:
-    if not init_data or not bot_token:
-        return None
-    try:
-        parsed = urllib.parse.parse_qsl(init_data, keep_blank_values=True)
-        params = dict(parsed)
-        received_hash = params.pop("hash", None)
-        if not received_hash:
-            return None
-
-        data_check_string = "\n".join(f"{k}={v}" for k, v in sorted(params.items()))
-        secret_key = hmac.new(b"WebAppData", bot_token.encode("utf-8"), hashlib.sha256).digest()
-        calculated_hash = hmac.new(secret_key, data_check_string.encode("utf-8"), hashlib.sha256).hexdigest()
-        if not hmac.compare_digest(calculated_hash, received_hash):
-            return None
-
-        auth_date_raw = params.get("auth_date")
-        if not auth_date_raw:
-            return None
-        try:
-            auth_date = int(auth_date_raw)
-        except (TypeError, ValueError):
-            return None
-
-        effective_now = int(now_ts if now_ts is not None else time.time())
-        effective_max_age = int(
-            max_age_sec if max_age_sec is not None else getattr(settings, "TG_INIT_DATA_MAX_AGE_SEC", 86400)
-        )
-        if auth_date > effective_now + 60:
-            return None
-        if effective_max_age > 0 and (effective_now - auth_date) > effective_max_age:
-            return None
-        return params, auth_date
-    except Exception:
-        return None
+    verified, _, _, _ = _verify_init_data_hmac_and_date_with_reason(
+        init_data,
+        bot_token,
+        max_age_sec=max_age_sec,
+        now_ts=now_ts,
+    )
+    return verified
 
 
 def parse_telegram_init_data(
@@ -544,7 +599,8 @@ async def resolve_auth_principal(
                 role="superadmin",
                 tier="admin",
             )
-        return None
+        if not init_hdr:
+            return None
 
     if init_hdr:
         parsed = parse_telegram_init_data(init_hdr, settings.TG_BOT_TOKEN)
@@ -676,6 +732,28 @@ async def verify_admin(
                 x_admin_token=None,
             )
         if principal is None:
+            _, reason, tg_id_hint, age_sec = _verify_init_data_hmac_and_date_with_reason(
+                effective_init_data, settings.TG_BOT_TOKEN
+            )
+            if reason in ("expired_auth_date", "future_auth_date"):
+                _log_auth_failure(
+                    req_obj,
+                    status.HTTP_401_UNAUTHORIZED,
+                    reason,
+                    tg_id=tg_id_hint,
+                    auth_date_age_sec=age_sec,
+                )
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    detail=f"Unauthorized: {reason}",
+                )
+            _log_auth_failure(
+                req_obj,
+                status.HTTP_403_FORBIDDEN,
+                reason if reason != "ok" else "bad_hmac",
+                tg_id=tg_id_hint,
+                auth_date_age_sec=age_sec,
+            )
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Forbidden: Invalid Telegram WebApp signature or unauthorized user",
@@ -686,20 +764,24 @@ async def verify_admin(
             return True
         if principal.account_id is None:
             if int(getattr(settings, "ADMIN_TG_ID", 0) or 0) > 0:
+                _log_auth_failure(req_obj, status.HTTP_403_FORBIDDEN, "account_not_found", tg_id=principal.tg_id)
                 raise HTTPException(
                     status_code=status.HTTP_403_FORBIDDEN,
                     detail="Forbidden: Invalid Telegram WebApp signature or unauthorized user",
                 )
+            _log_auth_failure(req_obj, status.HTTP_401_UNAUTHORIZED, "account_not_found", tg_id=principal.tg_id)
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Unauthorized: account_deleted_or_unregistered",
             )
         if principal.account_status == "waitlisted":
+            _log_auth_failure(req_obj, status.HTTP_403_FORBIDDEN, "account_status_blocked", tg_id=principal.tg_id)
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Forbidden: account_waitlisted",
             )
         if principal.account_status == "suspended":
+            _log_auth_failure(req_obj, status.HTTP_403_FORBIDDEN, "account_status_blocked", tg_id=principal.tg_id)
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Forbidden: account_suspended",
@@ -708,17 +790,20 @@ async def verify_admin(
             if req_obj is not None:
                 req_obj.state.principal = principal
             return True
+        _log_auth_failure(req_obj, status.HTTP_403_FORBIDDEN, "account_status_blocked", tg_id=principal.tg_id)
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Forbidden: Account access restricted",
         )
 
     if effective_admin_token:
+        _log_auth_failure(req_obj, status.HTTP_401_UNAUTHORIZED, "invalid_admin_token")
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Unauthorized: Invalid admin token",
         )
 
+    _log_auth_failure(req_obj, status.HTTP_401_UNAUTHORIZED, "missing_init_data")
     raise HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
         detail="Unauthorized: Authentication required (X-Telegram-Init-Data or X-Admin-Token)",

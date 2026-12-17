@@ -1647,8 +1647,28 @@ document.getElementById("btn-save-token")?.addEventListener("click", () => {
 });
 
 document.getElementById("btn-logout-token")?.addEventListener("click", () => {
-  const modal = document.getElementById("auth-modal");
-  if (modal) modal.style.display = "flex";
+  if (typeof window.showAuthRecoveryModal === "function") {
+    window.showAuthRecoveryModal({ inTelegram: false });
+  } else {
+    const modal = document.getElementById("auth-modal");
+    if (modal) modal.style.display = "flex";
+  }
+});
+
+document.getElementById("btn-auth-modal-reload")?.addEventListener("click", () => {
+  if (typeof window.reloadMiniAppPreservingContext === "function") {
+    window.reloadMiniAppPreservingContext();
+  } else {
+    location.reload();
+  }
+});
+
+document.getElementById("btn-auth-modal-show-token")?.addEventListener("click", () => {
+  const box = document.getElementById("auth-modal-token-box");
+  const btn = document.getElementById("btn-auth-modal-show-token");
+  if (box) box.style.display = "block";
+  if (btn) btn.style.display = "none";
+  document.getElementById("auth-modal-token")?.focus();
 });
 
 // Auth Modal Submit
