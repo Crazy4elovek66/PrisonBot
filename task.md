@@ -1,118 +1,139 @@
-# ТЕХНИЧЕСКОЕ ЗАДАНИЕ: ВЫНОС GETTELEGRAMINITDATA В ОТДЕЛЬНЫЙ МОДУЛЬ ДЛЯ СОБЛЮДЕНИЯ ЛИМИТА СТРОК APP.JS
+# ТЕХНИЧЕСКОЕ ЗАДАНИЕ: КОМПЛЕКСНЫЙ АРХИТЕКТУРНЫЙ, ФУНКЦИОНАЛЬНЫЙ И SECURITY-АУДИТ ПРОЕКТА «ОБЩАК БОТ» (ГОТОВНОСТЬ К ПРОДУКТИВУ И МАСШТАБИРОВАНИЮ 100-1000 АККАУНТОВ)
 
-Ты выступаешь в роли Senior Full-Stack разработчика (Python / FastAPI / Vanilla JS). Твоя задача - исправить падение CI-тестов по бюджету строк в `web/static/app.js` (1230 строк при лимите `< 1200`), вынеся хелпер `getTelegramInitData()` в отдельный модуль `web/static/js/telegram_init.js` без ослабления лимитов в тестах и без изменения логики авторизации.
+Ты выступаешь в роли Principal Software Architect, Senior Backend/AsyncIO Engineer и AppSec-аудитора (Python / FastAPI / PostgreSQL / SQLAlchemy / AsyncIO / Telegram Mini Apps). Твоя задача - провести глубокий, доказательный аудит всего проекта «Общак Бот» от А до Я, выявить все архитектурные, логические, сетевые и security-уязвимости, распутать взаимосвязи между воркерами и сформировать исчерпывающий отчет с конкретным планом перехода к надежной, предсказуемой и масштабируемой архитектуре уровня коммерческого продукта.
 
 ---
 
 ## 1. ЦЕЛЬ И БИЗНЕС-ТРЕБОВАНИЯ
 
-- **Проблема:** После добавления `getTelegramInitData()` в `web/static/app.js` размер файла вырос до 1230 строк. В CI упали 2 теста из 878, контролирующие бюджет строк:
-  - `tests/test_phase2d_frontend_modules.py::test_phase2d_module_files_and_line_budget` (`assert app_lines < 1200`)
-  - `tests/test_versioning.py::test_index_and_version_no_store_cache_headers_and_stable_hash` (`assert len(app_js_lines) < 1200`)
-- **Цель:**
-  1. Вынести `getTelegramInitData()` из `web/static/app.js` в отдельный модуль `web/static/js/telegram_init.js`.
-  2. Вернуть количество строк в `web/static/app.js` строго ниже `1200` (без изменения порогов в существующих тестах и без минификации кода в одну строку).
-  3. Сохранить полную работоспособность локального `telegram-web-app.js` и резервного чтения `initData` во всех модулях (`app.js`, `live_sse.js`, `onboarding.js`).
+- **Контекст:** Проект работает в продакшене на 32 активных аккаунтах (`v3.33.6`, Python/FastAPI/PostgreSQL 18). Перед внедрением коммерческих механик (уровни доступа, триал, платежная система) и запуском новых пользователей из листа ожидания необходимо добиться 100% технической стабильности, исключить гонки за ресурсы, паразитные запросы, ошибки `429 Too Many Requests`, утечки памяти и любые риски безопасности.
+- **Ключевой принцип аудита:** **Не вносить правки в продакшен-код в рамках этой задачи** (задача строго исследовательская и диагностическая). Результатом работы должен стать подробный, структурированный и подтвержденный ссылками на конкретные файлы и строки кода отчет `docs/production_readiness_audit.md`.
+- **Главное требование по оптимизации:** Нельзя предлагать наивное «увеличение интервалов опроса, чтобы ловить меньше 429». Требуется спроектировать **умную, взаимосвязанную, событийно-ориентированную архитектуру**, в которой модули обмениваются актуальным состоянием, знают точные таймеры/КД/стоимость действий, не делают бессмысленных запросов и за счет этого работают **быстрее, точнее и с меньшей нагрузкой**.
+- **Границы масштабирования:** Оценить техническую готовность архитектуры к росту до **100-1000 активных аккаунтов** (речь именно об архитектуре кода, очередей, БД, кэшей и сетевого слоя, а не о покупке более мощного VPS).
 
 ---
 
 ## 2. КОНФИГУРАЦИЯ
 
-- Новые переменные окружения не требуются.
-- Новый JS-модуль: `web/static/js/telegram_init.js`.
-- Подключение в `web/static/index.html` с тем же префиксом пути и параметром версионирования (`?v=...`), что и у `js/telegram-web-app.js` и других локальных модулей (проверить совместимость с `core/version.py` и `scripts/bump_version.py`, если они сканируют `web/static/js/`).
-- Пороги `< 1200` в `tests/test_phase2d_frontend_modules.py` и `tests/test_versioning.py` **не менять**.
+- Рабочий репозиторий: корень проекта `PrisonBot`.
+- Итоговый артефакт аудита: создать файл `docs/production_readiness_audit.md`.
+- Запрещено модифицировать файлы в `bot/`, `client/`, `core/`, `telegram/`, `web/`, `alembic/`, `storage/`, `.env`.
+- Для каждого найденного дефекта или узкого места в отчете обязательно указывать:
+  - **ID и приоритет:** `P0` (критично: потеря ресурсов, взлом изоляции, падения), `P1` (высокий: гонки, `429`, утечки памяти, рассинхрон воркеров), `P2` (средний: техдолг, узкие места при 100+ аккаунтах), `P3` (низкий: улучшения DX/наблюдаемости).
+  - **Точное место в коде:** `path/to/file.py:L123-L145`.
+  - **Корневая причина (Root Cause)** и сценарий воспроизведения.
+  - **Конкретное архитектурное решение** (без общих фраз).
 
 ---
 
 ## 3. ЛОГИКА / АРХИТЕКТУРА
 
-### 3.1. Создание модуля `web/static/js/telegram_init.js`
+Аудит должен последовательно и глубоко охватить 6 обязательных блоков.
 
-1. Создать файл `web/static/js/telegram_init.js` и перенести в него функцию `getTelegramInitData()` из `web/static/app.js` с экспортом в `window`:
-   ```javascript
-   function getTelegramInitData() {
-     try {
-       const direct = window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.initData;
-       if (typeof direct === "string" && direct.trim().length > 0) {
-         return direct.trim();
-       }
-     } catch (_) {}
+### 3.1. Ревизия взаимосвязей модулей, воркеров и планировщика («Распутать клубок»)
 
-     try {
-       const hash = String(window.location.hash || "").replace(/^#/, "");
-       if (hash) {
-         const params = new URLSearchParams(hash);
-         const fromHash = params.get("tgWebAppData");
-         if (fromHash && fromHash.trim().length > 0) {
-           return fromHash.trim();
-         }
-       }
-     } catch (_) {}
+Проанализировать `core/scheduler.py`, `core/state_hub.py`, `core/runtime_registry.py`, `core/lifecycle_manager.py`, все модули в `workers/` и API-клиенты в `client/api/`:
 
-     try {
-       const raw = window.sessionStorage && window.sessionStorage.getItem("__telegram__initParams");
-       if (raw) {
-         const parsed = JSON.parse(raw);
-         if (parsed && typeof parsed.tgWebAppData === "string" && parsed.tgWebAppData.trim().length > 0) {
-           return parsed.tgWebAppData.trim();
-         }
-       }
-     } catch (_) {}
+1. **Карта зависимостей и дублирующих запросов:**
+   - Построить полную матрицу всех воркеров/модулей (`routine`, `boss`, `prison`, `social`, `friend_outreach`, `poker`, `fartovy`, `zaruby`, `sled`, `status_guard`, `combo`, `menyala`, `katala` и ручные действия из `web/routers/`): какие запросы в игру делает каждый модуль, с какой периодичностью и какие данные читает/меняет.
+   - Найти все точки, где разные модули дублируют запросы профиля, ресурсов, инвентаря, состояния босса или списка друзей вместо чтения из единого свежего среза.
+2. **Единый источник правды (Shared Player State / StateHub):**
+   - Проверить текущую реализацию `core/state_hub.py` и кэшей в `core/cache_utils.py`.
+   - Спроектировать модель, в которой один координатор/модуль сбора среза игрока (ресурсы, рубли, энергия, оружие, баффы, состояние тюрем/боссов) раздает актуальные данные всем остальным воркерам (`fartovy`, `prison`, `masters`, `combo`, `boss`, `routine` и др.) и мгновенно обновляет срез после любого успешного мутирующего действия (включая ручные клики из Mini App).
+3. **Боссы и «железные правила» таймеров рукопашки:**
+   - Проанализировать `client/api/boss.py`, `client/api/combo.py` и воркер боссов.
+   - Оценить техническую возможность частого обновления состояния активного боя (целевой ориентир: раз в `5-7-10` секунд во время активного боя, без лишнего поллинга в простое) с учетом лимитов игрового сервера и количества аккаунтов.
+   - Проверить соблюдение двух железных правил:
+     - **Сброс КД после награды:** после каждого забора награды с босса (`claim_reward`, победа или поражение) КД всех ударов рукопашки автоматически сбрасываются. Воркер обязан мгновенно обнулять локальные таймеры КД рукопашки.
+     - **Точный таймер по ответу сервера:** после каждого выполненного удара рукопашки бот обязан фиксировать точное время КД из ответа игрового сервера и полностью исключать любые повторные проверки/попытки этого удара до истечения таймера (полное исключение спама и ответов «Удар еще на перезарядке»).
+4. **Ходки и мастера (энерго-ориентированное планирование):**
+   - Проанализировать `client/api/prison.py` и соответствующий воркер.
+   - Проверить, как сейчас используются известные данные по зонам и мастерам (затраты энергии на этап и в целом).
+   - Спроектировать алгоритм расчета точного времени следующего запуска (next-run timestamp) на основе текущей энергии игрока из общего среза, стоимости действия (например, `12` энергии) и скорости регенерации энергии, чтобы бот не дергал сервер игры до накопления нужной энергии и полностью избавился от ответов «Недостаточно энергии».
+5. **Гонки за ресурсы и срабатывание предохранителей (Guards):**
+   - Проанализировать все гарды (`game_guard_fartovy`, `game_guard_poker`, `game_guard_wheel`, `katala_guard`, `boss_buy_blocklist`, `status_guard_cooldown`, `friend_outreach_guard`).
+   - Выяснить корневую причину инцидентов вроде `game_guard_fartovy: TRIPPED (rubles 755->749)` - может ли параллельный воркер (например, докупка ключа босса, рутина или ручное действие пользователя) списать рубли в момент проверки баланса другим модулем?
+   - Проверить наличие per-account координационной блокировки (или очереди мутирующих действий по аккаунту) для предотвращения конфликтов между фоновыми воркерами и ручными запросами из Mini App.
 
-     return "";
-   }
+### 3.2. Сетевой слой, HTTP/2, Rate Limiting и обработка ошибок
 
-   window.getTelegramInitData = getTelegramInitData;
-   ```
+Проанализировать `client/http_client.py`, `client/auth_provider.py`, `core/server_health.py`, `telegram/session_manager.py`:
 
-### 3.2. Подключение в `web/static/index.html`
+1. Найти причины всех реальных ошибок из продакшена:
+   - `HTTP 429 Too Many Requests` на `/api/auth/login` и игровых эндпоинтах (`boss_melee_hit`, `manual_master_work`).
+   - `Invalid input ConnectionInputs.RECV_PING in state ConnectionState.CLOSED` (обрывы HTTP/2 keep-alive соединений).
+   - Некорректные ретраи, отсутствие экспоненциального backoff с джиттером, шторм одновременных запросов после рестарта или при синхронном пробуждении таймеров (thundering herd).
+2. Проверить жизненный цикл HTTP-клиентов и соединений: переиспользование, таймауты, закрытие при ошибках, привязка к прокси на уровне аккаунта.
+3. Проверить логику обновления игровых токенов (`refresh_token` / `initData` через MTProto) на предмет гонок при параллельных 401 от нескольких воркеров одного аккаунта.
 
-1. В `web/static/index.html` подключить `js/telegram_init.js` сразу после `js/telegram-web-app.js` и строго до `app.js`, `live_sse.js` и `onboarding.js`:
-   ```html
-   <script src="js/telegram-web-app.js?v=20261207_03"></script>
-   <script src="js/telegram_init.js?v=20261207_03"></script>
-   ```
-   (использовать актуальное значение `?v=...`, которое сейчас стоит у `js/telegram-web-app.js` в `web/static/index.html`).
+### 3.3. Память, БД (PostgreSQL / asyncpg) и стабильность на длинном аптайме
 
-### 3.3. Очистка `web/static/app.js`
+Проанализировать `core/db/`, `core/models.py`, `core/cache_utils.py`, `core/asset_cache.py`, `core/admin_snapshot.py`, `core/admin_telemetry.py`:
 
-1. Удалить определение `function getTelegramInitData()` и строку `window.getTelegramInitData = getTelegramInitData;` из `web/static/app.js`.
-2. В `getAuthHeaders()` и `apiFetch()` в `web/static/app.js` оставить вызов через безопасный fallback на `window.getTelegramInitData`:
-   ```javascript
-   const tgInitData = typeof window.getTelegramInitData === "function" ? window.getTelegramInitData() : (tg?.initData || "");
-   ```
-   и в `apiFetch()`:
-   ```javascript
-   const hasTgInit = Boolean(typeof window.getTelegramInitData === "function" ? window.getTelegramInitData() : (window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.initData));
-   ```
-3. Проверить, что общее число строк `web/static/app.js` стало строго меньше `1200`.
-4. Проверить `web/static/js/live_sse.js` и `web/static/js/onboarding.js` - они уже вызывают `window.getTelegramInitData()`, дополнительных правок там не требуется (убедиться, что ничего не сломалось).
+1. **Утечки памяти и рост Swap:**
+   - Найти причины роста `VMS` (`1238 -> 1464 МБ`) и `Swap` (`658 -> 914 МБ`) за 14 часов работы при 32 аккаунтах.
+   - Проверить `single_flight_cache` (рост словаря `locks` с `65` до `147`), `last_live_player_data`, `last_live_biz_data`, `state_hub`, кэш ассетов, каталоги в памяти (`storage/bosses_catalog.json`, `storage/tattoo_clothing_cache.json`) и незакрытые asyncio-задачи.
+2. **Надежность работы с БД:**
+   - Проверить причины периодических ошибок `asyncpg.exceptions.ConnectionDoesNotExistError` и `InternalClientError: cannot switch to state ... another operation is in progress` (совместное использование одной SQLAlchemy async-сессии из конкурентных корутин).
+   - Проверить транзакции, индексы, N+1 запросы, рост таблиц истории (`action_logs`, `player_snapshots`, `system_metrics_history`) и работу `core/db/maintenance.py`.
+3. **Наблюдаемость и диагностика:**
+   - Выяснить причину таймаута `> 15с` при чтении системных логов в `core/admin_snapshot.py` и пустых разделов HTTP-трафика/ошибок в диагностическом слепке.
+
+### 3.4. Безопасность, изоляция аккаунтов и защита внутренних данных (AppSec)
+
+Проанализировать `web/auth.py`, `web/app.py`, `web/admin_routes.py`, все роутеры в `web/routers/`, `core/crypto.py`, `core/onboarding.py`, `web/static/`:
+
+1. **Строгая изоляция аккаунтов (Multi-Tenant Isolation):**
+   - Проверить каждый API-эндпоинт и SSE-поток на IDOR (возможность подставить чужой `account_id`, `game_user_id`, `preset_id`, `session_id`, `ticket` и прочитать/изменить настройки, запустить действия или остановить бота другого пользователя).
+   - Проверить изоляцию на уровне памяти и кэшей: нет ли глобальных переменных, словарей без ключа `account_id`, общих гардов (например, глобального `game_guard_*` вместо per-account) или общих HTTP-кук/заголовков, через которые состояние одного пользователя может повлиять на другого.
+   - Проверить изоляцию фоновых воркеров: может ли сбой, исключение или битая настройка одного аккаунта заблокировать или уронить цикл для остальных аккаунтов.
+2. **Защита внутренних данных и секретов:**
+   - Проверить, не утекают ли наружу (в JSON-ответы API, SSE-события, сообщения об ошибках/traceback, логи, HTML/JS статики) чувствительные данные: `access_token`, `refresh_token`, `init_data`, `proxy_url` с паролями, `WEB_ADMIN_TOKEN`, `BOT_TOKEN`, ключи шифрования, внутренние пути файловой системы, чужие `owner_tg_id` / `owner_username`.
+   - Проверить защиту админских эндпоинтов, CORS, CSRF, XSS на фронтенде, rate limiting (изоляцию бакетов за Nginx), валидацию входных данных (Pydantic/Query/Body) и обработку загружаемых/проксируемых ресурсов (`web/routers/assets.py`).
+
+### 3.5. Оценка готовности к масштабированию (100 - 1000 активных аккаунтов)
+
+Выявить технические (архитектурные) барьеры, которые сломаются при переходе с 32 на 100, 300 и 1000 активных аккаунтов:
+
+1. **Модель конкурентности и AsyncIO:** сейчас на 32 аккаунта создается ~`680` asyncio-задач (~21 задача на аккаунт). Оценить поведение event loop при `2 100 - 21 000` задачах и предложить переход к централизованному планировщику / пулу воркеров с приоритетной очередью событий (heapq / priority queue).
+2. **Сетевая и прокси-архитектура:** лимиты игрового сервера на один IP, схема распределения прокси на 100-1000 аккаунтов, переиспользование пулов соединений.
+3. **База данных и пул соединений:** пределы `AsyncAdaptedQueuePool`, нагрузка на запись (`action_logs`, `player_snapshots`, `last_webapp_open_at`), партиционирование/ротация, батчинг записей.
+4. **Telegram MTProto и Bot API:** лимиты Telegram на одновременные сессии, уведомления (`bot/notifier.py`), сканеры каналов/чатов (`telegram/combo_chat_scanner.py`, `telegram/raid_channel_scanner.py`).
+5. **Веб-слой и SSE:** потребление памяти и FD на `100-1000` открытых SSE-соединений, кэширование ответов и дельт.
+
+### 3.6. Итоговая дорожная карта (Roadmap стабилизации)
+
+Сформировать в конце отчета `docs/production_readiness_audit.md` пошаговый план внедрения исправлений, разбитый на этапы (Спринт 1: Критические баги, изоляция и безопасность -> Спринт 2: Единая шина состояния, координация воркеров, умные таймеры рукопашки и энергии -> Спринт 3: Сетевая устойчивость, память, БД и подготовка к 100-1000 аккаунтам), с оценкой риска и зависимостей каждого шага.
 
 ---
 
 ## 4. ТЕСТИРОВАНИЕ
 
-1. Обновить `tests/test_telegram_webapp_sdk_local.py`:
-   - Проверять существование `web/static/js/telegram_init.js`, объявление `function getTelegramInitData()` и экспорт `window.getTelegramInitData = getTelegramInitData` в `telegram_init.js`.
-   - Проверять в `web/static/index.html` порядок загрузки скриптов: `telegram-web-app.js` -> `telegram_init.js` -> `app.js`.
-   - Runtime-тест fallback-цепочки `getTelegramInitData()` в `node` запускать против `web/static/js/telegram_init.js`.
-   - Проверять синтаксис `web/static/js/telegram_init.js` и `web/static/app.js` через `node --check`.
-2. Убедиться, что оба ранее упавших CI-теста проходят без изменения их исходного кода:
-   - `tests/test_phase2d_frontend_modules.py::test_phase2d_module_files_and_line_budget`
-   - `tests/test_versioning.py::test_index_and_version_no_store_cache_headers_and_stable_hash`
+В рамках аудита агент должен выполнить неразрушающую верификацию текущего состояния кодовой базы и зафиксировать результаты в отчете:
+
+1. Прогнать существующий набор тестов (или ключевые группы тестов по безопасности, изоляции, воркерам, кэшам и веб-API) и зафиксировать предупреждения, нестабильные места и пробелы в тестовом покрытии.
+2. Выполнить статический анализ кода на:
+   - небезопасные паттерны (отсутствие проверки владельца `account_id`, глобальное изменяемое состояние, разделяемые DB-сессии между `asyncio.gather`/`create_task`);
+   - незакрытые ресурсы, неконтролируемый рост словарей/кэшей, отсутствие таймаутов на сетевых вызовах;
+   - потенциальные утечки секретов и внутренних данных в ответах API.
+3. Проверить, какие критические сценарии (изоляция аккаунтов, сброс КД рукопашки после награды, расчет таймера энергии в ходках, гонка `game_guard_fartovy`, защита от `RECV_PING`) сейчас **не покрыты тестами**, и составить список недостающих тестов для следующих спринтов.
 
 ---
 
 ## 5. ПОРЯДОК РЕАЛИЗАЦИИ ДЛЯ АГЕНТА
 
-- [ ] Создать `web/static/js/telegram_init.js` с функцией `getTelegramInitData()` и экспортом `window.getTelegramInitData`.
-- [ ] Подключить `js/telegram_init.js` в `web/static/index.html` сразу после `js/telegram-web-app.js` и до `app.js`.
-- [ ] Удалить определение `getTelegramInitData()` из `web/static/app.js` и убедиться, что файл содержит `< 1200` строк.
-- [ ] Обновить `tests/test_telegram_webapp_sdk_local.py` под новый модуль `web/static/js/telegram_init.js`.
-- [ ] Проверить синтаксис `node --check` для `web/static/js/telegram_init.js`, `web/static/app.js`, `web/static/js/live_sse.js`, `web/static/js/onboarding.js`.
-- [ ] Запустить тесты и убедиться, что все проверки проходят:
+- [ ] Изучить структуру проекта, точки входа (`main.py`, `web/app.py`, `core/scheduler.py`, `core/state_hub.py`, `core/runtime_registry.py`) и карту модулей.
+- [ ] Провести полный аудит взаимосвязей воркеров (`workers/*`, `client/api/*`): составить матрицу запросов, найти дубли, проверить логику боссов/рукопашки, ходок/мастеров, общего среза игрока и гонок за ресурсы/гарды.
+- [ ] Провести аудит сетевого слоя (`client/http_client.py`, `client/auth_provider.py`, `core/server_health.py`) на причины `429`, `RECV_PING in state CLOSED`, гонок обновления токенов и thundering herd.
+- [ ] Провести аудит памяти, кэшей, БД и диагностики (`core/cache_utils.py`, `core/db/*`, `core/admin_snapshot.py`, `core/asset_cache.py`).
+- [ ] Провести AppSec-аудит (`web/auth.py`, `web/routers/*`, `web/admin_routes.py`, `core/crypto.py`, `web/static/*`) на строгую изоляцию аккаунтов (IDOR, shared state) и защиту внутренних данных/секретов.
+- [ ] Провести архитектурную оценку масштабируемости до `100-1000` активных аккаунтов.
+- [ ] Запустить диагностические прогоны тестов (без изменения продакшен-кода) для фиксации текущего baseline и пробелов покрытия:
 
 ```bash
-python -m pytest tests/test_telegram_webapp_sdk_local.py tests/test_phase2d_frontend_modules.py tests/test_versioning.py -v
+python -m pytest tests/ -k "security or isolation or auth or guard" -v
+python -m pytest tests/ -k "boss or prison or scheduler or cache or memory" -v
 ```
+
+- [ ] Сформировать подробный отчет `docs/production_readiness_audit.md` с таблицами, ссылками `file:line`, классификацией `P0-P3`, схемой новой координации воркеров и пошаговым планом исправлений.
+- [ ] Убедиться через `git status`, что продакшен-код проекта не изменен и создан только итоговый отчет `docs/production_readiness_audit.md`.
