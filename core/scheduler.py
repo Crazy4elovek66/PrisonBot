@@ -45,6 +45,7 @@ class SchedulerController:
         prison_worker: Optional[PrisonWorker] = None,
         social_worker: Optional[SocialWorker] = None,
         state_hub: Optional[Any] = None,
+        subscriber_grace_sec: float = 20.0,
     ) -> None:
         self.scheduler = scheduler
         self.routine_worker = routine_worker
@@ -52,6 +53,7 @@ class SchedulerController:
         self.prison_worker = prison_worker
         self.social_worker = social_worker
         self.state_hub = state_hub or global_state_hub
+        self._subscriber_grace_sec = max(0.0, float(subscriber_grace_sec))
         self.health_monitor = server_health_monitor
         self.account_id = getattr(routine_worker, "account_id", 1)
         self._boss_fast_mode = False
@@ -616,7 +618,7 @@ class SchedulerController:
         """Периодический Tier 1: пропускает холостые опросы для паузы и без активных SSE-подписчиков."""
         if self._is_paused:
             return
-        if self.state_hub is not None and not self.state_hub.has_active_subscribers(self.account_id):
+        if self.state_hub is not None and not self.state_hub.has_active_subscribers(self.account_id, grace_sec=self._subscriber_grace_sec):
             return
         if self.health_monitor and self.health_monitor.is_maintenance:
             return
@@ -632,7 +634,7 @@ class SchedulerController:
         """Периодический Tier 2: пропускает холостые опросы для паузы и без SSE-подписчиков."""
         if self._is_paused:
             return
-        if self.state_hub is not None and not self.state_hub.has_active_subscribers(self.account_id):
+        if self.state_hub is not None and not self.state_hub.has_active_subscribers(self.account_id, grace_sec=self._subscriber_grace_sec):
             return
         await self.refresh_tier2()
 
@@ -640,7 +642,7 @@ class SchedulerController:
         """Периодический Tier 3: пропускает холостые опросы для паузы и без SSE-подписчиков."""
         if self._is_paused:
             return
-        if self.state_hub is not None and not self.state_hub.has_active_subscribers(self.account_id):
+        if self.state_hub is not None and not self.state_hub.has_active_subscribers(self.account_id, grace_sec=self._subscriber_grace_sec):
             return
         await self.refresh_tier3()
 

@@ -16,7 +16,7 @@ from core.config import settings
 from core.database import get_session
 from core.feature_flags import is_feature_enabled, load_feature_flags_config
 from core.models import ActionLog
-from core.runtime_registry import AccountRuntime, get_account_runtime
+from core.runtime_registry import AccountRuntime, get_account_runtime, runtime_registry
 from core.state_hub import state_hub as global_state_hub
 from web.auth import (
     DEMO_READONLY_DETAIL,
@@ -61,6 +61,9 @@ def get_ping_probe_lock(account_id: int = 1) -> asyncio.Lock:
     acc_id = int(account_id or 1)
     lock = _ping_probe_locks.get(acc_id)
     if lock is None:
+        if len(_ping_probe_locks) >= 1024:
+            for k in [k for k, lk in _ping_probe_locks.items() if not lk.locked()][:256]:
+                _ping_probe_locks.pop(k, None)
         lock = asyncio.Lock()
         _ping_probe_locks[acc_id] = lock
     return lock
@@ -165,7 +168,8 @@ class _SingleFlightCache:
     def invalidate(self, *prefixes: str, account_id: Optional[int] = None):
         if account_id is not None:
             acc_id = int(account_id)
-            hub = _get_hub(acc_id)
+            rt_existing = runtime_registry.get(acc_id, fallback_default=False)
+            hub = (getattr(rt_existing, "state_hub", None) or global_state_hub) if rt_existing is not None else global_state_hub
             if not prefixes:
                 suffix = f":{acc_id}"
                 for k in [k for k in self._cache if k.endswith(suffix) or f":{acc_id}:" in k]:

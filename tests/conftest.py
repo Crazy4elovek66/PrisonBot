@@ -52,7 +52,13 @@ def _reset_health_monitor_state() -> None:
     server_health_monitor._watchdog_task = None
     server_health_monitor._state = HealthSnapshot()
     server_health_monitor._failure_timestamps.clear()
+    server_health_monitor._scoped_states.clear()
     server_health_monitor._last_probe_mono = 0.0
+    try:
+        from core.state_hub import state_hub
+        state_hub.clear()
+    except Exception:
+        pass
     server_health_monitor._last_skip_log_mono = 0.0
     server_health_monitor.probe_fn = None
     server_health_monitor.refresh_token_fn = None

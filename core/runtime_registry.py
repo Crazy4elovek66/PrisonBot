@@ -240,9 +240,78 @@ def get_account_currency_lock(account_id: Optional[int] = None) -> asyncio.Lock:
     with runtime_registry._lock:
         lock = _FALLBACK_CURRENCY_LOCKS.get(target_id)
         if lock is None:
+            if len(_FALLBACK_CURRENCY_LOCKS) >= 2048:
+                for k in [k for k, lk in _FALLBACK_CURRENCY_LOCKS.items() if not lk.locked()][:256]:
+                    _FALLBACK_CURRENCY_LOCKS.pop(k, None)
             lock = asyncio.Lock()
             _FALLBACK_CURRENCY_LOCKS[target_id] = lock
         return lock
+
+
+async def cleanup_account_runtime(account_id: int) -> Dict[str, Any]:
+    """Централизованно очищает все per-account ресурсы, кэши и закрывает HTTP-клиент без разрыва общего пула."""
+    acc_id = int(account_id or 1)
+    cleaned: Dict[str, Any] = {"account_id": acc_id, "closed_http": False, "closed_auth": False}
+
+    rt = runtime_registry.unregister(acc_id)
+    with runtime_registry._lock:
+        _FALLBACK_CURRENCY_LOCKS.pop(acc_id, None)
+
+    if rt is not None:
+        ctrl = getattr(rt, "scheduler_controller", None)
+        if ctrl is not None and hasattr(ctrl, "shutdown"):
+            try:
+                ctrl.shutdown()
+            except Exception:
+                pass
+        hc = getattr(rt, "http_client", None)
+        if hc is not None and hasattr(hc, "aclose"):
+            try:
+                await hc.aclose()
+                cleaned["closed_http"] = True
+            except Exception:
+                pass
+        ap = getattr(rt, "auth_provider", None)
+        if ap is not None and hasattr(ap, "aclose"):
+            try:
+                await ap.aclose()
+                cleaned["closed_auth"] = True
+            except Exception:
+                pass
+
+    try:
+        from web.deps import clear_account_deps_caches
+        clear_account_deps_caches(acc_id)
+    except Exception:
+        pass
+
+    try:
+        from core.state_hub import state_hub
+        state_hub.clear_account(acc_id)
+    except Exception:
+        pass
+
+    try:
+        from workers.boss.melee import clear_melee_cooldowns_for_account
+        clear_melee_cooldowns_for_account(acc_id)
+    except Exception:
+        pass
+
+    try:
+        from client.api.raids import _DUNGEON_ENDPOINT_COOLDOWNS
+        for k in [k for k in _DUNGEON_ENDPOINT_COOLDOWNS if k[0] == acc_id]:
+            _DUNGEON_ENDPOINT_COOLDOWNS.pop(k, None)
+    except Exception:
+        pass
+
+    try:
+        from core.module_registry import module_registry
+        if hasattr(module_registry, "_account_runtime"):
+            module_registry._account_runtime.pop(acc_id, None)
+    except Exception:
+        pass
+
+    return cleaned
 
 
 def set_lifecycle_manager(manager: Optional[Any]) -> None:

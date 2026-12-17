@@ -318,6 +318,7 @@ def analyze_24h_logs_streaming(
     since_utc: datetime,
     *,
     log_path: Optional[Path] = None,
+    max_lines: int = 15000,
 ) -> Dict[str, Any]:
     """
     Выполняет однопроходный потоковый анализ суточных логов без загрузки файлов в память.
@@ -336,6 +337,8 @@ def analyze_24h_logs_streaming(
 
     for entry in iter_sanitized_logs_since(since_utc, log_path=log_path):
         total_lines_scanned += 1
+        if max_lines > 0 and total_lines_scanned > max_lines:
+            break
         ts_dt: datetime = entry["ts_dt"]
         ts_msk_str = ts_dt.astimezone(MSK_TZ).strftime("%d.%m %H:%M:%S")
         lvl = str(entry.get("level") or "INFO").upper()
@@ -524,7 +527,7 @@ async def build_admin_diagnostic_snapshot_md(
                 health_monitor=shm,
                 scheduler=scheduler,
             ),
-            timeout=io_timeout + 5.0,
+            timeout=min(io_timeout, 2.0),
         )
     except Exception:
         telemetry = {"host": {}, "obwakbot": {}, "other_services": {"services": []}, "table_counts": {}}
@@ -843,7 +846,13 @@ async def build_admin_diagnostic_snapshot_md(
 
     # 9. Системные логи (свежий сырой хвост, последних 250 строк)
     since_24h = now_utc - timedelta(hours=24)
-    metrics_rows = await fetch_system_metrics_history(eng, hours=24)
+    try:
+        metrics_rows = await asyncio.wait_for(
+            fetch_system_metrics_history(eng, hours=24),
+            timeout=min(io_timeout, 3.0),
+        )
+    except asyncio.TimeoutError:
+        metrics_rows = []
     metrics_analysis = build_metrics_hourly_and_anomalies(metrics_rows)
     try:
         log_analysis = await asyncio.wait_for(
@@ -852,17 +861,19 @@ async def build_admin_diagnostic_snapshot_md(
                 since_24h,
                 log_path=log_path,
             ),
-            timeout=io_timeout,
+            timeout=min(io_timeout, 3.0),
         )
     except asyncio.TimeoutError:
+        from client.http_client import get_http_traffic_summary_24h
         log_analysis = {
             "source": "timeout",
             "total_lines": 0,
             "total_errors": 0,
+            "http_summary": get_http_traffic_summary_24h(since_24h),
             "unique_errors": [],
             "errors_by_hour": {},
             "timeline": [],
-            "raw_tail": [f"(Таймаут чтения системных логов > {int(io_timeout)}с)"],
+            "raw_tail": [f"(Таймаут чтения системных логов > {int(min(io_timeout, 3.0))}с)"],
         }
 
     raw_tail = log_analysis.get("raw_tail") or []

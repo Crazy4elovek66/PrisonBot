@@ -11,6 +11,7 @@ import httpx
 from core.config import settings
 from core.server_health import ServerHealthMonitor, GameMaintenanceError, classify_server_failure, server_health_monitor
 from client.auth_provider import AuthProvider
+from client.proxy_coordinator import classify_endpoint_group, get_proxy_coordinator
 
 logger = logging.getLogger(__name__)
 
@@ -180,6 +181,8 @@ class GameHttpClient:
         self._custom_client = custom_client
         self._client: Optional[httpx.AsyncClient] = custom_client
         self.proxy_url: Optional[str] = str(proxy_url).strip() if proxy_url else None
+        self.proxy_coordinator = get_proxy_coordinator(self.proxy_url)
+        self.proxy_key: str = self.proxy_coordinator.proxy_key
         self.health_monitor: Optional[ServerHealthMonitor] = (
             health_monitor if health_monitor is not None else server_health_monitor
         )
@@ -233,15 +236,9 @@ class GameHttpClient:
                     "base_url": self.base_url,
                     "http2": use_http2,
                     "headers": settings.default_headers,
-                    "limits": httpx.Limits(
-                        max_keepalive_connections=10,
-                        max_connections=20,
-                        keepalive_expiry=60.0,
-                    ),
+                    "transport": self.proxy_coordinator.get_transport(),
                     "timeout": httpx.Timeout(10.0, connect=3.0),
                 }
-                if self.proxy_url:
-                    kwargs["proxy"] = self.proxy_url
                 self._client = httpx.AsyncClient(**kwargs)
             return self._client
 
@@ -383,10 +380,17 @@ class GameHttpClient:
                 raise GameClientClosedError("HTTP-клиент аккаунта остановлен.")
 
             now_rl = time.time()
-            if now_rl < self.rate_limit_until_ts and not bypass_maintenance_gate:
-                wait_rl = min(self.rate_limit_until_ts - now_rl, 10.0)
-                if wait_rl > 0:
-                    await asyncio.sleep(wait_rl)
+            ep_group = classify_endpoint_group(str(url))
+            if not bypass_maintenance_gate:
+                await self.proxy_coordinator.acquire(
+                    endpoint_group=ep_group,
+                    use_rate_limiter=(self._rate_limiter is not None),
+                )
+                now_rl = time.time()
+                if now_rl < self.rate_limit_until_ts:
+                    wait_rl = min(self.rate_limit_until_ts - now_rl, 10.0)
+                    if wait_rl > 0:
+                        await asyncio.sleep(wait_rl)
 
             if self._rate_limiter is not None and not bypass_maintenance_gate:
                 await self._rate_limiter.acquire()
@@ -433,21 +437,15 @@ class GameHttpClient:
                             logger.warning(f"API {response.status_code} на {url}: {response.text}")
                     return response
 
-                # Глобальный 429 Too Many Requests backoff
+                # Глобальный 429 Too Many Requests backoff (синхронно на proxy_key)
                 if response.status_code == 429:
                     self._consecutive_429 += 1
-                    retry_after_raw = response.headers.get("Retry-After")
-                    wait_429 = 0.0
-                    if retry_after_raw:
-                        try:
-                            wait_429 = float(retry_after_raw.strip())
-                        except ValueError:
-                            wait_429 = 0.0
-                    if wait_429 <= 0.0:
-                        wait_429 = min(3.0, 1.0 * (2 ** min(self._consecutive_429 - 1, 2)))
-                    wait_429 = max(1.0, min(wait_429, 30.0))
+                    wait_429 = self.proxy_coordinator.record_429(
+                        response.headers.get("Retry-After"),
+                        endpoint_group=ep_group,
+                    )
                     self.rate_limit_until_ts = max(self.rate_limit_until_ts, time.time() + wait_429)
-                    logger.warning(f"API 429 на {url} (пауза {wait_429:.1f}с): {response.text}")
+                    logger.warning(f"API 429 на {url} (proxy={self.proxy_key}, пауза {wait_429:.1f}с): {response.text}")
                     if attempt <= min(max_retries, 2) and allow_retry_on_ambiguous and "/api/boss/buy-keys" not in str(url):
                         await asyncio.sleep(min(wait_429, 3.0))
                         continue
@@ -455,6 +453,7 @@ class GameHttpClient:
 
                 if response.status_code < 500:
                     self._consecutive_429 = 0
+                    self.proxy_coordinator.record_success()
 
                 # Логирование 4xx ошибок клиента
                 if 400 <= response.status_code < 500:
@@ -479,11 +478,16 @@ class GameHttpClient:
                             status_code=response.status_code,
                             content_type=ctype,
                             body_text=body_snippet,
+                            proxy_key=self.proxy_key,
+                            endpoint_group=ep_group,
                         )
                         if in_maint and not bypass_maintenance_gate:
                             raise GameMaintenanceError(self.health_monitor.to_dict().get("reason") or "Технические работы")
                     elif response.status_code < 500:
-                        await self.health_monitor.record_success()
+                        await self.health_monitor.record_success(
+                            proxy_key=self.proxy_key,
+                            endpoint_group=ep_group,
+                        )
 
                 # Ретраи при серверных ошибках 5xx
                 if response.status_code >= 500 and attempt <= max_retries and allow_retry_on_ambiguous:
@@ -546,7 +550,11 @@ class GameHttpClient:
                         continue
                     raise
                 if self.health_monitor is not None and not bypass_health_reporting:
-                    in_maint = await self.health_monitor.record_failure(exc=e)
+                    in_maint = await self.health_monitor.record_failure(
+                        exc=e,
+                        proxy_key=self.proxy_key,
+                        endpoint_group=ep_group,
+                    )
                     if in_maint and not bypass_maintenance_gate:
                         raise GameMaintenanceError(self.health_monitor.to_dict().get("reason") or str(e)) from e
                 if attempt <= max_retries and allow_retry_on_ambiguous:

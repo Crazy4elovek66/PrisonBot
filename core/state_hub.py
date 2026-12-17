@@ -164,6 +164,10 @@ class LiveStateHub:
         self._wakeup_callbacks_by_account: Dict[int, List[Callable[[str, Optional[datetime]], Any]]] = {}
         self._first_subscriber_callbacks: List[Callable[[int], Any]] = []
         self._state_revision: Dict[int, int] = {}
+        self._player_snapshots: Dict[int, Dict[str, Any]] = {}
+        self._player_locks: Dict[int, asyncio.Lock] = {}
+        self._last_subscriber_left_mono: Dict[int, float] = {}
+        self._subscriber_wakeup_events: Dict[int, asyncio.Event] = {}
         self._shutting_down: bool = False
 
     @property
@@ -196,6 +200,10 @@ class LiveStateHub:
             self._domain_revisions.clear()
             self._domains.clear()
             self._state_revision.clear()
+            self._player_snapshots.clear()
+            self._player_locks.clear()
+            self._last_subscriber_left_mono.clear()
+            self._subscriber_wakeup_events.clear()
         else:
             self._slices.pop(account_id, None)
             self._versions_global.pop(account_id, None)
@@ -203,6 +211,10 @@ class LiveStateHub:
             self._domain_revisions.pop(account_id, None)
             self._domains.pop(account_id, None)
             self._state_revision.pop(account_id, None)
+            self._player_snapshots.pop(account_id, None)
+            self._player_locks.pop(account_id, None)
+            self._last_subscriber_left_mono.pop(account_id, None)
+            self._subscriber_wakeup_events.pop(account_id, None)
 
     def clear_account(self, account_id: int) -> None:
         """Полностью удаляет кэш аккаунта и закрывает его активные SSE-подписки."""
@@ -615,8 +627,69 @@ class LiveStateHub:
     def get_subscriber_count(self, account_id: int = 1) -> int:
         return len(self._subscribers.get(account_id, ()))
 
-    def has_active_subscribers(self, account_id: int = 1) -> bool:
-        return self.get_subscriber_count(account_id) > 0
+    def has_active_subscribers(self, account_id: int = 1, *, grace_sec: float = 0.0) -> bool:
+        if self.get_subscriber_count(account_id) > 0:
+            return True
+        if grace_sec > 0.0:
+            left_ts = self._last_subscriber_left_mono.get(int(account_id))
+            if left_ts is not None and (time.monotonic() - left_ts) < float(grace_sec):
+                return True
+        return False
+
+    def get_subscriber_event(self, account_id: int = 1) -> asyncio.Event:
+        acc_id = int(account_id)
+        ev = self._subscriber_wakeup_events.get(acc_id)
+        if ev is None:
+            ev = asyncio.Event()
+            if self.get_subscriber_count(acc_id) > 0:
+                ev.set()
+            self._subscriber_wakeup_events[acc_id] = ev
+        return ev
+
+    def publish_player_state(self, account_id: int, data: Any, *, source: str = "init_player") -> None:
+        if not isinstance(data, dict):
+            return
+        acc_id = int(account_id)
+        if len(self._player_snapshots) >= 2048 and acc_id not in self._player_snapshots:
+            oldest = next(iter(self._player_snapshots))
+            self._player_snapshots.pop(oldest, None)
+        self._player_snapshots[acc_id] = {
+            "data": data,
+            "monotonic_ts": time.monotonic(),
+            "source": str(source or "init_player"),
+        }
+
+    async def get_fresh_player_state(
+        self,
+        account_id: int,
+        *,
+        max_age_sec: float = 10.0,
+        fetcher: Optional[Callable[[], Awaitable[Any]]] = None,
+        source: str = "worker",
+    ) -> Optional[Dict[str, Any]]:
+        acc_id = int(account_id)
+        eff_age = max(0.0, float(max_age_sec))
+        entry = self._player_snapshots.get(acc_id)
+        if entry is not None and eff_age > 0.0 and (time.monotonic() - entry["monotonic_ts"]) <= eff_age:
+            return entry["data"]
+        if fetcher is None:
+            return entry["data"] if entry is not None else None
+        lock = self._player_locks.get(acc_id)
+        if lock is None:
+            if len(self._player_locks) >= 2048:
+                stale_lk = [k for k, lk in self._player_locks.items() if not lk.locked()]
+                for k in stale_lk[:256]:
+                    self._player_locks.pop(k, None)
+            lock = asyncio.Lock()
+            self._player_locks[acc_id] = lock
+        async with lock:
+            entry = self._player_snapshots.get(acc_id)
+            if entry is not None and eff_age > 0.0 and (time.monotonic() - entry["monotonic_ts"]) <= eff_age:
+                return entry["data"]
+            fresh = await fetcher()
+            if isinstance(fresh, dict):
+                self.publish_player_state(acc_id, fresh, source=source)
+            return fresh
 
     def register_on_first_subscriber(self, cb: Callable[[int], Any]) -> None:
         if cb not in self._first_subscriber_callbacks:
@@ -633,6 +706,10 @@ class LiveStateHub:
         subs = self._subscribers.setdefault(account_id, set())
         was_empty = len(subs) == 0
         subs.add(q)
+        self._last_subscriber_left_mono.pop(int(account_id), None)
+        ev = self._subscriber_wakeup_events.get(int(account_id))
+        if ev is not None:
+            ev.set()
         if was_empty and self._first_subscriber_callbacks:
             for cb in list(self._first_subscriber_callbacks):
                 try:
@@ -652,6 +729,10 @@ class LiveStateHub:
             subs.discard(q)
             if not subs:
                 self._subscribers.pop(account_id, None)
+                self._last_subscriber_left_mono[int(account_id)] = time.monotonic()
+                ev = self._subscriber_wakeup_events.get(int(account_id))
+                if ev is not None:
+                    ev.clear()
 
     def _broadcast(self, account_id: int, event: Dict[str, Any]) -> None:
         subs = list(self._subscribers.get(account_id, ()))

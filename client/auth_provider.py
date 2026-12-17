@@ -11,6 +11,7 @@ from core.crypto import decrypt_secret, encrypt_secret
 from core.database import get_session
 from core.models import Account, SessionData
 from telegram.webview import WebViewExtractor
+from client.proxy_coordinator import get_proxy_coordinator
 
 logger = logging.getLogger(__name__)
 
@@ -46,6 +47,7 @@ class AuthProvider:
         self.webview_extractor = webview_extractor or WebViewExtractor()
         self.db_engine = db_engine
         self.proxy_url: Optional[str] = str(proxy_url).strip() if proxy_url else None
+        self.proxy_coordinator = get_proxy_coordinator(self.proxy_url)
         self.session_path: Optional[str] = str(session_path).strip() if session_path else None
         self._lock = asyncio.Lock()
 
@@ -65,15 +67,9 @@ class AuthProvider:
                 "base_url": settings.API_BASE_URL,
                 "http2": use_http2,
                 "headers": settings.default_headers,
-                "limits": httpx.Limits(
-                    max_keepalive_connections=4,
-                    max_connections=8,
-                    keepalive_expiry=60.0,
-                ),
+                "transport": self.proxy_coordinator.get_transport(),
                 "timeout": httpx.Timeout(15.0, connect=4.0),
             }
-            if self.proxy_url:
-                kwargs["proxy"] = self.proxy_url
             self._http_client = httpx.AsyncClient(**kwargs)
         return self._http_client
 
@@ -92,9 +88,15 @@ class AuthProvider:
             self._http_client = None
 
     async def _post_with_h2_recovery(self, path: str, *, json: Dict[str, Any], headers: Dict[str, str]) -> httpx.Response:
+        await self.proxy_coordinator.acquire(endpoint_group="auth", use_rate_limiter=(self._custom_http is None))
         client = await self._get_client()
         try:
-            return await client.post(path, json=json, headers=headers)
+            resp = await client.post(path, json=json, headers=headers)
+            if resp.status_code == 429:
+                self.proxy_coordinator.record_429(resp.headers.get("Retry-After"), endpoint_group="auth")
+            elif resp.status_code < 500:
+                self.proxy_coordinator.record_success()
+            return resp
         except (httpx.LocalProtocolError, httpx.RemoteProtocolError) as proto_err:
             logger.warning(
                 "HTTP/2 protocol error in AuthProvider (%s, account_id=%s), resetting client and retrying once: %s",
@@ -103,6 +105,7 @@ class AuthProvider:
                 proto_err,
             )
             await self._reset_http_client()
+            await self.proxy_coordinator.reset_transport()
             await asyncio.sleep(random.uniform(0.2, 0.5))
             fresh_client = await self._get_client()
             return await fresh_client.post(path, json=json, headers=headers)

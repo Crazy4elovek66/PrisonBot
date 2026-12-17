@@ -1,4 +1,5 @@
 import asyncio
+from collections import OrderedDict
 from datetime import datetime, timezone
 import logging
 import random
@@ -32,6 +33,46 @@ from workers.boss import (
 from workers.routine_worker import parse_iso_utc
 
 logger = logging.getLogger(__name__)
+
+
+class _BoundedKeySet(set):
+    """Ограниченный по размеру set с вытеснением самых старых ключей (FIFO)."""
+
+    def __init__(self, maxsize: int = 512) -> None:
+        super().__init__()
+        self._maxsize = max(16, int(maxsize))
+        self._order: OrderedDict[Any, None] = OrderedDict()
+
+    def add(self, elem: Any) -> None:
+        if elem in self:
+            return
+        while len(self) >= self._maxsize and self._order:
+            oldest, _ = self._order.popitem(last=False)
+            super().discard(oldest)
+        super().add(elem)
+        self._order[elem] = None
+
+    def discard(self, elem: Any) -> None:
+        super().discard(elem)
+        self._order.pop(elem, None)
+
+    def clear(self) -> None:
+        super().clear()
+        self._order.clear()
+
+
+class _BoundedSessionDict(dict):
+    """Ограниченный по размеру dict с вытеснением самых старых ключей."""
+
+    def __init__(self, maxsize: int = 512) -> None:
+        super().__init__()
+        self._maxsize = max(16, int(maxsize))
+
+    def __setitem__(self, key: Any, value: Any) -> None:
+        if key not in self and len(self) >= self._maxsize:
+            oldest = next(iter(self))
+            self.pop(oldest, None)
+        super().__setitem__(key, value)
 
 
 class BossWorker(BossAutoComboMixin, BossWatcherMixin, BossMeleeMixin, BossRewardsMixin, BossSummonMixin):
@@ -81,10 +122,10 @@ class BossWorker(BossAutoComboMixin, BossWatcherMixin, BossMeleeMixin, BossRewar
         self._last_active_boss_name: Optional[str] = None
         self._last_active_boss_mode: Optional[str] = None
         self._last_live_battle_snapshot: Optional[Dict[str, Any]] = None
-        self._notified_victory_keys: Set[str] = set()
-        self._notified_tg_keys: Set[str] = set()
-        self._completed_set_keys: Set[str] = set()
-        self._battle_started_at_by_session: Dict[str, float] = {}
+        self._notified_victory_keys: Set[str] = _BoundedKeySet(maxsize=512)
+        self._notified_tg_keys: Set[str] = _BoundedKeySet(maxsize=512)
+        self._completed_set_keys: Set[str] = _BoundedKeySet(maxsize=512)
+        self._battle_started_at_by_session: Dict[str, float] = _BoundedSessionDict(maxsize=512)
         self._last_battle_started_at: Optional[float] = None
         self._last_bootstrap_data: Optional[Dict[str, Any]] = None
         self._last_bootstrap_mono: float = 0.0

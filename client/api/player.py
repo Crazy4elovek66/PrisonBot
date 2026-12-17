@@ -62,6 +62,14 @@ class PlayerAPI:
         """Сбрасывает кратковременный TTL-кэш /api/player/init после мутирующих действий."""
         self._init_cache_data = None
         self._init_cache_ts = 0.0
+        raw_acc = getattr(getattr(self.http, "auth_provider", None), "account_id", None)
+        if raw_acc is not None:
+            try:
+                acc_id = int(raw_acc)
+                from core.state_hub import state_hub
+                state_hub._player_snapshots.pop(acc_id, None)
+            except Exception:
+                pass
 
     async def init_player(
         self,
@@ -89,6 +97,31 @@ class PlayerAPI:
             resp.raise_for_status()
             return resp.json()
 
+        acc_id = getattr(getattr(getattr(self.http, "auth_provider", None), "account_id", None), "__int__", None)
+        resolved_acc_id: Optional[int] = None
+        raw_acc = getattr(getattr(self.http, "auth_provider", None), "account_id", None)
+        if raw_acc is not None:
+            try:
+                resolved_acc_id = int(raw_acc)
+            except (TypeError, ValueError):
+                resolved_acc_id = None
+
+        if not force and not bypass_inflight and ttl_sec > 0 and resolved_acc_id is not None:
+            try:
+                from core.state_hub import state_hub
+                hub_data = await state_hub.get_fresh_player_state(
+                    resolved_acc_id,
+                    max_age_sec=ttl_sec,
+                    fetcher=_do_init,
+                    source="player_api",
+                )
+                if isinstance(hub_data, dict):
+                    self._init_cache_data = copy.deepcopy(hub_data)
+                    self._init_cache_ts = time.monotonic()
+                    return copy.deepcopy(hub_data)
+            except Exception:
+                pass
+
         task = asyncio.create_task(_do_init())
         if not force and not bypass_inflight:
             self._init_inflight = task
@@ -97,6 +130,12 @@ class PlayerAPI:
             if isinstance(data, dict):
                 self._init_cache_data = copy.deepcopy(data)
                 self._init_cache_ts = time.monotonic()
+                if resolved_acc_id is not None:
+                    try:
+                        from core.state_hub import state_hub
+                        state_hub.publish_player_state(resolved_acc_id, data, source="init_player")
+                    except Exception:
+                        pass
             return copy.deepcopy(data)
         finally:
             if self._init_inflight is task:

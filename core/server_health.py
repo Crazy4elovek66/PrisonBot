@@ -248,6 +248,7 @@ class ServerHealthMonitor:
         self._last_probe_mono: float = 0.0
         self._last_skip_log_mono: float = 0.0
         self._notified_outage: bool = False
+        self._scoped_states: Dict[Tuple[str, str], Dict[str, Any]] = {}
 
         self.probe_fn: Optional[Callable[[], Awaitable[Tuple[bool, Optional[int], str]]]] = None
         self.refresh_token_fn: Optional[Callable[[], Awaitable[Any]]] = None
@@ -377,15 +378,70 @@ class ServerHealthMonitor:
             except asyncio.TimeoutError:
                 return True, f"Превышен дедлайн контрольной пробы ({deadline:.1f}с)"
 
+    def is_scope_degraded(self, proxy_key: str = "direct", endpoint_group: str = "default") -> bool:
+        if self._state.is_maintenance:
+            return True
+        st = self._scoped_states.get((str(proxy_key or "direct"), str(endpoint_group or "default")))
+        if not st:
+            return False
+        if st.get("degraded_until_mono", 0.0) > time.monotonic():
+            return True
+        return False
+
+    def get_scope_state(self, proxy_key: str = "direct", endpoint_group: str = "default") -> Dict[str, Any]:
+        key = (str(proxy_key or "direct"), str(endpoint_group or "default"))
+        st = self._scoped_states.get(key) or {}
+        now_m = time.monotonic()
+        rem = max(0.0, float(st.get("degraded_until_mono", 0.0)) - now_m)
+        return {
+            "proxy_key": key[0],
+            "endpoint_group": key[1],
+            "is_degraded": self._state.is_maintenance or rem > 0.0,
+            "degraded_remaining_sec": round(rem, 1),
+            "consecutive_failures": int(st.get("consecutive_failures", 0)),
+            "last_error": str(st.get("last_error", "")),
+        }
+
+    def _record_scoped_failure_unlocked(
+        self,
+        proxy_key: str,
+        endpoint_group: str,
+        *,
+        immediate: bool,
+        reason: str,
+        now_mono: float,
+    ) -> bool:
+        key = (str(proxy_key or "direct"), str(endpoint_group or "default"))
+        if len(self._scoped_states) >= 1024 and key not in self._scoped_states:
+            oldest_k = next(iter(self._scoped_states))
+            self._scoped_states.pop(oldest_k, None)
+        st = self._scoped_states.setdefault(
+            key,
+            {"timestamps": [], "consecutive_failures": 0, "degraded_until_mono": 0.0, "last_error": ""},
+        )
+        st["timestamps"] = [ts for ts in st["timestamps"] if (now_mono - ts) <= self.failure_window_sec]
+        st["timestamps"].append(now_mono)
+        st["consecutive_failures"] = int(st.get("consecutive_failures", 0)) + 1
+        if reason:
+            st["last_error"] = reason
+        if immediate or len(st["timestamps"]) >= self.failure_threshold:
+            st["degraded_until_mono"] = max(float(st.get("degraded_until_mono", 0.0)), now_mono + 30.0)
+            return True
+        return False
+
     async def record_failure(
         self,
         exc: Optional[BaseException] = None,
         status_code: Optional[int] = None,
         content_type: Optional[str] = None,
         body_text: Optional[str] = None,
+        *,
+        proxy_key: str = "direct",
+        endpoint_group: str = "default",
     ) -> bool:
         """
-        Регистрирует сбой игрового API. Возвращает True, если монитор находится в MAINTENANCE.
+        Регистрирует сбой игрового API с изоляцией по (proxy_key, endpoint_group).
+        Возвращает True, если монитор находится в глобальном MAINTENANCE.
         """
         is_outage, immediate, reason = classify_server_failure(
             exc=exc,
@@ -401,6 +457,22 @@ class ServerHealthMonitor:
         snap: Optional[Dict[str, Any]] = None
         async with self._lock:
             now_mono = time.monotonic()
+            scoped_tripped = self._record_scoped_failure_unlocked(
+                proxy_key,
+                endpoint_group,
+                immediate=immediate,
+                reason=reason,
+                now_mono=now_mono,
+            )
+            # Если сбой локализован на конкретном прокси или конкретной группе эндпоинтов (и не 503/HTML техработ),
+            # изолируем деградацию только в рамках (proxy_key, endpoint_group), не роняя глобальный бот.
+            is_scoped_only = (
+                not immediate
+                and (str(proxy_key or "direct") != "direct" or str(endpoint_group or "default") != "default")
+            )
+            if is_scoped_only and scoped_tripped and self.probe_fn is None:
+                return self._state.is_maintenance
+
             self._failure_timestamps = [
                 ts for ts in self._failure_timestamps
                 if (now_mono - ts) <= self.failure_window_sec
@@ -441,12 +513,18 @@ class ServerHealthMonitor:
 
         return self._state.is_maintenance
 
-    async def record_success(self) -> bool:
+    async def record_success(
+        self,
+        *,
+        proxy_key: str = "direct",
+        endpoint_group: str = "default",
+    ) -> bool:
         """Регистрирует успешный ответ игрового сервера. Возвращает True при выходе из MAINTENANCE."""
         exited_now = False
         should_notify = False
         snap: Dict[str, Any] = {}
         async with self._lock:
+            self._scoped_states.pop((str(proxy_key or "direct"), str(endpoint_group or "default")), None)
             self._state.last_check_at = datetime.now(timezone.utc)
             if self._state.is_maintenance:
                 exited_now, snap = await self._exit_maintenance_locked()

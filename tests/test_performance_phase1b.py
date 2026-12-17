@@ -205,7 +205,7 @@ async def test_state_hub_sse_gating_and_first_subscriber_wakeup():
     assert hub.has_active_subscribers(1) is False
 
     routine_w = MagicMock(account_id=1, db_engine=None)
-    ctrl = SchedulerController(scheduler=MagicMock(), routine_worker=routine_w, state_hub=hub)
+    ctrl = SchedulerController(scheduler=MagicMock(), routine_worker=routine_w, state_hub=hub, subscriber_grace_sec=0.0)
     ctrl.refresh_slice = AsyncMock()
     ctrl.refresh_tier2 = AsyncMock()
     ctrl.refresh_tier3 = AsyncMock()
