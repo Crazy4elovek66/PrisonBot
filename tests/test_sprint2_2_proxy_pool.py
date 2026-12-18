@@ -638,3 +638,144 @@ async def test_proxy_pool_quarantine_expiry_reenters_candidates(monkeypatch):
     cands = await mgr._fetch_candidates()
     assert cands == [(p_url, "NL")]
     assert p_url not in mgr._quarantine
+
+
+# ---------------------------------------------------------------------------
+# 8. Спринт 2.6: форматы парсера, 350 мс, мягкая перепроверка и last_cycle_stats
+# ---------------------------------------------------------------------------
+def test_parse_proxy_lines_formats_and_filtering():
+    from core.proxy_pool import parse_proxy_lines
+
+    raw = """
+    # comment
+    http://1.2.3.4:8080
+    socks5://1.2.3.4:1080
+    socks4://5.5.5.5:1080
+    user:pass@6.6.6.6:8080
+    7.7.7.7:99999
+    8.8.8.8:8080
+    """
+    parsed_strict = parse_proxy_lines(raw, country="NL")
+    assert parsed_strict == [
+        ("http://1.2.3.4:8080", "NL"),
+        ("socks5://1.2.3.4:1080", "NL"),
+    ]
+
+    bare_raw = """
+    # header
+    1.2.3.4:1080
+    9.9.9.9:3128:de
+    socks4://4.4.4.4:1080
+    user:pass@2.2.2.2:1080
+    10.0.0.1:0
+    """
+    parsed_socks = parse_proxy_lines(bare_raw, default_scheme="socks5")
+    assert parsed_socks == [
+        ("socks5://1.2.3.4:1080", ""),
+        ("socks5://9.9.9.9:3128", "DE"),
+    ]
+
+    parsed_http = parse_proxy_lines("1.2.3.4:8080:de", default_scheme="http")
+    assert parsed_http == [("http://1.2.3.4:8080", "DE")]
+
+
+@pytest.mark.asyncio
+async def test_proxy_pool_350ms_threshold(monkeypatch):
+    from core.proxy_pool import ProxyPoolManager
+
+    mgr = ProxyPoolManager()
+    monkeypatch.setattr("core.config.settings.PROXY_POOL_MAX_LATENCY_MS", 350)
+    monkeypatch.setattr("core.config.settings.PROXY_POOL_TARGET_SIZE", 4)
+
+    mgr._custom_fetch_fn = AsyncMock(return_value=[
+        ("http://1.1.1.1:8080", "DE"),
+        ("socks5://2.2.2.2:1080", "NL"),
+    ])
+    mgr._custom_tcp_probe_fn = AsyncMock(return_value=90.0)
+    mgr._custom_probe_fn = AsyncMock(side_effect=lambda u, _t: 320.0 if "1.1.1.1" in u else 365.0)
+    mgr.checker_enabled = True
+
+    st = await mgr.run_check_cycle()
+    assert st["active_count"] == 1
+    assert "http://1.1.1.1:8080" in mgr._active_proxies
+    assert "socks5://2.2.2.2:1080" not in mgr._active_proxies
+    assert mgr._is_quarantined("socks5://2.2.2.2:1080") is True
+
+
+@pytest.mark.asyncio
+async def test_proxy_pool_soft_recheck_with_retry_and_soft_quarantine(monkeypatch):
+    import time
+    from core.proxy_pool import ProxyEntry, ProxyPoolManager
+
+    mgr = ProxyPoolManager()
+    monkeypatch.setattr("core.config.settings.PROXY_POOL_MAX_LATENCY_MS", 350)
+    monkeypatch.setattr("core.config.settings.PROXY_POOL_TARGET_SIZE", 2)
+    monkeypatch.setattr("core.config.settings.PROXY_POOL_SOFT_QUARANTINE_SEC", 240.0)
+
+    ok_retry = "http://3.3.3.3:8080"
+    fail_both = "socks5://4.4.4.4:1080"
+    mgr._active_proxies[ok_retry] = ProxyEntry(ok_retry, "DE", "http", 120.0)
+    mgr._active_proxies[fail_both] = ProxyEntry(fail_both, "NL", "socks5", 140.0)
+
+    attempts = {ok_retry: 0, fail_both: 0}
+
+    async def _probe(u: str, _t: str):
+        attempts[u] += 1
+        if u == ok_retry:
+            return None if attempts[u] == 1 else 180.0
+        return None
+
+    mgr._custom_fetch_fn = AsyncMock(return_value=[])
+    mgr._custom_probe_fn = _probe
+    mgr.checker_enabled = True
+
+    await mgr.run_check_cycle()
+    assert ok_retry in mgr._active_proxies
+    assert mgr._active_proxies[ok_retry].latency_ms == 180.0
+    assert fail_both not in mgr._active_proxies
+    assert mgr._is_quarantined(fail_both) is True
+    ttl_left = mgr._quarantine[fail_both] - time.time()
+    assert 200.0 <= ttl_left <= 245.0
+
+
+@pytest.mark.asyncio
+async def test_proxy_pool_cycle_stats_collection_and_db_persistence(monkeypatch):
+    from core.database import init_db
+    from core.proxy_pool import ProxyEntry, ProxyPoolManager
+    from tests._db_helpers import create_test_pg_engine, dispose_test_pg_engine
+
+    eng = await create_test_pg_engine()
+    try:
+        await init_db(eng)
+        monkeypatch.setattr("core.config.settings.PROXY_POOL_MAX_LATENCY_MS", 350)
+        monkeypatch.setattr("core.config.settings.PROXY_POOL_TARGET_SIZE", 4)
+
+        mgr = ProxyPoolManager()
+        mgr._active_proxies["http://5.5.5.5:8080"] = ProxyEntry("http://5.5.5.5:8080", "DE", "http", 100.0)
+        mgr._custom_fetch_fn = AsyncMock(return_value=[
+            ("http://6.6.6.6:8080", "NL"),
+            ("http://7.7.7.7:8080", "FI"),
+        ])
+        mgr._custom_tcp_probe_fn = AsyncMock(side_effect=lambda u: 50.0 if "6.6.6.6" in u else None)
+        mgr._custom_probe_fn = AsyncMock(return_value=140.0)
+        mgr.checker_enabled = True
+
+        st = await mgr.run_check_cycle()
+        cs = st["last_cycle_stats"]
+        assert cs["rechecked_total"] == 1
+        assert cs["rechecked_ok"] == 1
+        assert cs["sampled"] == 2
+        assert cs["tcp_ok"] == 1
+        assert cs["https_ok"] == 1
+        assert cs["duration_ms"] >= 0.0
+
+        await mgr.save_to_db(engine=eng)
+        await mgr.shutdown(db_engine=eng)
+
+        restored = ProxyPoolManager()
+        restored._custom_fetch_fn = AsyncMock(return_value=[])
+        st2 = await restored.load_from_db(db_engine=eng)
+        assert st2["last_cycle_stats"] == cs
+        await restored.stop_checker()
+    finally:
+        await dispose_test_pg_engine(eng)

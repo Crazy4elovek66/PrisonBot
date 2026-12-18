@@ -29,6 +29,10 @@ _PROXY_LINE_RE = re.compile(
     r"^(http|socks5)://([A-Za-z0-9](?:[A-Za-z0-9.\-]{0,251}[A-Za-z0-9])?):(\d{1,5})$",
     re.IGNORECASE,
 )
+_BARE_HOST_PORT_RE = re.compile(
+    r"^([A-Za-z0-9](?:[A-Za-z0-9.\-]{0,251}[A-Za-z0-9])?):(\d{1,5})(?::([A-Za-z]{2}))?$",
+    re.IGNORECASE,
+)
 _BAD_PROXY_STATUSES = {407, 502, 503, 504}
 _QUARANTINE_MAXSIZE = 1000
 
@@ -59,18 +63,39 @@ class ProxyEntry:
         }
 
 
-def parse_proxy_lines(raw_text: str, *, country: str = "") -> List[Tuple[str, str]]:
-    """Парсит список прокси формата http://host:port и socks5://host:port, отбрасывая socks4 и невалидные строки."""
+def parse_proxy_lines(
+    raw_text: str,
+    *,
+    country: str = "",
+    default_scheme: Optional[str] = None,
+) -> List[Tuple[str, str]]:
+    """Парсит строки http://host:port, socks5://host:port, host:port и host:port:CC, отбрасывая socks4 и невалидные."""
     results: List[Tuple[str, str]] = []
     seen: set[str] = set()
+    eff_default_scheme = str(default_scheme or "").strip().lower()
+    if eff_default_scheme not in ("http", "socks5"):
+        eff_default_scheme = ""
+
     for raw_line in str(raw_text or "").splitlines():
         line = raw_line.strip()
-        if not line or line.startswith("#"):
+        if not line or line.startswith("#") or "@" in line:
             continue
+
+        line_country = str(country or "").strip().upper()
         m = _PROXY_LINE_RE.match(line)
-        if not m:
+        if m:
+            scheme, host, port_s = m.group(1).lower(), m.group(2), m.group(3)
+        elif eff_default_scheme:
+            bm = _BARE_HOST_PORT_RE.match(line)
+            if not bm:
+                continue
+            scheme = eff_default_scheme
+            host, port_s = bm.group(1), bm.group(2)
+            if bm.group(3):
+                line_country = bm.group(3).upper()
+        else:
             continue
-        scheme, host, port_s = m.group(1).lower(), m.group(2), m.group(3)
+
         try:
             port = int(port_s)
         except ValueError:
@@ -80,8 +105,20 @@ def parse_proxy_lines(raw_text: str, *, country: str = "") -> List[Tuple[str, st
         norm_url = f"{scheme}://{host.lower()}:{port}"
         if norm_url not in seen:
             seen.add(norm_url)
-            results.append((norm_url, str(country or "").upper()))
+            results.append((norm_url, line_country))
     return results
+
+
+def _raw_github_to_jsdelivr(url: str) -> Optional[str]:
+    prefix = "https://raw.githubusercontent.com/"
+    raw = str(url or "").strip()
+    if not raw.startswith(prefix):
+        return None
+    parts = raw[len(prefix):].split("/", 3)
+    if len(parts) < 4:
+        return None
+    owner, repo, branch, path = parts
+    return f"https://cdn.jsdelivr.net/gh/{owner}/{repo}@{branch}/{path}"
 
 
 def _extract_proxy_host(proxy_url: str) -> str:
@@ -126,8 +163,18 @@ class ProxyPoolManager:
         self.last_check_at: Optional[str] = None
         self.last_check_duration_ms: float = 0.0
         self.last_check_mono: float = 0.0
+        self.last_cycle_stats: Dict[str, Any] = {
+            "sources_total": 0,
+            "sampled": 0,
+            "tcp_ok": 0,
+            "https_ok": 0,
+            "rechecked_ok": 0,
+            "rechecked_total": 0,
+            "duration_ms": 0.0,
+        }
         self._source_cache_ts: float = 0.0
         self._source_cache_items: List[Tuple[str, str]] = []
+        self._source_priority_urls: set[str] = set()
         self._custom_probe_fn: Optional[Callable[[str, str], Awaitable[Optional[float]]]] = None
         self._custom_tcp_probe_fn: Optional[Callable[[str], Awaitable[Optional[float]]]] = None
         self._custom_fetch_fn: Optional[Callable[[], Awaitable[List[Tuple[str, str]]]]] = None
@@ -211,6 +258,7 @@ class ProxyPoolManager:
                 "quarantine": fresh_quarantine,
                 "last_check_at": self.last_check_at,
                 "last_check_duration_ms": self.last_check_duration_ms,
+                "last_cycle_stats": dict(self.last_cycle_stats),
                 "routed_requests_total": self.routed_requests_total,
                 "fallback_to_direct_total": self.fallback_to_direct_total,
                 "proxy_429_total": self.proxy_429_total,
@@ -224,7 +272,7 @@ class ProxyPoolManager:
         eng = db_engine or engine or get_engine()
         checker = False
         redirect = False
-        max_lat = float(getattr(settings, "PROXY_POOL_MAX_LATENCY_MS", 200) or 200)
+        max_lat = float(getattr(settings, "PROXY_POOL_MAX_LATENCY_MS", 350) or 350)
         now = time.time()
 
         try:
@@ -260,6 +308,17 @@ class ProxyPoolManager:
 
                     self.last_check_at = st_data.get("last_check_at")
                     self.last_check_duration_ms = float(st_data.get("last_check_duration_ms") or 0.0)
+                    raw_cycle = st_data.get("last_cycle_stats")
+                    if isinstance(raw_cycle, dict):
+                        self.last_cycle_stats = {
+                            "sources_total": int(raw_cycle.get("sources_total") or 0),
+                            "sampled": int(raw_cycle.get("sampled") or 0),
+                            "tcp_ok": int(raw_cycle.get("tcp_ok") or 0),
+                            "https_ok": int(raw_cycle.get("https_ok") or 0),
+                            "rechecked_ok": int(raw_cycle.get("rechecked_ok") or 0),
+                            "rechecked_total": int(raw_cycle.get("rechecked_total") or 0),
+                            "duration_ms": float(raw_cycle.get("duration_ms") or 0.0),
+                        }
                     self.routed_requests_total = int(st_data.get("routed_requests_total") or 0)
                     self.fallback_to_direct_total = int(st_data.get("fallback_to_direct_total") or 0)
                     self.proxy_429_total = int(st_data.get("proxy_429_total") or 0)
@@ -399,14 +458,46 @@ class ProxyPoolManager:
         except asyncio.CancelledError:
             return
 
+    def _select_prioritized_candidates(
+        self,
+        items: List[Tuple[str, str]],
+        sample_limit: int,
+    ) -> List[Tuple[str, str]]:
+        active_hosts = {_extract_proxy_host(u) for u in self._active_proxies.keys()}
+        active_hosts.discard("")
+        eligible = [
+            x for x in items
+            if x[0] not in self._active_proxies
+            and not self._is_quarantined(x[0])
+            and _extract_proxy_host(x[0]) not in active_hosts
+        ]
+        if not eligible:
+            return []
+        if not self._source_priority_urls:
+            return _interleave_protocols(eligible, sample_limit)
+
+        prio = [x for x in eligible if x[0] in self._source_priority_urls]
+        other = [x for x in eligible if x[0] not in self._source_priority_urls]
+        picked = _interleave_protocols(prio, sample_limit)
+        if len(picked) < sample_limit and other:
+            picked.extend(_interleave_protocols(other, sample_limit - len(picked)))
+        return picked[:sample_limit]
+
     async def _fetch_candidates(self) -> List[Tuple[str, str]]:
-        sample_limit = max(1, int(getattr(settings, "PROXY_POOL_CANDIDATE_SAMPLE", 160) or 160))
+        sample_limit = max(1, int(getattr(settings, "PROXY_POOL_CANDIDATE_SAMPLE", 240) or 240))
         if self._custom_fetch_fn is not None:
             raw_list = await self._custom_fetch_fn()
+            active_hosts = {_extract_proxy_host(u) for u in self._active_proxies.keys()}
+            active_hosts.discard("")
             candidates: List[Tuple[str, str]] = []
             seen: set[str] = set()
             for p_url, cc in raw_list:
-                if p_url not in seen and p_url not in self._active_proxies and not self._is_quarantined(p_url):
+                if (
+                    p_url not in seen
+                    and p_url not in self._active_proxies
+                    and not self._is_quarantined(p_url)
+                    and _extract_proxy_host(p_url) not in active_hosts
+                ):
                     seen.add(p_url)
                     candidates.append((p_url, cc))
             return candidates[:sample_limit]
@@ -414,72 +505,103 @@ class ProxyPoolManager:
         cache_ttl = max(0.0, float(getattr(settings, "PROXY_POOL_SOURCE_CACHE_SEC", 600.0) or 600.0))
         now_m = time.monotonic()
         if self._source_cache_items and (now_m - self._source_cache_ts) < cache_ttl:
-            filtered = [
-                x for x in self._source_cache_items
-                if x[0] not in self._active_proxies and not self._is_quarantined(x[0])
-            ]
-            if filtered:
-                return _interleave_protocols(filtered, sample_limit)
+            selected = self._select_prioritized_candidates(self._source_cache_items, sample_limit)
+            if selected:
+                return selected
 
         countries = tuple(
             getattr(settings, "PROXY_POOL_COUNTRIES", ("DE", "NL", "FI", "PL", "CZ", "FR", "GB", "SE", "EE", "LV", "LT", "AT", "CH"))
             or ("DE", "NL", "FI")
         )
         custom_sources = tuple(getattr(settings, "PROXY_POOL_SOURCES", ()) or ())
+        feed_sources = tuple(getattr(settings, "PROXY_POOL_FEED_SOURCES", ()) or ())
         collected: List[Tuple[str, str]] = []
         seen_urls: set[str] = set()
+        prio_urls: set[str] = set()
 
         async with httpx.AsyncClient(verify=True, timeout=httpx.Timeout(5.0)) as client:
-            async def _fetch_custom(src_url: str) -> List[Tuple[str, str]]:
-                try:
-                    resp = await client.get(str(src_url))
-                    if resp.status_code == 200 and resp.text:
-                        return parse_proxy_lines(resp.text)
-                except Exception:
-                    pass
-                return []
+            async def _fetch_with_fallback(
+                urls: Tuple[str, ...],
+                *,
+                country: str = "",
+                default_scheme: Optional[str] = None,
+                is_prio: bool = False,
+            ) -> Tuple[bool, List[Tuple[str, str]]]:
+                for u in urls:
+                    if not u:
+                        continue
+                    try:
+                        resp = await client.get(u)
+                        if resp.status_code == 200 and resp.text:
+                            return is_prio, parse_proxy_lines(
+                                resp.text,
+                                country=country,
+                                default_scheme=default_scheme,
+                            )
+                    except Exception:
+                        continue
+                return is_prio, []
 
-            async def _fetch_country(cc: str) -> List[Tuple[str, str]]:
+            async def _fetch_custom(src_url: str) -> Tuple[bool, List[Tuple[str, str]]]:
+                alt = _raw_github_to_jsdelivr(str(src_url))
+                return await _fetch_with_fallback((str(src_url), alt or ""), is_prio=True)
+
+            async def _fetch_country(cc: str) -> Tuple[bool, List[Tuple[str, str]]]:
                 cc_up = str(cc).strip().upper()
                 if not cc_up:
-                    return []
+                    return True, []
                 urls = (
                     f"https://raw.githubusercontent.com/proxifly/free-proxy-list/main/proxies/countries/{cc_up}/data.txt",
                     f"https://cdn.jsdelivr.net/gh/proxifly/free-proxy-list@main/proxies/countries/{cc_up}/data.txt",
                 )
-                for u in urls:
-                    try:
-                        resp = await client.get(u)
-                        if resp.status_code == 200 and resp.text:
-                            return parse_proxy_lines(resp.text, country=cc_up)
-                    except Exception:
-                        continue
-                return []
+                return await _fetch_with_fallback(urls, country=cc_up, is_prio=True)
 
-            tasks = [_fetch_custom(u) for u in custom_sources] + [_fetch_country(c) for c in countries]
+            async def _fetch_feed(feed_item: Any) -> Tuple[bool, List[Tuple[str, str]]]:
+                if isinstance(feed_item, (list, tuple)):
+                    f_url = str(feed_item[0])
+                    f_scheme = feed_item[1] if len(feed_item) > 1 else None
+                    f_prio = bool(feed_item[2]) if len(feed_item) > 2 else False
+                else:
+                    f_url = str(feed_item)
+                    f_scheme = None
+                    f_prio = False
+                alt = _raw_github_to_jsdelivr(f_url)
+                return await _fetch_with_fallback(
+                    (f_url, alt or ""),
+                    default_scheme=f_scheme,
+                    is_prio=f_prio,
+                )
+
+            tasks = (
+                [_fetch_custom(u) for u in custom_sources]
+                + [_fetch_country(c) for c in countries]
+                + [_fetch_feed(f) for f in feed_sources]
+            )
             batches = await asyncio.gather(*tasks, return_exceptions=True)
             for batch in batches:
-                if not isinstance(batch, list):
+                if not isinstance(batch, tuple) or len(batch) != 2:
                     continue
-                for p_url, cc in batch:
+                is_prio, rows = batch
+                if not isinstance(rows, list):
+                    continue
+                for p_url, cc in rows:
                     if p_url not in seen_urls:
                         seen_urls.add(p_url)
                         collected.append((p_url, cc))
+                        if is_prio:
+                            prio_urls.add(p_url)
 
         self._source_cache_items = collected
+        self._source_priority_urls = prio_urls
         self._source_cache_ts = time.monotonic()
-        fresh_filtered = [
-            x for x in collected
-            if x[0] not in self._active_proxies and not self._is_quarantined(x[0])
-        ]
-        return _interleave_protocols(fresh_filtered, sample_limit)
+        return self._select_prioritized_candidates(collected, sample_limit)
 
     async def _tcp_prefilter_candidate(self, proxy_url: str) -> Optional[float]:
         if self._custom_tcp_probe_fn is not None:
             return await self._custom_tcp_probe_fn(proxy_url)
 
-        max_lat = float(getattr(settings, "PROXY_POOL_MAX_LATENCY_MS", 200) or 200)
-        tcp_timeout = max(0.05, float(getattr(settings, "PROXY_POOL_TCP_TIMEOUT_SEC", 0.25) or 0.25))
+        max_lat = float(getattr(settings, "PROXY_POOL_MAX_LATENCY_MS", 350) or 350)
+        tcp_timeout = max(0.05, float(getattr(settings, "PROXY_POOL_TCP_TIMEOUT_SEC", 0.38) or 0.38))
         parsed = urllib.parse.urlsplit(proxy_url)
         host = parsed.hostname
         port = parsed.port
@@ -508,7 +630,7 @@ class ProxyPoolManager:
         if self._custom_probe_fn is not None:
             return await self._custom_probe_fn(proxy_url, probe_url)
 
-        max_lat = float(getattr(settings, "PROXY_POOL_MAX_LATENCY_MS", 200) or 200)
+        max_lat = float(getattr(settings, "PROXY_POOL_MAX_LATENCY_MS", 350) or 350)
         try:
             async with httpx.AsyncClient(
                 proxy=proxy_url,
@@ -535,7 +657,7 @@ class ProxyPoolManager:
             return None
 
     async def run_check_cycle(self) -> Dict[str, Any]:
-        """Двухэтапный цикл проверки: перепроверка активных + TCP pre-filter -> warm HTTPS (<= 150 мс)."""
+        """Двухэтапный цикл проверки: мягкая перепроверка активных + TCP pre-filter -> warm HTTPS (<= 350 мс)."""
         if not self.checker_enabled:
             return self.get_status()
 
@@ -545,9 +667,9 @@ class ProxyPoolManager:
             t0 = time.perf_counter()
             self._cleanup_quarantine()
             target_size = max(1, int(getattr(settings, "PROXY_POOL_TARGET_SIZE", 8) or 8))
-            tcp_conc = max(1, int(getattr(settings, "PROXY_POOL_TCP_CONCURRENCY", 40) or 40))
+            tcp_conc = max(1, int(getattr(settings, "PROXY_POOL_TCP_CONCURRENCY", 50) or 50))
             https_conc = max(1, int(getattr(settings, "PROXY_POOL_CHECK_CONCURRENCY", 12) or 12))
-            max_lat = float(getattr(settings, "PROXY_POOL_MAX_LATENCY_MS", 200) or 200)
+            max_lat = float(getattr(settings, "PROXY_POOL_MAX_LATENCY_MS", 350) or 350)
             base_url = str(getattr(settings, "API_BASE_URL", "https://oldprison-prod.luckygem.online") or "").rstrip("/")
             probe_url = f"{base_url}/"
             tcp_sem = asyncio.Semaphore(tcp_conc)
@@ -561,15 +683,30 @@ class ProxyPoolManager:
                         return None
                     return await self._probe_candidate(p_url, probe_url)
 
-            # 1) Перепроверяем текущие активные прокси
+            async def _recheck_with_retry(p_url: str) -> Optional[float]:
+                lat1 = await _bounded_https(p_url)
+                if isinstance(lat1, (int, float)) and 0.0 < float(lat1) <= max_lat:
+                    return float(lat1)
+                if not self.checker_enabled:
+                    return None
+                await asyncio.sleep(0.2)
+                lat2 = await _bounded_https(p_url)
+                if isinstance(lat2, (int, float)) and 0.0 < float(lat2) <= max_lat:
+                    return float(lat2)
+                return None
+
+            # 1) Перепроверяем текущие активные прокси (с 1 коротким ретраем и мягким карантином)
             existing_urls = list(self._active_proxies.keys())
+            rechecked_total = len(existing_urls)
+            rechecked_ok = 0
             if existing_urls:
                 lat_results = await asyncio.gather(
-                    *[_bounded_https(u) for u in existing_urls],
+                    *[_recheck_with_retry(u) for u in existing_urls],
                     return_exceptions=True,
                 )
                 for p_url, lat in zip(existing_urls, lat_results):
                     if isinstance(lat, (int, float)) and 0.0 < float(lat) <= max_lat:
+                        rechecked_ok += 1
                         ent = self._active_proxies.get(p_url)
                         if ent is not None:
                             ent.latency_ms = float(lat)
@@ -578,12 +715,17 @@ class ProxyPoolManager:
                             ent.degraded_streak = 0
                     else:
                         self._active_proxies.pop(p_url, None)
-                        self._put_quarantine(p_url)
+                        self._put_quarantine(p_url, ttl_sec=self._soft_quarantine_ttl())
                         await self._evict_transport(p_url)
 
-            # 2) Добираем недостающие слоты через Этап 1 (TCP pre-filter) -> Этап 2 (warm HTTPS <= 150 мс)
+            # 2) Добираем недостающие слоты через Этап 1 (TCP pre-filter) -> Этап 2 (warm HTTPS <= 350 мс)
+            sampled_count = 0
+            tcp_ok_count = 0
+            https_ok_count = 0
             if self.checker_enabled and len(self._active_proxies) < target_size:
                 candidates = await self._fetch_candidates()
+                tcp_targets = [(u, cc) for u, cc in candidates if u not in self._active_proxies]
+                sampled_count = len(tcp_targets)
 
                 async def _bounded_tcp(p_url: str, cc: str) -> Tuple[str, str, Optional[float]]:
                     async with tcp_sem:
@@ -593,7 +735,7 @@ class ProxyPoolManager:
                         return p_url, cc, tcp_ms
 
                 tcp_results = await asyncio.gather(
-                    *[_bounded_tcp(u, cc) for u, cc in candidates if u not in self._active_proxies],
+                    *[_bounded_tcp(u, cc) for u, cc in tcp_targets],
                     return_exceptions=True,
                 )
                 stage1_ok: List[Tuple[str, str, float]] = []
@@ -606,6 +748,7 @@ class ProxyPoolManager:
                     else:
                         self._put_quarantine(p_url)
 
+                tcp_ok_count = len(stage1_ok)
                 stage1_ok.sort(key=lambda x: x[2])
 
                 pending_tasks: List[asyncio.Task] = []
@@ -627,6 +770,7 @@ class ProxyPoolManager:
                         except (asyncio.CancelledError, Exception):
                             continue
                         if isinstance(lat, (int, float)) and 0.0 < float(lat) <= max_lat:
+                            https_ok_count += 1
                             lat_f = float(lat)
                             host = _extract_proxy_host(p_url)
                             existing = self._find_active_by_host(host)
@@ -661,6 +805,15 @@ class ProxyPoolManager:
             self.last_check_at = now_iso
             self.last_check_mono = time.monotonic()
             self.last_check_duration_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+            self.last_cycle_stats = {
+                "sources_total": len(self._source_cache_items) or sampled_count,
+                "sampled": sampled_count,
+                "tcp_ok": tcp_ok_count,
+                "https_ok": https_ok_count,
+                "rechecked_ok": rechecked_ok,
+                "rechecked_total": rechecked_total,
+                "duration_ms": self.last_check_duration_ms,
+            }
             try:
                 await self.save_state_to_db()
             except Exception as exc:
@@ -694,10 +847,10 @@ class ProxyPoolManager:
         ent.ok_count += 1
         ent.last_ok_ts = time.time()
         ent.runtime_fail_streak = 0
-        max_lat = float(getattr(settings, "PROXY_POOL_MAX_LATENCY_MS", 200) or 200)
+        max_lat = float(getattr(settings, "PROXY_POOL_MAX_LATENCY_MS", 350) or 350)
         degrade_limit = max(
             float(getattr(settings, "PROXY_POOL_RUNTIME_DEGRADE_MS", 600.0) or 600.0),
-            max_lat * 3.0,
+            max_lat * 2.5,
         )
         if latency_ms is not None and latency_ms > 0:
             lat_f = float(latency_ms)
@@ -780,6 +933,7 @@ class ProxyPoolManager:
             "avg_latency_ms": avg_lat,
             "last_check_at": self.last_check_at,
             "last_check_duration_ms": self.last_check_duration_ms,
+            "last_cycle_stats": dict(self.last_cycle_stats),
             "next_check_in_sec": next_in,
             "routed_requests_total": self.routed_requests_total,
             "fallback_to_direct_total": self.fallback_to_direct_total,

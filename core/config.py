@@ -1,5 +1,5 @@
 from datetime import timedelta, timezone
-from typing import Dict
+from typing import Dict, Optional
 from pydantic import AliasChoices, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -268,14 +268,27 @@ class Settings(BaseSettings):
 
     # ProxyPool Configuration
     PROXY_POOL_SOURCES: tuple[str, ...] = ()
+    PROXY_POOL_FEED_SOURCES: tuple[tuple[str, Optional[str], bool], ...] = (
+        ("https://raw.githubusercontent.com/monosans/proxy-list/main/proxies/all.txt", None, True),
+        ("https://raw.githubusercontent.com/stormsia/proxy-list/main/http.txt", "http", True),
+        ("https://raw.githubusercontent.com/stormsia/proxy-list/main/socks5.txt", "socks5", True),
+        ("https://raw.githubusercontent.com/proxygenerator1/ProxyGenerator/main/MostStable/socks5.txt", "socks5", True),
+        ("https://raw.githubusercontent.com/proxygenerator1/ProxyGenerator/main/MostStable/http.txt", "http", True),
+        ("https://raw.githubusercontent.com/TheSpeedX/PROXY-List/master/socks5.txt", "socks5", False),
+        ("https://raw.githubusercontent.com/TheSpeedX/PROXY-List/master/http.txt", "http", False),
+        ("https://raw.githubusercontent.com/ErcinDedeoglu/proxies/main/proxies/socks5.txt", "socks5", False),
+        ("https://raw.githubusercontent.com/ErcinDedeoglu/proxies/main/proxies/http.txt", "http", False),
+        ("https://raw.githubusercontent.com/zloi-user/hideip.me/main/socks5.txt", "socks5", False),
+        ("https://raw.githubusercontent.com/zloi-user/hideip.me/main/http.txt", "http", False),
+    )
     PROXY_POOL_COUNTRIES: tuple[str, ...] = ("DE", "NL", "FI", "PL", "CZ", "FR", "GB", "SE", "EE", "LV", "LT", "AT", "CH")
     PROXY_POOL_TARGET_SIZE: int = 8
-    PROXY_POOL_MAX_LATENCY_MS: int = 200
-    PROXY_POOL_TCP_TIMEOUT_SEC: float = 0.25
-    PROXY_POOL_TCP_CONCURRENCY: int = 40
+    PROXY_POOL_MAX_LATENCY_MS: int = 350
+    PROXY_POOL_TCP_TIMEOUT_SEC: float = 0.38
+    PROXY_POOL_TCP_CONCURRENCY: int = 50
     PROXY_POOL_CHECK_INTERVAL_SEC: float = 180.0
     PROXY_POOL_CHECK_CONCURRENCY: int = 12
-    PROXY_POOL_CANDIDATE_SAMPLE: int = 160
+    PROXY_POOL_CANDIDATE_SAMPLE: int = 240
     PROXY_POOL_QUARANTINE_SEC: float = 1800.0
     PROXY_POOL_SOFT_QUARANTINE_SEC: float = 240.0
     PROXY_POOL_RUNTIME_DEGRADE_MS: float = 600.0

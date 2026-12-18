@@ -1539,6 +1539,28 @@ function renderProxyPoolStatus(st) {
       .join("");
   }
 
+  const diagEl = document.getElementById("pp-cycle-diag");
+  if (diagEl) {
+    const cs = st.last_cycle_stats || {};
+    const sampled = Number(cs.sampled || 0);
+    const recTot = Number(cs.rechecked_total || 0);
+    if (sampled > 0 || recTot > 0) {
+      const srcTot = Number(cs.sources_total || 0).toLocaleString("ru-RU");
+      const tcpOk = Number(cs.tcp_ok || 0);
+      const httpsOk = Number(cs.https_ok || 0);
+      const recOk = Number(cs.rechecked_ok || 0);
+      const durSec = (Number(cs.duration_ms || 0) / 1000).toFixed(1);
+      diagEl.textContent = `Последний цикл: база ${srcTot} | выборка ${sampled} | TCP ок: ${tcpOk} | HTTPS ок: ${httpsOk} | активных: ${recOk}/${recTot} | ${durSec} с`;
+      diagEl.style.display = "block";
+    } else if (chk) {
+      diagEl.textContent = "Последний цикл: ожидание первой проверки";
+      diagEl.style.display = "block";
+    } else {
+      diagEl.textContent = "";
+      diagEl.style.display = "none";
+    }
+  }
+
   const list = Array.isArray(st.proxies) ? st.proxies : [];
   if (wrap && tbody) {
     if (list.length === 0) {
