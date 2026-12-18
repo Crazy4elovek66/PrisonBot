@@ -1,145 +1,141 @@
-# ТЕХНИЧЕСКОЕ ЗАДАНИЕ: СПРИНТ 2.5 - СИНХРОНИЗАЦИЯ И ПЛАВНОСТЬ АДМИНКИ, ЭСТЕТИКА БЕЙДЖА «ПОЛНАЯ ФРАЗА» И АВТОМАТИЧЕСКОЕ ОПОВЕЩЕНИЕ ОЧЕРЕДИ WAITLIST
+# ТЕХНИЧЕСКОЕ ЗАДАНИЕ: СПРИНТ 2.6 - РАСШИРЕНИЕ ИСТОЧНИКОВ PROXYPOOL, СТРОГИЙ ПОРОГ 350 МС, МЯГКАЯ ПЕРЕПРОВЕРКА И ДИАГНОСТИКА ЦИКЛА
 
-Ты выступаешь в роли Senior Python / FastAPI / PostgreSQL / Frontend Systems Engineer. Твоя задача - довести админ-панель и систему управления слотами/очередью до продакшен-стандарта:
-1. Исправить рассинхронизацию и смешивание статусов в карточке «Аккаунты платформы» (четко отделить `active`, `paused`, `pending_auth` и `waitlisted`).
-2. Сделать админку плавной и отзывчивой без лишней нагрузки на VPS (`1 vCPU / 2 ГБ RAM`): убрать лишние и дублирующиеся polling-запросы, добавить diff-защиту от лишних перерисовок DOM и короткий кэш тяжелых агрегаций `/overview`.
-3. Исправить визуальный перенос бейджа «Полная фраза» в разделе «Мысль персонажа».
-4. Замкнуть цикл очереди `waitlisted`: при любом освобождении слота (автоочистка `pending_auth` через 1 час, удаление пользователя или расширение лимита слотов) автоматически продвигать следующих из очереди и отправлять им уведомление в Telegram с кнопкой открытия приложения и предупреждением про 1 час на вход.
+Ты выступаешь в роли Senior Python / AsyncIO / FastAPI Systems & Network Engineer. Твоя задача - многократно расширить базу свежих автообновляемых источников `http://` и `socks5://` прокси в `ProxyPool`, установить жесткий потолок задержки строго `<= 350` мс, сделать перепроверку уже работающих прокси устойчивой к разовым дневным скачкам и вывести в карточке `ProxyPool` в админ-панели компактную строку диагностики последнего цикла проверки.
 
 ---
 
 ## 1. ЦЕЛЬ И БИЗНЕС-ТРЕБОВАНИЯ
 
-- **Проблемы, выявленные по коду и продакшену:**
-  1. **Некорректный подсчет «Аккаунты платформы» (`29 / 46`, «ожидание входа: 17»):** в `core/db/accounts_repo.py::get_account_classification_stats()` счетчик `pending_auth_accounts` считается как `registered_accounts - authorized_accounts`, смешивая в одну цифру реальных `pending_auth` (2 чел.), очередь `waitlisted` (15 чел.) и заблокированных без сессии.
-  2. **Лишняя нагрузка и микролаги админки:**
-     - `loadOverview()` в `web/static/admin/admin.js` на каждом 12-секундном авто-тике безусловно дергает `GET /appearance` и `GET /feature-flags`, даже если открыта другая вкладка.
-     - На вкладке «Система» параллельно работают `_autoRefreshTimerId` (12 с) и `_telemetryTimerId` (20 с), вызывая тяжелый `GET /system` вдвое чаще нужного.
-     - На каждый тик таблицы и карточки (`renderModules`, `renderGuards`, `loadAdminAccounts`, `renderAdminTelemetry`, `renderStatusGuardUsersTable`) полностью переписывают `innerHTML` и пересоздают обработчики, даже если данные не изменились.
-     - В `web/admin_routes.py::get_admin_overview` на каждый 12-секундный запрос заново выполняются тяжелые SQL-агрегации (`collect_global_candidates_summary` и др.) без короткого кэша.
-  3. **Бейдж «Полная фраза» в «Мысль персонажа»:** у `.admin-sg-mode-badge` в `web/static/admin/admin.css` отсутствует `white-space: nowrap`, из-за чего длинный текст переносится на две строки внутри овальной капсулы (`border-radius: 999px`) и выбивается из стиля рядом с «Подпись» и «Админ».
-  4. **Выгорание очереди `waitlisted` впустую:**
-     - `cleanup_stale_pending_auth_accounts()` вызывает `promote_next_from_waitlist()`, который переводит аккаунт в `pending_auth` и ставит `waitlist_notified_at = now`, но **не отправляет уведомление в Telegram**. Пользователь не знает, что его очередь подошла, и через 1 час (`PENDING_AUTH_TTL_SECONDS = 3600`) удаляется навсегда.
-     - При удалении аккаунта (`DELETE /api/v1/admin/accounts/{account_id}`) и при расширении лимита слотов (`POST /api/v1/admin/slots/config`) очередь `waitlisted` автоматически не продвигается и не оповещается.
-- **Бизнес-правила:**
-  - Время на вход и авторизацию для всех `pending_auth` (и прямых, и продвинутых из `waitlisted`) остается **ровно 1 час (`PENDING_AUTH_SLOT_TTL_SECONDS = 3600`)** - параметр настраивается через конфиг.
-  - Как только слот освобождается (автоочистка по таймеру, удаление пользователя или расширение лимита слотов), система сразу продвигает доступное число пользователей из `waitlisted` (по `priority_score DESC, waitlist_joined_at ASC, id ASC`) и отправляет каждому уведомление в Telegram с кнопкой WebApp. Если пользователь не авторизуется за 1 час - автоочистка удаляет его и продвигает + оповещает следующего.
+- **Причины опустения пула днем (`0 / 8`, `Карантин: 318`):**
+  1. Единственный подключенный источник (`proxifly/free-proxy-list` по 13 странам) дает всего ~320 кандидатов - за 2 цикла все адреса уходят в 30-минутный карантин, и чекеру некого проверять.
+  2. Порог `200` мс днем слишком строг для публичных прокси; при этом пользователь требует **жесткий верхний предел `350` мс** (ни миллисекундой выше, никаких медленных прокси).
+  3. При 3-минутной перепроверке уже работающих прокси в `run_check_cycle()` единичный таймаут или скачок сразу выкидывает живой прокси в 30-минутный карантин.
+  4. В UI админки не видно, на каком именно этапе отсеиваются кандидаты (сколько загружено, сколько прошло TCP, сколько прошло HTTPS).
+- **Результат проверки найденных пользователем репозиториев (не добавлять в `ProxyPool`):**
+  - `Barabama/FreeNodes` и `snakem982/proxypool` - это подписки VPN-узлов (`vless`, `vmess`, `trojan`, `ss`, `hysteria2` для Clash/V2Ray/Sing-box), а не `http`/`socks5` прокси.
+  - `wanghongenpin/proxypin` - десктопное/мобильное приложение для перехвата HTTP-трафика (аналог Charles/Fiddler), а не список прокси.
+- **Проверенные актуальные автообновляемые GitHub-источники `http` / `socks5` (обновляются от 1 раза в минуту до 1 раза в час):**
+  1. `proxifly/free-proxy-list` (уже подключен, с разбивкой по странам Европы `DE, NL, FI, PL, CZ, FR, GB, SE, EE, LV, LT, AT, CH`).
+  2. `monosans/proxy-list` (обновление каждый час, предварительная проверка реальным запросом, сортировка от самых быстрых):
+     - `https://raw.githubusercontent.com/monosans/proxy-list/main/proxies/all.txt` (формат `protocol://ip:port`)
+  3. `stormsia/proxy-list` (обновление каждые 60 секунд, Rust-чекер без мертвых узлов):
+     - `https://raw.githubusercontent.com/stormsia/proxy-list/main/http.txt` (`http://ip:port`)
+     - `https://raw.githubusercontent.com/stormsia/proxy-list/main/socks5.txt` (`socks5://ip:port`)
+  4. `proxygenerator1/ProxyGenerator` (автообновление, строгий тир `MostStable` без HTTPS-подмен):
+     - `https://raw.githubusercontent.com/proxygenerator1/ProxyGenerator/main/MostStable/socks5.txt` (голый `ip:port` -> схема `socks5`)
+     - `https://raw.githubusercontent.com/proxygenerator1/ProxyGenerator/main/MostStable/http.txt` (голый `ip:port` -> схема `http`)
+  5. `TheSpeedX/PROXY-List` (регулярное автообновление, крупная база):
+     - `https://raw.githubusercontent.com/TheSpeedX/PROXY-List/master/socks5.txt` (голый `ip:port` -> схема `socks5`)
+     - `https://raw.githubusercontent.com/TheSpeedX/PROXY-List/master/http.txt` (голый `ip:port` -> схема `http`)
+  6. `ErcinDedeoglu/proxies` (ежечасное автообновление через GitHub Actions):
+     - `https://raw.githubusercontent.com/ErcinDedeoglu/proxies/main/proxies/socks5.txt` (голый `ip:port` -> схема `socks5`)
+     - `https://raw.githubusercontent.com/ErcinDedeoglu/proxies/main/proxies/http.txt` (голый `ip:port` -> схема `http`)
+  7. `zloi-user/hideip.me` (обновление каждые 10 минут):
+     - `https://raw.githubusercontent.com/zloi-user/hideip.me/main/socks5.txt` (`ip:port` или `ip:port:CC` -> схема `socks5`)
+     - `https://raw.githubusercontent.com/zloi-user/hideip.me/main/http.txt` (`ip:port` или `ip:port:CC` -> схема `http`)
 - **Жесткие ограничения:**
-  - **Не трогать** `web/static/app.js` и каталог `storage/`.
-  - **Ноль эмодзи** в админ-панели (`web/static/admin/*` и `web/templates/admin.html`).
-  - Не ломать существующие контракты API админки, `ProxyPool`, формат времени `дд.мм ЧЧ:ММ` и текущие тесты.
-  - В `RELEASE_NOTES.md` (`<!-- bump: patch -->`) строго запрещены слова: `"админ"`, `"admin"`, `"statusguard"`, `"мысль"`, `"cookie"`, `"телеметр"`, `"кэш"`, `"реестр"`, `"лог"`.
+  - Потолок задержки строго **`PROXY_POOL_MAX_LATENCY_MS = 350`** мс (все, что `> 350` мс на Этапе 1 или Этапе 2 - отбрасывать).
+  - Не ломать существующую логику `ProxyPool` (`_BorrowedTransport`, дедупликацию IP, персистентность в PostgreSQL, инвариант тумблеров, `verify=True`, `fail-open` на `direct`).
+  - Не трогать `web/static/app.js` и `storage/`.
+  - **Ноль эмодзи** в админ-панели; в `RELEASE_NOTES.md` (`<!-- bump: patch -->`) строго запрещены слова: `"админ"`, `"admin"`, `"statusguard"`, `"мысль"`, `"cookie"`, `"телеметр"`, `"кэш"`, `"реестр"`, `"лог"`.
 
 ---
 
 ## 2. КОНФИГУРАЦИЯ
 
 - Изменяемые файлы:
-  - `core/db/accounts_repo.py` (точная классификация аккаунтов по статусам БД, единая функция оповещения продвинутого из `waitlisted` в Telegram и хелпер `promote_available_waitlist_slots`)
-  - `web/admin_routes.py` (передача точных счетчиков и `slots` в `/overview`, короткий 5-секундный кэш на тяжелые read-only сводки `/overview` с инвалидацией при мутациях, авто-продвижение и оповещение `waitlisted` при `DELETE /accounts/{id}` и увеличении лимита в `POST /slots/config`, передача `pending_auth_expires_in_sec` в `GET /accounts`)
-  - `web/static/admin/admin.js` (синхронизация карточки «Аккаунты платформы», удаление лишних запросов из `loadOverview()` и дублирующего `_telemetryTimerId`, diff-проверка перед перерисовкой DOM, отображение оставшегося времени слота для `pending_auth`)
-  - `web/static/admin/admin.css` (однострочная эстетичная капсула для `.admin-sg-mode-badge`, `.admin-sg-sync-badge`, `.admin-sg-paused-tag`)
-  - Тесты: `tests/test_admin_panel.py`, `tests/test_admin_observability.py`, профильные тесты слотов/очереди (`tests/test_phase3a_multiuser_auth_and_slots.py` или отдельный блок в `tests/test_admin_panel.py`)
+  - `core/config.py` (`PROXY_POOL_MAX_LATENCY_MS=350`, `PROXY_POOL_TCP_TIMEOUT_SEC=0.38`, `PROXY_POOL_TCP_CONCURRENCY=50`, `PROXY_POOL_CANDIDATE_SAMPLE=240`, `PROXY_POOL_FEED_SOURCES` с дефолтным списком проверенных GitHub-источников и их схем)
+  - `core/proxy_pool.py` (расширение `parse_proxy_lines` на голый `host:port` + опциональный `:CC`, параллельная загрузка всех источников с fallback на `jsDelivr`, мягкая перепроверка активных с 1 ретраем и мягким карантином `240` с, сбор и персистентность `last_cycle_stats`)
+  - `web/templates/admin.html` (контейнер для короткой строки диагностики последнего цикла в карточке `ProxyPool`, если требуется разметка)
+  - `web/static/admin/admin.js` (рендер строки диагностики последнего цикла в `renderProxyPoolStatus`)
+  - `web/static/admin/admin.css` (аккуратный компактный стиль для `.proxy-pool-diag`)
+  - `tests/test_sprint2_2_proxy_pool.py` (тесты парсера форматов, порога `350` мс, мягкой перепроверки активных и `last_cycle_stats`)
   - `RELEASE_NOTES.md` (`<!-- bump: patch -->`, нейтральный текст без запрещенных слов)
 
 ---
 
 ## 3. ЛОГИКА / АРХИТЕКТУРА
 
-### 3.1. Прямая синхронизация карточки «Аккаунты платформы» (`core/db/accounts_repo.py`, `web/admin_routes.py`, `web/static/admin/admin.js`)
+### 3.1. Расширение парсера и мульти-источники (`core/proxy_pool.py`, `core/config.py`)
 
-1. **В `core/db/accounts_repo.py::get_account_classification_stats()`:**
-   - Считать статусы строго по реальным значениям `Account.status` (исключая `deleted`, `deleting`):
-     - `registered_accounts`: всего не удаленных аккаунтов;
-     - `authorized_accounts`: с валидной `SessionData`;
-     - `active_accounts`: активные с валидной сессией, без паузы (`status == 'active'`, не в `paused_cfg_ids` и `subscription_paused_at IS NULL`);
-     - `paused_accounts`: на паузе (`BotConfig.is_paused == True` или `status == 'paused'` или `subscription_paused_at IS NOT NULL`);
-     - `pending_auth_accounts`: **строго** `Account.status == "pending_auth"`;
-     - `waitlisted_accounts`: **строго** `Account.status == "waitlisted"`;
-     - `suspended_accounts`: **строго** `Account.status == "suspended"`.
-2. **В `web/admin_routes.py::get_admin_overview()` и `get_admin_accounts()`:**
-   - Возвращать все поля классификации (`accounts_total`, `authorized_accounts`, `active_accounts`, `paused_accounts`, `pending_auth_accounts`, `waitlisted_accounts`, `suspended_accounts`) и актуальный объект `slots` (`get_slot_capacity_stats(engine=engine)`).
-   - В `get_admin_accounts()` дополнительно возвращать для каждого `pending_auth` аккаунта поле `pending_auth_expires_in_sec` (сколько секунд осталось до автоочистки по 1-часовому TTL `PENDING_AUTH_SLOT_TTL_SECONDS`, отсчитанному от `waitlist_notified_at` или `max(created_at, terms_accepted_at)`).
-3. **В `web/static/admin/admin.js`:**
-   - Карточка «Аккаунты платформы» в `loadOverview()` должна отображать актуальные синхронизированные данные:
-     - крупное значение: `${accAct} / ${accTot}` (плюс в подписи слоты и точная разбивка: `Слоты: ${slotsUsed}/${slotsMax} | На паузе: ${accPaused} | Ждут входа: ${accPend} | Очередь: ${accWait}`).
-   - Обновлять бейдж вкладки `#tab-cnt-users` из единого источника (`accounts_total` / `accounts.length`).
-   - В таблице «Пользователи и слоты» для `pending_auth` аккуратно дописывать остаток таймера (например, `осталось 42 мин.`), чтобы было прозрачно видно, когда слот освободится.
+1. **Универсальный парсер `parse_proxy_lines(raw_text, *, country="", default_scheme=None)`:**
+   - Принимает 3 валидных формата строк (игнорируя пустые, `#`-комментарии, `socks4://`, строки с логином/паролем `@` и невалидные порты):
+     1. Полный URL: `http://host:port` или `socks5://host:port`.
+     2. Голый `host:port` (если передан `default_scheme` in `("http", "socks5")`).
+     3. Формат `host:port:CC` (как в `zloi-user/hideip.me`, где `CC` - 2-буквенный код страны, если `default_scheme` in `("http", "socks5")`).
+   - Возвращает дедуплицированный список `(norm_url, country_code_upper)`.
+2. **Параллельная загрузка источников в `_fetch_candidates()`:**
+   - Загружать параллельно (с общим таймаутом `5.0` с на источник и автоматическим fallback `raw.githubusercontent.com` -> `cdn.jsdelivr.net/gh/...` при ошибке):
+     - пользовательские `PROXY_POOL_SOURCES` (если заданы);
+     - страновые `proxifly/free-proxy-list` по `PROXY_POOL_COUNTRIES` (приоритетная Европа);
+     - все дефолтные автообновляемые фиды из `PROXY_POOL_FEED_SOURCES` (`monosans`, `stormsia`, `proxygenerator1`, `TheSpeedX`, `ErcinDedeoglu`, `zloi-user/hideip.me`).
+   - Сохранять дедуплицированный кэш в `_source_cache_items` на `PROXY_POOL_SOURCE_CACHE_SEC=600` с.
+   - При формировании выборки до `PROXY_POOL_CANDIDATE_SAMPLE=240` исключать активные (включая занятые IP-хосты) и карантинные адреса; приоритетно брать европейские/быстрые фиды (`proxifly`, `monosans`, `stormsia`, `proxygenerator1`), затем добирать из остальных со сбалансированным чередованием `socks5://` и `http://`.
 
-### 3.2. Отзывчивость и плавность админки без лишней нагрузки на VPS (`web/static/admin/admin.js`, `web/admin_routes.py`)
+### 3.2. Строгий порог `350` мс и мягкая перепроверка активных (`core/proxy_pool.py`, `core/config.py`)
 
-1. **Убрать лишний и дублирующийся polling в `web/static/admin/admin.js`:**
-   - Из `loadOverview()` убрать безусловные вызовы `loadAdminAppearance()` и `loadAdminFeatureFlags()`. Загружать их один раз при первичном входе в панель (`showAppView` / стартовая инициализация) и при явном переключении на вкладку `modules`.
-   - Удалить дублирующий таймер `_telemetryTimerId` (20 с) - вкладка `system` уже обновляется единым `_autoRefreshTimerId` (`refreshActiveAdminTab`), когда она активна.
-   - На вкладке `users` в тихом автообновлении не дергать `loadAdminChannelSub()` каждые 12 секунд (достаточно грузить при открытии вкладки, после сохранения/проверки подписки и при ручном нажатии «Обновить»).
-2. **Diff-защита DOM от пустых перерисовок (`web/static/admin/admin.js`):**
-   - Добавить легковесный кэш сигнатур `_adminRenderSigs = {}` (например `JSON.stringify` данных перед рендером).
-   - В `renderModules`, `renderGuards`, `renderStatusGuardUsersTable`, `renderAdminTelemetry`, `renderProxyPoolStatus` и рендере таблицы `loadAdminAccounts`: если новая сигнатура совпадает с предыдущей - **пропускать перерисовку DOM** (`return`), не ломая hover, выделение текста, открытый `<select>` и не нагружая браузер.
-3. **Короткий кэш тяжелых агрегаций на бэкенде (`web/admin_routes.py`):**
-   - Ввести потокобезопасный (в рамках event loop) короткий TTL-кэш (`6.0` сек) для `collect_global_candidates_summary(engine)` в `get_admin_overview()`, чтобы 12-секундный polling админки не гонял лишние `COUNT` по ~10,000 строк `tracked_candidates`.
-   - При любой мутации аккаунтов/слотов/модулей в `admin_routes.py` (переключение модулей, `master-switch`, `delete_admin_account`, `post_admin_slots_config`, `post_admin_account_action`, `post_admin_promote_next`) сбрасывать кэш, чтобы интерфейс мгновенно видел изменения.
+1. **Жесткий потолок `350` мс:**
+   - В `core/config.py`: `PROXY_POOL_MAX_LATENCY_MS = 350`, `PROXY_POOL_TCP_TIMEOUT_SEC = 0.38`, `PROXY_POOL_TCP_CONCURRENCY = 50`, `PROXY_POOL_CANDIDATE_SAMPLE = 240`.
+   - Этап 1 (`_tcp_prefilter_candidate`): отсекает любой адрес, если TCP-соединение не установлено за `0.38` с или `tcp_ms > 350.0`.
+   - Этап 2 (`_probe_candidate`): отсекает любой адрес, если `warm_ms > 350.0` (или статус в `_BAD_PROXY_STATUSES`).
+   - В `report_success()`: рантайм-порог деградации остается `max(PROXY_POOL_RUNTIME_DEGRADE_MS, max_lat * 2.5)` (`>= 875` мс на 4 подряд запросах), чтобы не выкидывать быстрые прокси из-за времени ответа тяжелых игровых эндпоинтов.
+2. **Мягкая перепроверка уже активных прокси в `run_check_cycle()`:**
+   - При плановой перепроверке адреса из `_active_proxies`: если первая проверка `_bounded_https(u)` не прошла (разовый дневной лаг), делать **1 короткую повторную попытку** (пауза `0.2` с).
+   - Если и вторая попытка не прошла - выводить адрес из `_active_proxies`, но помещать его в **мягкий карантин** (`PROXY_POOL_SOFT_QUARANTINE_SEC = 240.0` с = 4 минуты) вместо 30-минутного жесткого карантина.
+   - Если прокси не прошел Stage 1 / Stage 2 при первичном отборе - стандартный жесткий карантин `PROXY_POOL_QUARANTINE_SEC` (`1800` с).
 
-### 3.3. Эстетика бейджа «Полная фраза» (`web/static/admin/admin.css`)
+### 3.3. Короткая строка диагностики последнего цикла (`core/proxy_pool.py`, `web/static/admin/*`)
 
-- В `web/static/admin/admin.css` обновить стили `.admin-sg-mode-badge`, `.admin-sg-sync-badge`, `.admin-sg-paused-tag`:
-  - задать `display: inline-flex; align-items: center; justify-content: center; white-space: nowrap; padding: 3px 9px; line-height: 1.2;` (и `vertical-align: middle;`).
-  - убедиться, что в `.admin-sg-users-table` колонка `РЕЖИМ` не сжимает бейдж до переноса строки - «Полная фраза» должна всегда рендериться в одну аккуратную строку, визуально идентичную «Подпись» и «Админ».
-
-### 3.4. Замкнутый цикл очереди `waitlisted` и обязательное оповещение в Telegram (`core/db/accounts_repo.py`, `web/admin_routes.py`)
-
-1. **Единая функция уведомления `notify_waitlist_promoted_user(account)` в `core/db/accounts_repo.py`:**
-   - Получает бота (`bot_context.bot` или через `runtime_registry`, с безопасным fallback на Telegram Bot API по `PUBLIC_BOT_TOKEN` / `TG_BOT_TOKEN` через `httpx.AsyncClient(timeout=8.0)`, если `bot` не привязан).
-   - Формирует понятное сообщение в HTML без длинных тире:
-     - текст: `"Для вас освободился слот в Общак Боте! Откройте приложение и подключите игровой аккаунт в течение 1 часа, иначе слот автоматически перейдет следующему пользователю в очереди."`
-     - при наличии `settings.WEBAPP_PUBLIC_URL` (начинается с `http`) прикрепляет инлайн-кнопку `Открыть Общак` (`WebAppInfo` / `build_welcome_keyboard`).
-   - В тестах (`PYTEST_CURRENT_TEST` без явно переданного мок-бота) не ходит в реальную сеть Telegram, все сетевые ошибки перехватывает с `logger.warning(...)` (не роняя транзакцию БД).
-2. **Единый хелпер `promote_available_waitlist_slots(engine=None, *, max_active_slots=None, notify=True, bot=None) -> List[Dict[str, Any]]` в `core/db/accounts_repo.py`:**
-   - Проверяет `free_slots_left` через `get_slot_capacity_stats(engine=engine, cleanup_stale=False)`.
-   - Пока `free_slots_left > 0`, вызывает `promote_next_from_waitlist(engine=engine, max_active_slots=max_active_slots)`.
-   - Для каждого продвинутого аккаунта (если `notify=True`) вызывает `await notify_waitlist_promoted_user(promoted, bot=bot)` и логирует `[WAITLIST_PROMOTE] account_id=... tg_id=... notified=...`.
-   - Возвращает список словарей по продвинутым аккаунтам (`id`, `owner_tg_id`, `owner_username`, `status`, `tier`, `notified`).
-3. **Подключить `promote_available_waitlist_slots()` во все точки освобождения слотов:**
-   - В `core/db/accounts_repo.py::cleanup_stale_pending_auth_accounts()`: заменить текущий цикл без уведомлений на `await promote_available_waitlist_slots(engine=eng, notify=True)`.
-   - В `web/admin_routes.py::delete_admin_account()`: после `purge_account_completely` вызвать `await promote_available_waitlist_slots(engine=engine, notify=True)` и вернуть `promoted_from_waitlist` в ответе (плюс обновленные `slots`).
-   - В `web/admin_routes.py::post_admin_slots_config()`: если `max_active_user_slots` увеличился и появились свободные слоты (`free_slots_left > 0`), вызвать `await promote_available_waitlist_slots(engine=engine, notify=True)` и вернуть `promoted_from_waitlist` и обновленные `slots`.
-   - В `web/admin_routes.py::post_admin_promote_next()`: переиспользовать `notify_waitlist_promoted_user()` вместо дублирования кода отправки.
-   - Убедиться, что при истечении 1 часа (`PENDING_AUTH_SLOT_TTL_SECONDS = 3600`) от `waitlist_notified_at` аккаунт в `pending_auth` (в том числе с `Оферта: Нет`) гарантированно удаляется и сразу продвигается + оповещается следующий в очереди.
+1. **Метрики цикла в `core/proxy_pool.py`:**
+   - В `ProxyPoolManager` хранить словарь `self.last_cycle_stats`:
+     ```python
+     {
+         "sources_total": 0,      # всего уникальных прокси в кэше источников
+         "sampled": 0,            # взято в проверку в этом цикле
+         "tcp_ok": 0,             # прошло Этап 1 (TCP <= 350 мс)
+         "https_ok": 0,           # прошло Этап 2 (HTTPS <= 350 мс) и добавлено/подтверждено
+         "rechecked_ok": 0,       # сколько уже активных подтверждено
+         "rechecked_total": 0,    # сколько уже активных перепроверялось
+         "duration_ms": 0.0,      # длительность цикла в мс
+     }
+     ```
+   - Заполнять `last_cycle_stats` в `run_check_cycle()`, сохранять/восстанавливать в `proxy_pool_state` (PostgreSQL) и отдавать в `get_status()["last_cycle_stats"]`.
+2. **Отображение в админке (`web/static/admin/admin.js`, `web/static/admin/admin.css`, `web/templates/admin.html`):**
+   - Под блоком метрик `#pp-metrics` в карточке `ProxyPool` выводить одну компактную приглушенную строку `#pp-cycle-diag` (без эмодзи, без длинных тире):
+     - пример: `Последний цикл: база 4 820 | выборка 240 | TCP ок: 31 | HTTPS ок: 6 | активных: 2/3 | 2.4 с`
+     - если циклов еще не было (`sampled == 0` и `rechecked_total == 0`) - скрывать строку или показывать `Последний цикл: ожидание первой проверки`.
+   - Учесть `last_cycle_stats` в diff-сигнатуре `renderProxyPoolStatus()`, чтобы строка всегда обновлялась вовремя.
 
 ---
 
 ## 4. ТЕСТИРОВАНИЕ
 
-Обязательные новые и регрессионные тесты:
+Дополнить `tests/test_sprint2_2_proxy_pool.py`:
 
-1. **Классификация аккаунтов и `/overview`:**
-   - Создать в тестовой БД набор аккаунтов: активный с сессией, на паузе, `pending_auth` (без сессии), `waitlisted` (2 шт.).
-   - Проверить, что `get_account_classification_stats()` и `GET /api/v1/admin/overview` возвращают **раздельно** `pending_auth_accounts == 1` и `waitlisted_accounts == 2` (не складывая их в `pending_auth_accounts == 3`), а также корректный блок `slots`.
-2. **Замкнутый цикл очереди `waitlisted` + уведомления:**
-   - При `cleanup_stale_pending_auth_accounts()` с просроченным (> 3600 с) `pending_auth` (включая `terms_accepted_at=None`) аккаунт удаляется, следующий `waitlisted` переводится в `pending_auth` с `waitlist_notified_at`, и для него вызывается отправка уведомления в Telegram с кнопкой WebApp.
-   - При `DELETE /api/v1/admin/accounts/{id}` (удаление активного пользователя при наличии `waitlisted`) следующий из очереди автоматически продвигается и получает уведомление.
-   - При увеличении лимита в `POST /api/v1/admin/slots/config` (например с `1` до `3` при 2 пользователях в `waitlisted`) оба пользователя автоматически продвигаются и получают уведомление.
-3. **Эстетика и чистота фронтенда админки:**
-   - Проверить в `web/static/admin/admin.css` наличие `white-space: nowrap` для `.admin-sg-mode-badge`.
-   - Проверить `node --check web/static/admin/admin.js web/static/app.js web/static/js/*.js`.
-   - Проверить `test_release_notes_neutral_and_admin_zero_emoji` (ноль эмодзи в админке и отсутствие запрещенных слов в `RELEASE_NOTES.md`).
-4. **Полный прогон:**
-   - Запустить целевые тесты и полный параллельный прогон `python -m pytest -n auto -q tests/` (`0 failed, 0 skipped`).
+1. **Парсер `parse_proxy_lines`:**
+   - Корректно парсит `http://1.2.3.4:8080`, `socks5://1.2.3.4:1080`, голый `1.2.3.4:1080` (с `default_scheme="socks5"`), `1.2.3.4:8080:DE` (с `default_scheme="http"`, извлекая страну `DE`).
+   - Отбрасывает `socks4://`, голый `1.2.3.4:8080` без `default_scheme`, строки с `@`, невалидные порты и комментарии.
+2. **Порог `350` мс:**
+   - Прокси с `warm_ms = 320` мс принимается, а с `warm_ms = 365` мс отклоняется и уходит в карантин.
+3. **Мягкая перепроверка активных:**
+   - Активный прокси, у которого 1-я попытка перепроверки вернула `None`, а 2-я вернула `180` мс, остается в `_active_proxies`.
+   - Активный прокси, проваливший обе попытки перепроверки, уходит в **мягкий** карантин (~`240` с), а не в 30-минутный.
+4. **Диагностика цикла (`last_cycle_stats`):**
+   - После `run_check_cycle()` в `get_status()["last_cycle_stats"]` присутствуют точные значения `sampled`, `tcp_ok`, `https_ok`, `rechecked_ok`, `rechecked_total`, `duration_ms`, и они сохраняются/восстанавливаются через `save_state_to_db()` / `load_from_db()`.
+5. **Регрессия и JS:**
+   - `node --check` по всем JS-файлам.
+   - `test_release_notes_neutral_and_admin_zero_emoji` зеленый.
+   - Полный параллельный прогон `python -m pytest -n auto -q tests/` зеленый (`0 failed, 0 skipped`).
 
 ---
 
 ## 5. ПОРЯДОК РЕАЛИЗАЦИИ ДЛЯ АГЕНТА
 
-- [ ] Изучить `core/db/accounts_repo.py`, `web/admin_routes.py`, `web/static/admin/admin.js`, `web/static/admin/admin.css` и `tests/test_admin_panel.py`.
-- [ ] Обновить `core/db/accounts_repo.py`: разделить `pending_auth_accounts` и `waitlisted_accounts` в `get_account_classification_stats()`, реализовать `notify_waitlist_promoted_user()` и `promote_available_waitlist_slots()`, подключить их в `cleanup_stale_pending_auth_accounts()`.
-- [ ] Обновить `web/admin_routes.py`: передавать точные статусы и `slots` в `/overview`, добавить 6-секундный кэш на `collect_global_candidates_summary` с инвалидацией, добавить `pending_auth_expires_in_sec` в `/accounts`, подключить `promote_available_waitlist_slots()` в `delete_admin_account`, `post_admin_slots_config` и `post_admin_promote_next`.
-- [ ] Обновить `web/static/admin/admin.js` (точная карточка «Аккаунты платформы», удаление лишних запросов и `_telemetryTimerId`, diff-проверка перед перерисовкой DOM, таймер для `pending_auth`) и `web/static/admin/admin.css` (однострочный бейдж `.admin-sg-mode-badge` с `white-space: nowrap`).
-- [ ] Дополнить тесты и обновить `RELEASE_NOTES.md` (`<!-- bump: patch -->`, без запрещенных слов).
+- [ ] Обновить `core/config.py`: `PROXY_POOL_MAX_LATENCY_MS=350`, `PROXY_POOL_TCP_TIMEOUT_SEC=0.38`, `PROXY_POOL_TCP_CONCURRENCY=50`, `PROXY_POOL_CANDIDATE_SAMPLE=240`, добавить `PROXY_POOL_FEED_SOURCES` с проверенными GitHub-источниками (`monosans`, `stormsia`, `proxygenerator1`, `TheSpeedX`, `ErcinDedeoglu`, `zloi-user/hideip.me`).
+- [ ] Обновить `core/proxy_pool.py`: расширить `parse_proxy_lines()`, подключить параллельную загрузку `PROXY_POOL_FEED_SOURCES` (с jsDelivr fallback), внедрить 1 ретрай + мягкий карантин при перепроверке активных, добавить сбор и персистентность `last_cycle_stats`.
+- [ ] Добавить компактную строку диагностики `#pp-cycle-diag` в карточку `ProxyPool` (`web/templates/admin.html`, `web/static/admin/admin.js`, `web/static/admin/admin.css`, строго ноль эмодзи).
+- [ ] Дополнить `tests/test_sprint2_2_proxy_pool.py` и обновить `RELEASE_NOTES.md` (`<!-- bump: patch -->`, без запрещенных слов).
 - [ ] Запустить проверки и полный прогон:
 
 ```bash
 node --check web/static/app.js web/static/admin/admin.js web/static/js/*.js
-python -m pytest tests/test_admin_panel.py tests/test_admin_observability.py tests/test_phase3a_multiuser_auth_and_slots.py tests/test_versioning.py -v
-python -m pytest -n auto -q tests/
-```
-
-- [ ] Очистить временные кэши (`.pytest_cache`, `__pycache__`), проверить `git status -s` (`web/static/app.js` и `storage/` не затронуты) и выдать финальный отчет строго по формату Verification Receipt из `AGENTS.md`.
