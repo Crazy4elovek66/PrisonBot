@@ -531,7 +531,7 @@ async def perform_graceful_shutdown(
     # 4. Закрытие ProxyPool, HTTP-клиентов, бота и пула БД в самом конце
     try:
         from core.proxy_pool import proxy_pool_manager
-        await proxy_pool_manager.stop_checker()
+        await proxy_pool_manager.shutdown(db_engine=db_engine)
     except Exception:
         pass
     if bot_context is not None and hasattr(bot_context, "aclose"):

@@ -70,12 +70,17 @@ async def test_proxy_pool_parsing_early_stop_and_quarantine(monkeypatch):
     not-a-proxy
     """
     parsed = parse_proxy_lines(raw, country="DE")
-    assert parsed == [("http://10.10.10.1:8080", "DE"), ("http://10.10.10.2:3128", "DE")]
+    assert parsed == [
+        ("socks5://10.0.0.2:1080", "DE"),
+        ("http://10.10.10.1:8080", "DE"),
+        ("http://10.10.10.2:3128", "DE"),
+    ]
 
     mgr = ProxyPoolManager()
     monkeypatch.setattr("core.config.settings.PROXY_POOL_TARGET_SIZE", 2)
     monkeypatch.setattr("core.config.settings.PROXY_POOL_MAX_LATENCY_MS", 500)
     monkeypatch.setattr("core.config.settings.PROXY_POOL_CHECK_CONCURRENCY", 2)
+    mgr._custom_tcp_probe_fn = AsyncMock(return_value=15.0)
 
     candidates = [
         ("http://10.0.0.1:8080", "DE"),  # быстрый
@@ -317,3 +322,157 @@ console.log("JS_FORMAT_OK");
 """
     proc = subprocess.run(["node", "-"], input=script, capture_output=True, text=True, encoding="utf-8", check=True)
     assert "JS_FORMAT_OK" in proc.stdout
+
+
+# ---------------------------------------------------------------------------
+# 6. Спринт 2.3: персистентность состояния, socks5 и двухэтапный чекер 150 мс
+# ---------------------------------------------------------------------------
+@pytest.mark.asyncio
+async def test_proxy_pool_state_persistence_and_shutdown(monkeypatch):
+    import time as _t
+    from core.database import init_db
+    from core.proxy_pool import ProxyEntry, ProxyPoolManager
+    from tests._db_helpers import create_test_pg_engine, dispose_test_pg_engine
+
+    eng = await create_test_pg_engine()
+    try:
+        await init_db(eng)
+        monkeypatch.setattr("core.config.settings.PROXY_POOL_MAX_LATENCY_MS", 150)
+
+        mgr = ProxyPoolManager()
+        mgr._custom_fetch_fn = AsyncMock(return_value=[])
+        mgr.checker_enabled = True
+        mgr.redirect_enabled = True
+        mgr.last_check_at = "2026-12-18T00:00:00+00:00"
+        mgr.routed_requests_total = 42
+        mgr.fallback_to_direct_total = 3
+        mgr.proxy_429_total = 1
+        mgr._active_proxies["socks5://5.5.5.5:1080"] = ProxyEntry(
+            "socks5://5.5.5.5:1080", "DE", "socks5", 85.0, ok_count=10, fail_count=1
+        )
+        now = _t.time()
+        mgr._quarantine["http://dead.proxy:8080"] = now + 600.0
+        mgr._quarantine["http://expired.proxy:8080"] = now - 60.0
+
+        await mgr.save_to_db(engine=eng)
+        await mgr.shutdown(db_engine=eng)
+
+        restored = ProxyPoolManager()
+        restored._custom_fetch_fn = AsyncMock(return_value=[])
+        st = await restored.load_from_db(db_engine=eng)
+        assert st["checker_enabled"] is True
+        assert st["redirect_enabled"] is True
+        assert st["active_count"] == 1
+        assert "socks5://5.5.5.5:1080" in restored._active_proxies
+        assert restored._is_quarantined("http://dead.proxy:8080") is True
+        assert "http://expired.proxy:8080" not in restored._quarantine
+        assert restored.last_check_at == "2026-12-18T00:00:00+00:00"
+        assert restored.routed_requests_total == 42
+        assert restored.fallback_to_direct_total == 3
+        await restored.stop_checker()
+    finally:
+        await dispose_test_pg_engine(eng)
+
+
+@pytest.mark.asyncio
+async def test_proxy_pool_socks5_parsing_and_transport():
+    from client.proxy_coordinator import ProxyTransportCoordinator
+    from core.proxy_pool import parse_proxy_lines
+
+    raw = """
+    http://1.2.3.4:8080
+    socks5://5.6.7.8:1080
+    socks4://9.9.9.9:1080
+    ftp://1.1.1.1:21
+    """
+    parsed = parse_proxy_lines(raw, country="NL")
+    assert parsed == [("http://1.2.3.4:8080", "NL"), ("socks5://5.6.7.8:1080", "NL")]
+
+    coord = ProxyTransportCoordinator("socks5://127.0.0.1:1080")
+    tr = coord.get_transport()
+    assert tr is not None
+    await coord.aclose()
+
+
+@pytest.mark.asyncio
+async def test_proxy_pool_two_stage_checker_and_150ms_threshold(monkeypatch):
+    from core.proxy_pool import ProxyPoolManager
+
+    mgr = ProxyPoolManager()
+    monkeypatch.setattr("core.config.settings.PROXY_POOL_MAX_LATENCY_MS", 150)
+    monkeypatch.setattr("core.config.settings.PROXY_POOL_TARGET_SIZE", 1)
+
+    candidates = [
+        ("http://tcp-dead.local:8080", "DE"),
+        ("http://tcp-slow.local:8080", "DE"),
+        ("socks5://https-slow.local:1080", "NL"),
+        ("socks5://fast-winner.local:1080", "FI"),
+        ("http://extra-after-stop.local:8080", "PL"),
+    ]
+    mgr._custom_fetch_fn = AsyncMock(return_value=candidates)
+
+    stage2_called: list[str] = []
+
+    async def _tcp_probe(url: str):
+        if "tcp-dead" in url:
+            return None
+        if "tcp-slow" in url:
+            return None  # tcp > 150ms отсекается на Этапе 1
+        return 25.0
+
+    async def _https_probe(url: str, _target: str):
+        stage2_called.append(url)
+        if "https-slow" in url:
+            return 220.0
+        if "fast-winner" in url:
+            return 95.0
+        return 110.0
+
+    mgr._custom_tcp_probe_fn = _tcp_probe
+    mgr._custom_probe_fn = _https_probe
+    mgr.checker_enabled = True
+    st = await mgr.run_check_cycle()
+
+    assert "http://tcp-dead.local:8080" not in stage2_called
+    assert "http://tcp-slow.local:8080" not in stage2_called
+    assert mgr._is_quarantined("http://tcp-dead.local:8080") is True
+    assert mgr._is_quarantined("socks5://https-slow.local:1080") is True
+    assert st["active_count"] == 1
+    assert "socks5://fast-winner.local:1080" in mgr._active_proxies
+
+
+@pytest.mark.asyncio
+async def test_stage2_warm_rtt_reuses_get_after_head_405(monkeypatch):
+    from core.proxy_pool import ProxyPoolManager
+
+    mgr = ProxyPoolManager()
+    monkeypatch.setattr("core.config.settings.PROXY_POOL_MAX_LATENCY_MS", 150)
+
+    calls: list[str] = []
+
+    class _FakeAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+        async def head(self, url: str):
+            calls.append("HEAD")
+            await asyncio.sleep(0.09)
+            return httpx.Response(405)
+
+        async def get(self, url: str):
+            calls.append("GET")
+            await asyncio.sleep(0.09)
+            return httpx.Response(200)
+
+    monkeypatch.setattr("core.proxy_pool.httpx.AsyncClient", _FakeAsyncClient)
+    warm_ms = await mgr._probe_candidate("http://1.2.3.4:8080", "https://example.com/")
+
+    assert calls == ["HEAD", "GET", "GET"]
+    assert warm_ms is not None
+    assert warm_ms <= 150.0

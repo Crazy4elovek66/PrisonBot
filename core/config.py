@@ -268,13 +268,16 @@ class Settings(BaseSettings):
 
     # ProxyPool Configuration
     PROXY_POOL_SOURCES: tuple[str, ...] = ()
-    PROXY_POOL_COUNTRIES: tuple[str, ...] = ("DE", "NL", "FI")
+    PROXY_POOL_COUNTRIES: tuple[str, ...] = ("DE", "NL", "FI", "PL", "CZ", "FR", "GB", "SE", "EE", "LV", "LT", "AT", "CH")
     PROXY_POOL_TARGET_SIZE: int = 8
-    PROXY_POOL_MAX_LATENCY_MS: int = 800
+    PROXY_POOL_MAX_LATENCY_MS: int = 150
+    PROXY_POOL_TCP_TIMEOUT_SEC: float = 0.25
+    PROXY_POOL_TCP_CONCURRENCY: int = 40
     PROXY_POOL_CHECK_INTERVAL_SEC: float = 180.0
-    PROXY_POOL_CHECK_CONCURRENCY: int = 8
-    PROXY_POOL_CANDIDATE_SAMPLE: int = 40
+    PROXY_POOL_CHECK_CONCURRENCY: int = 12
+    PROXY_POOL_CANDIDATE_SAMPLE: int = 160
     PROXY_POOL_QUARANTINE_SEC: float = 1800.0
+    PROXY_POOL_SOURCE_CACHE_SEC: float = 600.0
 
     @field_validator("GRACEFUL_SHUTDOWN_TIMEOUT_SEC")
     @classmethod

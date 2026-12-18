@@ -137,6 +137,7 @@ class ProxyTransportCoordinator:
             use_http2 = importlib.util.find_spec("h2") is not None
             kwargs = {
                 "http2": use_http2,
+                "verify": True,
                 "limits": httpx.Limits(
                     max_connections=30,
                     max_keepalive_connections=15,
