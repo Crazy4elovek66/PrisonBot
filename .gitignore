@@ -61,6 +61,8 @@ audit_report.md
 AGENTS.md
 *audit*.md
 repomix-output*.xml
+repomix-output.md
+repomix.config.json
 *.log
 desktop.ini
 web/static/assets/icons/bot_logo.png

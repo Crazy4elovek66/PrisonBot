@@ -245,6 +245,19 @@ class PokerAPI:
         return resp.json()
 
 
+def _extract_soap_plays_used(state_payload: Any) -> Optional[int]:
+    if not isinstance(state_payload, dict):
+        return None
+    for key in ("soapPlaysUsedToday", "soapGamesToday", "soapPlaysToday", "paidGamesToday", "soapGames"):
+        val = state_payload.get(key)
+        if val is not None:
+            try:
+                return int(val)
+            except (TypeError, ValueError):
+                continue
+    return None
+
+
 async def _fetch_soap_and_rubles(player_api: Any) -> Tuple[Optional[int], Optional[int]]:
     if not player_api or not hasattr(player_api, "init_player"):
         return None, None
@@ -293,7 +306,9 @@ async def play_free_poker_game(
         if not ok:
             return {"success": False, "skipped": True, "status": "no_chips", "reason": reason}
 
-    soap_before, rubles_before = await _fetch_soap_and_rubles(player_api)
+    chips_before = int(state.get("chips") or 0) if isinstance(state, dict) else 0
+    soap_games_before = _extract_soap_plays_used(state)
+    soap_before, rubles_before = (None, None) if allow_paid else await _fetch_soap_and_rubles(player_api)
 
     start_res = await poker_api.start_game(mode=mode, allow_paid=allow_paid)
     if isinstance(start_res, dict) and start_res.get("skipped"):
@@ -314,21 +329,41 @@ async def play_free_poker_game(
     reward_obj = finish_res.get("reward") or {}
     reward_parts = format_poker_rewards(reward_obj)
 
-    soap_after, rubles_after = await _fetch_soap_and_rubles(player_api)
+    after_state = await poker_api.get_state()
     guard_tripped = False
     cb_msg = None
-    if not allow_paid and (
-        (soap_before is not None and soap_after is not None and soap_after < soap_before)
-        or (rubles_before is not None and rubles_after is not None and rubles_after < rubles_before)
-    ):
-        guard_tripped = True
-        cb_msg = f"soap {soap_before}->{soap_after}, rubles {rubles_before}->{rubles_after}"
-        logger.critical("CRITICAL: Авто-Покер списал платные ресурсы! %s", cb_msg)
-        if db_engine is not None:
-            from core.database import trip_game_guard
-            await trip_game_guard(account_id, "poker", cb_msg, engine=db_engine)
+    if not allow_paid:
+        soap_after, rubles_after = await _fetch_soap_and_rubles(player_api)
+        chips_after = int(after_state.get("chips") or 0) if isinstance(after_state, dict) else chips_before
+        soap_games_after = _extract_soap_plays_used(after_state)
 
-    after_state = await poker_api.get_state()
+        soap_dropped = soap_before is not None and soap_after is not None and soap_after < soap_before
+        rubles_dropped = rubles_before is not None and rubles_after is not None and rubles_after < rubles_before
+        chip_consumed = chips_after < chips_before
+        paid_poker_counter_increased = (
+            soap_games_before is not None
+            and soap_games_after is not None
+            and soap_games_after > soap_games_before
+        )
+
+        if paid_poker_counter_increased or ((soap_dropped or rubles_dropped) and not chip_consumed):
+            guard_tripped = True
+            cb_msg = (
+                f"chips {chips_before}->{chips_after}, "
+                f"soap_plays {soap_games_before}->{soap_games_after}, "
+                f"soap {soap_before}->{soap_after}, rubles {rubles_before}->{rubles_after}"
+            )
+            logger.critical("CRITICAL: Авто-Покер списал платные ресурсы! %s", cb_msg)
+            if db_engine is not None:
+                from core.database import trip_game_guard
+                await trip_game_guard(account_id, "poker", cb_msg, engine=db_engine)
+        elif soap_dropped or rubles_dropped:
+            logger.info(
+                "Авто-Покер account_id=%s: красная фишка списана штатно (%s->%s), "
+                "изменение soap %s->%s / rubles %s->%s вызвано внешним действием игрока",
+                account_id, chips_before, chips_after, soap_before, soap_after, rubles_before, rubles_after,
+            )
+
     return {
         "success": True,
         "status": "guard_tripped" if guard_tripped else "success",
@@ -339,6 +374,6 @@ async def play_free_poker_game(
         "combo_title": finish_res.get("handLabel") or hand_eval["title"],
         "reward": reward_obj,
         "rewards_formatted": reward_parts,
-        "chips_left": int(after_state.get("chips") or 0),
+        "chips_left": int((after_state or {}).get("chips") or 0),
         "finish_result": finish_res,
     }

@@ -172,6 +172,12 @@ async def test_hybrid_routing_and_fail_open_fallback(monkeypatch):
         assert resp.json()["via"] == "direct"
         assert "/api/player/init" in direct_calls
         assert proxy_pool_manager.fallback_to_direct_total == 1
+        # Разовый сбой не выкидывает прокси; второй подряд сбой переводит в мягкий карантин
+        assert proxy_pool_manager._is_quarantined("http://9.9.9.9:8080") is False
+
+        resp2 = await cli.post("/api/player/init", json={})
+        assert resp2.status_code == 200
+        assert proxy_pool_manager.fallback_to_direct_total == 2
         assert proxy_pool_manager._is_quarantined("http://9.9.9.9:8080") is True
     finally:
         await proxy_pool_manager.stop_checker()
@@ -476,3 +482,159 @@ async def test_stage2_warm_rtt_reuses_get_after_head_405(monkeypatch):
     assert calls == ["HEAD", "GET", "GET"]
     assert warm_ms is not None
     assert warm_ms <= 150.0
+
+
+# ---------------------------------------------------------------------------
+# 7. Спринт 2.4: _BorrowedTransport, 200 мс, дедупликация IP, мягкий карантин
+# ---------------------------------------------------------------------------
+@pytest.mark.asyncio
+async def test_borrowed_transport_does_not_close_shared_coordinator_transport(monkeypatch):
+    from client.http_client import GameHttpClient
+    from core.proxy_pool import ProxyEntry, proxy_pool_manager
+
+    class _SpyTransport(httpx.AsyncBaseTransport):
+        def __init__(self) -> None:
+            self.closed = False
+            self.requests = 0
+
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            assert not self.closed, "Shared transport was closed!"
+            self.requests += 1
+            return httpx.Response(200, json={"ok": True, "n": self.requests})
+
+        async def aclose(self) -> None:
+            self.closed = True
+
+    spy = _SpyTransport()
+
+    class _FakeCoord:
+        proxy_key = "http://10.20.30.40:8080"
+
+        async def acquire(self, *args, **kwargs):
+            return None
+
+        def get_transport(self):
+            return spy
+
+        def record_success(self, *args, **kwargs):
+            return None
+
+        def record_429(self, *args, **kwargs):
+            return 1.0
+
+    proxy_url = "http://10.20.30.40:8080"
+    proxy_pool_manager._active_proxies.clear()
+    proxy_pool_manager._active_proxies[proxy_url] = ProxyEntry(proxy_url, "DE", "http", 70.0)
+    monkeypatch.setattr("client.http_client.get_proxy_coordinator", lambda _u: _FakeCoord())
+
+    auth = AsyncMock()
+    auth.account_id = 1
+    hc = GameHttpClient(auth_provider=auth, base_url="https://example.test")
+
+    try:
+        # 3 последовательных запроса
+        for _ in range(3):
+            r = await hc._send_via_dynamic_proxy(
+                proxy_url, method="GET", url="/api/test", headers={}, endpoint_group="other"
+            )
+            assert r is not None and r.status_code == 200
+
+        # 3 параллельных запроса
+        par = await asyncio.gather(*[
+            hc._send_via_dynamic_proxy(
+                proxy_url, method="GET", url="/api/test", headers={}, endpoint_group="other"
+            )
+            for _ in range(3)
+        ])
+        assert all(r is not None and r.status_code == 200 for r in par)
+        assert spy.closed is False
+        assert spy.requests == 6
+        assert proxy_url in proxy_pool_manager._active_proxies
+    finally:
+        proxy_pool_manager._active_proxies.clear()
+        await hc.aclose()
+
+
+@pytest.mark.asyncio
+async def test_proxy_pool_200ms_threshold_and_runtime_degrade(monkeypatch):
+    import time
+    from core.proxy_pool import ProxyPoolManager
+
+    mgr = ProxyPoolManager()
+    monkeypatch.setattr("core.config.settings.PROXY_POOL_MAX_LATENCY_MS", 200)
+    monkeypatch.setattr("core.config.settings.PROXY_POOL_TARGET_SIZE", 2)
+    monkeypatch.setattr("core.config.settings.PROXY_POOL_RUNTIME_DEGRADE_MS", 600.0)
+    monkeypatch.setattr("core.config.settings.PROXY_POOL_SOFT_QUARANTINE_SEC", 240.0)
+
+    p_url = "socks5://11.22.33.44:1080"
+    mgr._custom_fetch_fn = AsyncMock(return_value=[(p_url, "DE")])
+    mgr._custom_tcp_probe_fn = AsyncMock(return_value=45.0)
+    mgr._custom_probe_fn = AsyncMock(return_value=185.0)
+    mgr.checker_enabled = True
+
+    st = await mgr.run_check_cycle()
+    assert st["active_count"] == 1
+    assert p_url in mgr._active_proxies
+
+    # 3 успешных боевых запроса по 320 мс не выкидывают живой прокси
+    for _ in range(3):
+        mgr.report_success(p_url, latency_ms=320.0)
+    assert p_url in mgr._active_proxies
+
+    # 4 подряд запроса по 750 мс переводят в мягкий карантин (240 с)
+    for _ in range(4):
+        mgr.report_success(p_url, latency_ms=750.0)
+    assert p_url not in mgr._active_proxies
+    assert mgr._is_quarantined(p_url) is True
+    ttl_left = mgr._quarantine[p_url] - time.time()
+    assert 200.0 <= ttl_left <= 245.0
+
+
+@pytest.mark.asyncio
+async def test_proxy_pool_ip_dedup_and_all_slots_round_robin(monkeypatch):
+    from core.proxy_pool import ProxyEntry, ProxyPoolManager
+
+    mgr = ProxyPoolManager()
+    monkeypatch.setattr("core.config.settings.PROXY_POOL_MAX_LATENCY_MS", 200)
+    monkeypatch.setattr("core.config.settings.PROXY_POOL_TARGET_SIZE", 8)
+
+    mgr._custom_fetch_fn = AsyncMock(return_value=[
+        ("http://1.2.3.4:8080", "DE"),
+        ("socks5://1.2.3.4:1080", "DE"),
+    ])
+    mgr._custom_tcp_probe_fn = AsyncMock(return_value=30.0)
+    mgr._custom_probe_fn = AsyncMock(side_effect=[90.0, 120.0])
+    mgr.checker_enabled = True
+
+    await mgr.run_check_cycle()
+    assert len(mgr._active_proxies) == 1
+
+    # Проверяем распределение по всем 6 активным слотам (а не только [:4])
+    mgr._active_proxies.clear()
+    for i in range(1, 7):
+        u = f"http://10.0.0.{i}:8080"
+        mgr._active_proxies[u] = ProxyEntry(u, "DE", "http", float(50 + i))
+    mgr.redirect_enabled = True
+
+    picked = [mgr.acquire_proxy() for _ in range(6)]
+    assert len(set(picked)) == 6
+
+
+@pytest.mark.asyncio
+async def test_proxy_pool_quarantine_expiry_reenters_candidates(monkeypatch):
+    import time
+    from core.proxy_pool import ProxyPoolManager
+
+    mgr = ProxyPoolManager()
+    p_url = "http://9.8.7.6:8080"
+    mgr._custom_fetch_fn = AsyncMock(return_value=[(p_url, "NL")])
+
+    mgr._put_quarantine(p_url, ttl_sec=240.0)
+    assert mgr._is_quarantined(p_url) is True
+    assert await mgr._fetch_candidates() == []
+
+    # Имитируем истечение TTL
+    mgr._quarantine[p_url] = time.time() - 1.0
+    cands = await mgr._fetch_candidates()
+    assert cands == [(p_url, "NL")]
+    assert p_url not in mgr._quarantine

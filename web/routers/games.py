@@ -140,6 +140,57 @@ async def get_poker_state(account_id: int = 1) -> Dict[str, Any]:
         raise HTTPException(status_code=500, detail=str(e))
 
 
+async def _resolve_account_soap_balance(account_id: int) -> Optional[int]:
+    """Читает баланс мыла из кэша слепка профиля или последнего PlayerSnapshot в БД без лишних запросов к игре."""
+    cached = _last_live_player_data.get(int(account_id))
+    if isinstance(cached, dict):
+        cur = cached.get("currencies")
+        if not isinstance(cur, dict) and isinstance(cached.get("player"), dict):
+            cur = cached["player"].get("currencies")
+        if isinstance(cur, dict) and cur.get("soap") is not None:
+            try:
+                return int(cur["soap"])
+            except (TypeError, ValueError):
+                pass
+        snap_c = cached.get("snapshot")
+        if isinstance(snap_c, dict) and snap_c.get("soap") is not None:
+            try:
+                return int(snap_c["soap"])
+            except (TypeError, ValueError):
+                pass
+
+    rt = get_runtime(account_id)
+    db_eng = getattr(rt, "db_engine", None)
+    if db_eng is not None:
+        try:
+            async with get_session(db_eng) as session:
+                soap_val = (
+                    await session.execute(
+                        select(PlayerSnapshot.soap)
+                        .where(PlayerSnapshot.account_id == int(account_id))
+                        .order_by(PlayerSnapshot.id.desc())
+                        .limit(1)
+                    )
+                ).scalar_one_or_none()
+                if soap_val is not None:
+                    return int(soap_val)
+        except Exception as exc:
+            logger.debug("Snapshot soap lookup failed for account_id=%s: %s", account_id, exc)
+
+    p_cli = getattr(rt, "player_api", None)
+    if p_cli is not None and hasattr(p_cli, "init_player"):
+        try:
+            init_data = await p_cli.init_player()
+            cur = (init_data.get("currencies") if isinstance(init_data, dict) else None) or {}
+            if not cur and isinstance(init_data, dict) and isinstance(init_data.get("player"), dict):
+                cur = init_data["player"].get("currencies") or {}
+            if cur.get("soap") is not None:
+                return int(cur["soap"])
+        except Exception as exc:
+            logger.debug("Fallback init_player soap lookup failed for account_id=%s: %s", account_id, exc)
+    return None
+
+
 @router.post("/poker/play")
 async def post_poker_play(payload: Dict[str, Any] = Body(default_factory=dict), account_id: int = 1) -> Dict[str, Any]:
     from client.api.poker import PokerAPI, play_free_poker_game
@@ -147,6 +198,11 @@ async def post_poker_play(payload: Dict[str, Any] = Body(default_factory=dict), 
     allow_paid = bool(payload.get("allow_paid", False) or payload.get("confirm_paid", False))
     if mode != "chips" and not allow_paid:
         raise HTTPException(status_code=400, detail="Платная игра в Покер за мыло требует явного подтверждения")
+    if mode == "soap":
+        soap_balance = await _resolve_account_soap_balance(account_id)
+        if soap_balance is not None and soap_balance < 5:
+            logger.debug("Ручной покер за мыло account_id=%s: недостаточно мыла (%s < 5)", account_id, soap_balance)
+            raise HTTPException(status_code=400, detail="Недостаточно мыла для игры (нужно 5 мыла)")
     poker_api = getattr(get_runtime(account_id), "poker_api", None)
     if poker_api is None:
         hc = _get_game_http_client(account_id)

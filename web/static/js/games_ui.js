@@ -114,6 +114,35 @@ function formatPokerCardLabel(card) {
   return `${r}${s}`;
 }
 
+function getProfileSoapBalance() {
+  const pCur = (typeof playerProfile === "object" && playerProfile && playerProfile.currencies)
+    ? playerProfile.currencies
+    : (typeof liveSlices === "object" && liveSlices?.data?.profile?.currencies) || null;
+  if (pCur && pCur.soap !== undefined && pCur.soap !== null) {
+    const n = Number(pCur.soap);
+    if (Number.isFinite(n)) return n;
+  }
+  const el = document.getElementById("cur-soap");
+  if (el) {
+    const raw = String(el.textContent || "").replace(/\s+/g, "").replace(/[^\d.-]/g, "");
+    if (raw !== "" && raw !== "-") {
+      const n = Number(raw);
+      if (Number.isFinite(n)) return n;
+    }
+  }
+  return null;
+}
+
+function updatePokerSoapButtonState(explicitSoap) {
+  const soapBtn = document.getElementById("btn-poker-play-soap");
+  if (!soapBtn) return;
+  let soapVal = (explicitSoap !== undefined && explicitSoap !== null) ? Number(explicitSoap) : getProfileSoapBalance();
+  if (!Number.isFinite(soapVal)) soapVal = null;
+  const insufficient = soapVal === null || soapVal < 5;
+  soapBtn.disabled = insufficient;
+  soapBtn.title = insufficient ? "Недостаточно мыла для игры (нужно 5)" : "";
+}
+
 function renderPokerState(data) {
   if (!data) return;
   const st = data.state || data;
@@ -153,6 +182,7 @@ function renderPokerState(data) {
 
   const freeBtn = document.getElementById("btn-poker-play-free");
   if (freeBtn) freeBtn.disabled = Number(st.chips || 0) < 1;
+  updatePokerSoapButtonState();
 
   renderHomeGameResources({ poker_chips: Number(st.chips || 0), poker_level: Number(st.level || 0) });
   renderRoutineGameBadges({ poker_chips: Number(st.chips || 0), poker_level: Number(st.level || 0) });
@@ -476,6 +506,12 @@ document.getElementById("btn-poker-play-free")?.addEventListener("click", async 
 });
 
 document.getElementById("btn-poker-play-soap")?.addEventListener("click", () => {
+  const soapVal = getProfileSoapBalance();
+  if (soapVal === null || soapVal < 5) {
+    updatePokerSoapButtonState(soapVal);
+    showToast("Недостаточно мыла для игры (нужно 5)", "warning");
+    return;
+  }
   const modal = document.getElementById("poker-soap-modal");
   if (modal) modal.style.display = "flex";
 });
@@ -486,12 +522,19 @@ document.getElementById("btn-poker-soap-cancel")?.addEventListener("click", () =
 document.getElementById("btn-poker-soap-confirm")?.addEventListener("click", async () => {
   const modal = document.getElementById("poker-soap-modal");
   if (modal) modal.style.display = "none";
+  const soapVal = getProfileSoapBalance();
+  if (soapVal === null || soapVal < 5) {
+    updatePokerSoapButtonState(soapVal);
+    showToast("Недостаточно мыла для игры (нужно 5)", "warning");
+    return;
+  }
   try {
     const res = await apiFetch("/poker/play", { method: "POST", body: JSON.stringify({ mode: "soap", confirm_paid: true }) });
     showToast(res.message || "Партия за мыло завершена", res.success ? "success" : "error");
     await loadPokerState();
   } catch (e) {
-    showToast(`Ошибка покера: ${e.message}`, "error");
+    const msg = String(e?.message || "Ошибка игры в Покер");
+    showToast(msg.includes("Недостаточно мыла") ? msg : `Ошибка покера: ${msg}`, msg.includes("Недостаточно мыла") ? "warning" : "error");
   }
 });
 

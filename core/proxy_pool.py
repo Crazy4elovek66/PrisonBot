@@ -44,6 +44,7 @@ class ProxyEntry:
     last_checked_at: Optional[str] = None
     last_ok_ts: float = 0.0
     degraded_streak: int = 0
+    runtime_fail_streak: int = 0
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -81,6 +82,13 @@ def parse_proxy_lines(raw_text: str, *, country: str = "") -> List[Tuple[str, st
             seen.add(norm_url)
             results.append((norm_url, str(country or "").upper()))
     return results
+
+
+def _extract_proxy_host(proxy_url: str) -> str:
+    try:
+        return str(urllib.parse.urlsplit(str(proxy_url or "").strip()).hostname or "").lower()
+    except Exception:
+        return ""
 
 
 def _interleave_protocols(items: List[Tuple[str, str]], limit: int) -> List[Tuple[str, str]]:
@@ -140,14 +148,28 @@ class ProxyPoolManager:
             return False
         return True
 
-    def _put_quarantine(self, proxy_url: str) -> None:
+    def _soft_quarantine_ttl(self) -> float:
+        return max(5.0, float(getattr(settings, "PROXY_POOL_SOFT_QUARANTINE_SEC", 240.0) or 240.0))
+
+    def _put_quarantine(self, proxy_url: str, *, ttl_sec: Optional[float] = None) -> None:
         now = time.time()
         self._cleanup_quarantine(now)
         if len(self._quarantine) >= _QUARANTINE_MAXSIZE and proxy_url not in self._quarantine:
             oldest = min(self._quarantine.items(), key=lambda kv: kv[1])[0]
             self._quarantine.pop(oldest, None)
-        q_sec = max(5.0, float(getattr(settings, "PROXY_POOL_QUARANTINE_SEC", 1800.0) or 1800.0))
+        if ttl_sec is not None:
+            q_sec = max(5.0, float(ttl_sec))
+        else:
+            q_sec = max(5.0, float(getattr(settings, "PROXY_POOL_QUARANTINE_SEC", 1800.0) or 1800.0))
         self._quarantine[proxy_url] = now + q_sec
+
+    def _find_active_by_host(self, host: str) -> Optional[Tuple[str, ProxyEntry]]:
+        if not host:
+            return None
+        for url, ent in self._active_proxies.items():
+            if _extract_proxy_host(url) == host:
+                return url, ent
+        return None
 
     async def _evict_transport(self, proxy_url: str) -> None:
         try:
@@ -202,7 +224,7 @@ class ProxyPoolManager:
         eng = db_engine or engine or get_engine()
         checker = False
         redirect = False
-        max_lat = float(getattr(settings, "PROXY_POOL_MAX_LATENCY_MS", 150) or 150)
+        max_lat = float(getattr(settings, "PROXY_POOL_MAX_LATENCY_MS", 200) or 200)
         now = time.time()
 
         try:
@@ -251,6 +273,13 @@ class ProxyPoolManager:
                         if not p_url or self._is_quarantined(p_url, now) or lat <= 0.0 or lat > max_lat:
                             continue
                         proto = str(item.get("protocol") or ("socks5" if p_url.startswith("socks5://") else "http"))
+                        host = _extract_proxy_host(p_url)
+                        existing = self._find_active_by_host(host)
+                        if existing is not None:
+                            ex_url, ex_ent = existing
+                            if lat >= ex_ent.latency_ms:
+                                continue
+                            self._active_proxies.pop(ex_url, None)
                         self._active_proxies[p_url] = ProxyEntry(
                             proxy_url=p_url,
                             country=str(item.get("country") or ""),
@@ -449,7 +478,7 @@ class ProxyPoolManager:
         if self._custom_tcp_probe_fn is not None:
             return await self._custom_tcp_probe_fn(proxy_url)
 
-        max_lat = float(getattr(settings, "PROXY_POOL_MAX_LATENCY_MS", 150) or 150)
+        max_lat = float(getattr(settings, "PROXY_POOL_MAX_LATENCY_MS", 200) or 200)
         tcp_timeout = max(0.05, float(getattr(settings, "PROXY_POOL_TCP_TIMEOUT_SEC", 0.25) or 0.25))
         parsed = urllib.parse.urlsplit(proxy_url)
         host = parsed.hostname
@@ -479,7 +508,7 @@ class ProxyPoolManager:
         if self._custom_probe_fn is not None:
             return await self._custom_probe_fn(proxy_url, probe_url)
 
-        max_lat = float(getattr(settings, "PROXY_POOL_MAX_LATENCY_MS", 150) or 150)
+        max_lat = float(getattr(settings, "PROXY_POOL_MAX_LATENCY_MS", 200) or 200)
         try:
             async with httpx.AsyncClient(
                 proxy=proxy_url,
@@ -518,7 +547,7 @@ class ProxyPoolManager:
             target_size = max(1, int(getattr(settings, "PROXY_POOL_TARGET_SIZE", 8) or 8))
             tcp_conc = max(1, int(getattr(settings, "PROXY_POOL_TCP_CONCURRENCY", 40) or 40))
             https_conc = max(1, int(getattr(settings, "PROXY_POOL_CHECK_CONCURRENCY", 12) or 12))
-            max_lat = float(getattr(settings, "PROXY_POOL_MAX_LATENCY_MS", 150) or 150)
+            max_lat = float(getattr(settings, "PROXY_POOL_MAX_LATENCY_MS", 200) or 200)
             base_url = str(getattr(settings, "API_BASE_URL", "https://oldprison-prod.luckygem.online") or "").rstrip("/")
             probe_url = f"{base_url}/"
             tcp_sem = asyncio.Semaphore(tcp_conc)
@@ -598,13 +627,23 @@ class ProxyPoolManager:
                         except (asyncio.CancelledError, Exception):
                             continue
                         if isinstance(lat, (int, float)) and 0.0 < float(lat) <= max_lat:
+                            lat_f = float(lat)
+                            host = _extract_proxy_host(p_url)
+                            existing = self._find_active_by_host(host)
+                            if existing is not None:
+                                ex_url, ex_ent = existing
+                                if lat_f < ex_ent.latency_ms:
+                                    self._active_proxies.pop(ex_url, None)
+                                    await self._evict_transport(ex_url)
+                                else:
+                                    continue
                             if len(self._active_proxies) < target_size:
                                 proto = "socks5" if p_url.startswith("socks5://") else "http"
                                 self._active_proxies[p_url] = ProxyEntry(
                                     proxy_url=p_url,
                                     country=cc,
                                     protocol=proto,
-                                    latency_ms=float(lat),
+                                    latency_ms=lat_f,
                                     last_checked_at=now_iso,
                                     last_ok_ts=now_unix,
                                 )
@@ -643,8 +682,7 @@ class ProxyPoolManager:
         )
         if not entries:
             return None
-        top_n = entries[: min(len(entries), 4)]
-        chosen = top_n[self._rr_index % len(top_n)]
+        chosen = entries[self._rr_index % len(entries)]
         self._rr_index = (self._rr_index + 1) % 1_000_000
         self.routed_requests_total += 1
         return chosen.proxy_url
@@ -655,15 +693,20 @@ class ProxyPoolManager:
             return
         ent.ok_count += 1
         ent.last_ok_ts = time.time()
-        max_lat = float(getattr(settings, "PROXY_POOL_MAX_LATENCY_MS", 150) or 150)
+        ent.runtime_fail_streak = 0
+        max_lat = float(getattr(settings, "PROXY_POOL_MAX_LATENCY_MS", 200) or 200)
+        degrade_limit = max(
+            float(getattr(settings, "PROXY_POOL_RUNTIME_DEGRADE_MS", 600.0) or 600.0),
+            max_lat * 3.0,
+        )
         if latency_ms is not None and latency_ms > 0:
             lat_f = float(latency_ms)
             ent.latency_ms = round((ent.latency_ms * 0.7) + (lat_f * 0.3), 1) if ent.latency_ms > 0 else round(lat_f, 1)
-            if ent.latency_ms > (max_lat * 1.5) and lat_f > (max_lat * 1.5):
+            if lat_f > degrade_limit:
                 ent.degraded_streak += 1
-                if ent.degraded_streak >= 2:
+                if ent.degraded_streak >= 4 and ent.latency_ms > degrade_limit:
                     self._active_proxies.pop(proxy_url, None)
-                    self._put_quarantine(proxy_url)
+                    self._put_quarantine(proxy_url, ttl_sec=self._soft_quarantine_ttl())
                     try:
                         asyncio.get_running_loop().create_task(self._evict_transport(proxy_url))
                     except RuntimeError:
@@ -671,14 +714,38 @@ class ProxyPoolManager:
             else:
                 ent.degraded_streak = 0
 
-    async def report_failure(self, proxy_url: str, reason: str = "") -> None:
-        ent = self._active_proxies.pop(proxy_url, None)
+    async def report_failure(self, proxy_url: str, reason: str = "", *, is_rate_limit: bool = False) -> None:
+        reason_str = str(reason or "")
+        is_429 = bool(is_rate_limit or "429" in reason_str)
+        is_hard = reason_str in ("http_407", "http_502", "http_503", "http_504")
+        if is_429:
+            self.proxy_429_total += 1
+            ent = self._active_proxies.pop(proxy_url, None)
+            if ent is not None:
+                ent.fail_count += 1
+            self._put_quarantine(proxy_url, ttl_sec=self._soft_quarantine_ttl())
+            await self._evict_transport(proxy_url)
+            return
+        if is_hard:
+            ent = self._active_proxies.pop(proxy_url, None)
+            if ent is not None:
+                ent.fail_count += 1
+            self._put_quarantine(proxy_url)
+            await self._evict_transport(proxy_url)
+            return
+
+        ent = self._active_proxies.get(proxy_url)
+        fail_thresh = max(1, int(getattr(settings, "PROXY_POOL_RUNTIME_FAIL_THRESHOLD", 2) or 2))
         if ent is not None:
             ent.fail_count += 1
-        if "429" in str(reason):
-            self.proxy_429_total += 1
-        self._put_quarantine(proxy_url)
-        await self._evict_transport(proxy_url)
+            ent.runtime_fail_streak += 1
+            if ent.runtime_fail_streak >= fail_thresh:
+                self._active_proxies.pop(proxy_url, None)
+                self._put_quarantine(proxy_url, ttl_sec=self._soft_quarantine_ttl())
+                await self._evict_transport(proxy_url)
+        else:
+            self._put_quarantine(proxy_url, ttl_sec=self._soft_quarantine_ttl())
+            await self._evict_transport(proxy_url)
 
     def record_direct_fallback(self) -> None:
         self.fallback_to_direct_total += 1

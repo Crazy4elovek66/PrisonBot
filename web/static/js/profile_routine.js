@@ -150,7 +150,10 @@ function syncAllVisibleCounters(data) {
     if (snap.sugar !== undefined) setTextIfChanged(document.getElementById("cur-sugar"), formatNum(snap.sugar));
     if (snap.rubles !== undefined) setTextIfChanged(document.getElementById("cur-rubles"), formatNum(snap.rubles));
     if (snap.paper !== undefined) setTextIfChanged(document.getElementById("cur-paper"), formatNum(snap.paper));
-    if (snap.soap !== undefined) setTextIfChanged(document.getElementById("cur-soap"), formatNum(snap.soap));
+    if (snap.soap !== undefined) {
+      setTextIfChanged(document.getElementById("cur-soap"), formatNum(snap.soap));
+      if (typeof updatePokerSoapButtonState === "function") updatePokerSoapButtonState(snap.soap);
+    }
     if (snap.stew !== undefined) setTextIfChanged(document.getElementById("cur-stew"), formatNum(snap.stew));
     if (snap.energy !== undefined && snap.energy !== null && snap.maxEnergy !== undefined && Number(snap.maxEnergy) > 0) {
       const curE = Number(snap.energy);
@@ -1201,6 +1204,7 @@ function renderProfileData(data) {
   setTextIfChanged(document.getElementById("cur-rubles"), formatNum(cur.rubles));
   setTextIfChanged(document.getElementById("cur-paper"), formatNum(cur.paper));
   setTextIfChanged(document.getElementById("cur-soap"), formatNum(cur.soap));
+  if (typeof updatePokerSoapButtonState === "function") updatePokerSoapButtonState(cur.soap);
   if (cur.stew !== undefined) {
     setTextIfChanged(document.getElementById("cur-stew"), formatNum(cur.stew));
   }

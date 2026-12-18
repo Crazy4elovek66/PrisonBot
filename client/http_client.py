@@ -157,6 +157,19 @@ def _clone_httpx_response(resp: httpx.Response) -> httpx.Response:
     )
 
 
+class _BorrowedTransport(httpx.AsyncBaseTransport):
+    """Легкая обертка над общим транспортом: выход из AsyncClient не закрывает пул координатора."""
+
+    def __init__(self, inner: httpx.AsyncBaseTransport) -> None:
+        self._inner = inner
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        return await self._inner.handle_async_request(request)
+
+    async def aclose(self) -> None:
+        return None
+
+
 class GameHttpClient:
     """
     Асинхронный HTTP-клиент для взаимодействия с API Old Prison.
@@ -257,6 +270,7 @@ class GameHttpClient:
         method: str,
         url: str,
         headers: Dict[str, str],
+        endpoint_group: str = "other",
         **kwargs: Any,
     ) -> Optional[httpx.Response]:
         """Отправляет запрос через прокси из пула с изолированным CookieJar и fail-open в direct при сбое."""
@@ -264,10 +278,14 @@ class GameHttpClient:
 
         coord = get_proxy_coordinator(dynamic_proxy)
         transport = coord.get_transport()
+        await coord.acquire(
+            endpoint_group=endpoint_group,
+            use_rate_limiter=(self._rate_limiter is not None),
+        )
         t0 = time.perf_counter()
         try:
             async with httpx.AsyncClient(
-                transport=transport,
+                transport=_BorrowedTransport(transport),
                 base_url=self.base_url,
                 headers=settings.default_headers,
                 timeout=httpx.Timeout(connect=2.5, read=4.0, write=4.0, pool=2.5),
@@ -280,14 +298,33 @@ class GameHttpClient:
                     **kwargs,
                 )
             rtt_ms = (time.perf_counter() - t0) * 1000.0
-            if resp.status_code in (407, 429, 502, 503, 504):
-                await proxy_pool_manager.report_failure(dynamic_proxy, reason=f"http_{resp.status_code}")
+            if resp.status_code == 429:
+                coord.record_429(resp.headers.get("Retry-After"), endpoint_group=endpoint_group)
+                await proxy_pool_manager.report_failure(
+                    dynamic_proxy,
+                    reason="http_429",
+                    is_rate_limit=True,
+                )
                 proxy_pool_manager.record_direct_fallback()
                 return None
+            if resp.status_code in (407, 502, 503, 504):
+                await proxy_pool_manager.report_failure(
+                    dynamic_proxy,
+                    reason=f"http_{resp.status_code}",
+                    is_rate_limit=False,
+                )
+                proxy_pool_manager.record_direct_fallback()
+                return None
+            if resp.status_code < 500:
+                coord.record_success(endpoint_group=endpoint_group)
             proxy_pool_manager.report_success(dynamic_proxy, latency_ms=rtt_ms)
             return resp
         except Exception as exc:
-            await proxy_pool_manager.report_failure(dynamic_proxy, reason=type(exc).__name__)
+            await proxy_pool_manager.report_failure(
+                dynamic_proxy,
+                reason=type(exc).__name__,
+                is_rate_limit=False,
+            )
             proxy_pool_manager.record_direct_fallback()
             return None
 
@@ -473,6 +510,7 @@ class GameHttpClient:
                             method=method,
                             url=url,
                             headers=req_headers,
+                            endpoint_group=ep_group,
                             **kwargs,
                         )
                 if response is None:
