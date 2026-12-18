@@ -483,6 +483,36 @@ async def admin_me(request: Request) -> Dict[str, Any]:
 # OVERVIEW & MASTER SWITCH
 # ============================================================================
 
+_GLOBAL_CANDIDATES_CACHE_TTL_SEC = 6.0
+_global_candidates_cache_ts: float = 0.0
+_global_candidates_cache_val: Optional[Dict[str, int]] = None
+_global_candidates_cache_engine_id: Optional[int] = None
+
+
+def _invalidate_admin_overview_cache() -> None:
+    global _global_candidates_cache_ts, _global_candidates_cache_val, _global_candidates_cache_engine_id
+    _global_candidates_cache_ts = 0.0
+    _global_candidates_cache_val = None
+    _global_candidates_cache_engine_id = None
+
+
+async def _get_cached_global_candidates_summary(engine: Any) -> Dict[str, int]:
+    global _global_candidates_cache_ts, _global_candidates_cache_val, _global_candidates_cache_engine_id
+    now_m = time.monotonic()
+    eng_id = id(engine)
+    if (
+        _global_candidates_cache_val is not None
+        and _global_candidates_cache_engine_id == eng_id
+        and (now_m - _global_candidates_cache_ts) < _GLOBAL_CANDIDATES_CACHE_TTL_SEC
+    ):
+        return dict(_global_candidates_cache_val)
+    fresh = await collect_global_candidates_summary(engine)
+    _global_candidates_cache_val = dict(fresh) if isinstance(fresh, dict) else {}
+    _global_candidates_cache_ts = now_m
+    _global_candidates_cache_engine_id = eng_id
+    return dict(_global_candidates_cache_val)
+
+
 @admin_router.get("/overview")
 async def get_admin_overview(account_id: int = 1) -> Dict[str, Any]:
     engine = _get_engine()
@@ -514,19 +544,25 @@ async def get_admin_overview(account_id: int = 1) -> Dict[str, Any]:
     accounts_total = 0
     authorized_accounts = 0
     pending_auth_accounts = 0
+    waitlisted_accounts = 0
+    suspended_accounts = 0
     paused_accounts = 0
     active_accounts = 0
+    slots: Dict[str, Any] = {}
     try:
-        from core.db.accounts_repo import get_account_classification_stats
+        from core.db.accounts_repo import get_account_classification_stats, get_slot_capacity_stats
         acc_stats = await get_account_classification_stats(engine=engine)
         accounts_total = int(acc_stats.get("registered_accounts") or 0)
         authorized_accounts = int(acc_stats.get("authorized_accounts") or 0)
         pending_auth_accounts = int(acc_stats.get("pending_auth_accounts") or 0)
+        waitlisted_accounts = int(acc_stats.get("waitlisted_accounts") or 0)
+        suspended_accounts = int(acc_stats.get("suspended_accounts") or 0)
         paused_accounts = int(acc_stats.get("paused_accounts") or 0)
         active_accounts = int(acc_stats.get("active_accounts") or 0)
+        slots = await get_slot_capacity_stats(engine=engine, cleanup_stale=False)
     except Exception:
         pass
-    global_candidates = await collect_global_candidates_summary(engine)
+    global_candidates = await _get_cached_global_candidates_summary(engine)
     counts = {
         "total": len(modules),
         "running": sum(1 for m in modules if m["state"] == "running"),
@@ -543,8 +579,11 @@ async def get_admin_overview(account_id: int = 1) -> Dict[str, Any]:
         "accounts_total": accounts_total,
         "authorized_accounts": authorized_accounts,
         "pending_auth_accounts": pending_auth_accounts,
+        "waitlisted_accounts": waitlisted_accounts,
+        "suspended_accounts": suspended_accounts,
         "paused_accounts": paused_accounts,
         "active_accounts": active_accounts,
+        "slots": slots,
         "global_candidates": global_candidates,
         "module_counts": counts,
         "modules": modules,
@@ -599,6 +638,7 @@ async def post_master_switch(
         ip_address=get_client_ip(request),
     )
     _invalidate_web_cache()
+    _invalidate_admin_overview_cache()
     _notify_hub(account_id, "config_updated", ["state"])
     return {"success": True, "is_paused": want_paused}
 
@@ -653,6 +693,7 @@ async def toggle_admin_module(
         ip_address=get_client_ip(request),
     )
     _invalidate_web_cache()
+    _invalidate_admin_overview_cache()
     _notify_hub(account_id, "config_updated", ["state"])
     return {"success": True, "key": defn.key, "admin_enabled": want_enabled}
 
@@ -2042,6 +2083,25 @@ async def get_admin_accounts() -> Dict[str, Any]:
             has_game_session=(acc.id in session_acc_ids),
             tg_user_id=getattr(acc, "owner_tg_id", None),
         )
+        pending_auth_expires_in_sec = None
+        if str(acc.status or "").strip().lower() == "pending_auth":
+            ttl_sec = int(getattr(settings, "PENDING_AUTH_SLOT_TTL_SECONDS", 3600) or 3600)
+            if ttl_sec > 0:
+                notified_dt = getattr(acc, "waitlist_notified_at", None)
+                terms_dt = getattr(acc, "terms_accepted_at", None)
+                ref_dt = notified_dt
+                if ref_dt is None:
+                    if created_dt is not None and terms_dt is not None:
+                        c_utc = created_dt.replace(tzinfo=timezone.utc) if created_dt.tzinfo is None else created_dt.astimezone(timezone.utc)
+                        t_utc = terms_dt.replace(tzinfo=timezone.utc) if terms_dt.tzinfo is None else terms_dt.astimezone(timezone.utc)
+                        ref_dt = max(c_utc, t_utc)
+                    else:
+                        ref_dt = created_dt or terms_dt
+                if ref_dt is not None:
+                    ref_utc = ref_dt.replace(tzinfo=timezone.utc) if ref_dt.tzinfo is None else ref_dt.astimezone(timezone.utc)
+                    elapsed = (datetime.now(timezone.utc) - ref_utc).total_seconds()
+                    pending_auth_expires_in_sec = max(0, int(ttl_sec - elapsed))
+
         items.append({
             "id": acc.id,
             "owner_tg_id": acc.owner_tg_id,
@@ -2069,6 +2129,7 @@ async def get_admin_accounts() -> Dict[str, Any]:
             "last_webapp_open_msk": last_webapp_open_msk,
             "onboarding_step": ob_st.get("onboarding_step"),
             "onboarding_step_label": ob_st.get("onboarding_step_label"),
+            "pending_auth_expires_in_sec": pending_auth_expires_in_sec,
             "subscription_paused": getattr(acc, "subscription_paused_at", None) is not None,
             "subscription_paused_at": acc.subscription_paused_at.isoformat() if getattr(acc, "subscription_paused_at", None) else None,
             "subscription_delete_in_sec": (
@@ -2085,6 +2146,9 @@ async def get_admin_accounts() -> Dict[str, Any]:
             "registered_accounts": int(acc_summary.get("registered_accounts") or 0),
             "authorized_accounts": int(acc_summary.get("authorized_accounts") or 0),
             "pending_auth_accounts": int(acc_summary.get("pending_auth_accounts") or 0),
+            "waitlisted_accounts": int(acc_summary.get("waitlisted_accounts") or 0),
+            "suspended_accounts": int(acc_summary.get("suspended_accounts") or 0),
+            "paused_accounts": int(acc_summary.get("paused_accounts") or 0),
             "active_accounts": int(acc_summary.get("active_accounts") or 0),
         },
         "lifecycle": lifecycle_snapshot,
@@ -2096,7 +2160,11 @@ async def get_admin_accounts() -> Dict[str, Any]:
 async def post_admin_promote_next(request: Request) -> Dict[str, Any]:
     """Продвигает самого приоритетного пользователя из листа ожидания в pending_auth."""
     engine = _get_engine()
-    from core.db.accounts_repo import get_slot_capacity_stats, promote_next_from_waitlist
+    from core.db.accounts_repo import (
+        get_slot_capacity_stats,
+        notify_waitlist_promoted_user,
+        promote_next_from_waitlist,
+    )
 
     promoted = await promote_next_from_waitlist(engine=engine)
     slots = await get_slot_capacity_stats(engine=engine)
@@ -2108,25 +2176,8 @@ async def post_admin_promote_next(request: Request) -> Dict[str, Any]:
             "slots": slots,
         }
 
-    notified = False
-    if promoted.owner_tg_id:
-        try:
-            from core.runtime_registry import runtime_registry
-            bot = None
-            for cand_id in (1, promoted.id):
-                rt = runtime_registry.get(cand_id)
-                notifier = getattr(rt, "notifier", None) if rt is not None else None
-                if notifier is not None and getattr(notifier, "bot", None) is not None:
-                    bot = notifier.bot
-                    break
-            if bot is not None:
-                await bot.send_message(
-                    chat_id=int(promoted.owner_tg_id),
-                    text="Для вас освободился слот! Откройте панель и подключите игровой аккаунт.",
-                )
-                notified = True
-        except Exception as exc:
-            logger.warning("Не удалось уведомить пользователя %s о свободном слоте: %s", promoted.id, exc)
+    notified = await notify_waitlist_promoted_user(promoted)
+    _invalidate_admin_overview_cache()
 
     actor = await get_admin_actor(request=request) or "admin"
     await log_admin_action(
@@ -2232,6 +2283,7 @@ async def post_admin_account_action(
         after={"status": new_status, "action": action},
         ip_address=get_client_ip(request),
     )
+    _invalidate_admin_overview_cache()
     return {"success": True, "account_id": account_id, "action": action, "status": new_status}
 
 
@@ -2293,7 +2345,12 @@ async def post_admin_slots_config(
     """Оперативно обновляет лимит активных слотов и режим регистрации."""
     engine = _get_engine()
     from core.database import get_slot_capacity_stats
-    from core.db.accounts_repo import get_max_slots, set_max_slots, set_platform_setting
+    from core.db.accounts_repo import (
+        get_max_slots,
+        promote_available_waitlist_slots,
+        set_max_slots,
+        set_platform_setting,
+    )
 
     before_max = await get_max_slots(engine=engine)
     before_mode = str(getattr(settings, "REGISTRATION_MODE", "open"))
@@ -2312,6 +2369,16 @@ async def post_admin_slots_config(
         settings.REGISTRATION_MODE = mode
 
     slots = await get_slot_capacity_stats(engine=engine)
+    promoted_from_waitlist: List[Dict[str, Any]] = []
+    if (
+        payload.max_active_user_slots is not None
+        and int(payload.max_active_user_slots) > int(before_max)
+        and int(slots.get("free_slots_left") or 0) > 0
+    ):
+        promoted_from_waitlist = await promote_available_waitlist_slots(engine=engine, notify=True)
+        if promoted_from_waitlist:
+            slots = await get_slot_capacity_stats(engine=engine, cleanup_stale=False)
+
     actor = await get_admin_actor(request=request) or "admin"
     await log_admin_action(
         engine,
@@ -2323,7 +2390,8 @@ async def post_admin_slots_config(
         after={"max_active_user_slots": settings.MAX_ACTIVE_USER_SLOTS, "registration_mode": settings.REGISTRATION_MODE},
         ip_address=get_client_ip(request),
     )
-    return {"success": True, "slots": slots}
+    _invalidate_admin_overview_cache()
+    return {"success": True, "slots": slots, "promoted_from_waitlist": promoted_from_waitlist}
 
 
 def remove_account_session_files(account_id: int, session_name: Optional[str] = None) -> List[str]:
@@ -2418,13 +2486,17 @@ async def delete_admin_account(account_id: int, request: Request) -> Dict[str, A
         },
         ip_address=get_client_ip(request),
     )
-    slots = await get_slot_capacity_stats(engine=engine)
+    from core.db.accounts_repo import promote_available_waitlist_slots
+    promoted_from_waitlist = await promote_available_waitlist_slots(engine=engine, notify=True)
+    slots = await get_slot_capacity_stats(engine=engine, cleanup_stale=False)
+    _invalidate_admin_overview_cache()
     return {
         "success": True,
         "deleted_account_id": acc_id,
         "deleted_rows": int(del_res.get("deleted_rows", 0)),
         "session_files_removed": len(removed_files),
         "slots": slots,
+        "promoted_from_waitlist": promoted_from_waitlist,
     }
 
 

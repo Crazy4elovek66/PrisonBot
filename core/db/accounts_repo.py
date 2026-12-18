@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime, timezone
 import logging
+import os
 from pathlib import Path
 import time
 from typing import Any, Dict, List, Optional
@@ -46,48 +47,46 @@ async def get_account_classification_stats(
     registry: Optional[Any] = None,
 ) -> Dict[str, Any]:
     """
-    Канонический подсчет групп аккаунтов (исключая status == 'deleted'):
+    Канонический подсчет групп аккаунтов (исключая status in ('deleted', 'deleting')):
     - registered_accounts: все не удаленные аккаунты
     - authorized_accounts: не удаленные аккаунты с валидной SessionData
-    - pending_auth_accounts: не удаленные аккаунты без сессии
-    - active_accounts: активные не поставленные на паузу рантаймы (или DB-fallback)
+    - active_accounts: активные с валидной сессией, без паузы
+    - paused_accounts: на паузе (BotConfig.is_paused или status == 'paused' или subscription_paused_at)
+    - pending_auth_accounts: строго Account.status == 'pending_auth'
+    - waitlisted_accounts: строго Account.status == 'waitlisted'
+    - suspended_accounts: строго Account.status == 'suspended'
     """
     from sqlalchemy import and_, or_
     from core.models import SessionData
 
     eng = _resolve_engine(engine)
-    if registry is None:
-        try:
-            from core.runtime_registry import runtime_registry
-            registry = runtime_registry
-        except Exception:
-            registry = None
-
-    runtimes = list(registry.all_runtimes()) if registry is not None else []
-    active_rt_ids = [
-        int(getattr(rt, "account_id", 0) or 0)
-        for rt in runtimes
-        if not (
-            rt.is_paused()
-            if callable(getattr(rt, "is_paused", None))
-            else bool(getattr(rt, "_is_paused", False))
-        )
-    ]
-
     registered_accounts = 0
     authorized_ids: set[int] = set()
-    active_accounts = len(active_rt_ids)
+    active_accounts = 0
+    paused_accounts = 0
+    pending_auth_accounts = 0
+    waitlisted_accounts = 0
+    suspended_accounts = 0
 
     async with get_session(eng) as session:
-        reg_stmt = select(Account.id).where(Account.status != "deleted")
-        reg_ids = {int(aid) for aid in (await session.execute(reg_stmt)).scalars().all() if aid is not None}
+        reg_stmt = select(Account.id, Account.status).where(Account.status.notin_(("deleted", "deleting")))
+        reg_rows = (await session.execute(reg_stmt)).all()
+        reg_ids = {int(aid) for aid, _st in reg_rows if aid is not None}
         registered_accounts = len(reg_ids)
+        for _aid, st in reg_rows:
+            st_l = str(st or "").strip().lower()
+            if st_l == "pending_auth":
+                pending_auth_accounts += 1
+            elif st_l == "waitlisted":
+                waitlisted_accounts += 1
+            elif st_l == "suspended":
+                suspended_accounts += 1
 
         auth_stmt = (
             select(Account.id)
             .join(SessionData, SessionData.account_id == Account.id)
             .where(
-                Account.status != "deleted",
+                Account.status.notin_(("deleted", "deleting")),
                 or_(
                     and_(SessionData.access_token.isnot(None), SessionData.access_token != ""),
                     and_(SessionData.refresh_token.isnot(None), SessionData.refresh_token != ""),
@@ -109,7 +108,7 @@ async def get_account_classification_stats(
             for aid in (
                 await session.execute(
                     select(Account.id).where(
-                        Account.status != "deleted",
+                        Account.status.notin_(("deleted", "deleting")),
                         or_(Account.status == "paused", Account.subscription_paused_at.is_not(None)),
                     )
                 )
@@ -135,11 +134,12 @@ async def get_account_classification_stats(
         paused_accounts = len((paused_cfg_ids | sub_paused_ids) & reg_ids)
 
     authorized_accounts = len(authorized_ids)
-    pending_auth_accounts = max(0, registered_accounts - authorized_accounts)
     return {
         "registered_accounts": registered_accounts,
         "authorized_accounts": authorized_accounts,
         "pending_auth_accounts": pending_auth_accounts,
+        "waitlisted_accounts": waitlisted_accounts,
+        "suspended_accounts": suspended_accounts,
         "paused_accounts": paused_accounts,
         "active_accounts": active_accounts,
         "authorized_ids": authorized_ids,
@@ -789,6 +789,138 @@ async def promote_next_from_waitlist(
             return candidate
 
 
+async def notify_waitlist_promoted_user(
+    account: Any,
+    *,
+    bot: Optional[Any] = None,
+) -> bool:
+    """Отправляет уведомление в Telegram пользователю, продвинутому из waitlist в pending_auth."""
+    tg_id = int(getattr(account, "owner_tg_id", 0) or 0)
+    if tg_id <= 0:
+        return False
+
+    msg_text = (
+        "Для вас освободился слот в Общак Боте! Откройте приложение и подключите "
+        "игровой аккаунт в течение 1 часа, иначе слот автоматически перейдет "
+        "следующему пользователю в очереди."
+    )
+    pub_url = str(getattr(settings, "WEBAPP_PUBLIC_URL", "") or "").strip()
+    has_webapp = pub_url.startswith("http")
+
+    eff_bot = bot
+    if eff_bot is None:
+        try:
+            from bot.handlers import bot_context
+            eff_bot = getattr(bot_context, "bot", None)
+        except Exception:
+            eff_bot = None
+    if eff_bot is None:
+        try:
+            from core.runtime_registry import runtime_registry
+            for cand_id in (1, int(getattr(account, "id", 1) or 1)):
+                rt = runtime_registry.get(cand_id)
+                notifier = getattr(rt, "notifier", None) if rt is not None else None
+                if notifier is not None and getattr(notifier, "bot", None) is not None:
+                    eff_bot = notifier.bot
+                    break
+        except Exception:
+            eff_bot = None
+
+    if eff_bot is not None:
+        try:
+            reply_markup = None
+            if has_webapp:
+                from bot.handlers import build_welcome_keyboard
+                reply_markup = build_welcome_keyboard(pub_url)
+            await eff_bot.send_message(
+                chat_id=tg_id,
+                text=msg_text,
+                parse_mode="HTML",
+                reply_markup=reply_markup,
+            )
+            return True
+        except Exception as exc:
+            logger.warning(
+                "Не удалось отправить уведомление о слоте через bot (account_id=%s, tg_id=%s): %s",
+                getattr(account, "id", None),
+                tg_id,
+                exc,
+            )
+            return False
+
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        return False
+
+    token = str(getattr(settings, "PUBLIC_BOT_TOKEN", "") or getattr(settings, "TG_BOT_TOKEN", "") or "").strip()
+    if not token:
+        return False
+
+    payload: Dict[str, Any] = {
+        "chat_id": tg_id,
+        "text": msg_text,
+        "parse_mode": "HTML",
+    }
+    if has_webapp:
+        payload["reply_markup"] = {
+            "inline_keyboard": [[{"text": "Открыть Общак", "web_app": {"url": pub_url}}]]
+        }
+
+    try:
+        import httpx
+        async with httpx.AsyncClient(timeout=8.0) as client:
+            resp = await client.post(
+                f"https://api.telegram.org/bot{token}/sendMessage",
+                json=payload,
+            )
+            if resp.status_code == 200:
+                return True
+            logger.warning(
+                "Telegram API вернул %s при оповещении о слоте (tg_id=%s): %s",
+                resp.status_code,
+                tg_id,
+                resp.text[:200],
+            )
+    except Exception as exc:
+        logger.warning("Ошибка HTTP-уведомления о слоте (tg_id=%s): %s", tg_id, exc)
+    return False
+
+
+async def promote_available_waitlist_slots(
+    engine: Optional[AsyncEngine] = None,
+    *,
+    max_active_slots: Optional[int] = None,
+    notify: bool = True,
+    bot: Optional[Any] = None,
+) -> List[Dict[str, Any]]:
+    """Продвигает всех доступных пользователей из waitlist под свободные слоты и оповещает в Telegram."""
+    eng = _resolve_engine(engine)
+    slots_snap = await get_slot_capacity_stats(engine=eng, cleanup_stale=False)
+    free_left = max(0, int(slots_snap.get("free_slots_left") or 0))
+    promoted_items: List[Dict[str, Any]] = []
+    for _ in range(free_left):
+        promoted = await promote_next_from_waitlist(engine=eng, max_active_slots=max_active_slots)
+        if promoted is None:
+            break
+        notified = await notify_waitlist_promoted_user(promoted, bot=bot) if notify else False
+        logger.info(
+            "[WAITLIST_PROMOTE] account_id=%s tg_id=%s notified=%s",
+            promoted.id,
+            promoted.owner_tg_id,
+            notified,
+        )
+        promoted_items.append(
+            {
+                "id": int(promoted.id),
+                "owner_tg_id": promoted.owner_tg_id,
+                "owner_username": promoted.owner_username,
+                "status": str(promoted.status),
+                "tier": str(promoted.tier or "free"),
+                "notified": bool(notified),
+            }
+        )
+    return promoted_items
+
+
 async def upgrade_account_tier_and_priority(
     account_id: int,
     *,
@@ -1099,6 +1231,7 @@ async def cleanup_stale_pending_auth_accounts(
     runtime_registry: Optional[Any] = None,
     state_hub: Optional[Any] = None,
     now: Optional[datetime] = None,
+    bot: Optional[Any] = None,
 ) -> List[Dict[str, Any]]:
     """
     Удаляет просроченные аккаунты в статусе `pending_auth` без игровой сессии.
@@ -1144,18 +1277,11 @@ async def cleanup_stale_pending_auth_accounts(
                 state_hub=state_hub,
             )
         if removed:
-            slots_snap = await get_slot_capacity_stats(engine=eng, cleanup_stale=False)
-            max_promote = max(0, int(slots_snap.get("free_slots_left") or 0))
-            promoted_count = 0
-            while promoted_count < max_promote:
-                promoted = await promote_next_from_waitlist(engine=eng)
-                if promoted is None:
-                    break
-                promoted_count += 1
+            promoted_items = await promote_available_waitlist_slots(engine=eng, notify=True, bot=bot)
             logger.info(
                 "[SLOT_CLEANUP] Cleanup finished: removed=%s promoted_from_waitlist=%s",
                 len(removed),
-                promoted_count,
+                len(promoted_items),
             )
         return removed
     except Exception as exc:

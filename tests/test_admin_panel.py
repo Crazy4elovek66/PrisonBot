@@ -820,3 +820,158 @@ async def test_webapp_open_tracking_admin_format_and_inline_inputs(monkeypatch):
         _webapp_open_throttle_mono.clear()
         bot_context.db_engine = orig_engine
         await dispose_test_pg_engine(engine)
+
+
+@pytest.mark.asyncio
+async def test_sprint25_account_classification_overview_and_badge_css(monkeypatch):
+    from datetime import datetime, timedelta
+    from pathlib import Path
+    from httpx import ASGITransport, AsyncClient
+    from core.config import settings
+    from core.database import get_session, init_db
+    from core.db.accounts_repo import get_account_classification_stats
+    from core.models import Account, SessionData
+    from tests._db_helpers import create_test_pg_engine, dispose_test_pg_engine
+    from web.app import app
+    from bot.handlers import bot_context
+
+    engine = await create_test_pg_engine("sprint25_cls")
+    orig_engine = bot_context.db_engine
+    bot_context.db_engine = engine
+    try:
+        await init_db(engine)
+        now = datetime.utcnow()
+        async with get_session(engine) as session:
+            session.add_all([
+                Account(id=1, phone="tg_1", owner_tg_id=101, role="superadmin", status="active", is_active=True),
+                Account(id=2, phone="tg_2", owner_tg_id=102, role="user", status="paused", is_active=True),
+                Account(id=3, phone="tg_3", owner_tg_id=103, role="user", status="pending_auth", is_active=True, created_at=now - timedelta(minutes=10)),
+                Account(id=4, phone="tg_4", owner_tg_id=104, role="user", status="waitlisted", is_active=False, priority_score=100),
+                Account(id=5, phone="tg_5", owner_tg_id=105, role="user", status="waitlisted", is_active=False, priority_score=0),
+                SessionData(account_id=1, access_token="tok_1"),
+                SessionData(account_id=2, access_token="tok_2"),
+            ])
+            await session.commit()
+
+        stats = await get_account_classification_stats(engine=engine)
+        assert stats["registered_accounts"] == 5
+        assert stats["authorized_accounts"] == 2
+        assert stats["active_accounts"] == 1
+        assert stats["paused_accounts"] == 1
+        assert stats["pending_auth_accounts"] == 1
+        assert stats["waitlisted_accounts"] == 2
+
+        monkeypatch.setattr(settings, "WEB_ADMIN_TOKEN", "ci-test-admin-token")
+        headers = {"X-Admin-Token": "ci-test-admin-token"}
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            r_ov = await client.get("/api/v1/admin/overview", headers=headers)
+            assert r_ov.status_code == 200
+            ov = r_ov.json()
+            assert ov["accounts_total"] == 5
+            assert ov["pending_auth_accounts"] == 1
+            assert ov["waitlisted_accounts"] == 2
+            assert ov["active_accounts"] == 1
+            assert ov["paused_accounts"] == 1
+            assert isinstance(ov.get("slots"), dict)
+
+            r_acc = await client.get("/api/v1/admin/accounts", headers=headers)
+            assert r_acc.status_code == 200
+            accs = {a["id"]: a for a in r_acc.json()["accounts"]}
+            assert accs[3]["pending_auth_expires_in_sec"] is not None
+            assert 2500 <= accs[3]["pending_auth_expires_in_sec"] <= 3600
+
+        css_txt = Path("web/static/admin/admin.css").read_text(encoding="utf-8")
+        assert ".admin-sg-mode-badge" in css_txt
+        assert "white-space: nowrap;" in css_txt
+    finally:
+        bot_context.db_engine = orig_engine
+        await dispose_test_pg_engine(engine)
+
+
+@pytest.mark.asyncio
+async def test_sprint25_waitlist_closed_loop_cleanup_delete_and_slots_expand(monkeypatch):
+    from datetime import datetime, timedelta
+    from unittest.mock import AsyncMock
+    from httpx import ASGITransport, AsyncClient
+    from core.config import settings
+    from core.database import get_session, init_db
+    from core.db.accounts_repo import cleanup_stale_pending_auth_accounts, get_account_by_id
+    from core.models import Account, SessionData
+    from tests._db_helpers import create_test_pg_engine, dispose_test_pg_engine
+    from web.app import app
+    from bot.handlers import bot_context
+
+    engine = await create_test_pg_engine("sprint25_waitlist")
+    orig_engine = bot_context.db_engine
+    orig_bot = getattr(bot_context, "bot", None)
+    orig_max_slots = settings.MAX_ACTIVE_USER_SLOTS
+    bot_context.db_engine = engine
+    fake_bot = AsyncMock()
+    bot_context.bot = fake_bot
+    monkeypatch.setattr(settings, "WEBAPP_PUBLIC_URL", "https://example.test/app")
+    monkeypatch.setattr(settings, "WEB_ADMIN_TOKEN", "ci-test-admin-token")
+    try:
+        await init_db(engine)
+        now = datetime.utcnow()
+        async with get_session(engine) as session:
+            session.add_all([
+                Account(id=1, phone="tg_1", owner_tg_id=101, role="superadmin", status="active", is_active=True),
+                Account(
+                    id=2,
+                    phone="tg_2",
+                    owner_tg_id=202,
+                    role="user",
+                    status="pending_auth",
+                    is_active=True,
+                    terms_accepted_at=None,
+                    waitlist_notified_at=now - timedelta(seconds=3700),
+                ),
+                Account(id=3, phone="tg_3", owner_tg_id=303, role="user", status="waitlisted", is_active=False, priority_score=100, waitlist_joined_at=now - timedelta(minutes=10)),
+                Account(id=4, phone="tg_4", owner_tg_id=404, role="user", status="waitlisted", is_active=False, priority_score=50, waitlist_joined_at=now - timedelta(minutes=5)),
+                Account(id=5, phone="tg_5", owner_tg_id=505, role="user", status="waitlisted", is_active=False, priority_score=10, waitlist_joined_at=now - timedelta(minutes=1)),
+                SessionData(account_id=1, access_token="tok_1"),
+            ])
+            await session.commit()
+
+        monkeypatch.setattr(settings, "MAX_ACTIVE_USER_SLOTS", 1)
+
+        # 1) cleanup_stale_pending_auth_accounts удаляет #2 (terms_accepted_at=None) и продвигает #3 с уведомлением
+        removed = await cleanup_stale_pending_auth_accounts(engine=engine, ttl_seconds=3600, now=now, bot=fake_bot)
+        assert [r["id"] for r in removed] == [2]
+        acc3 = await get_account_by_id(3, engine=engine)
+        assert acc3 is not None and acc3.status == "pending_auth"
+        assert acc3.waitlist_notified_at is not None
+        assert fake_bot.send_message.await_count == 1
+        assert fake_bot.send_message.await_args.kwargs["chat_id"] == 303
+        assert fake_bot.send_message.await_args.kwargs["reply_markup"] is not None
+
+        # 2) DELETE /accounts/3 освобождает слот -> продвигается #4 с уведомлением
+        headers = {"X-Admin-Token": "ci-test-admin-token"}
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            r_del = await client.delete("/api/v1/admin/accounts/3", headers=headers)
+            assert r_del.status_code == 200
+            del_body = r_del.json()
+            assert len(del_body["promoted_from_waitlist"]) == 1
+            assert del_body["promoted_from_waitlist"][0]["id"] == 4
+            assert fake_bot.send_message.await_count == 2
+            assert fake_bot.send_message.await_args.kwargs["chat_id"] == 404
+
+            # 3) Увеличение лимита слотов с 1 до 3 -> продвигается #5 с уведомлением
+            # Предварительно добавим еще одного в очередь (#6), чтобы проверить продвижение сразу двоих
+            async with get_session(engine) as session:
+                session.add(Account(id=6, phone="tg_6", owner_tg_id=606, role="user", status="waitlisted", is_active=False, priority_score=0, waitlist_joined_at=now))
+                await session.commit()
+
+            r_cfg = await client.post("/api/v1/admin/slots/config", json={"max_active_user_slots": 3}, headers=headers)
+            assert r_cfg.status_code == 200
+            cfg_body = r_cfg.json()
+            promoted_ids = [p["id"] for p in cfg_body["promoted_from_waitlist"]]
+            assert promoted_ids == [5, 6]
+            assert fake_bot.send_message.await_count == 4
+    finally:
+        settings.MAX_ACTIVE_USER_SLOTS = orig_max_slots
+        bot_context.bot = orig_bot
+        bot_context.db_engine = orig_engine
+        await dispose_test_pg_engine(engine)

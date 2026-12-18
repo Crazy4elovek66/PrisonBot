@@ -11,7 +11,19 @@ let _isOffline = false;
 let _overviewData = null;
 let _statsRange = "24h";
 let _lastStatsData = null;
-let _telemetryTimerId = null;
+const _adminRenderSigs = {};
+
+function _hasRenderChanged(key, payload) {
+  try {
+    const sig = JSON.stringify(payload);
+    if (_adminRenderSigs[key] === sig) return false;
+    _adminRenderSigs[key] = sig;
+    return true;
+  } catch (e) {
+    return true;
+  }
+}
+
 let _logEventSource = null;
 let _logEntries = [];
 let _pendingLogAppend = [];
@@ -80,7 +92,7 @@ async function refreshActiveAdminTab({ silent = true } = {}) {
     } else if (_activeAdminTab === "stats") {
       tasks.push(loadAdminStats());
     } else if (_activeAdminTab === "users") {
-      tasks.push(loadAdminAccounts());
+      tasks.push(loadAdminAccounts({ silent: true }));
     } else if (_activeAdminTab === "status-guard") {
       tasks.push(loadStatusGuardSummary());
     } else if (_activeAdminTab === "system") {
@@ -210,6 +222,8 @@ function showAppView() {
   const appView = document.getElementById("admin-app-view");
   if (loginView) loginView.style.display = "none";
   if (appView) appView.style.display = "block";
+  loadAdminAppearance().catch(() => {});
+  loadAdminFeatureFlags().catch(() => {});
   startAdminAutoRefresh();
 }
 
@@ -264,6 +278,7 @@ function renderModules(modules) {
   const cnt = document.getElementById("tab-cnt-modules");
   if (cnt) cnt.textContent = String((modules || []).length);
   if (!grid) return;
+  if (typeof _hasRenderChanged === "function" && !_hasRenderChanged("modules", modules || [])) return;
 
   grid.innerHTML = (modules || []).map((m) => {
     const ivCtrl = m.interval_configurable
@@ -356,6 +371,7 @@ function renderGuards(guards) {
   const tripped = (guards || []).filter((g) => g.status !== "ok").length;
   if (cnt) cnt.textContent = String(tripped);
   if (!grid) return;
+  if (typeof _hasRenderChanged === "function" && !_hasRenderChanged("guards", guards || [])) return;
 
   grid.innerHTML = (guards || []).map((g) => {
     const blItems = Array.isArray(g.details?.blocked_items) ? g.details.blocked_items : [];
@@ -442,6 +458,7 @@ function renderStatusGuardUsersTable(users, authCount) {
     countEl.textContent = `Авторизовано: ${n}`;
   }
   if (!tbody) return;
+  if (typeof _hasRenderChanged === "function" && !_hasRenderChanged("sg_users", { users: list, authCount })) return;
   if (!list.length) {
     tbody.innerHTML = '<tr><td colspan="5" class="admin-sg-empty">Нет авторизованных пользователей</td></tr>';
     return;
@@ -593,8 +610,6 @@ async function loadOverview() {
   renderModules(data.modules || []);
   renderGuards(data.guards || []);
   renderStatusGuard(data.status_guard || {});
-  loadAdminAppearance().catch(() => {});
-  loadAdminFeatureFlags().catch(() => {});
   if (_activeAdminTab === "modules") {
     loadAdminEvents().catch(() => {});
     loadAdminCatalogStatus().catch(() => {});
@@ -612,6 +627,10 @@ async function loadOverview() {
     const accAct = Number(data.active_accounts || 0);
     const accPaused = Number(data.paused_accounts || 0);
     const accPend = Number(data.pending_auth_accounts || 0);
+    const slots = data.slots || {};
+    const slotsUsed = Number(slots.active_user_slots || 0);
+    const slotsMax = Number(slots.max_active_slots || 0);
+    const accWait = Number(data.waitlisted_accounts ?? slots.waitlist_count ?? 0);
     ovKpis.innerHTML = `
       <div class="admin-kpi-card">
         <div class="admin-kpi-label">База игроков (общая)</div>
@@ -621,7 +640,7 @@ async function loadOverview() {
       <div class="admin-kpi-card">
         <div class="admin-kpi-label">Аккаунты платформы</div>
         <div class="admin-kpi-val">${accAct} / ${accTot}</div>
-        <div class="admin-kpi-sub">Активных из всех (на паузе: ${accPaused}, ожидание входа: ${accPend})</div>
+        <div class="admin-kpi-sub">Слоты: ${slotsUsed}/${slotsMax} | На паузе: ${accPaused} | Ждут входа: ${accPend} | Очередь: ${accWait}</div>
       </div>
     `;
   }
@@ -771,6 +790,7 @@ function initAdminUi() {
       if (target === "modules") {
         loadAdminEvents();
         loadAdminCatalogStatus();
+        loadAdminAppearance().catch(() => {});
         loadAdminFeatureFlags().catch(() => {});
       }
       if (target === "audit") {
@@ -782,9 +802,6 @@ function initAdminUi() {
       if (target === "users") loadAdminAccounts();
       if (target === "system") {
         loadAdminTelemetry();
-        startTelemetryTimer();
-      } else {
-        stopTelemetryTimer();
       }
       if (target === "logs") {
         connectAdminLogStream();
@@ -1357,6 +1374,7 @@ function fmtUptime(sec) {
 function renderAdminTelemetry(data) {
   const grid = document.getElementById("admin-telemetry-grid");
   if (!grid || !data) return;
+  if (typeof _hasRenderChanged === "function" && !_hasRenderChanged("telemetry", data)) return;
   const host = data.host || data.system || {};
   const obw = data.obwakbot || data.process || {};
   const db = data.database || {};
@@ -1475,6 +1493,7 @@ function formatProxyPoolLastCheck(isoValue) {
 
 function renderProxyPoolStatus(st) {
   if (!st) return;
+  if (typeof _hasRenderChanged === "function" && !_hasRenderChanged("proxy_pool", st)) return;
   const chkEl = document.getElementById("pp-checker-toggle");
   const redEl = document.getElementById("pp-redirect-toggle");
   const redCard = document.getElementById("pp-redirect-card");
@@ -1542,23 +1561,6 @@ function renderProxyPoolStatus(st) {
 async function loadProxyPoolStatus() {
   const st = await adminFetch("/proxy-pool/status");
   renderProxyPoolStatus(st);
-}
-
-function startTelemetryTimer() {
-  stopTelemetryTimer();
-  _telemetryTimerId = setInterval(() => {
-    const sysPane = document.getElementById("tab-system");
-    if (sysPane && sysPane.classList.contains("active")) {
-      loadAdminTelemetry();
-    }
-  }, 20000);
-}
-
-function stopTelemetryTimer() {
-  if (_telemetryTimerId) {
-    clearInterval(_telemetryTimerId);
-    _telemetryTimerId = null;
-  }
 }
 
 function _matchesLogFilter(e, lvl, q) {
@@ -1912,22 +1914,26 @@ async function runAdminCatalogSync() {
   }
 }
 
-async function loadAdminAccounts() {
-  loadAdminChannelSub();
+async function loadAdminAccounts(options = {}) {
+  const silent = Boolean(options && options.silent);
+  if (!silent) {
+    loadAdminChannelSub();
+  }
   try {
     const data = await adminFetch("/accounts");
     const slots = data.slots || {};
     const accounts = Array.isArray(data.accounts) ? data.accounts : [];
 
     const cntEl = document.getElementById("tab-cnt-users");
-    if (cntEl) cntEl.textContent = String(accounts.length);
+    const accSum = data.summary || {};
+    const totalAccCount = accSum.registered_accounts != null ? Number(accSum.registered_accounts) : accounts.length;
+    if (cntEl) cntEl.textContent = String(totalAccCount);
 
     const sumEl = document.getElementById("admin-slots-summary");
-    const accSum = data.summary || {};
     if (sumEl) {
-      const regN = accSum.registered_accounts ?? accounts.length;
+      const regN = totalAccCount;
       const authN = accSum.authorized_accounts ?? accounts.filter((a) => a.has_game_session).length;
-      const pendN = accSum.pending_auth_accounts ?? Math.max(0, regN - authN);
+      const pendN = accSum.pending_auth_accounts ?? accounts.filter((a) => a.status === "pending_auth").length;
       sumEl.textContent = `Активные слоты: ${slots.active_user_slots || 0}/${slots.max_active_slots || 0} | Свободно: ${slots.free_slots_left || 0} | Очередь: ${slots.waitlist_count || 0} | Рег: ${regN} (авториз: ${authN}, ожид. входа: ${pendN})`;
     }
     const maxInput = document.getElementById("admin-slots-max");
@@ -1937,6 +1943,7 @@ async function loadAdminAccounts() {
 
     const tbody = document.getElementById("admin-users-tbody");
     if (!tbody) return;
+    if (typeof _hasRenderChanged === "function" && !_hasRenderChanged("accounts_table", accounts)) return;
     tbody.innerHTML = accounts
       .map((acc) => {
         const nameParts = [acc.nickname, acc.owner_username ? `@${acc.owner_username}` : "", acc.owner_tg_id ? `TG:${acc.owner_tg_id}` : ""].filter(Boolean);
@@ -1952,6 +1959,10 @@ async function loadAdminAccounts() {
           rtLabel = `Пауза - нет подписки (удаление через ${hrsLeft} ч.)`;
         } else if (!acc.is_paused && !acc.is_running && acc.status === "pending_auth" && acc.onboarding_step_label) {
           rtLabel = `Остановлен - ${acc.onboarding_step_label}`;
+        }
+        if (acc.status === "pending_auth" && acc.pending_auth_expires_in_sec != null) {
+          const minsLeft = Math.max(0, Math.ceil(Number(acc.pending_auth_expires_in_sec) / 60));
+          rtLabel = `${rtLabel} (осталось ${minsLeft} мин.)`;
         }
         const firstLoginLabel = acc.first_login_msk
           ? String(acc.first_login_msk).replace(/\s*МСК$/i, "")

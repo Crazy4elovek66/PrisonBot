@@ -400,7 +400,7 @@ async def test_stale_pending_and_broken_active_without_session_cleanup_and_snaps
 
         stats_before = await get_account_classification_stats(engine=eng)
         assert stats_before["active_accounts"] == 1
-        assert stats_before["pending_auth_accounts"] == 2
+        assert stats_before["pending_auth_accounts"] == 1
 
         md = await build_admin_diagnostic_snapshot_md(eng)
         assert "| 6 | Dmitriy | - | pending_auth | NO |" in md

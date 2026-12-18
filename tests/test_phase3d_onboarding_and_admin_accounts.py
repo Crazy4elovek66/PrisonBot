@@ -396,14 +396,19 @@ async def test_phase3d_admin_accounts_slots_and_promote_next(monkeypatch):
             assert r_tier.status_code == 200
             assert r_tier.json()["tier"] == "paid"
 
-            # Slots config + promote-next
+            # Slots config автоматически продвигает #3, а затем ручной promote-next продвигает #4
             r_slots = await client.post("/api/v1/admin/slots/config", json={"max_active_user_slots": 5}, headers=adm_h)
             assert r_slots.status_code == 200
             assert r_slots.json()["slots"]["max_active_slots"] == 5
+            assert [p["id"] for p in r_slots.json()["promoted_from_waitlist"]] == [3]
+
+            async with get_session(eng) as session:
+                session.add(Account(id=4, phone="tg:8004", owner_tg_id=8004, role="user", status="waitlisted", tier="free", priority_score=0, is_active=False))
+                await session.commit()
 
             r_prom = await client.post("/api/v1/admin/accounts/promote-next", headers=adm_h)
             assert r_prom.status_code == 200
-            assert r_prom.json()["promoted"]["id"] == 3
+            assert r_prom.json()["promoted"]["id"] == 4
             assert r_prom.json()["promoted"]["status"] == "pending_auth"
 
             async with get_session(eng) as session:
