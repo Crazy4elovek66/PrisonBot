@@ -22,6 +22,7 @@ from core.state_hub import state_hub
 from web.routes import api_router, public_router, proxy_game_asset, close_asset_client
 from web.auth import is_trusted_proxy_ip
 from web.admin_routes import admin_auth_router, admin_router
+from web.routers.storefront import storefront_router
 
 logger = logging.getLogger(__name__)
 
@@ -749,6 +750,7 @@ def create_app() -> FastAPI:
     app.include_router(api_router)
     app.include_router(admin_auth_router)
     app.include_router(admin_router)
+    app.include_router(storefront_router)
 
     # Static files directory (created above)
     local_assets_root = (static_dir / "assets").resolve()

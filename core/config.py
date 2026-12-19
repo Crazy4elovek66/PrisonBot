@@ -295,6 +295,14 @@ class Settings(BaseSettings):
     PROXY_POOL_RUNTIME_FAIL_THRESHOLD: int = 2
     PROXY_POOL_SOURCE_CACHE_SEC: float = 600.0
 
+    # Legal & Public Storefront (Robokassa moderation)
+    LEGAL_EXECUTOR_NAME: str = ""
+    LEGAL_EXECUTOR_INN: str = "344208863705"
+    LEGAL_CONTACT_PHONE: str = "+7 961 677-43-04"
+    LEGAL_CONTACT_EMAIL: str = "obwakbot@gmail.com"
+    LEGAL_CITY: str = ""
+    PUBLIC_STOREFRONT_URL: str = "https://zvezdoed.space/obwak"
+
     @field_validator("GRACEFUL_SHUTDOWN_TIMEOUT_SEC")
     @classmethod
     def _validate_graceful_shutdown_timeout(cls, v: int) -> int:
@@ -352,3 +360,10 @@ class Settings(BaseSettings):
 
 
 settings = Settings()
+
+BILLING_PLANS = (
+    {"code": "plan_1m", "title": "1 месяц", "months": 1, "days": 30, "price_rub": 169, "per_month_rub": 169, "savings_rub": 0, "discount_pct": 0, "badge": ""},
+    {"code": "plan_3m", "title": "3 месяца", "months": 3, "days": 90, "price_rub": 449, "per_month_rub": 150, "savings_rub": 58, "discount_pct": 11, "badge": ""},
+    {"code": "plan_6m", "title": "6 месяцев", "months": 6, "days": 180, "price_rub": 799, "per_month_rub": 133, "savings_rub": 215, "discount_pct": 21, "badge": "Популярный"},
+    {"code": "plan_12m", "title": "12 месяцев", "months": 12, "days": 365, "price_rub": 1490, "per_month_rub": 124, "savings_rub": 538, "discount_pct": 27, "badge": "Макс. выгода"},
+)

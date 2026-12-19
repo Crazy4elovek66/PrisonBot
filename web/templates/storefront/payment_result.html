@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <title>{{PAGE_TITLE}} - Общак Бот</title>
+  <link rel="stylesheet" href="/obwak/assets/storefront.css">
+</head>
+<body>
+  <header class="sf-header">
+    <div class="sf-container sf-header-inner">
+      <a class="sf-brand" href="/obwak">
+        <span class="sf-brand-mark" aria-hidden="true">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="4" width="18" height="16" rx="3"></rect>
+            <path d="M7 9h10M7 13h6M7 17h4"></path>
+          </svg>
+        </span>
+        <span>Общак Бот</span>
+      </a>
+      <nav class="sf-nav" aria-label="Основная навигация">
+        <a href="/obwak">Главная</a>
+        <a href="/obwak#plans">Тарифы</a>
+        <a href="/obwak/offer">Оферта</a>
+        <a href="/obwak/privacy">Политика ПДн</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="sf-container">
+    <section class="sf-result-wrap">
+      <div class="sf-result-icon {{ICON_CLASS}}" aria-hidden="true">
+        {{ICON_SVG}}
+      </div>
+      <h1>{{HEADING}}</h1>
+      <p>{{DESCRIPTION}}</p>
+      {{DETAILS_HTML}}
+      <div class="sf-result-actions">
+        {{ACTIONS_HTML}}
+      </div>
+    </section>
+  </main>
+
+  {{FOOTER_HTML}}
+</body>
+</html>

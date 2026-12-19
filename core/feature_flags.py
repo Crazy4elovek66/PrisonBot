@@ -41,6 +41,12 @@ FEATURE_REGISTRY: Dict[str, Dict[str, str]] = {
         "description": "Открывает подвкладку и автоматическое пробитие комбо в боях с боссами для всех пользователей.",
         "default_stage": STAGE_PUBLIC,
     },
+    "subscriptions_billing": {
+        "key": "subscriptions_billing",
+        "title": "Подписки и оплата",
+        "description": "Отображение тарифов и оплаты подписки в интерфейсе Mini App",
+        "default_stage": STAGE_BETA,
+    },
 }
 
 _CACHE_TTL_SEC = 60.0
