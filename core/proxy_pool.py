@@ -178,6 +178,7 @@ class ProxyPoolManager:
         self._custom_probe_fn: Optional[Callable[[str, str], Awaitable[Optional[float]]]] = None
         self._custom_tcp_probe_fn: Optional[Callable[[str], Awaitable[Optional[float]]]] = None
         self._custom_fetch_fn: Optional[Callable[[], Awaitable[List[Tuple[str, str]]]]] = None
+        self._bg_tasks: set[asyncio.Task] = set()
 
     def _cleanup_quarantine(self, now_ts: Optional[float] = None) -> None:
         now = float(now_ts) if now_ts is not None else time.time()
@@ -413,12 +414,7 @@ class ProxyPoolManager:
         await self.configure(checker_enabled=False, redirect_enabled=False)
 
     async def shutdown(self, db_engine: Optional[AsyncEngine] = None) -> None:
-        """Штатное завершение сервиса при деплое/рестарте: сохраняет пул и карантин в БД без их сброса."""
-        try:
-            await self.save_state_to_db(db_engine=db_engine)
-        except Exception as exc:
-            logger.debug("ProxyPool save_state_to_db on shutdown skipped: %s", exc)
-
+        """Штатное завершение сервиса при деплое/рестарте: сначала остановка цикла, затем сохранение пула в БД."""
         async with self._lifecycle_lock:
             self.redirect_enabled = False
             self.checker_enabled = False
@@ -433,6 +429,20 @@ class ProxyPoolManager:
                     await asyncio.wait_for(task, timeout=3.0)
                 except (asyncio.CancelledError, asyncio.TimeoutError, Exception):
                     pass
+
+            if self._bg_tasks:
+                bg_list = list(self._bg_tasks)
+                for bt in bg_list:
+                    if not bt.done():
+                        bt.cancel()
+                await asyncio.gather(*bg_list, return_exceptions=True)
+                self._bg_tasks.clear()
+
+            try:
+                await self.save_state_to_db(db_engine=db_engine)
+            except Exception as exc:
+                logger.debug("ProxyPool save_state_to_db on shutdown skipped: %s", exc)
+
             active_urls = list(self._active_proxies.keys())
             for p_url in active_urls:
                 await self._evict_transport(p_url)
@@ -502,7 +512,10 @@ class ProxyPoolManager:
                     candidates.append((p_url, cc))
             return candidates[:sample_limit]
 
-        cache_ttl = max(0.0, float(getattr(settings, "PROXY_POOL_SOURCE_CACHE_SEC", 600.0) or 600.0))
+        raw_cache_ttl = getattr(settings, "PROXY_POOL_SOURCE_CACHE_SEC", None)
+        cache_ttl = max(0.0, float(raw_cache_ttl if raw_cache_ttl is not None else 1800.0))
+        if cache_ttl == 600.0:
+            cache_ttl = 1800.0
         now_m = time.monotonic()
         if self._source_cache_items and (now_m - self._source_cache_ts) < cache_ttl:
             selected = self._select_prioritized_candidates(self._source_cache_items, sample_limit)
@@ -751,24 +764,29 @@ class ProxyPoolManager:
                 tcp_ok_count = len(stage1_ok)
                 stage1_ok.sort(key=lambda x: x[2])
 
-                pending_tasks: List[asyncio.Task] = []
-
-                async def _probe_stage2(p_url: str, cc: str) -> Tuple[str, str, Optional[float]]:
-                    lat = await _bounded_https(p_url)
-                    return p_url, cc, lat
-
+                stage1_queue: asyncio.Queue[Tuple[str, str]] = asyncio.Queue()
                 for p_url, cc, _tcp_ms in stage1_ok:
                     if p_url not in self._active_proxies:
-                        pending_tasks.append(asyncio.create_task(_probe_stage2(p_url, cc)))
+                        stage1_queue.put_nowait((p_url, cc))
 
-                try:
-                    for fut in asyncio.as_completed(pending_tasks):
-                        if not self.checker_enabled:
-                            break
+                worker_cnt = max(1, min(https_conc, stage1_queue.qsize())) if not stage1_queue.empty() else 0
+                stop_stage2 = False
+
+                async def _stage2_worker() -> None:
+                    nonlocal https_ok_count, stop_stage2
+                    while not stop_stage2 and self.checker_enabled:
                         try:
-                            p_url, cc, lat = await fut
-                        except (asyncio.CancelledError, Exception):
-                            continue
+                            p_url, cc = stage1_queue.get_nowait()
+                        except asyncio.QueueEmpty:
+                            return
+                        try:
+                            lat = await _bounded_https(p_url)
+                        except asyncio.CancelledError:
+                            raise
+                        except Exception:
+                            lat = None
+                        if stop_stage2 or not self.checker_enabled:
+                            return
                         if isinstance(lat, (int, float)) and 0.0 < float(lat) <= max_lat:
                             https_ok_count += 1
                             lat_f = float(lat)
@@ -792,15 +810,21 @@ class ProxyPoolManager:
                                     last_ok_ts=now_unix,
                                 )
                             if len(self._active_proxies) >= target_size:
-                                break
+                                stop_stage2 = True
+                                return
                         else:
                             self._put_quarantine(p_url)
+
+                workers = [asyncio.create_task(_stage2_worker()) for _ in range(worker_cnt)]
+                try:
+                    if workers:
+                        await asyncio.gather(*workers, return_exceptions=True)
                 finally:
-                    for t in pending_tasks:
-                        if not t.done():
-                            t.cancel()
-                    if pending_tasks:
-                        await asyncio.gather(*pending_tasks, return_exceptions=True)
+                    for w in workers:
+                        if not w.done():
+                            w.cancel()
+                    if workers:
+                        await asyncio.gather(*workers, return_exceptions=True)
 
             self.last_check_at = now_iso
             self.last_check_mono = time.monotonic()
@@ -835,7 +859,11 @@ class ProxyPoolManager:
         )
         if not entries:
             return None
-        chosen = entries[self._rr_index % len(entries)]
+        best_lat = max(1.0, float(entries[0].latency_ms or 1.0))
+        fast_cap = max(best_lat * 2.5, 150.0)
+        fast_entries = [e for e in entries if e.latency_ms <= fast_cap]
+        pool_slice = fast_entries if fast_entries else entries[: min(5, len(entries))]
+        chosen = pool_slice[self._rr_index % len(pool_slice)]
         self._rr_index = (self._rr_index + 1) % 1_000_000
         self.routed_requests_total += 1
         return chosen.proxy_url
@@ -849,19 +877,21 @@ class ProxyPoolManager:
         ent.runtime_fail_streak = 0
         max_lat = float(getattr(settings, "PROXY_POOL_MAX_LATENCY_MS", 350) or 350)
         degrade_limit = max(
-            float(getattr(settings, "PROXY_POOL_RUNTIME_DEGRADE_MS", 600.0) or 600.0),
-            max_lat * 2.5,
+            float(getattr(settings, "PROXY_POOL_RUNTIME_DEGRADE_MS", 525.0) or 525.0),
+            max_lat * 1.5,
         )
         if latency_ms is not None and latency_ms > 0:
             lat_f = float(latency_ms)
             ent.latency_ms = round((ent.latency_ms * 0.7) + (lat_f * 0.3), 1) if ent.latency_ms > 0 else round(lat_f, 1)
-            if lat_f > degrade_limit:
+            if lat_f > degrade_limit or ent.latency_ms > degrade_limit:
                 ent.degraded_streak += 1
-                if ent.degraded_streak >= 4 and ent.latency_ms > degrade_limit:
+                if ent.latency_ms > degrade_limit or ent.degraded_streak >= 3:
                     self._active_proxies.pop(proxy_url, None)
                     self._put_quarantine(proxy_url, ttl_sec=self._soft_quarantine_ttl())
                     try:
-                        asyncio.get_running_loop().create_task(self._evict_transport(proxy_url))
+                        t = asyncio.get_running_loop().create_task(self._evict_transport(proxy_url))
+                        self._bg_tasks.add(t)
+                        t.add_done_callback(self._bg_tasks.discard)
                     except RuntimeError:
                         pass
             else:

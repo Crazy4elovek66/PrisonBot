@@ -770,7 +770,10 @@ class SocialAPI:
                         if player_api:
                             p_view = await player_api.get_player_view(uid)
                         else:
-                            resp = await self.http.get(f"/api/player/view/{uid}")
+                            try:
+                                resp = await self.http.get(f"/api/player/view/{uid}", max_retries=0)
+                            except TypeError:
+                                resp = await self.http.get(f"/api/player/view/{uid}")
                             if resp.status_code in (429, 502, 503, 504):
                                 raise RuntimeError(f"HTTP {resp.status_code}")
                             p_view = resp.json() if resp.status_code == 200 else {}
@@ -966,10 +969,18 @@ class SocialAPI:
 
     async def _post_friendship_action(self, url: str) -> Dict[str, Any]:
         """Устойчивый POST для действий с друзьями: ретраи на 429/5xx, классификация 4xx без падения."""
+        from client.auth_provider import AuthError
+        from client.http_client import GameClientClosedError, GameHttpClient
+        from core.server_health import GameMaintenanceError
+
+        use_no_retry = isinstance(self.http, GameHttpClient)
         last_exc: Optional[Exception] = None
         for attempt in range(3):
             try:
-                resp = await self.http.post(url)
+                if use_no_retry:
+                    resp = await self.http.post(url, max_retries=0)
+                else:
+                    resp = await self.http.post(url)
                 status_code = int(getattr(resp, "status_code", 200))
                 try:
                     data = resp.json()
@@ -994,6 +1005,8 @@ class SocialAPI:
                 classified["raw"] = data or raw_text
                 logger.warning("Friendship API %s -> HTTP %s (%s): %s", url, status_code, classified["code"], classified["message"])
                 return classified
+            except (AuthError, GameMaintenanceError, GameClientClosedError):
+                raise
             except Exception as exc:
                 last_exc = exc
                 if attempt < 2:
@@ -1170,9 +1183,15 @@ class SocialAPI:
         resp.raise_for_status()
         return resp.json()
 
-    async def get_guild_members(self, guild_id: int) -> Dict[str, Any]:
+    async def get_guild_members(self, guild_id: int, *, max_retries: Optional[int] = None) -> Dict[str, Any]:
         """Получение состава бригады (GET /api/guild/{guild_id}/members)."""
-        resp = await self.http.get(f"/api/guild/{guild_id}/members")
+        if max_retries is not None:
+            try:
+                resp = await self.http.get(f"/api/guild/{guild_id}/members", max_retries=max_retries)
+            except TypeError:
+                resp = await self.http.get(f"/api/guild/{guild_id}/members")
+        else:
+            resp = await self.http.get(f"/api/guild/{guild_id}/members")
         resp.raise_for_status()
         return resp.json()
 

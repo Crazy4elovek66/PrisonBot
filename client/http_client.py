@@ -477,26 +477,13 @@ class GameHttpClient:
         backoff = 1.0
         protocol_retried = False
         closed_retried = False
+        auth_retried = False
 
         while True:
             if self._closed:
                 raise GameClientClosedError("HTTP-клиент аккаунта остановлен.")
 
-            now_rl = time.time()
             ep_group = classify_endpoint_group(str(url))
-            if not bypass_maintenance_gate:
-                await self.proxy_coordinator.acquire(
-                    endpoint_group=ep_group,
-                    use_rate_limiter=(self._rate_limiter is not None),
-                )
-                now_rl = time.time()
-                if now_rl < self.rate_limit_until_ts:
-                    wait_rl = min(self.rate_limit_until_ts - now_rl, 10.0)
-                    if wait_rl > 0:
-                        await asyncio.sleep(wait_rl)
-
-            if self._rate_limiter is not None and not bypass_maintenance_gate:
-                await self._rate_limiter.acquire()
 
             try:
                 response: Optional[httpx.Response] = None
@@ -514,6 +501,18 @@ class GameHttpClient:
                             **kwargs,
                         )
                 if response is None:
+                    if not bypass_maintenance_gate:
+                        await self.proxy_coordinator.acquire(
+                            endpoint_group=ep_group,
+                            use_rate_limiter=(self._rate_limiter is not None),
+                        )
+                        now_rl = time.time()
+                        if now_rl < self.rate_limit_until_ts:
+                            wait_rl = min(self.rate_limit_until_ts - now_rl, 10.0)
+                            if wait_rl > 0:
+                                await asyncio.sleep(wait_rl)
+                    if self._rate_limiter is not None and not bypass_maintenance_gate:
+                        await self._rate_limiter.acquire()
                     client = await self._get_client()
                     t0 = time.perf_counter()
                     async with self._sem:
@@ -530,29 +529,17 @@ class GameHttpClient:
                 update_game_server_clock(response.headers.get("Date"))
 
                 # Обработка 401 Unauthorized (истек токен во время запроса)
-                if response.status_code == 401:
+                if response.status_code == 401 and not auth_retried:
+                    auth_retried = True
                     logger.warning(f"Получен 401 Unauthorized для {url}. Принудительное обновление токена...")
-                    new_token = await self.auth_provider.refresh_or_relogin(force=True)
+                    try:
+                        new_token = await self.auth_provider.refresh_or_relogin(force=True, failed_token=token)
+                    except TypeError:
+                        new_token = await self.auth_provider.refresh_or_relogin(force=True)
+                    token = new_token
                     req_headers["Authorization"] = f"Bearer {new_token}"
-                    client = await self._get_client()
-                    # Повторяем запрос с новым токеном
-                    t0_retry = time.perf_counter()
-                    async with self._sem:
-                        response = await client.request(
-                            method=method,
-                            url=url,
-                            headers=req_headers,
-                            **kwargs,
-                        )
-                    if response.status_code < 500:
-                        self._record_ping_sample((time.perf_counter() - t0_retry) * 1000.0)
-                    record_http_traffic(method, str(url), response.status_code)
-                    if 400 <= response.status_code < 500 and response.status_code != 401:
-                        if response.status_code in quiet_set:
-                            logger.debug(f"API {response.status_code} на {url}: {response.text}")
-                        else:
-                            logger.warning(f"API {response.status_code} на {url}: {response.text}")
-                    return response
+                    attempt = max(0, attempt - 1)
+                    continue
 
                 # Глобальный 429 Too Many Requests backoff (синхронно на proxy_key)
                 if response.status_code == 429:
@@ -563,10 +550,24 @@ class GameHttpClient:
                     )
                     self.rate_limit_until_ts = max(self.rate_limit_until_ts, time.time() + wait_429)
                     logger.warning(f"API 429 на {url} (proxy={self.proxy_key}, пауза {wait_429:.1f}с): {response.text}")
-                    if attempt <= min(max_retries, 2) and allow_retry_on_ambiguous and "/api/boss/buy-keys" not in str(url):
-                        await asyncio.sleep(min(wait_429, 3.0))
+                    if attempt <= min(max_retries, 2) and "/api/boss/buy-keys" not in str(url):
                         continue
                     return response
+
+                # HTML 403 Forbidden от WAF: мягкий backoff 15-30с без сброса авторизации и без шторма ретраев
+                if response.status_code == 403:
+                    ctype_403 = str(response.headers.get("content-type", "") or "").lower()
+                    body_head = (response.text or "")[:120].lstrip().lower()
+                    if "html" in ctype_403 or body_head.startswith(("<html", "<!doctype")):
+                        waf_wait = self.proxy_coordinator.record_waf_403(endpoint_group=ep_group)
+                        logger.warning(
+                            "WAF HTML 403 Forbidden на %s (proxy=%s, group=%s, пауза %.1fс)",
+                            url,
+                            self.proxy_key,
+                            ep_group,
+                            waf_wait,
+                        )
+                        return response
 
                 if response.status_code < 500:
                     self._consecutive_429 = 0
@@ -689,4 +690,5 @@ class GameHttpClient:
         return await self.request("GET", url, **kwargs)
 
     async def post(self, url: str, **kwargs) -> httpx.Response:
+        kwargs.setdefault("allow_retry_on_ambiguous", False)
         return await self.request("POST", url, **kwargs)

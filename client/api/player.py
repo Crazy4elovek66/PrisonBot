@@ -114,7 +114,10 @@ class PlayerAPI:
             return copy.deepcopy(data)
 
         async def _do_init() -> Dict[str, Any]:
-            resp = await self.http.post("/api/player/init", json={})
+            try:
+                resp = await self.http.post("/api/player/init", json={}, allow_retry_on_ambiguous=True)
+            except TypeError:
+                resp = await self.http.post("/api/player/init", json={})
             resp.raise_for_status()
             return resp.json()
 
@@ -406,7 +409,10 @@ class PlayerAPI:
             if idx > 0:
                 await asyncio.sleep(random.uniform(0.35, 0.50))
             try:
-                resp = await self.http.post("/api/bauls/buy", json={"baulId": baul_id})
+                try:
+                    resp = await self.http.post("/api/bauls/buy", json={"baulId": baul_id}, max_retries=0)
+                except TypeError:
+                    resp = await self.http.post("/api/bauls/buy", json={"baulId": baul_id})
                 resp.raise_for_status()
                 data = resp.json()
                 last_res = data if isinstance(data, dict) else {"result": data}

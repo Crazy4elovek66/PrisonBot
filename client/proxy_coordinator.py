@@ -54,6 +54,23 @@ def classify_endpoint_group(url: str) -> str:
         return "raids"
     if "/api/combo" in path:
         return "combo"
+    if (
+        "/api/friendship" in path
+        or "/api/social" in path
+        or "/api/guild" in path
+        or "/api/interaction" in path
+        or "/api/player/view" in path
+    ):
+        return "social"
+    if (
+        "/api/business" in path
+        or "/api/toilet" in path
+        or "/api/beard" in path
+        or "/api/podogrev" in path
+        or "/api/monthly" in path
+        or "/api/gifts" in path
+    ):
+        return "routine"
     return "other"
 
 
@@ -135,12 +152,13 @@ class ProxyTransportCoordinator:
     def get_transport(self) -> _NonClosingTransportProxy:
         if self._transport is None:
             use_http2 = importlib.util.find_spec("h2") is not None
+            is_direct = self.proxy_key == "direct"
             kwargs = {
                 "http2": use_http2,
                 "verify": True,
                 "limits": httpx.Limits(
-                    max_connections=30,
-                    max_keepalive_connections=15,
+                    max_connections=100 if is_direct else 30,
+                    max_keepalive_connections=40 if is_direct else 15,
                     keepalive_expiry=20.0,
                 ),
             }
@@ -159,14 +177,23 @@ class ProxyTransportCoordinator:
                 self._transport = None
 
     async def wait_if_cooldown(self, endpoint_group: str = "other", max_slice_sec: float = 15.0) -> float:
-        now = time.time()
-        until = max(self.cooldown_until_ts, self.endpoint_cooldowns.get(endpoint_group, 0.0))
-        if until > now:
-            wait_sec = min(until - now, max_slice_sec)
-            if wait_sec > 0:
-                await asyncio.sleep(wait_sec)
-                return wait_sec
-        return 0.0
+        total_waited = 0.0
+        jitter_applied = False
+        while True:
+            now = time.time()
+            until = max(self.cooldown_until_ts, self.endpoint_cooldowns.get(endpoint_group, 0.0))
+            if until <= now:
+                break
+            rem = until - now
+            slice_wait = min(rem, max_slice_sec)
+            if not jitter_applied:
+                slice_wait += random.uniform(0.15, 1.5)
+                jitter_applied = True
+            await asyncio.sleep(slice_wait)
+            total_waited += slice_wait
+            if total_waited >= 65.0:
+                break
+        return total_waited
 
     async def acquire(
         self,
@@ -193,13 +220,30 @@ class ProxyTransportCoordinator:
         grp = str(endpoint_group or "other")
         grp_cnt = self.consecutive_429_by_group.get(grp, 0) + 1
         self.consecutive_429_by_group[grp] = grp_cnt
-        wait_sec = _parse_retry_after_seconds(retry_after_header, now)
+        parsed_ra = _parse_retry_after_seconds(retry_after_header, now)
+        wait_sec = parsed_ra
         if wait_sec <= 0.0:
             base = min(60.0, 2.0 * (2 ** min(grp_cnt - 1, 5)))
             wait_sec = min(60.0, base + random.uniform(0.1, 0.5))
         wait_sec = max(0.5, min(wait_sec, 60.0))
         target_until = now + wait_sec
-        self.cooldown_until_ts = max(self.cooldown_until_ts, target_until)
+        self.endpoint_cooldowns[grp] = max(self.endpoint_cooldowns.get(grp, 0.0), target_until)
+        # Глобальный cooldown ставим только при явном Retry-After (чтобы не замораживать несвязанные группы)
+        if parsed_ra > 0.0:
+            self.cooldown_until_ts = max(self.cooldown_until_ts, target_until)
+        return wait_sec
+
+    def record_waf_403(
+        self,
+        *,
+        endpoint_group: str = "other",
+        now_ts: Optional[float] = None,
+    ) -> float:
+        """Мягкий backoff 15-30с с джиттером при HTML 403 Forbidden от WAF."""
+        now = float(now_ts) if now_ts is not None else time.time()
+        grp = str(endpoint_group or "other")
+        wait_sec = random.uniform(15.0, 30.0)
+        target_until = now + wait_sec
         self.endpoint_cooldowns[grp] = max(self.endpoint_cooldowns.get(grp, 0.0), target_until)
         return wait_sec
 
@@ -212,6 +256,17 @@ class ProxyTransportCoordinator:
 
 _PROXY_COORDINATORS: Dict[str, ProxyTransportCoordinator] = {}
 _MAX_COORDINATORS = 256
+_BG_CLOSE_TASKS: set[asyncio.Task] = set()
+
+
+def _schedule_coord_close(coord: ProxyTransportCoordinator) -> None:
+    try:
+        loop = asyncio.get_running_loop()
+        task = loop.create_task(coord.aclose())
+        _BG_CLOSE_TASKS.add(task)
+        task.add_done_callback(_BG_CLOSE_TASKS.discard)
+    except RuntimeError:
+        pass
 
 
 def get_proxy_coordinator(proxy_url: Optional[str] = None) -> ProxyTransportCoordinator:
@@ -219,9 +274,11 @@ def get_proxy_coordinator(proxy_url: Optional[str] = None) -> ProxyTransportCoor
     coord = _PROXY_COORDINATORS.get(key)
     if coord is None:
         if len(_PROXY_COORDINATORS) >= _MAX_COORDINATORS:
-            oldest_key = next(iter(_PROXY_COORDINATORS))
-            if oldest_key != "direct":
-                _PROXY_COORDINATORS.pop(oldest_key, None)
+            evict_key = next((k for k in _PROXY_COORDINATORS if k != "direct"), None)
+            if evict_key is not None:
+                evicted = _PROXY_COORDINATORS.pop(evict_key, None)
+                if evicted is not None:
+                    _schedule_coord_close(evicted)
         coord = ProxyTransportCoordinator(proxy_url=proxy_url if key != "direct" else None)
         _PROXY_COORDINATORS[key] = coord
     return coord

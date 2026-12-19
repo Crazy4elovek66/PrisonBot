@@ -373,9 +373,19 @@ def _extract_guild_members(raw: Any) -> List[Dict[str, Any]]:
 
 async def _fetch_guild_members_with_retry(social_api: Any, gid: int, max_retries: int = 2) -> Any:
     """Запрашивает участников бригады с экспоненциальным backoff/jitter при 429/502-504/таймаутах."""
+    from client.api.social import SocialAPI
+    from client.auth_provider import AuthError
+    from client.http_client import GameClientClosedError
+    from core.server_health import GameMaintenanceError
+
+    use_no_retry = type(social_api) is SocialAPI
     for attempt in range(max_retries + 1):
         try:
+            if use_no_retry:
+                return await social_api.get_guild_members(gid, max_retries=0)
             return await social_api.get_guild_members(gid)
+        except (AuthError, GameMaintenanceError, GameClientClosedError):
+            raise
         except Exception as err:
             status_code = None
             retry_after = None

@@ -50,6 +50,8 @@ class AuthProvider:
         self.proxy_coordinator = get_proxy_coordinator(self.proxy_url)
         self.session_path: Optional[str] = str(session_path).strip() if session_path else None
         self._lock = asyncio.Lock()
+        self._cached_access_token: Optional[str] = None
+        self._cached_access_exp: float = 0.0
 
     def __repr__(self) -> str:
         return (
@@ -74,6 +76,8 @@ class AuthProvider:
         return self._http_client
 
     async def aclose(self) -> None:
+        self._cached_access_token = None
+        self._cached_access_exp = 0.0
         if self._http_client is not None and not self._http_client.is_closed and self._http_client is not self._custom_http:
             await self._http_client.aclose()
             self._http_client = None
@@ -105,14 +109,23 @@ class AuthProvider:
                 proto_err,
             )
             await self._reset_http_client()
-            await self.proxy_coordinator.reset_transport()
+            if getattr(self.proxy_coordinator, "proxy_key", "direct") != "direct":
+                await self.proxy_coordinator.reset_transport()
             await asyncio.sleep(random.uniform(0.2, 0.5))
             fresh_client = await self._get_client()
             return await fresh_client.post(path, json=json, headers=headers)
 
     async def get_valid_token(self) -> str:
-        """Возвращает действующий access_token, обновляя его при необходимости."""
+        """Возвращает действующий access_token, обновляя его при необходимости (с lock-free RAM-кэшем)."""
+        now_fast = time.time()
+        if self._cached_access_token and (self._cached_access_exp - now_fast) > 300:
+            return self._cached_access_token
+
         async with self._lock:
+            now_locked = time.time()
+            if self._cached_access_token and (self._cached_access_exp - now_locked) > 300:
+                return self._cached_access_token
+
             # 1. Читаем текущее состояние сессии из БД
             async with get_session(self.db_engine) as session:
                 stmt = select(SessionData).where(SessionData.account_id == self.account_id)
@@ -123,19 +136,30 @@ class AuthProvider:
                 # Если токен есть и до истечения более 300 секунд (5 минут)
                 decrypted_access = decrypt_secret(sess.access_token) if sess else None
                 if sess and decrypted_access and (sess.access_exp - now) > 300:
+                    self._cached_access_token = decrypted_access
+                    self._cached_access_exp = float(sess.access_exp)
                     return decrypted_access
 
             # 2. Если токен истек или отсутствует, вызываем обновление
             return await self._refresh_or_relogin_locked(force=False)
 
-    async def refresh_or_relogin(self, force: bool = False) -> str:
+    async def refresh_or_relogin(self, force: bool = False, failed_token: Optional[str] = None) -> str:
         """Публичный метод принудительного обновления или релогина под блокировкой."""
         async with self._lock:
-            return await self._refresh_or_relogin_locked(force=force)
+            return await self._refresh_or_relogin_locked(force=force, failed_token=failed_token)
 
-    async def _refresh_or_relogin_locked(self, force: bool = False) -> str:
+    async def _refresh_or_relogin_locked(self, force: bool = False, failed_token: Optional[str] = None) -> str:
         """Внутренний метод обновления/входа, вызываемый строго под self._lock."""
         client = await self._get_client()
+
+        now_pre = time.time()
+        if (
+            failed_token
+            and self._cached_access_token
+            and self._cached_access_token != failed_token
+            and (self._cached_access_exp - now_pre) > 60
+        ):
+            return self._cached_access_token
 
         # Читаем данные сессии
         refresh_token: Optional[str] = None
@@ -155,7 +179,13 @@ class AuthProvider:
 
         now = time.time()
         # Проверяем, не обновил ли токен другой поток, пока мы ждали lock
+        if failed_token and access_token and access_token != failed_token and (access_exp - now) > 60:
+            self._cached_access_token = access_token
+            self._cached_access_exp = float(access_exp)
+            return access_token
         if not force and access_token and (access_exp - now) > 300:
+            self._cached_access_token = access_token
+            self._cached_access_exp = float(access_exp)
             return access_token
 
         # Шаг 1: Пробуем продлить через refresh_token
@@ -282,6 +312,9 @@ class AuthProvider:
             sess.access_exp = access_exp
             if init_data:
                 sess.init_data = encrypt_secret(init_data)
+
+            self._cached_access_token = access_token
+            self._cached_access_exp = float(access_exp)
 
             # 2. Обновляем аккаунт при наличии данных
             if game_user_id or nickname:
