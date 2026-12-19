@@ -1,149 +1,209 @@
-# ТЕХНИЧЕСКОЕ ЗАДАНИЕ: СПРИНТ 4.1 - ВКЛАДКА «ПОДПИСКА» В MINI APP И АДАПТИВНЫЙ ИНДИКАТОР СТАТУСА В ШАПКЕ
+# ТЕХНИЧЕСКОЕ ЗАДАНИЕ: СПРИНТ 4.2 - МИНИ-ЧИП ПОДПИСКИ В ШАПКЕ И INFO-ЛОГИРОВАНИЕ ПЛАТЕЖЕЙ
 
-Ты выступаешь в роли Senior Full-Stack (FastAPI + Vanilla JS/CSS + Telegram Mini App) Engineer. Твоя задача - встроить пользовательский интерфейс управления подпиской и оплаты через Robokassa в существующий Telegram Mini App (поверх готовых эндпоинтов `GET /api/billing/status` и `POST /api/billing/checkout` из Спринта 3.1): добавить отдельную вкладку «Подписка» в боковое меню и динамический адаптивный индикатор статуса подписки в верхний блок шапки, строго под feature-флагом `subscriptions_billing`.
+Ты выступаешь в роли Senior Full-Stack (FastAPI + Vanilla JS/CSS + Telegram Mini App) Engineer. Твоя задача - заменить растянутую на всю ширину вторую полосу индикатора подписки под шапкой Mini App на компактный стильный мини-чип прямо в первой строке шапки (без второй строки, наложений и горизонтального скролла на любых размерах экрана), а также добавить безопасное `[INFO]`-логирование ключевых этапов оплаты в `services/billing.py` для прозрачной диагностики в `journalctl`.
 
 ---
 
 ## 1. ЦЕЛЬ И БИЗНЕС-ТРЕБОВАНИЯ
 
-- **Строгая изоляция под флагом `subscriptions_billing`:**
-  - До включения флага для пользователя (`billing_enabled === false` в ответе `GET /api/billing/status`) пункт «Подписка» в боковом меню, индикатор статуса подписки в шапке и экран подписки **полностью скрыты** - для обычных пользователей интерфейс не меняется ни на пиксель.
-  - При `billing_enabled === true` (beta-тестеры и админы) отображаются и пункт бокового меню, и индикатор в шапке.
-  - В этом спринте **не добавлять** принудительную остановку воркеров при истекшей подписке (это будет сделано на Шаге 5).
-- **Отдельная вкладка «Подписка» в боковом меню:**
-  - Новый пункт в боковом меню Mini App с аккуратной кастомной inline SVG-иконкой (без эмодзи).
-  - Карточка текущего статуса подписки:
-    - активна: бейдж «Активна», точная дата/время окончания (`DD.MM.YYYY HH:MM`), остаток дней (`Осталось N дн.`), название текущего тарифа;
-    - скоро истекает (`days_left <= 3`): янтарный акцент с призывом продлить;
-    - не активна / истекла: нейтрально-красный акцент с пояснением, что после активации подписки автоматизация будет доступна на выбранный период.
-  - Если `is_test === true` (тестовый режим Robokassa), показывать компактный аккуратный бейдж «Тестовый режим оплаты» на экране подписки, чтобы при тестировании было явно видно режим работы.
-  - Сетка из 4 тарифов, рендерящаяся динамически из массива `plans` ответа `GET /api/billing/status` (`169 / 449 / 799 / 1 490 ₽`, цена за месяц, выгода, отметка популярного тарифа `plan_6m`).
-  - Обязательный чекбокс согласия с Публичной офертой (`/obwak/offer`) и Политикой обработки ПДн (`/obwak/privacy`) перед оплатой; ссылки на документы открываются безопасно в браузере (`Telegram.WebApp.openLink` с fallback `window.open`).
-  - Кнопка оплаты выбранного тарифа: вызывает `POST /api/billing/checkout`, блокируется на время запроса (защита от двойного клика) и открывает полученный `payment_url` через `Telegram.WebApp.openLink` (или `window.open` вне Telegram).
-- **Динамический адаптивный индикатор подписки в верхнем блоке (шапке):**
-  - Кликабельная капсула в единой стилистике с существующими бейджами шапки (`Активен`, `BETA`, `БОТ: ВКЛ`, `84 мс`). Клик по капсуле сразу переводит на вкладку «Подписка».
-  - Состояния индикатора:
-    - `is_active === true` и `days_left > 3`: зеленый акцент, текст `Подписка до: DD.MM HH:MM`;
-    - `is_active === true` и `days_left <= 3`: янтарный/оранжевый акцент, текст `Подписка до: DD.MM HH:MM`;
-    - `is_active === false`: приглушенный красный акцент, текст `Подписка не активна`.
-  - **Идеальная адаптивность без поломок верстки и наложений:**
-    - На широких экранах (десктоп / широкое окно) индикатор аккуратно располагается в шапке в одну линию (`white-space: nowrap; flex-shrink: 0`), не сжимая тумблер `БОТ: ВКЛ`, пинг и кнопки справа.
-    - На средних и узких экранах (мобильный Telegram Mini App, ширина `< 960px` или по фактическому брейкпоинту переполнения текущей шапки) индикатор **не втискивается** в перегруженную первую строку, а автоматически переходит во вторую аккуратную тонкую строку-плашку (sub-bar) ровно под основной шапкой - без горизонтального скролла (`overflow-x`), без наложений элементов друг на друга и без обрезки текста.
-- **Самообновляемый интерфейс (без ручной кнопки «Обновить»):**
-  - Статус подписки загружается при старте Mini App и автоматически обновляется при возврате пользователя в окно после оплаты (`visibilitychange`, `focus`), а также мягким фоновым поллингом (например, каждые 15 секунд в течение 3 минут после запуска checkout и раз в 5 минут в обычном режиме, пока вкладка видима).
+- **Компактный мини-чип `#header-sub-pill` в первой строке шапки:**
+  - Полностью убрать поведение полноширинной второй строки (баннера от края до края) под шапкой на экранах `< 960px` (включая окно Telegram Desktop шириной ~420-520px).
+  - Разместить `#header-sub-pill` строго в основной (первой) строке верхней панели в единой визуальной стилистике с существующими капсулами `BETA` и пинга (`50 мс`): высота `24-28px`, тонкая цветная рамка, темный полупрозрачный фон с легким оттенком статуса, без стрелки `>` справа.
+  - Клик по чипу по-прежнему сразу открывает вкладку `#sec-billing` («Подписка») с полной датой, временем и тарифами.
+  - Адаптивное сжатие по ширине окна (без переноса на вторую строку, без перекрытий и без обрезки тумблера `БОТ: ВКЛ`, бейджа `Активен`, `BETA`, пинга и кнопок справа):
+    - широкие экраны (`>= 1100px`): иконка щита + полный текст (`Подписка до: DD.MM HH:MM` или `Подписка не активна`);
+    - средние экраны (`430px - 1099px`): компактный чип с иконкой щита + коротким текстом (`DD.MM` при активной подписке, `Нет` при неактивной);
+    - узкие экраны (`< 430px`, либо если в шапке одновременно отображаются `Активен` и `BETA` и строка становится тесной): иконка-кнопка (`28x28px` / `30x30px`, в стиле кнопок меню и колокольчика) со щитом и маленькой цветной точкой-индикатором, без текстового спана.
+  - Цветовые состояния сохраняются:
+    - активна (`days_left > 3`): зеленый акцент (`.is-active`);
+    - скоро истекает (`days_left <= 3`): янтарный/оранжевый акцент (`.is-expiring`);
+    - не активна / истекла: приглушенный красный акцент (`.is-inactive`).
+  - Атрибуты `title` и `aria-label` на `#header-sub-pill` всегда содержат полный текст статуса (`Подписка до: DD.MM.YYYY HH:MM` или `Подписка не активна`) для доступности и всплывающей подсказки на ПК.
+- **Прозрачное `[INFO]`-логирование платежного цикла (`services/billing.py`):**
+  - Сейчас в `journalctl` попадают только `WARNING` (неверная подпись) и `ERROR` (ошибка конфигурации), а успешные операции не видны.
+  - Добавить информативные `[INFO]`-записи с префиксом `[BILLING]` при создании checkout-заказа, первом успешном подтверждении оплаты и продлении подписки, повторном идемпотентном вызове `ResultURL` (`already_paid`), а также понятные `WARNING`-записи при отклонении (`not_found`, `invalid_state`, `amount_mismatch`).
+  - **Безопасность логов:** категорически запрещено логировать пароли Robokassa, `SignatureValue`, токены и сырые дампы `provider_payload`.
 - **Жесткие ограничения:**
-  - **Ноль эмодзи** во всем новом HTML/CSS/JS коде и в админке - только векторные SVG-иконки.
-  - Не ломать существующую авторизацию, WebSocket/поллинг, тумблер бота, индикатор задержки и остальные вкладки Mini App.
-  - В `RELEASE_NOTES.md` (`<!-- bump: minor -->`) запрещены слова: `"админ"`, `"admin"`, `"statusguard"`, `"мысль"`, `"cookie"`, `"телеметр"`, `"кэш"`, `"реестр"`, `"лог"`.
+  - **Не трогать** `web/static/app.js` (в файле ровно `1199` строк при бюджетном тесте `< 1200`), `core/`, `storage/`, `workers/` и `web/routers/storefront.py`.
+  - Сохранить скрытие `#header-sub-pill`, `#drawer-item-billing` и `#sec-billing` при `billing_enabled === false`.
+  - **Ноль эмодзи** во всем измененном HTML/CSS/JS и админке.
+  - В `RELEASE_NOTES.md` (`<!-- bump: patch -->`) запрещены слова: `"админ"`, `"admin"`, `"statusguard"`, `"мысль"`, `"cookie"`, `"телеметр"`, `"кэш"`, `"реестр"`, `"лог"` (не писать ни `"лог"`, ни `"логирование"` в тексте заметок о релизе).
 
 ---
 
 ## 2. КОНФИГУРАЦИЯ
 
-- Предварительно изучить актуальную структуру Mini App:
-  - HTML-шаблон Mini App (например, `web/templates/index.html` или `web/static/index.html`)
-  - Стили Mini App (`web/static/style.css` или `web/static/css/*.css`)
-  - Скрипты Mini App (`web/static/app.js` и существующие модули в `web/static/js/*.js`)
-  - API-роутер `web/routers/billing.py` (сверить точный формат ответа `GET /api/billing/status` и `POST /api/billing/checkout` и способ передачи auth-заголовков/cookies в существующих `fetch`-вызовах Mini App)
-- Создаваемые и изменяемые файлы:
-  - `web/static/js/billing.js` (новый изолированный JS-модуль для загрузки статуса, рендера индикатора в шапке, рендера вкладки «Подписка», запуска checkout и автообновления)
-  - HTML-шаблон Mini App (пункт «Подписка» в боковом меню `hidden`, контейнер адаптивного индикатора в шапке `hidden`, контейнер вкладки `#tab-billing` / аналогичный по конвенции проекта, подключение `billing.js` с cache-busting версией, как у остальных скриптов)
-  - CSS-файл Mini App (стили капсулы-индикатора в шапке + адаптивный перенос в sub-bar на узких экранах + стили вкладки «Подписка», карточек тарифов, чекбокса и состояний)
-  - `web/static/app.js` (минимальная точка интеграции: инициализация `billing.js` после авторизации и переключение на вкладку «Подписка» в общем роутере вкладок)
-  - `tests/test_billing.py` (расширить тестами на рендер/подключение UI биллинга и отсутствие эмодзи)
-  - `RELEASE_NOTES.md` (`<!-- bump: minor -->`)
+- Изменяемые файлы:
+  - `web/static/index.html` (при необходимости добавить внутренние спаны `.sub-pill-text-full` / `.sub-pill-text-short` и `.sub-pill-dot` внутри `#header-sub-pill`, убрать лишний chevron SVG `>`, обновить cache-busting параметр у `styles.css` и `billing.js` по конвенции проекта)
+  - `web/static/styles.css` (заменить полноширинные sub-bar стили `#header-sub-pill` на компактный однострочный мини-чип с брейкпоинтами `>= 1100px`, `430px - 1099px` и `< 430px`)
+  - `web/static/js/billing.js` (обновить `renderHeaderPill` для заполнения полного/короткого текста, `title` и `aria-label` без переполнения)
+  - `services/billing.py` (добавить `[INFO]` и `[WARNING]` записи с префиксом `[BILLING]`; при необходимости сверить вызовы в `web/routers/billing.py`, чтобы не дублировать записи)
+  - `tests/test_billing.py` (добавить тесты на отсутствие sub-bar правил/наличие мини-чипа и проверку `[INFO]`-логов через `caplog`)
+  - `RELEASE_NOTES.md` (`<!-- bump: patch -->`)
 
 ---
 
 ## 3. ЛОГИКА / АРХИТЕКТУРА
 
-### 3.1. Адаптивная верстка индикатора подписки в шапке
+### 3.1. Разметка мини-чипа (`web/static/index.html`)
 
-1. Проверить текущую разметку и CSS верхней панели (где находятся кнопка меню, `Активен`, `BETA`, `БОТ: ВКЛ`, `84 мс`, иконка Telegram/профиля, колокольчик уведомлений).
-2. Добавить элемент-кнопку `#header-sub-pill` (изначально скрыт через `hidden` или класс `.is-hidden`, пока `billing_enabled !== true`):
-   - Внутри: небольшая SVG-иконка (например, щит/календарь/корона `14x14`) + `<span class="sub-pill-text">...</span>`.
-   - Классы состояний:
-     - `.is-active` (зеленый контур/точка/акцент, как у `Активен` и `84 мс`)
-     - `.is-expiring` (янтарный/оранжевый акцент, `days_left <= 3`)
-     - `.is-inactive` (приглушенный красный акцент)
-3. **Адаптивное поведение (проверить для ширин `320px`, `375px`, `430px`, `768px`, `1024px`, `1280px`):**
-   - Использовать гибкий контейнер шапки (либо `flex-wrap: wrap` с управляемым `order` для `#header-sub-pill` на мобильных, либо отдельный адаптивный контейнер под основной линией шапки на `< 960px`), гарантирующий:
-     - на десктопе (`>= 960px`): капсула стоит в основной строке шапки с достаточным `gap`, `white-space: nowrap`, без сжатия соседних элементов;
-     - на экранах `< 960px`: капсула переходит на вторую строку (`flex-basis: 100%` / `width: 100%`, тонкая аккуратная полоса `height: 28px-32px`, центрированный или аккуратно выровненный текст с иконкой и стрелкой `>` справа), визуально объединенная с шапкой тонкой границей.
-   - Убедиться, что при скрытом индикаторе (`billing_enabled === false`) вторая строка **не занимает высоту** (`display: none`), чтобы верстка для обычных пользователей оставалась на 100% прежней.
+1. Проверить текущую разметку шапки и `#header-sub-pill` в `web/static/index.html`.
+2. Убрать стрелку-chevron (`>`) из `#header-sub-pill`, оставив элемент максимально компактным и скрытым по умолчанию (`hidden`):
+   - иконка щита `svg` (`13x13` или `14x14`, `flex-shrink: 0`);
+   - короткий текст `<span class="sub-pill-text sub-pill-text-short"></span>` (например, `17.06` или `Нет`);
+   - полный текст `<span class="sub-pill-text sub-pill-text-full"></span>` (например, `Подписка до: 17.06 16:16` или `Подписка не активна`);
+   - компактная точка-индикатор `<span class="sub-pill-dot" aria-hidden="true"></span>` (показывается только в icon-only режиме на узких экранах).
+3. Проверить порядок DOM внутри шапки, чтобы мини-чип стоял в той же flex-линии, что и `BETA`, тумблер `БОТ: ВКЛ` и чип пинга (не нарушая позиционирование `left` / `center` / `right` групп шапки).
+4. При наличии версионного query-параметра (`?v=...`) у подключений `styles.css` и `billing.js` в `web/static/index.html` аккуратно актуализировать его (чтобы Telegram WebView не отдавал старый CSS со второй строкой).
 
-### 3.2. Вкладка «Подписка» в боковом меню
+### 3.2. Адаптивные стили (`web/static/styles.css`)
 
-1. В боковое меню добавить пункт «Подписка» с атрибутом `hidden` по умолчанию и чистой inline SVG-иконкой (например, иконка банковской карты / бриллианта / ключа `18x18`).
-2. При открытии вкладки отобразить:
-   - **Блок статуса подписки:**
-     - Заголовок, статус-бейдж, дата окончания (`DD.MM.YYYY HH:MM`), остаток дней, пометка `1 аккаунт Telegram = 1 игровой профиль`.
-     - Если `is_test === true` - компактная плашка «Тестовый режим: списание реальных средств не производится».
-   - **Сетка тарифов (`plans` из API):**
-     - Адаптивный CSS Grid (`1` колонка на узком экране, `2` колонки на планшете/среднем экране, `2` или `4` на широком).
-     - Для каждого тарифа: название (`1 месяц`, `3 месяца`, `6 месяцев`, `12 месяцев`), цена (`169 ₽` и т.д.), цена в месяц (`133 ₽/мес`), бейдж экономии (`Экономия 215 ₽ (-21%)`), выделение популярного тарифа (`plan_6m`).
-     - Клик по карточке выбирает тариф (по умолчанию выделен `plan_6m` или текущий/первый доступный) и обновляет текст итоговой кнопки оплаты: например, `Оплатить 799 ₽ (6 мес.)`.
-   - **Юридический чекбокс и кнопка оплаты:**
-     - Чекбокс: «Я принимаю условия Публичной оферты и Политики обработки персональных данных» со ссылками на `https://zvezdoed.space/obwak/offer` (или относительный `/obwak/offer` -> абсолютный URL через `window.location.origin + "/obwak/offer"` для корректной работы `Telegram.WebApp.openLink`) и `/obwak/privacy`.
-     - Кнопка «Оплатить ...» неактивна (или показывает аккуратную подсказку), если чекбокс не отмечен.
-     - Инлайн-блок уведомлений об ошибке/статусе (без `alert()`): например, после открытия ссылки оплаты показать аккуратную подсказку «Ожидаем подтверждение оплаты от Robokassa - статус обновится автоматически».
-     - Внизу краткая памятка: оплата через СБП и банковские карты (Robokassa), электронный чек по 422-ФЗ (НПД), поддержка `@wick_mode` и `obwakbot@gmail.com`.
+1. Удалить старые правила для `#header-sub-pill`, которые задавали `flex-basis: 100%`, `width: 100%`, `order: ...` и растягивали индикатор на всю ширину под шапкой.
+2. Задать базовые стили компактного мини-чипа в стиле `BETA` и `50 мс`:
+   - `display: inline-flex; align-items: center; justify-content: center; gap: 5px;`
+   - `height: 28px; padding: 0 9px; border-radius: 999px;`
+   - `width: auto; max-width: fit-content; flex: 0 0 auto; white-space: nowrap;`
+   - спокойный полупрозрачный темный фон и тонкая рамка (`1px solid ...`) с цветами состояний `.is-active` (зеленый), `.is-expiring` (янтарный), `.is-inactive` (приглушенный красный), аккуратный `:hover` / `:active`.
+   - обязательно сохранить `#[id][hidden] { display: none !important; }` (либо существующее правило `.hidden` / `[hidden]`), чтобы при `billing_enabled === false` элемент не занимал ни пикселя.
+3. Адаптивные брейкпоинты (проверить, что сама строка шапки не получает горизонтальный скролл и не сжимает тумблер/пинг/иконки):
+   ```css
+   /* По умолчанию: компактный чип (430px - 1099px) */
+   #header-sub-pill .sub-pill-text-full { display: none; }
+   #header-sub-pill .sub-pill-text-short { display: inline; }
+   #header-sub-pill .sub-pill-dot { display: none; }
 
-### 3.3. Клиентская логика (`web/static/js/billing.js`)
+   /* Широкие экраны: полный текст */
+   @media (min-width: 1100px) {
+     #header-sub-pill .sub-pill-text-full { display: inline; }
+     #header-sub-pill .sub-pill-text-short { display: none; }
+   }
 
-1. Использовать тот же механизм авторизованных запросов (`apiFetch` / заголовки `X-Telegram-Init-Data` / cookies), который уже применяется в `web/static/app.js`.
-2. Форматирование дат:
-   - Парсить ISO-строку `expires_at` из API в `Date`.
-   - Для индикатора в шапке форматировать компактно: `DD.MM HH:MM` (с ведущими нулями, локальное время устройства).
-   - Для карточки на вкладке «Подписка»: `DD.MM.YYYY HH:MM`.
-3. Открытие внешних ссылок (Robokassa, Оферта, Политика ПДн):
-   ```javascript
-   function openExternalUrl(url) {
-     const absUrl = url.startsWith("http") ? url : `${window.location.origin}${url}`;
-     if (window.Telegram && window.Telegram.WebApp && typeof window.Telegram.WebApp.openLink === "function") {
-       window.Telegram.WebApp.openLink(absUrl);
-       return;
+   /* Узкие экраны: аккуратная квадратная иконка-кнопка со щитом и цветной точкой */
+   @media (max-width: 429px) {
+     #header-sub-pill {
+       position: relative;
+       width: 30px;
+       height: 30px;
+       padding: 0;
+       border-radius: 9px;
      }
-     window.open(absUrl, "_blank", "noopener,noreferrer");
+     #header-sub-pill .sub-pill-text-full,
+     #header-sub-pill .sub-pill-text-short {
+       display: none;
+     }
+     #header-sub-pill .sub-pill-dot {
+       display: block;
+       position: absolute;
+       top: 4px;
+       right: 4px;
+       width: 6px;
+       height: 6px;
+       border-radius: 50%;
+       background: currentColor;
+     }
    }
    ```
-4. Автообновление после checkout:
-   - При успешном ответе `POST /api/billing/checkout` запомнить флаг `awaitingPaymentUntil = Date.now() + 3 * 60 * 1000` и открыть `data.payment_url`.
-   - Подписаться на `document.addEventListener("visibilitychange", ...)` и `window.addEventListener("focus", ...)` (с дебаунсом не чаще 1 раза в 5 секунд), чтобы при возврате из банка/Robokassa сразу дергать `GET /api/billing/status` и мгновенно обновить индикатор в шапке и карточку подписки.
-   - Если `expires_at` увеличился или `is_active` стал `true` во время ожидания оплаты - остановить учащенный поллинг и показать аккуратное сообщение «Подписка успешно продлена».
-5. Безопасность DOM:
-   - Не вставлять неэкранированные строки с сервера в `innerHTML`; использовать `textContent` или безопасный хелпер экранирования.
+4. Дополнительно проверить поведение шапки на ширине `360px`, `430px` и `500px`, когда одновременно видны **оба** бейджа (`Активен` и `BETA`): при необходимости слегка поджать `gap` внутри `.header` на `max-width: 520px` или переключить `#header-sub-pill` в icon-only режим с `max-width: 520px`, если фактический суммарный width элементов первой строки превышает `500px`. Ориентир: на `320px - 1280px` **нет переноса шапки на вторую строку, нет наложений, нет обрезки и нет `overflow-x`**.
+
+### 3.3. Обновление рендера в `web/static/js/billing.js`
+
+1. Добавить компактный форматтер даты `formatSubDayMonth(iso)` -> `DD.MM` (с ведущими нулями, локальное время устройства).
+2. В `renderHeaderPill(data)`:
+   - безопасно заполнять `.sub-pill-text-full` и `.sub-pill-text-short` через `textContent` (без `innerHTML`);
+   - для `sub.is_active === true`:
+     - `fullText = "Подписка до: " + formatSubShort(sub.expires_at)` (формат `DD.MM HH:MM`);
+     - `shortText = formatSubDayMonth(sub.expires_at)` (формат `DD.MM`);
+     - `tooltip = "Подписка до: " + formatSubFull(sub.expires_at)` (формат `DD.MM.YYYY HH:MM`);
+   - для `sub.is_active === false`:
+     - `fullText = "Подписка не активна"`;
+     - `shortText = "Нет"`;
+     - `tooltip = "Подписка не активна - нажмите, чтобы оформить"`;
+   - выставлять `pill.setAttribute("title", tooltip)` и `pill.setAttribute("aria-label", tooltip)`.
+   - при `billing_enabled === false` полностью скрывать `#header-sub-pill` и `#drawer-item-billing`.
+
+### 3.4. Безопасное `[INFO]`-логирование (`services/billing.py`)
+
+1. Проверить текущие функции создания checkout и подтверждения оплаты в `services/billing.py` (и вызывающие обработчики в `web/routers/billing.py`, чтобы не было дублирования).
+2. Добавить логирование через существующий `logger = logging.getLogger(__name__)`:
+   - При создании заказа `pending`:
+     ```python
+     logger.info(
+         "[BILLING] Checkout created: inv_id=%s telegram_id=%s plan=%s amount=%s is_test=%s source=%s",
+         inv_id,
+         telegram_id,
+         plan_code,
+         amount_rub,
+         is_test,
+         source,
+     )
+     ```
+   - При успешной оплате (`status == "paid"`, первый переход):
+     ```python
+     logger.info(
+         "[BILLING] Payment confirmed: inv_id=%s telegram_id=%s plan=%s amount=%s is_test=%s expires_at=%s",
+         inv_id,
+         telegram_id,
+         plan_code,
+         amount_rub,
+         is_test,
+         expires_at,
+     )
+     ```
+   - При повторном идемпотентном вебхуке (`status == "already_paid"`):
+     ```python
+     logger.info(
+         "[BILLING] Duplicate ResultURL ignored (already paid): inv_id=%s telegram_id=%s",
+         inv_id,
+         telegram_id,
+     )
+     ```
+   - При отклонении подтверждения (`not_found`, `invalid_state`, `amount_mismatch`):
+     ```python
+     logger.warning(
+         "[BILLING] Payment confirmation rejected: reason=%s inv_id=%s out_sum=%s",
+         reason,
+         inv_id,
+         raw_out_sum,
+     )
+     ```
+   - Проверить, что в лог **никогда** не попадают `password_1`, `password_2`, `SignatureValue` или секреты из `.env`.
 
 ---
 
 ## 4. ТЕСТИРОВАНИЕ
 
-1. **Синтаксическая проверка JS:**
+1. **Синтаксис JS:**
    - `node --check web/static/app.js web/static/admin/admin.js web/static/js/*.js` -> `exit code 0`.
 2. **Автотесты (`tests/test_billing.py`):**
-   - Проверить, что главная страница Mini App (HTML) подключает `billing.js`, содержит контейнер индикатора `#header-sub-pill` (скрытый по умолчанию), пункт бокового меню для подписки и секцию вкладки подписки.
-   - Проверить отсутствие эмодзи в `web/static/js/billing.js` и новых блоках HTML/CSS.
-   - Проверить API-контракт `GET /api/billing/status` для обоих состояний флага `subscriptions_billing` (`billing_enabled: false` и `billing_enabled: true` с полным набором полей `subscription` и `plans`).
+   - Проверить HTML/CSS/JS на:
+     - отсутствие правил `flex-basis: 100%` / `width: 100%` для `#header-sub-pill` в `web/static/styles.css`;
+     - наличие `.sub-pill-text-short`, `.sub-pill-text-full` и `.sub-pill-dot` в `web/static/index.html` и логики `title` / `aria-label` в `web/static/js/billing.js`;
+     - отсутствие эмодзи в `web/static/js/billing.js` и измененных блоках `index.html` / `styles.css`.
+   - Проверить через `pytest` `caplog` (уровень `INFO`):
+     - при создании checkout пишется `[BILLING] Checkout created` с `inv_id`, `plan`, `is_test`;
+     - при успешном `POST /obwak/billing/result` пишется `[BILLING] Payment confirmed` (и в тексте лога нет тестовых паролей и `SignatureValue`);
+     - при повторном `POST /obwak/billing/result` пишется `[BILLING] Duplicate ResultURL ignored (already paid)`.
+     - при `amount_mismatch` пишется `[BILLING] Payment confirmation rejected`.
 3. **Регрессии:**
-   - `tests/test_billing.py`, `tests/test_storefront.py`, `tests/test_admin_panel.py`, `tests/test_versioning.py` (включая `test_release_notes_neutral_and_admin_zero_emoji`) зеленые.
+   - `tests/test_billing.py`, `tests/test_storefront.py`, `tests/test_admin_panel.py`, `tests/test_versioning.py`, `tests/test_phase2d_frontend_modules.py` зеленые (включая проверку бюджета строк `web/static/app.js` < `1200`).
    - Полный параллельный прогон `python -m pytest -n auto -q tests/` зеленый (`0 failed, 0 skipped`).
 
 ---
 
 ## 5. ПОРЯДОК РЕАЛИЗАЦИИ ДЛЯ АГЕНТА
 
-- [ ] Изучить HTML-шаблон Mini App, CSS-стили верхней шапки и бокового меню, `web/static/app.js`, существующие модули `web/static/js/*.js` и `web/routers/billing.py`.
-- [ ] Создать `web/static/js/billing.js` с логикой загрузки `GET /api/billing/status`, рендера индикатора `#header-sub-pill`, рендера вкладки «Подписка», запуска `POST /api/billing/checkout`, безопасного открытия ссылок через `Telegram.WebApp.openLink` и автообновления при возврате в окно.
-- [ ] Добавить в HTML Mini App скрытые по умолчанию пункт бокового меню «Подписка», индикатор `#header-sub-pill` в верхнем блоке, контейнер вкладки подписки и подключение `billing.js`.
-- [ ] Добавить адаптивные CSS-стили (десктоп в одну строку шапки + мобильный/узкий экран переносом в чистую вторую строку-плашку без наложений и горизонтального скролла + стили карточек тарифов и чекбокса).
-- [ ] Интегрировать инициализацию и переключение вкладки «Подписка» в `web/static/app.js` без нарушения существующих модулей.
-- [ ] Расширить `tests/test_billing.py` и обновить `RELEASE_NOTES.md` (`<!-- bump: minor -->`, нейтральный текст без запрещенных слов).
+- [ ] Изучить текущую разметку шапки и `#header-sub-pill` в `web/static/index.html`, стили `#header-sub-pill` и `.header` в `web/static/styles.css`, `renderHeaderPill` в `web/static/js/billing.js` и функции checkout/confirm в `services/billing.py` (и `web/routers/billing.py`).
+- [ ] Обновить разметку `#header-sub-pill` в `web/static/index.html` (убрать chevron, добавить `.sub-pill-text-short`, `.sub-pill-text-full`, `.sub-pill-dot` и при необходимости обновить cache-busting версию ассетов).
+- [ ] Заменить в `web/static/styles.css` полноширинный sub-bar на компактный однострочный мини-чип с брейкпоинтами для широких, средних и узких экранов (с учетом одновременного показа `Активен` и `BETA`, без переноса на вторую строку и без наложений).
+- [ ] Обновить `renderHeaderPill` в `web/static/js/billing.js` (`formatSubDayMonth`, `title`, `aria-label`, `textContent` без `innerHTML`).
+- [ ] Добавить безопасное `[INFO]` / `[WARNING]`-логирование с префиксом `[BILLING]` в `services/billing.py` без паролей и подписей.
+- [ ] Расширить `tests/test_billing.py` проверками мини-чипа и `caplog`-проверками логов, обновить `RELEASE_NOTES.md` (`<!-- bump: patch -->`, нейтральный текст без запрещенных слов, включая `"лог"`).
 - [ ] Выполнить проверки и полный прогон тестов:
 
 ```bash
 node --check web/static/app.js web/static/admin/admin.js web/static/js/*.js
-python -m pytest tests/test_billing.py tests/test_storefront.py tests/test_admin_panel.py tests/test_versioning.py -v
+python -m pytest tests/test_billing.py tests/test_storefront.py tests/test_admin_panel.py tests/test_versioning.py tests/test_phase2d_frontend_modules.py -v
 python -m pytest -n auto -q tests/
 ```
 
-- [ ] Очистить временные кэши (`.pytest_cache`, `__pycache__`), проверить `git status -s` (игровые воркеры и `storage/` не затронуты) и выдать финальный отчет строго по формату Verification Receipt из `AGENTS.md`.
+- [ ] Очистить временные кэши (`.pytest_cache`, `__pycache__`), проверить `git status -s` (`web/static/app.js`, `core/`, `storage/`, `workers/` не затронуты) и выдать финальный отчет строго по формату Verification Receipt из `AGENTS.md`.
