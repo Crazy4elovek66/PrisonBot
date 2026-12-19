@@ -118,6 +118,12 @@
       </label>
     </div>
 
+    <button type="button" id="header-sub-pill" class="header-sub-pill is-inactive" hidden style="display:none;" title="Открыть раздел Подписка">
+      <svg class="sub-pill-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+      <span class="sub-pill-text">Подписка не активна</span>
+      <svg class="sub-pill-arrow" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 18 15 12 9 6"/></svg>
+    </button>
+
     <div class="hud-right">
       <span id="hud-ping" class="hud-ping" title="Задержка API">-- мс</span>
       <a id="hud-tg-channel-link" class="hud-tg-link" href="https://t.me/obwak_channel" target="_blank" rel="noopener noreferrer" title="Канал Общак Бот в Telegram" aria-label="Канал Общак Бот в Telegram">
@@ -260,6 +266,12 @@
         </span>
         <span>Уведомления</span>
         <span id="drawer-unread-badge" class="item-badge" style="display: none;">0</span>
+      </div>
+      <div id="drawer-item-billing" class="drawer-item" data-sec="billing" hidden style="display:none;">
+        <span class="item-icon">
+          <svg class="ui-svg-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="2"/><line x1="2" y1="10" x2="22" y2="10"/></svg>
+        </span>
+        <span>Подписка</span>
       </div>
       <div class="drawer-item" data-sec="settings">
         <span class="item-icon">
@@ -3031,6 +3043,50 @@
         <button type="button" id="btn-reconnect-game" class="btn btn-secondary btn-sm">Переподключить игру</button>
       </div>
     </section>
+    <section id="sec-billing" class="section-pane">
+      <div class="card billing-head-card">
+        <div class="card-header-row" style="align-items:center;">
+          <div class="card-title">Подписка</div>
+          <span id="billing-test-badge" class="billing-test-badge" hidden style="display:none;">Тестовый режим оплаты</span>
+        </div>
+        <div id="billing-test-banner" class="billing-test-banner" hidden style="display:none;">
+          Тестовый режим: списание реальных средств не производится
+        </div>
+      </div>
+
+      <div id="billing-status-card" class="card billing-status-card">
+        <div class="billing-status-head">
+          <div class="card-title">Статус подписки</div>
+          <span class="billing-status-badge is-inactive">Загрузка...</span>
+        </div>
+      </div>
+
+      <div class="card billing-plans-card">
+        <div class="card-title" style="margin-bottom:4px;">Выберите тариф</div>
+        <div class="card-subtitle" style="margin-bottom:12px;">1 аккаунт Telegram = 1 игровой профиль. При продлении дни суммируются.</div>
+        <div id="billing-plans-grid" class="billing-plans-grid"></div>
+
+        <label class="billing-agree-row" for="billing-agree-checkbox">
+          <input type="checkbox" id="billing-agree-checkbox">
+          <span>
+            Я принимаю условия
+            <a href="/obwak/offer" data-billing-link="/obwak/offer">Публичной оферты</a>
+            и
+            <a href="/obwak/privacy" data-billing-link="/obwak/privacy">Политики обработки персональных данных</a>
+          </span>
+        </label>
+
+        <button type="button" id="btn-billing-checkout" class="btn btn-primary billing-checkout-btn" disabled>Оплатить</button>
+        <div id="billing-notice" class="billing-notice" style="display:none;"></div>
+
+        <div class="billing-footnote">
+          Оплата через СБП и банковские карты (Robokassa). Электронный чек по 422-ФЗ (НПД).
+          Поддержка: <a href="https://t.me/wick_mode" data-billing-link="https://t.me/wick_mode">@wick_mode</a>
+          и <a href="mailto:obwakbot@gmail.com">obwakbot@gmail.com</a>.
+        </div>
+      </div>
+    </section>
+
   </main>
 
   <!-- ========================================================================
@@ -3426,6 +3482,7 @@
   <script src="js/games_ui.js?v=20261207_03"></script>
   <script src="js/sled.js?v=20261207_03"></script>
   <script src="js/combo.js?v=20261207_03"></script>
+  <script src="js/billing.js?v=20261207_03"></script>
 </body>
 
 </html>

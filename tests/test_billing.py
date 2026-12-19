@@ -303,3 +303,50 @@ async def test_billing_api_auth_feature_flag_and_checkout(monkeypatch):
         invalidate_feature_flags_cache()
         bot_context.db_engine = orig_engine
         await dispose_test_pg_engine(eng)
+
+
+def test_billing_miniapp_ui_wiring_and_zero_emoji():
+    import re
+    from pathlib import Path
+
+    emoji_re = re.compile(
+        "["
+        "\U0001F300-\U0001F5FF"
+        "\U0001F600-\U0001F64F"
+        "\U0001F680-\U0001F6FF"
+        "\U0001F700-\U0001F77F"
+        "\U0001F780-\U0001F7FF"
+        "\U0001F800-\U0001F8FF"
+        "\U0001F900-\U0001F9FF"
+        "\U0001FA00-\U0001FA6F"
+        "\U0001FA70-\U0001FAFF"
+        "\U00002600-\U000027BF"
+        "]+"
+    )
+    root = Path(__file__).resolve().parent.parent
+    index_html = (root / "web" / "static" / "index.html").read_text(encoding="utf-8")
+    billing_js = (root / "web" / "static" / "js" / "billing.js").read_text(encoding="utf-8")
+    styles_css = (root / "web" / "static" / "styles.css").read_text(encoding="utf-8")
+    app_js = (root / "web" / "static" / "app.js").read_text(encoding="utf-8")
+
+    # Изолированное подключение и скрытое состояние по умолчанию
+    assert 'src="js/billing.js' in index_html
+    assert 'id="header-sub-pill" class="header-sub-pill is-inactive" hidden' in index_html
+    assert 'id="drawer-item-billing" class="drawer-item" data-sec="billing" hidden' in index_html
+    assert 'id="sec-billing"' in index_html
+    assert 'id="billing-agree-checkbox"' in index_html
+    assert 'id="btn-billing-checkout"' in index_html
+
+    # Бюджет app.js (< 1200 строк)
+    assert len(app_js.splitlines()) < 1200
+    assert 'billing: "Подписка"' in app_js
+
+    # Адаптивный CSS индикатора и ноль эмодзи
+    assert "@media (max-width: 959px)" in styles_css
+    assert ".header-sub-pill" in styles_css
+    assert not emoji_re.search(billing_js)
+    sec_start = index_html.index('id="sec-billing"')
+    sec_end = index_html.index("</section>", sec_start)
+    assert not emoji_re.search(index_html[sec_start:sec_end])
+    css_start = styles_css.index("BILLING / SUBSCRIPTION INDICATOR")
+    assert not emoji_re.search(styles_css[css_start:])

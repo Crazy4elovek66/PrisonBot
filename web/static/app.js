@@ -776,6 +776,7 @@ const sectionTitles = {
   friends: "Кореша (Заявки в друзья)",
   raids: "Рейды и Новости",
   notifications: "Центр уведомлений",
+  billing: "Подписка",
   settings: "Настройки (Мозг)",
 };
 
@@ -944,6 +945,7 @@ function switchSection(secName) {
     loadRaidsSection({ silent: Boolean(liveSlices.data.radar) });
   }
   if (secName === "notifications") loadNotifications(currentCatFilter);
+  if (secName === "billing" && typeof loadBillingStatus === "function") loadBillingStatus();
 }
 
 document.querySelectorAll(".drawer-item").forEach(item => {
