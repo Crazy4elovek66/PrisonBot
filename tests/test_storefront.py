@@ -39,6 +39,8 @@ def test_storefront_public_routes_noindex_favicon_and_zero_emoji():
         assert "text/html" in resp.headers.get("content-type", "")
         assert '<meta name="robots" content="noindex, nofollow">' in resp.text
         assert '<link rel="icon" href="/obwak/assets/favicon.ico"' in resp.text
+        assert '<img class="sf-brand-logo" src="/obwak/assets/brand-logo.svg"' in resp.text
+        assert "zvezdoed.space" not in resp.text.lower()
         assert not _EMOJI_RE.search(resp.text), f"Emoji found on {route}"
         assert "—" not in resp.text, f"Em dash found on {route}"
         assert "961 677-43-04" not in resp.text
@@ -57,6 +59,11 @@ def test_storefront_public_routes_noindex_favicon_and_zero_emoji():
         "image/x-icon",
         "image/vnd.microsoft.icon",
     )
+
+    logo_resp = client.get("/obwak/assets/brand-logo.svg")
+    assert logo_resp.status_code == 200
+    assert len(logo_resp.content) > 0
+    assert logo_resp.headers.get("content-type", "").split(";")[0].strip() == "image/svg+xml"
 
 
 def test_storefront_plans_requisites_and_updated_legal_texts():

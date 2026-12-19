@@ -90,6 +90,15 @@ a:hover {
   color: #14110f;
 }
 
+.sf-brand-logo {
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  object-fit: cover;
+  display: block;
+  flex-shrink: 0;
+}
+
 .sf-nav {
   display: flex;
   align-items: center;

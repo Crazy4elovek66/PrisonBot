@@ -18,6 +18,7 @@ _WEB_DIR = Path(__file__).resolve().parent.parent
 _TEMPLATES_DIR = _WEB_DIR / "templates" / "storefront"
 _CSS_PATH = _WEB_DIR / "static" / "storefront" / "storefront.css"
 _FAVICON_PATH = _WEB_DIR / "static" / "favicon.ico"
+_LOGO_PATH = _WEB_DIR / "static" / "storefront" / "brand-logo.svg"
 
 _CHECK_SVG = (
     '<svg class="sf-check" width="15" height="15" viewBox="0 0 24 24" fill="none" '
@@ -62,7 +63,6 @@ def _get_legal_context() -> Dict[str, str]:
     email = str(getattr(settings, "LEGAL_CONTACT_EMAIL", "obwakbot@gmail.com") or "obwakbot@gmail.com").strip()
     tg_url, tg_label = _normalize_telegram_support(getattr(settings, "LEGAL_SUPPORT_TELEGRAM", "@wick_mode"))
     city = str(getattr(settings, "LEGAL_CITY", "") or "").strip()
-    storefront_url = str(getattr(settings, "PUBLIC_STOREFRONT_URL", "https://zvezdoed.space/obwak") or "https://zvezdoed.space/obwak").strip()
 
     phone_footer_html = (
         f'<div>Телефон: <a href="tel:{_esc(phone_raw)}">{_esc(phone)}</a></div>'
@@ -114,7 +114,6 @@ def _get_legal_context() -> Dict[str, str]:
         "TELEGRAM_LABEL": tg_label,
         "TELEGRAM_ROW_HTML": tg_box_html,
         "CITY_SUFFIX": city_suffix,
-        "STOREFRONT_URL": _esc(storefront_url),
         "FOOTER_HTML": footer_html,
     }
 
@@ -183,6 +182,17 @@ async def get_storefront_favicon():
         return FileResponse(
             _FAVICON_PATH,
             media_type="image/x-icon",
+            headers={"Cache-Control": "public, max-age=86400"},
+        )
+    return PlainTextResponse("", status_code=404)
+
+
+@storefront_router.get("/obwak/assets/brand-logo.svg")
+async def get_storefront_brand_logo():
+    if _LOGO_PATH.is_file():
+        return FileResponse(
+            _LOGO_PATH,
+            media_type="image/svg+xml",
             headers={"Cache-Control": "public, max-age=86400"},
         )
     return PlainTextResponse("", status_code=404)
