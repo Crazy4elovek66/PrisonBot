@@ -1284,6 +1284,112 @@ def compute_combo_execution_check(
     }
 
 
+def _build_melee_cooldown_map(
+    weapons_state: Optional[Dict[str, Any]],
+    bootstrap: Optional[Dict[str, Any]] = None,
+) -> Dict[str, bool]:
+    """Объединяет явные флаги cooldowns/meleeCooldowns и реальные таймстампы /api/boss/weapons."""
+    cd_map: Dict[str, bool] = {}
+    if isinstance(weapons_state, dict):
+        raw_cd = weapons_state.get("cooldowns") or weapons_state.get("meleeCooldowns") or {}
+        if isinstance(raw_cd, dict):
+            for k, v in raw_cd.items():
+                if v:
+                    cd_map[str(k)] = True
+    try:
+        sec_map = extract_melee_cooldowns_sec(weapons_state, bootstrap)
+        for k, rem_sec in sec_map.items():
+            if int(rem_sec or 0) > 0:
+                cd_map[k] = True
+    except Exception:
+        pass
+    return cd_map
+
+
+def _detect_revealed_step_count(
+    boot: Optional[Dict[str, Any]],
+    steps: List[str],
+) -> int:
+    """Определяет число уже засчитанных игрой шагов комбо по активному bootstrap."""
+    if not isinstance(boot, dict) or not steps:
+        return 0
+    combo_state = boot.get("combo") if isinstance(boot.get("combo"), dict) else {}
+    inner_combo = combo_state.get("combo") if isinstance(combo_state.get("combo"), dict) else {}
+    for revealed_raw in (combo_state.get("revealed"), inner_combo.get("revealed")):
+        if isinstance(revealed_raw, list) and revealed_raw:
+            revealed_norm = [normalize_combo_step(x) for x in revealed_raw if str(x or "").strip()]
+            if len(revealed_norm) <= len(steps) and steps[:len(revealed_norm)] == revealed_norm:
+                return len(revealed_norm)
+    b_info = extract_active_battle_info(boot)
+    cnt = max(0, int(b_info.get("combo_revealed_count") or 0))
+    return min(cnt, len(steps))
+
+
+async def _fetch_player_rubles_for_combo(
+    bootstrap: Optional[Dict[str, Any]],
+    boss_api: Any,
+    player_api: Optional[Any] = None,
+) -> Optional[int]:
+    """Извлекает актуальный баланс рублей: из bootstrap -> player_api -> fresh bootstrap."""
+    def _extract_rub(src: Any) -> Optional[int]:
+        if not isinstance(src, dict):
+            return None
+        for cur_map in (
+            src.get("currencies"),
+            (src.get("player") or {}).get("currencies") if isinstance(src.get("player"), dict) else None,
+            src.get("resources"),
+        ):
+            if isinstance(cur_map, dict) and cur_map.get("rubles") is not None:
+                try:
+                    return int(cur_map.get("rubles") or 0)
+                except (TypeError, ValueError):
+                    pass
+        if src.get("rubles") is not None:
+            try:
+                return int(src.get("rubles") or 0)
+            except (TypeError, ValueError):
+                pass
+        return None
+
+    rub = _extract_rub(bootstrap)
+    if rub is not None:
+        return rub
+
+    if player_api is not None:
+        for meth_name, kwargs in (("init_player", {"force": True}), ("get_me", {})):
+            meth = getattr(player_api, meth_name, None)
+            if meth is None:
+                continue
+            try:
+                p_data = await meth(**kwargs)
+                rub = _extract_rub(p_data)
+                if rub is not None:
+                    return rub
+            except Exception as bal_err:
+                logger.warning("[COMBO] Не удалось получить баланс рублей через player_api.%s: %s", meth_name, bal_err)
+
+    if boss_api is not None and hasattr(boss_api, "get_bootstrap"):
+        try:
+            fresh_bs = await boss_api.get_bootstrap(force=True)
+            rub = _extract_rub(fresh_bs)
+            if rub is not None:
+                return rub
+        except Exception:
+            pass
+    return None
+
+
+def _is_melee_cooldown_error(err_or_res: Any) -> bool:
+    """Распознает ошибку КД рукопашного удара в ответе или исключении игры."""
+    if isinstance(err_or_res, dict):
+        text = f"{err_or_res.get('code') or ''} {err_or_res.get('error') or ''} {err_or_res.get('message') or ''}".lower()
+    else:
+        resp = getattr(err_or_res, "response", None)
+        body = str(getattr(resp, "text", "") or "") if resp is not None else ""
+        text = f"{err_or_res} {body}".lower()
+    return any(tok in text for tok in ("cooldown", "кулдаун", "перезаряд", "not ready", "free_hit", "restore"))
+
+
 async def execute_combo_sequence(
     boss_api: Any,
     sequence: List[Any],
@@ -1296,6 +1402,7 @@ async def execute_combo_sequence(
     account_id: int = 1,
     auto_start_battle: bool = True,
     player_api: Optional[Any] = None,
+    db_engine: Optional[Any] = None,
 ) -> Dict[str, Any]:
     """
     Последовательно выполняет известную серию ударов комбо (с автозапуском боя при необходимости).
@@ -1361,22 +1468,33 @@ async def execute_combo_sequence(
         # Учитываем только оставшиеся шаги, если бой с тем же боссом и combo_mode уже идет
         start_idx = 0
         if active_boss_id == int(boss_id):
-            revealed_raw = combo_state.get("revealed")
-            if isinstance(revealed_raw, list) and revealed_raw:
-                revealed_norm = [normalize_combo_step(x) for x in revealed_raw if str(x or "").strip()]
-                if len(revealed_norm) <= len(steps) and steps[:len(revealed_norm)] == revealed_norm:
-                    start_idx = len(revealed_norm)
+            start_idx = _detect_revealed_step_count(boot, steps)
 
         remaining_steps = steps[start_idx:]
         rem_cost_info = calculate_combo_cost_rubles(remaining_steps) if remaining_steps else {"total_rubles": 0, "breakdown": {"poison_count": 0, "gunshot_count": 0, "knife_count": 0, "melee_resets_count": 0}}
-        rem_bd = rem_cost_info["breakdown"]
+        rem_bd = dict(rem_cost_info["breakdown"])
+
+        # Учитываем реальные КД рукопашки (и уже выполненные шаги 0..start_idx-1)
+        cd_map_exec = _build_melee_cooldown_map(weapons_state, boot)
+        melee_used_before: Dict[str, int] = {}
+        for prev_s in steps[:start_idx]:
+            if prev_s in COMBO_MELEE_KEYS:
+                melee_used_before[prev_s] = melee_used_before.get(prev_s, 0) + 1
+        eff_resets_need = 0
+        sim_used = dict(melee_used_before)
+        for st_rem in remaining_steps:
+            if st_rem in COMBO_MELEE_KEYS:
+                if cd_map_exec.get(st_rem) or sim_used.get(st_rem, 0) >= 1:
+                    eff_resets_need += 1
+                sim_used[st_rem] = sim_used.get(st_rem, 0) + 1
+        rem_bd["melee_resets_count"] = max(int(rem_bd.get("melee_resets_count") or 0), eff_resets_need)
 
         missing_parts: List[str] = []
         for w_key, bd_key in (("poison", "poison_count"), ("gunshot", "gunshot_count"), ("knife", "knife_count")):
             need_w = int(rem_bd.get(bd_key) or 0)
             if need_w > 0 and w_key in weapons_inv and weapons_inv[w_key] < need_w:
                 missing_parts.append(f"{_RESOURCE_LABELS_RU[w_key]} {need_w} (есть {weapons_inv[w_key]})")
-        need_rub_rem = int(rem_bd.get("melee_resets_count") or 0) * 3
+        need_rub_rem = int(rem_bd.get("melee_resets_count") or 0) * COMBO_MELEE_RESET_COST
         if need_rub_rem > 0 and rubles_have is not None and rubles_have < need_rub_rem:
             missing_parts.append(f"Рубли {need_rub_rem} (есть {rubles_have})")
 
@@ -1457,14 +1575,13 @@ async def execute_combo_sequence(
                 return {"success": False, **fb, "error": fb["message"], "executed_steps": 0}
             started_new_battle = True
 
-        melee_used_in_run: Dict[str, int] = {}
+        melee_used_in_run: Dict[str, int] = dict(melee_used_before)
         executed = 0
         resets_done = 0
 
         for idx, step in enumerate(remaining_steps):
             if step in COMBO_MELEE_KEYS:
-                cd_map = (weapons_state or {}).get("cooldowns") or (weapons_state or {}).get("meleeCooldowns") or {}
-                on_cooldown = bool(cd_map.get(step)) or melee_used_in_run.get(step, 0) >= 1
+                on_cooldown = bool(cd_map_exec.get(step)) or melee_used_in_run.get(step, 0) >= 1
                 if on_cooldown:
                     if not allow_paid_resets:
                         msg = f"Шаг {start_idx + idx + 1} ({step}) требует платного сброса КД (3 руб.)"
@@ -1476,44 +1593,118 @@ async def execute_combo_sequence(
                             "error": msg,
                             "message": msg,
                             "executed_steps": executed,
+                            "completed_steps": start_idx + executed,
+                            "total_steps": len(steps),
                         }
                     pascal_name = COMBO_STEP_PASCAL.get(step, step)
                     try:
-                        reset_resp = await boss_api.http.post("/api/boss/restore-free-hit", json={"weaponType": pascal_name})
+                        reset_resp = await boss_api.http.post(
+                            "/api/boss/restore-free-hit",
+                            json={"weaponType": pascal_name},
+                        )
                         reset_resp.raise_for_status()
                         reset_json = reset_resp.json()
                     except httpx.HTTPStatusError as exc:
                         if is_expected_game_rejection(exc):
                             fb = classify_game_action_feedback(exc, action_hint="boss_combo")
-                            logger.info("[COMBO] Штатный отказ restore-free-hit (boss_id=%s): %s", boss_id, fb["message"])
-                            return {"success": False, **fb, "error": fb["message"], "executed_steps": executed}
-                        raise
+                            logger.info("[COMBO] Штатный отказ restore-free-hit (account_id=%s, boss_id=%s, step=%s/%s, weapon=%s): %s", account_id, boss_id, start_idx + idx + 1, len(steps), step, fb["message"])
+                            return {"success": False, **fb, "error": fb["message"], "executed_steps": executed, "completed_steps": start_idx + executed, "total_steps": len(steps)}
+                        return {
+                            "success": False,
+                            "code": "network_error",
+                            "status": "partial" if executed > 0 else "error",
+                            "error": f"Ошибка сброса КД (HTTP {exc.response.status_code if exc.response else 0})",
+                            "message": f"Сетевой сбой при сбросе КД на шаге {start_idx + idx + 1}/{len(steps)}. Пробито: {start_idx + executed}/{len(steps)}. Попробуйте добить комбо.",
+                            "executed_steps": executed,
+                            "completed_steps": start_idx + executed,
+                            "total_steps": len(steps),
+                        }
+                    except (httpx.ProtocolError, httpx.TimeoutException, httpx.TransportError, asyncio.TimeoutError) as net_exc:
+                        logger.warning("[COMBO] Сетевой сбой restore-free-hit (account_id=%s, boss_id=%s, step=%s/%s, weapon=%s): %s", account_id, boss_id, start_idx + idx + 1, len(steps), step, net_exc)
+                        return {
+                            "success": False,
+                            "code": "network_error",
+                            "status": "partial" if executed > 0 else "error",
+                            "error": str(net_exc),
+                            "message": f"Временный сетевой сбой на шаге {start_idx + idx + 1}/{len(steps)}. Пробито: {start_idx + executed}/{len(steps)}. Нажмите «Добить комбо» для продолжения.",
+                            "executed_steps": executed,
+                            "completed_steps": start_idx + executed,
+                            "total_steps": len(steps),
+                        }
                     if isinstance(reset_json, dict) and reset_json.get("success") is False:
                         err_msg = reset_json.get("message") or "Ошибка сброса КД рукопашного удара"
-                        return {"success": False, "code": "restore_failed", "notice_type": "info", "error": err_msg, "message": err_msg, "executed_steps": executed}
+                        return {"success": False, "code": "restore_failed", "notice_type": "info", "error": err_msg, "message": err_msg, "executed_steps": executed, "completed_steps": start_idx + executed, "total_steps": len(steps)}
                     resets_done += 1
-                melee_used_in_run[step] = melee_used_in_run.get(step, 0) + 1
+                    cd_map_exec[step] = False
 
             try:
                 use_resp = await boss_api.hit_boss(step, count=1)
             except httpx.HTTPStatusError as exc:
                 if is_expected_game_rejection(exc):
                     fb = classify_game_action_feedback(exc, action_hint="boss_combo")
-                    logger.info("[COMBO] Штатный отказ hit_boss (boss_id=%s, step=%s): %s", boss_id, step, fb["message"])
-                    return {"success": False, **fb, "error": fb["message"], "executed_steps": executed}
-                raise
+                    logger.info("[COMBO] Штатный отказ hit_boss (account_id=%s, boss_id=%s, step=%s/%s, weapon=%s): %s", account_id, boss_id, start_idx + idx + 1, len(steps), step, fb["message"])
+                    return {"success": False, **fb, "error": fb["message"], "executed_steps": executed, "completed_steps": start_idx + executed, "total_steps": len(steps)}
+                return {
+                    "success": False,
+                    "code": "network_error",
+                    "status": "partial" if executed > 0 else "error",
+                    "error": f"Ошибка удара (HTTP {exc.response.status_code if exc.response else 0})",
+                    "message": f"Сетевой сбой на шаге {start_idx + idx + 1}/{len(steps)}. Пробито: {start_idx + executed}/{len(steps)}. Нажмите «Добить комбо».",
+                    "executed_steps": executed,
+                    "completed_steps": start_idx + executed,
+                    "total_steps": len(steps),
+                }
+            except (httpx.ProtocolError, httpx.TimeoutException, httpx.TransportError, asyncio.TimeoutError) as net_exc:
+                logger.warning("[COMBO] Сетевой сбой hit_boss (account_id=%s, boss_id=%s, step=%s/%s, weapon=%s): %s", account_id, boss_id, start_idx + idx + 1, len(steps), step, net_exc)
+                return {
+                    "success": False,
+                    "code": "network_error",
+                    "status": "partial" if executed > 0 else "error",
+                    "error": str(net_exc),
+                    "message": f"Временный сетевой сбой на шаге {start_idx + idx + 1}/{len(steps)}. Пробито: {start_idx + executed}/{len(steps)}. Нажмите «Добить комбо».",
+                    "executed_steps": executed,
+                    "completed_steps": start_idx + executed,
+                    "total_steps": len(steps),
+                }
             if isinstance(use_resp, dict) and use_resp.get("success") is False:
                 fb = classify_game_action_feedback(use_resp, action_hint="boss_combo")
-                return {"success": False, **fb, "error": fb["message"], "executed_steps": executed}
+                return {"success": False, **fb, "error": fb["message"], "executed_steps": executed, "completed_steps": start_idx + executed, "total_steps": len(steps)}
+            if step in COMBO_MELEE_KEYS:
+                melee_used_in_run[step] = melee_used_in_run.get(step, 0) + 1
+                cd_map_exec[step] = True
             executed += 1
             if step_delay_sec > 0 and idx < len(remaining_steps) - 1:
                 await asyncio.sleep(step_delay_sec)
+
+        # Синхронизируем combo_executions при завершении допробития вручную
+        active_sess_id = str(sess.get("sessionId") or sess.get("fightId") or sess.get("battleId") or sess.get("id") or "").strip()
+        if db_engine is not None and active_sess_id and (start_idx + executed) >= len(steps):
+            try:
+                from core.db.combo_repo import compute_combo_hash, current_msk_date, upsert_execution
+                await upsert_execution(
+                    db_engine,
+                    account_id=account_id,
+                    session_id=active_sess_id,
+                    date_msk=current_msk_date(),
+                    boss_id=int(boss_id),
+                    boss_mode=fight_mode_norm,
+                    combo_mode=combo_mode_norm or "avtoritetny",
+                    combo_hash=compute_combo_hash(steps),
+                    status="done",
+                    current_step=len(steps),
+                    applied_steps=steps,
+                    error_reason="",
+                )
+            except Exception as sync_err:
+                logger.debug("[COMBO] Не удалось обновить combo_executions после ручного допробития: %s", sync_err)
 
         return {
             "success": True,
             "started_battle": started_new_battle,
             "skipped_revealed_steps": start_idx,
             "executed_steps": executed,
+            "completed_steps": start_idx + executed,
+            "total_steps": len(steps),
             "resets_done": resets_done,
             "cost_rubles": cost_info["total_rubles"],
             "cost_breakdown": cost_info["breakdown"],
@@ -1700,6 +1891,7 @@ async def run_auto_combo_execution(
     db_engine: Any,
     weapons_state: Optional[Dict[str, Any]] = None,
     bootstrap: Optional[Dict[str, Any]] = None,
+    player_api: Optional[Any] = None,
     allow_paid_resets: bool = True,
     max_rubles_per_combo: Optional[int] = None,
     reserve_rubles: int = 0,
@@ -1712,6 +1904,48 @@ async def run_auto_combo_execution(
     Пошаговый движок Авто-комбо с сохранением каждого шага в combo_executions,
     защитой от таймаута (сверка статуса у игры без сброса на шаг 0) и коллективным предохранителем.
     """
+    async with get_combo_exec_lock(account_id):
+        return await _run_auto_combo_execution_locked(
+            account_id=account_id,
+            session_id=session_id,
+            boss_id=boss_id,
+            boss_mode=boss_mode,
+            combo_mode=combo_mode,
+            boss_api=boss_api,
+            db_engine=db_engine,
+            weapons_state=weapons_state,
+            bootstrap=bootstrap,
+            player_api=player_api,
+            allow_paid_resets=allow_paid_resets,
+            max_rubles_per_combo=max_rubles_per_combo,
+            reserve_rubles=reserve_rubles,
+            spent_rubles=spent_rubles,
+            step_delay_sec=step_delay_sec,
+            retry_delay_sec=retry_delay_sec,
+            day_msk=day_msk,
+        )
+
+
+async def _run_auto_combo_execution_locked(
+    *,
+    account_id: int,
+    session_id: str,
+    boss_id: int,
+    boss_mode: str,
+    combo_mode: str,
+    boss_api: Any,
+    db_engine: Any,
+    weapons_state: Optional[Dict[str, Any]] = None,
+    bootstrap: Optional[Dict[str, Any]] = None,
+    player_api: Optional[Any] = None,
+    allow_paid_resets: bool = True,
+    max_rubles_per_combo: Optional[int] = None,
+    reserve_rubles: int = 0,
+    spent_rubles: int = 0,
+    step_delay_sec: float = 0.35,
+    retry_delay_sec: float = 2.0,
+    day_msk: Optional[str] = None,
+) -> Dict[str, Any]:
     from core.db.combo_repo import (
         compute_combo_hash,
         current_msk_date,
@@ -1726,8 +1960,11 @@ async def run_auto_combo_execution(
     sess_str = str(session_id)
 
     execution = await get_execution_by_session(db_engine, account_id, sess_str)
-    if execution and execution.get("status") in ("done", "failed", "aborted"):
+    if execution and execution.get("status") in ("done", "aborted"):
         return {"status": execution["status"], "execution": execution, "executed_steps": 0}
+    if execution and execution.get("status") == "failed":
+        if str(execution.get("error_reason") or "") != "balance_unknown_fail_closed":
+            return {"status": "failed", "execution": execution, "executed_steps": 0}
 
     if execution and execution.get("date_msk"):
         target_day = str(execution["date_msk"])
@@ -1795,6 +2032,10 @@ async def run_auto_combo_execution(
         )
 
     step_idx = int(execution.get("current_step") or 0)
+    # Синхронизируем прогресс вверх по фактическому состоянию комбо от сервера игры (не повторяем уже засчитанные шаги)
+    live_revealed = _detect_revealed_step_count(bootstrap, steps)
+    if live_revealed > step_idx:
+        step_idx = live_revealed
     applied_steps: List[str] = [normalize_combo_step(s) for s in (execution.get("applied_steps") or [])]
     while len(applied_steps) < step_idx and len(applied_steps) < len(steps):
         applied_steps.append(steps[len(applied_steps)])
@@ -1805,7 +2046,7 @@ async def run_auto_combo_execution(
         except Exception:
             weapons_state = {}
 
-    cd_map = (weapons_state or {}).get("cooldowns") or (weapons_state or {}).get("meleeCooldowns") or {}
+    cd_map = _build_melee_cooldown_map(weapons_state, bootstrap)
     weapons_inv = _extract_weapons_inventory(weapons_state)
     if isinstance(bootstrap, dict):
         for w_k, w_cnt in _extract_weapons_inventory(bootstrap).items():
@@ -1816,6 +2057,7 @@ async def run_auto_combo_execution(
         if prev_s in COMBO_MELEE_KEYS:
             melee_used_counts[prev_s] = melee_used_counts.get(prev_s, 0) + 1
 
+    cached_rubles: Optional[int] = None
     executed_now = 0
     last_hit_resp: Optional[Dict[str, Any]] = None
 
@@ -1885,24 +2127,51 @@ async def run_auto_combo_execution(
                     )
                     return {"status": "failed", "execution": execution, "executed_steps": executed_now}
 
-                cur_rub_avail: Optional[int] = None
-                if isinstance(bootstrap, dict):
-                    b_cur = bootstrap.get("currencies") or (bootstrap.get("player") or {}).get("currencies") or {}
-                    if isinstance(b_cur, dict) and b_cur.get("rubles") is not None:
-                        cur_rub_avail = int(b_cur.get("rubles") or 0)
-                if cur_rub_avail is None and hasattr(boss_api, "get_bootstrap"):
-                    try:
-                        fresh_bs = await boss_api.get_bootstrap(force=True)
-                        if isinstance(fresh_bs, dict):
-                            fb_cur = fresh_bs.get("currencies") or (fresh_bs.get("player") or {}).get("currencies") or {}
-                            if isinstance(fb_cur, dict) and fb_cur.get("rubles") is not None:
-                                cur_rub_avail = int(fb_cur.get("rubles") or 0)
-                    except Exception:
-                        cur_rub_avail = None
+                if cached_rubles is None:
+                    cached_rubles = await _fetch_player_rubles_for_combo(bootstrap, boss_api, player_api)
+                cur_rub_avail = cached_rubles
 
                 min_res = max(0, int(reserve_rubles or 0))
-                if cur_rub_avail is None or (cur_rub_avail - COMBO_MELEE_RESET_COST) < min_res:
-                    reason_str = "balance_unknown_fail_closed" if cur_rub_avail is None else "reserve_limit_reached"
+                if cur_rub_avail is None:
+                    logger.warning(
+                        "[AUTO_COMBO] Временная пауза: неизвестен баланс рублей (account_id=%s, boss_id=%s, session_id=%s, step=%s/%s, weapon=%s, reason=balance_unknown_retry)",
+                        account_id,
+                        boss_id,
+                        sess_str,
+                        step_idx + 1,
+                        len(steps),
+                        step,
+                    )
+                    execution = await upsert_execution(
+                        db_engine,
+                        account_id=account_id,
+                        session_id=sess_str,
+                        status="in_progress",
+                        current_step=step_idx,
+                        applied_steps=applied_steps,
+                        error_reason="balance_unknown_retry",
+                    )
+                    return {
+                        "status": "in_progress",
+                        "result_status": "partial",
+                        "execution": execution,
+                        "executed_steps": executed_now,
+                        "error_reason": "balance_unknown_retry",
+                    }
+                if (cur_rub_avail - COMBO_MELEE_RESET_COST) < min_res:
+                    reason_str = "reserve_limit_reached"
+                    logger.info(
+                        "[AUTO_COMBO] Остановка по лимиту резерва (account_id=%s, boss_id=%s, session_id=%s, step=%s/%s, weapon=%s, rubles=%s, reserve=%s, reason=%s)",
+                        account_id,
+                        boss_id,
+                        sess_str,
+                        step_idx + 1,
+                        len(steps),
+                        step,
+                        cur_rub_avail,
+                        min_res,
+                        reason_str,
+                    )
                     execution = await upsert_execution(
                         db_engine,
                         account_id=account_id,
@@ -1912,7 +2181,13 @@ async def run_auto_combo_execution(
                         applied_steps=applied_steps,
                         error_reason=reason_str,
                     )
-                    return {"status": "failed", "execution": execution, "executed_steps": executed_now}
+                    return {
+                        "status": "failed",
+                        "result_status": "blocked_resources",
+                        "execution": execution,
+                        "executed_steps": executed_now,
+                        "error_reason": reason_str,
+                    }
 
                 pascal_name = COMBO_STEP_PASCAL.get(step, step)
                 try:
@@ -1924,11 +2199,23 @@ async def run_auto_combo_execution(
                     )
                     reset_resp.raise_for_status()
                     spent_rubles += COMBO_MELEE_RESET_COST
+                    cached_rubles = max(0, int(cached_rubles) - COMBO_MELEE_RESET_COST)
+                    cd_map[step] = False
                     if isinstance(bootstrap, dict):
                         b_cur = bootstrap.get("currencies")
                         if isinstance(b_cur, dict) and b_cur.get("rubles") is not None:
                             b_cur["rubles"] = max(0, int(b_cur["rubles"]) - COMBO_MELEE_RESET_COST)
                 except Exception as reset_exc:
+                    logger.warning(
+                        "[AUTO_COMBO] Сбой restore-free-hit (account_id=%s, boss_id=%s, session_id=%s, step=%s/%s, weapon=%s, reason=%s)",
+                        account_id,
+                        boss_id,
+                        sess_str,
+                        step_idx + 1,
+                        len(steps),
+                        step,
+                        reset_exc,
+                    )
                     execution = await upsert_execution(
                         db_engine,
                         account_id=account_id,
@@ -1938,7 +2225,13 @@ async def run_auto_combo_execution(
                         applied_steps=applied_steps,
                         error_reason=f"restore_hit_error:{reset_exc}",
                     )
-                    return {"status": "in_progress", "execution": execution, "executed_steps": executed_now}
+                    return {
+                        "status": "in_progress",
+                        "result_status": "partial",
+                        "execution": execution,
+                        "executed_steps": executed_now,
+                        "error_reason": f"restore_hit_error:{reset_exc}",
+                    }
 
         # Отправка удара с защитой от 429, смерти босса и таймаута
         step_succeeded = False

@@ -546,18 +546,41 @@ async def post_combo_execute(
     if not boss_api:
         raise HTTPException(status_code=503, detail="BossAPI not available")
 
+    import asyncio as _asyncio
+    import httpx as _httpx
+
     try:
-        res = await execute_combo_sequence(
-            boss_api,
-            sequence,
-            boss_id=boss_id,
-            combo_mode=combo_mode,
-            fight_mode=fight_mode,
-            allow_paid_resets=allow_paid_resets,
-            account_id=account_id,
-            auto_start_battle=True,
-            player_api=rt.player_api,
-        )
+        eng_exec = getattr(rt, "db_engine", None) or get_engine()
+        try:
+            res = await execute_combo_sequence(
+                boss_api,
+                sequence,
+                boss_id=boss_id,
+                combo_mode=combo_mode,
+                fight_mode=fight_mode,
+                allow_paid_resets=allow_paid_resets,
+                account_id=account_id,
+                auto_start_battle=True,
+                player_api=rt.player_api,
+                db_engine=eng_exec,
+            )
+        except (_httpx.ProtocolError, _httpx.TimeoutException, _httpx.TransportError, _asyncio.TimeoutError) as net_exc:
+            logger.warning(
+                "[COMBO] Сетевой/протокольный сбой в POST /combo/execute (account_id=%s, boss_id=%s): %s",
+                account_id,
+                boss_id,
+                net_exc,
+            )
+            msg = "Временный сетевой сбой при выполнении комбо. Нажмите «Добить комбо», чтобы продолжить с текущего шага."
+            return {
+                "success": False,
+                "code": "network_error",
+                "status": "partial",
+                "completed_steps": 0,
+                "executed_steps": 0,
+                "message": msg,
+                "error": msg,
+            }
         if not res.get("success"):
             logger.info(
                 "[COMBO] Выполнение отклонено pre-flight/сервером (account_id=%s, boss_id=%s, code=%s): %s",

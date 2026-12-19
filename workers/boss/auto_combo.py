@@ -170,7 +170,7 @@ class BossAutoComboMixin:
         bid = int(battle.get("bossId") or battle.get("boss_id") or 0)
         b_mode = str(battle.get("mode") or self._last_active_boss_mode or "avtoritetny").lower().strip()
         try:
-            from client.api.combo import run_auto_combo_execution
+            from client.api.combo import extract_active_battle_info, run_auto_combo_execution
             from core.db.combo_repo import (
                 compute_combo_hash,
                 current_msk_date,
@@ -224,8 +224,10 @@ class BossAutoComboMixin:
                 combos_by_key = {(int(c["boss_id"]), str(c["combo_mode"]).lower()): c for c in combos_list}
                 quotas = tgt.get("quotas") or {}
 
+                boot_info = extract_active_battle_info(bootstrap) if isinstance(bootstrap, dict) else {}
                 boot_cmode = str(
-                    battle.get("comboMode")
+                    boot_info.get("combo_mode")
+                    or battle.get("comboMode")
                     or ((bootstrap.get("combo") or {}).get("comboMode") if isinstance(bootstrap, dict) else "")
                     or ""
                 ).lower().strip()
@@ -287,11 +289,16 @@ class BossAutoComboMixin:
 
             if not exec_row:
                 return None
-            if exec_row.get("status") in ("done", "failed", "aborted"):
+            exec_st = exec_row.get("status")
+            is_recoverable_fail = (
+                exec_st == "failed"
+                and str(exec_row.get("error_reason") or "") == "balance_unknown_fail_closed"
+            )
+            if exec_st in ("done", "aborted") or (exec_st == "failed" and not is_recoverable_fail):
                 term_reason = (
                     "already_completed_for_session"
-                    if exec_row.get("status") == "done"
-                    else f"broken_for_session:{exec_row.get('error_reason') or exec_row.get('status')}"
+                    if exec_st == "done"
+                    else f"broken_for_session:{exec_row.get('error_reason') or exec_st}"
                 )
                 self._log_auto_combo_once(
                     sess_id,
@@ -300,9 +307,31 @@ class BossAutoComboMixin:
                     self.account_id,
                     bid,
                     sess_id,
-                    exec_row.get("status"),
+                    exec_st,
                 )
-                return exec_row.get("status")
+                return exec_st
+
+            # Backoff и лимит повторных попыток допробития при отсутствии прогресса
+            retry_state = getattr(self, "_ac_retry_state", None)
+            if retry_state is None:
+                retry_state = {}
+                self._ac_retry_state = retry_state
+            r_entry = retry_state.get(sess_id)
+            now_mono = time.monotonic()
+            if isinstance(r_entry, dict):
+                if int(r_entry.get("stalled_retries") or 0) >= 3:
+                    self._log_auto_combo_once(
+                        sess_id,
+                        "retry_limit_exhausted",
+                        "[Аккаунт %s] [AUTO_COMBO] Лимит повторных попыток допробития исчерпан (boss_id=%s, session=%s, step=%s)",
+                        self.account_id,
+                        bid,
+                        sess_id,
+                        int(exec_row.get("current_step") or 0),
+                    )
+                    return "in_progress"
+                if now_mono < float(r_entry.get("next_retry_mono") or 0.0):
+                    return "in_progress"
 
             self._log_auto_combo_once(
                 sess_id,
@@ -342,6 +371,7 @@ class BossAutoComboMixin:
                 db_engine=self.db_engine,
                 bootstrap=bootstrap,
                 weapons_state=before_weapons,
+                player_api=getattr(self, "player_api", None),
                 allow_paid_resets=allow_paid,
                 max_rubles_per_combo=int(max_rub_cfg) if max_rub_cfg is not None else None,
                 reserve_rubles=reserve_rub,
@@ -351,8 +381,21 @@ class BossAutoComboMixin:
                 day_msk=exec_row.get("date_msk"),
             )
             status = res.get("status")
-            if int(res.get("executed_steps") or 0) > 0:
+            exec_steps_now = int(res.get("executed_steps") or 0)
+            if exec_steps_now > 0:
                 self.invalidate_bootstrap_cache()
+                retry_state.pop(sess_id, None)
+            elif status == "in_progress":
+                prev_stalled = int((retry_state.get(sess_id) or {}).get("stalled_retries") or 0)
+                backoff_sec = 30.0 if getattr(self, "enable_jitter", True) else 0.0
+                retry_state[sess_id] = {
+                    "stalled_retries": prev_stalled + 1,
+                    "next_retry_mono": time.monotonic() + backoff_sec,
+                }
+            else:
+                retry_state.pop(sess_id, None)
+            if isinstance(before_weapons, dict):
+                results["_auto_combo_weapons_state"] = before_weapons
             if status not in ("in_progress", "paused_waiting_fix"):
                 logger.info(
                     "[Аккаунт %s] [AUTO_COMBO] Серия завершена (boss_id=%s, status=%s, steps=%s, reason=%s, session=%s) - замок рукопашки ВЫКЛ",
@@ -384,6 +427,8 @@ class BossAutoComboMixin:
                         after_weapons = await self.api.get_weapons()
                 except Exception:
                     after_weapons = None
+                if isinstance(after_weapons, dict):
+                    results["_auto_combo_weapons_state"] = after_weapons
                 after_snap = _extract_balance_snapshot(after_boot, after_weapons)
                 parsed_rewards, parsed_drops = _collect_combo_rewards_and_drops(
                     res.get("final_response"),

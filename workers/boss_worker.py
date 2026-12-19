@@ -467,7 +467,11 @@ class BossWorker(BossAutoComboMixin, BossWatcherMixin, BossMeleeMixin, BossRewar
 
                 melee_res: Dict[str, Any] = {}
                 if not skip_melee_poll:
-                    melee_res = await self.trigger_auto_melee(bootstrap=bootstrap, config=config)
+                    melee_res = await self.trigger_auto_melee(
+                        bootstrap=bootstrap,
+                        config=config,
+                        weapons_state=results.get("_auto_combo_weapons_state"),
+                    )
                     if melee_res.get("hits_performed") or melee_res.get("rewards_claimed"):
                         self.invalidate_bootstrap_cache()
                 results["hits_performed"].extend(melee_res.get("hits_performed") or [])

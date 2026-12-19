@@ -294,6 +294,7 @@ class BossMeleeMixin:
         self,
         bootstrap: Optional[Dict[str, Any]] = None,
         config: Optional[Any] = None,
+        weapons_state: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """
         Выполняет все готовые (не на перезарядке в рамках текущего боя) бесплатные рукопашные удары
@@ -365,7 +366,7 @@ class BossMeleeMixin:
                 self._melee_reject_until.clear()
 
             fight_started_at = _extract_fight_started_at(battle, now_utc)
-            weapons_data = await self.api.get_weapons()
+            weapons_data = weapons_state if isinstance(weapons_state, dict) else await self.api.get_weapons()
         except Exception as e:
             logger.warning(f"trigger_auto_melee: ошибка чтения состояния боя/оружия: {e}")
             results["errors"].append(str(e))
