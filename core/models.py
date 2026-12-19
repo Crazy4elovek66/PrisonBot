@@ -9,6 +9,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    Numeric,
     String,
     Text,
     JSON,
@@ -16,6 +17,7 @@ from sqlalchemy import (
     desc,
     text,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import declarative_base, relationship
 
 Base = declarative_base()
@@ -755,5 +757,51 @@ class DemoAccessGrant(Base):
         default=lambda: datetime.now(timezone.utc),
         onupdate=lambda: datetime.now(timezone.utc),
         nullable=False,
+    )
+
+
+class Payment(Base):
+    """История платежных заказов (Robokassa InvId = id, 32-битный INTEGER)."""
+    __tablename__ = "payments"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    telegram_id = Column(BigInteger, nullable=False)
+    plan_code = Column(Text, nullable=False)
+    duration_days = Column(Integer, nullable=False)
+    amount_rub = Column(Numeric(10, 2), nullable=False)
+    currency = Column(Text, nullable=False, default="RUB", server_default="RUB")
+    provider = Column(Text, nullable=False, default="robokassa", server_default="robokassa")
+    status = Column(Text, nullable=False, default="pending", server_default="pending")
+    is_test = Column(Boolean, nullable=False, default=False, server_default=text("false"))
+    source = Column(Text, nullable=False, default="miniapp", server_default="miniapp")
+    provider_payload = Column(
+        JSON().with_variant(JSONB(), "postgresql"),
+        nullable=False,
+        default=dict,
+    )
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False)
+    updated_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False)
+    paid_at = Column(DateTime(timezone=True), nullable=True)
+
+    __table_args__ = (
+        Index("idx_payments_telegram_created", "telegram_id", desc("created_at")),
+        Index("idx_payments_status", "status"),
+    )
+
+
+class Subscription(Base):
+    """Активная или истекшая подписка пользователя (1 Telegram ID = 1 подписка)."""
+    __tablename__ = "subscriptions"
+
+    telegram_id = Column(BigInteger, primary_key=True)
+    plan_code = Column(Text, nullable=False)
+    status = Column(Text, nullable=False, default="active", server_default="active")
+    started_at = Column(DateTime(timezone=True), nullable=False)
+    expires_at = Column(DateTime(timezone=True), nullable=False)
+    last_payment_id = Column(Integer, ForeignKey("payments.id"), nullable=True)
+    updated_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False)
+
+    __table_args__ = (
+        Index("idx_subscriptions_expires_at", "expires_at"),
     )
 

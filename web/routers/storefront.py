@@ -10,7 +10,8 @@ from typing import Dict, Optional
 from fastapi import APIRouter, Query
 from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse
 
-from core.config import BILLING_PLANS, settings
+from core.config import settings
+from services.billing import list_public_billing_plans
 
 storefront_router = APIRouter(tags=["storefront"])
 
@@ -120,14 +121,14 @@ def _get_legal_context() -> Dict[str, str]:
 
 def _build_plans_html() -> str:
     cards = []
-    for plan in BILLING_PLANS:
+    for plan in list_public_billing_plans():
         code = str(plan["code"])
         title = str(plan["title"])
         months = int(plan["months"])
         price_str = _format_rub(int(plan["price_rub"]))
         per_month_str = _format_rub(int(plan["per_month_rub"]))
         savings = int(plan.get("savings_rub") or 0)
-        discount = int(plan.get("discount_pct") or 0)
+        discount = int(plan.get("savings_pct") or 0)
         badge = str(plan.get("badge") or "").strip()
         is_popular = badge == "Популярный"
         card_cls = "sf-plan-card is-popular" if is_popular else "sf-plan-card"

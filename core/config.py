@@ -305,6 +305,15 @@ class Settings(BaseSettings):
     LEGAL_CITY: str = ""
     PUBLIC_STOREFRONT_URL: str = "https://zvezdoed.space/obwak"
 
+    # Robokassa Billing Configuration
+    ROBOKASSA_MERCHANT_LOGIN: str = "obwakbot"
+    ROBOKASSA_IS_TEST: bool = True
+    ROBOKASSA_PASSWORD_1: str = ""
+    ROBOKASSA_PASSWORD_2: str = ""
+    ROBOKASSA_TEST_PASSWORD_1: str = ""
+    ROBOKASSA_TEST_PASSWORD_2: str = ""
+    ROBOKASSA_PAYMENT_URL: str = "https://auth.robokassa.ru/Merchant/Index.aspx"
+
     @field_validator("GRACEFUL_SHUTDOWN_TIMEOUT_SEC")
     @classmethod
     def _validate_graceful_shutdown_timeout(cls, v: int) -> int:
