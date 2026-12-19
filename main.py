@@ -86,16 +86,7 @@ async def run_bot(once_mode: bool = False) -> None:
 
     account = await ensure_default_account()
     await ensure_primary_admin_account()
-    auth_provider = AuthProvider(account_id=account.id)
-    http_client = GameHttpClient(auth_provider=auth_provider, health_monitor=server_health_monitor)
-    player_api = PlayerAPI(http_client=http_client)
-    boss_api = BossAPI(http_client=http_client)
-    prison_api = PrisonAPI(http_client=http_client)
-    social_api = SocialAPI(http_client=http_client)
-    poker_api = PokerAPI(http_client=http_client)
-    fartovy_api = FartovyAPI(http_client=http_client)
-    wheel_api = WheelAPI(http_client=http_client)
-    zaruby_api = ZarubyAPI(http_client=http_client)
+    db_engine = get_engine()
 
     # Инициализация Telegram-бота и нотификатора
     bot = None
@@ -115,84 +106,64 @@ async def run_bot(once_mode: bool = False) -> None:
     else:
         logger.info("TG_BOT_TOKEN не задан. Бот управления отключен (режим no-op).")
 
-    notifier = TelegramNotifier(bot=bot, admin_id=settings.ADMIN_TG_ID)
-
-    db_engine = get_engine()
-    routine_worker = RoutineWorker(
-        account_id=account.id,
-        player_api=player_api,
-        notifier=notifier,
-        db_engine=db_engine,
-        social_api=social_api,
-        state_hub=state_hub,
-    )
-    boss_worker = BossWorker(
-        account_id=account.id,
-        boss_api=boss_api,
-        notifier=notifier,
-        db_engine=db_engine,
-        prison_api=prison_api,
-        player_api=player_api,
-        state_hub=state_hub,
-    )
-    prison_worker = PrisonWorker(
-        account_id=account.id,
-        prison_api=prison_api,
-        player_api=player_api,
-        notifier=notifier,
-        db_engine=db_engine,
-        state_hub=state_hub,
-    )
-    social_worker = SocialWorker(
-        account_id=account.id,
-        social_api=social_api,
-        notifier=notifier,
-        db_engine=db_engine,
-        state_hub=state_hub,
-    )
-    from client.api.raids import RaidsAPI
-    friend_outreach_worker = FriendOutreachWorker(
-        account_id=account.id,
-        social_api=social_api,
-        player_api=player_api,
-        raids_api=RaidsAPI(),
-        db_engine=get_engine(),
-        state_hub=state_hub,
-    )
-    routine_worker.prison_worker = prison_worker
-    poker_worker = PokerWorker(
-        account_id=account.id,
-        poker_api=poker_api,
-        player_api=player_api,
-        db_engine=get_engine(),
-        notifier=notifier,
-        state_hub=state_hub,
-    )
-    fartovy_worker = FartovyWorker(
-        account_id=account.id,
-        fartovy_api=fartovy_api,
-        player_api=player_api,
-        db_engine=get_engine(),
-        notifier=notifier,
-        state_hub=state_hub,
-    )
-    zaruby_worker = ZarubyWorker(
-        account_id=account.id,
-        zaruby_api=zaruby_api,
-        player_api=player_api,
-        fartovy_worker=fartovy_worker,
-        db_engine=get_engine(),
-        notifier=notifier,
-        state_hub=state_hub,
-    )
-    status_guard_worker = StatusGuardWorker(
-        account_id=account.id,
-        player_api=player_api,
-        db_engine=get_engine(),
-        state_hub=state_hub,
-    )
+    bot_context.bot = bot
 
     if once_mode:
+        auth_provider = AuthProvider(account_id=account.id)
+        http_client = GameHttpClient(auth_provider=auth_provider, health_monitor=server_health_monitor)
+        player_api = PlayerAPI(http_client=http_client)
+        boss_api = BossAPI(http_client=http_client)
+        prison_api = PrisonAPI(http_client=http_client)
+        social_api = SocialAPI(http_client=http_client)
+        notifier = TelegramNotifier(bot=bot, admin_id=settings.ADMIN_TG_ID)
+        routine_worker = RoutineWorker(
+            account_id=account.id,
+            player_api=player_api,
+            notifier=notifier,
+            db_engine=db_engine,
+            social_api=social_api,
+            state_hub=state_hub,
+        )
+        boss_worker = BossWorker(
+            account_id=account.id,
+            boss_api=boss_api,
+            notifier=notifier,
+            db_engine=db_engine,
+            prison_api=prison_api,
+            player_api=player_api,
+            state_hub=state_hub,
+        )
+        prison_worker = PrisonWorker(
+            account_id=account.id,
+            prison_api=prison_api,
+            player_api=player_api,
+            notifier=notifier,
+            db_engine=db_engine,
+            state_hub=state_hub,
+        )
+        social_worker = SocialWorker(
+            account_id=account.id,
+            social_api=social_api,
+            notifier=notifier,
+            db_engine=db_engine,
+            state_hub=state_hub,
+        )
+        from client.api.raids import RaidsAPI
+        friend_outreach_worker = FriendOutreachWorker(
+            account_id=account.id,
+            social_api=social_api,
+            player_api=player_api,
+            raids_api=RaidsAPI(),
+            db_engine=db_engine,
+            state_hub=state_hub,
+        )
+        routine_worker.prison_worker = prison_worker
+        status_guard_worker = StatusGuardWorker(
+            account_id=account.id,
+            player_api=player_api,
+            db_engine=db_engine,
+            state_hub=state_hub,
+        )
         logger.info("Запуск в режиме одиночного прогона (--once)...")
         await routine_worker.run_cycle()
         await boss_worker.run_cycle()
@@ -392,17 +363,17 @@ async def run_bot(once_mode: bool = False) -> None:
     async def _run_startup_workers() -> None:
         await asyncio.sleep(0.5)
         logger.info("Выполнение стартовых циклов рутины, боссов, тюрем и социалки в фоне...")
-        for name, coro in (
-            ("routine_worker", routine_worker.run_cycle()),
-            ("boss_worker", boss_worker.run_cycle()),
-            ("prison_worker", prison_worker.run_cycle()),
-            ("social_worker", social_worker.run_cycle()),
+        for name, runner_fn in (
+            ("routine_worker", lambda: routine_worker.run_cycle()),
+            ("boss_worker", lambda: boss_worker.run_cycle()),
+            ("prison_worker", lambda: prison_worker.run_cycle()),
+            ("social_worker", lambda: social_worker.run_cycle()),
         ):
             if server_health_monitor.is_maintenance:
                 logger.info("Стартовый прогон воркеров остановлен: активен режим техработ.")
                 break
             try:
-                await coro
+                await runner_fn()
             except Exception as w_err:
                 logger.warning(f"Ошибка стартового цикла {name}: {w_err}")
         if bot_context.scheduler_controller is not None:

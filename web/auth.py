@@ -308,13 +308,15 @@ def verify_admin_session_cookie(cookie_val: Optional[str]) -> Optional[Dict[str,
         return None
 
 
-def _unpack_live_ticket(entry: Any) -> Tuple[float, int, bool]:
+def _unpack_live_ticket(entry: Any) -> Tuple[float, int, bool, bool, Optional[int]]:
     if isinstance(entry, (tuple, list)):
         exp = float(entry[0])
         acc_id = int(entry[1]) if len(entry) > 1 else 1
         is_sup = bool(entry[2]) if len(entry) > 2 else True
-        return exp, acc_id, is_sup
-    return float(entry), 1, True
+        is_demo = bool(entry[3]) if len(entry) > 3 else False
+        tg_id = int(entry[4]) if (len(entry) > 4 and entry[4] is not None) else None
+        return exp, acc_id, is_sup, is_demo, tg_id
+    return float(entry), 1, True, False, None
 
 
 def issue_live_ticket(
@@ -322,6 +324,8 @@ def issue_live_ticket(
     *,
     account_id: int = 1,
     is_superadmin: bool = True,
+    is_demo: bool = False,
+    tg_id: Optional[int] = None,
 ) -> str:
     """Выпускает одноразовый короткоживущий тикет для SSE /api/v1/live/stream (без утечки токена в URL)."""
     now = time.monotonic()
@@ -336,7 +340,13 @@ def issue_live_ticket(
         for k in oldest_keys:
             _LIVE_TICKETS.pop(k, None)
     ticket = secrets.token_urlsafe(24)
-    _LIVE_TICKETS[ticket] = (now + max(5.0, float(ttl_sec)), int(account_id), bool(is_superadmin))
+    _LIVE_TICKETS[ticket] = (
+        now + max(5.0, float(ttl_sec)),
+        int(account_id),
+        bool(is_superadmin),
+        bool(is_demo),
+        int(tg_id) if tg_id is not None else None,
+    )
     return ticket
 
 
@@ -350,10 +360,15 @@ def consume_live_ticket_info(ticket: Optional[str]) -> Optional[Dict[str, Any]]:
     entry = _LIVE_TICKETS.pop(ticket, None)
     if entry is None:
         return None
-    exp, acc_id, is_sup = _unpack_live_ticket(entry)
+    exp, acc_id, is_sup, is_demo, tg_id = _unpack_live_ticket(entry)
     if exp < now:
         return None
-    return {"account_id": int(acc_id), "is_superadmin": bool(is_sup)}
+    return {
+        "account_id": int(acc_id),
+        "is_superadmin": bool(is_sup),
+        "is_demo": bool(is_demo),
+        "tg_id": tg_id,
+    }
 
 
 def consume_live_ticket(ticket: Optional[str]) -> bool:
@@ -917,6 +932,8 @@ async def verify_live_stream_auth(
                     account_status="active",
                     role="superadmin" if info["is_superadmin"] else "user",
                     tier="admin" if info["is_superadmin"] else "free",
+                    is_demo=bool(info.get("is_demo", False)),
+                    tg_id=info.get("tg_id"),
                 )
                 if not info["is_superadmin"]:
                     raw_acc = req_obj.query_params.get("account_id")

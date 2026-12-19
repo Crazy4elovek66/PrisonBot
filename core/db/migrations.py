@@ -297,6 +297,7 @@ def _migrate_accounts(connection) -> None:
         ("terms_accepted_at", "DATETIME"),
         ("terms_version", "VARCHAR(32)"),
         ("subscription_paused_at", "TIMESTAMPTZ" if _is_pg(connection) else "DATETIME"),
+        ("paid_sub_paused_at", "TIMESTAMPTZ" if _is_pg(connection) else "DATETIME"),
         ("subscription_notified_at", "TIMESTAMPTZ" if _is_pg(connection) else "DATETIME"),
         ("last_webapp_open_at", "TIMESTAMPTZ" if _is_pg(connection) else "DATETIME"),
     ]

@@ -150,12 +150,15 @@ class EventLifecycleService:
     @staticmethod
     def _notify_admin_once(text: str) -> None:
         try:
-            from core.admin_observer import enqueue_admin_alert
-            enqueue_admin_alert(text)
+            from core.admin_observer import emit_admin_event
+            emit_admin_event("События игры", text, level="WARNING")
         except Exception:
             try:
                 from bot.handlers import bot_context
                 tg_bot = getattr(bot_context, "bot", None)
+                if tg_bot is None:
+                    notifier = getattr(bot_context, "notifier", None)
+                    tg_bot = getattr(notifier, "bot", None) if notifier is not None else None
                 admin_id = int(getattr(settings, "ADMIN_TG_ID", 0) or 0)
                 if tg_bot is not None and admin_id > 0:
                     asyncio.create_task(tg_bot.send_message(admin_id, text))

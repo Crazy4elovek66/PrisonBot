@@ -124,6 +124,20 @@ class ChannelSubscriptionService:
         self._last_audit_errors: int = 0
         self._last_bot_source: str = "none"
         self._last_error_alert_mono: float = 0.0
+        self._http_client: Optional[httpx.AsyncClient] = None
+
+    def _get_http_client(self) -> httpx.AsyncClient:
+        if self._http_client is None or self._http_client.is_closed:
+            self._http_client = httpx.AsyncClient(timeout=8.0)
+        return self._http_client
+
+    async def aclose(self) -> None:
+        if self._http_client is not None and not self._http_client.is_closed:
+            try:
+                await self._http_client.aclose()
+            except Exception:
+                pass
+        self._http_client = None
 
     def _set_last_error(self, message: str) -> None:
         self._last_error = str(message)
@@ -345,7 +359,13 @@ class ChannelSubscriptionService:
             return bot
         try:
             from bot.handlers import bot_context
-            return getattr(bot_context, "bot", None)
+            b = getattr(bot_context, "bot", None)
+            if b is not None:
+                return b
+            notifier = getattr(bot_context, "notifier", None)
+            if notifier is not None and getattr(notifier, "bot", None) is not None:
+                return notifier.bot
+            return None
         except Exception:
             return None
 
@@ -414,11 +434,11 @@ class ChannelSubscriptionService:
                         logger.warning("ChannelSubscriptionService: %s, fail-open", err_msg)
                         return "error"
                     self._last_bot_source = "public_bot_token"
-                    async with httpx.AsyncClient(timeout=8.0) as client:
-                        resp = await client.get(
-                            f"https://api.telegram.org/bot{token}/getChatMember",
-                            params={"chat_id": chat_id, "user_id": uid},
-                        )
+                    client = self._get_http_client()
+                    resp = await client.get(
+                        f"https://api.telegram.org/bot{token}/getChatMember",
+                        params={"chat_id": chat_id, "user_id": uid},
+                    )
                     if resp.status_code == 429 or resp.status_code >= 500:
                         retry_after = 0.5 * attempt
                         try:
@@ -565,11 +585,11 @@ class ChannelSubscriptionService:
             except Exception:
                 pass
         try:
-            async with httpx.AsyncClient(timeout=8.0) as client:
-                resp = await client.post(
-                    f"https://api.telegram.org/bot{token}/sendMessage",
-                    json=payload,
-                )
+            client = self._get_http_client()
+            resp = await client.post(
+                f"https://api.telegram.org/bot{token}/sendMessage",
+                json=payload,
+            )
             data = resp.json() if resp.content else {}
             if resp.status_code == 200 and isinstance(data, dict) and data.get("ok"):
                 return True
@@ -682,12 +702,17 @@ class ChannelSubscriptionService:
         cfg = await self.get_settings(db_engine=engine)
 
         was_paused = False
+        blocked_by_paid_sub = False
         acc_snap: Dict[str, Any] = {}
         async with get_session(engine) as session:
             acc = (await session.execute(select(Account).where(Account.id == acc_id))).scalar_one_or_none()
             if acc is None:
                 return False
-            was_paused = acc.subscription_paused_at is not None or str(acc.status or "").lower() == "paused"
+            blocked_by_paid_sub = getattr(acc, "paid_sub_paused_at", None) is not None
+            was_paused = (
+                not blocked_by_paid_sub
+                and (acc.subscription_paused_at is not None or str(acc.status or "").lower() == "paused")
+            )
             acc_snap = {
                 "owner_tg_id": acc.owner_tg_id,
                 "owner_username": acc.owner_username,
@@ -696,9 +721,12 @@ class ChannelSubscriptionService:
             }
             acc.subscription_paused_at = None
             acc.subscription_notified_at = None
-            if str(acc.status or "").lower() == "paused":
+            if not blocked_by_paid_sub and str(acc.status or "").lower() == "paused":
                 acc.status = "active"
             await session.commit()
+
+        if blocked_by_paid_sub:
+            return False
 
         if mgr is not None and was_paused:
             try:
@@ -942,7 +970,7 @@ class ChannelSubscriptionService:
 
         async with self._audit_lock:
             from core.database import get_engine, get_session
-            from core.models import Account
+            from core.models import Account, Subscription
 
             engine = db_engine or get_engine()
             cfg = await self.get_settings(db_engine=engine, force_db=True)
@@ -963,9 +991,23 @@ class ChannelSubscriptionService:
                         )
                     )
                 ).scalars().all()
+                paid_sub_tg_ids = {
+                    int(tg_id)
+                    for (tg_id,) in (
+                        await session.execute(
+                            select(Subscription.telegram_id).where(
+                                Subscription.status == "active",
+                                Subscription.expires_at > now_utc,
+                            )
+                        )
+                    ).all()
+                }
 
             for idx, acc in enumerate(rows):
                 if self.is_admin_exempt(account_id=acc.id, tg_user_id=acc.owner_tg_id):
+                    continue
+                if acc.owner_tg_id is not None and int(acc.owner_tg_id) in paid_sub_tg_ids:
+                    # Активная платная подписка освобождает от контроля канала
                     continue
                 paused_at = _as_aware_utc(getattr(acc, "subscription_paused_at", None))
                 if not self.is_user_targeted(acc.owner_tg_id, acc.id, settings_dict=cfg):

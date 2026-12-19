@@ -356,9 +356,9 @@ class AccountLifecycleManager:
             clear_account_deps_caches(acc_id)
         except Exception:
             pass
-        if self.state_hub is not None and hasattr(self.state_hub, "invalidate_account"):
+        if self.state_hub is not None and hasattr(self.state_hub, "clear_account"):
             try:
-                self.state_hub.invalidate_account(acc_id)
+                self.state_hub.clear_account(acc_id)
             except Exception:
                 pass
         if runtime is None:

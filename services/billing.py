@@ -345,6 +345,7 @@ async def process_robokassa_result(
         inv_id=inv_id,
         received_out_sum=received_dec,
         provider_payload=safe_payload,
+        expected_is_test=_is_test,
         engine=engine,
     )
     status = tx_res.get("result")

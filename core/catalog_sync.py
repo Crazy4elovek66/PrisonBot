@@ -138,6 +138,15 @@ class CatalogSyncService:
                 return
             seen_runtime_ids.add(id(rt))
             checked_runtimes += 1
+            is_paused_fn = getattr(rt, "is_paused", None)
+            if callable(is_paused_fn):
+                try:
+                    if bool(is_paused_fn()):
+                        return
+                except Exception:
+                    pass
+            elif bool(getattr(rt, "_is_paused", False)):
+                return
             acc_id = getattr(rt, "account_id", fallback_acc_id)
             acc_int = int(acc_id) if acc_id is not None else None
             for attr in ("http_client", "client"):
@@ -220,18 +229,39 @@ class CatalogSyncService:
                 pass
 
             if fetcher is None:
-                _, active_client, _ = self._resolve_active_http_client_with_meta(
+                clients_list, _checked = self._iter_active_http_clients(
                     lifecycle_manager=lifecycle_manager,
                     explicit_client=http_client,
                 )
-                if active_client is None:
+                if not clients_list:
                     self.last_status = "no_client"
                     return {"status": "no_client", "reason": "no_active_client"}
 
+                active_idx = [0]
+
                 async def _http_fetch(path: str) -> Any:
-                    resp = await active_client.get(path)
-                    resp.raise_for_status()
-                    return resp.json()
+                    last_err: Optional[Exception] = None
+                    while active_idx[0] < len(clients_list):
+                        _aid, cur_client = clients_list[active_idx[0]]
+                        try:
+                            resp = await cur_client.get(path)
+                            sc = int(getattr(resp, "status_code", 200) or 200)
+                            if sc in (401, 403) and (active_idx[0] + 1) < len(clients_list):
+                                active_idx[0] += 1
+                                continue
+                            resp.raise_for_status()
+                            return resp.json()
+                        except Exception as exc:
+                            last_err = exc
+                            resp_obj = getattr(exc, "response", None)
+                            sc_exc = int(getattr(resp_obj, "status_code", 0) or 0) if resp_obj is not None else 0
+                            if sc_exc in (401, 403) and (active_idx[0] + 1) < len(clients_list):
+                                active_idx[0] += 1
+                                continue
+                            raise
+                    if last_err is not None:
+                        raise last_err
+                    raise RuntimeError("No active HTTP client available for catalog sync")
 
                 fetcher = _http_fetch
 

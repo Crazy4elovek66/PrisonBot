@@ -129,18 +129,6 @@ async def lifespan(app: FastAPI):
     except Exception as se:
         logger.warning("Could not reset stale running boss presets on boot: %s", se)
 
-    from bot.handlers import bot_context
-    from core.admin_observer import AdminObserverLogHandler, admin_observer, collect_lifecycle_account_counts, emit_admin_event, notify_system_lifecycle, sanitize_text
-
-    _obs_log_handler: Optional[AdminObserverLogHandler] = None
-    try:
-        await admin_observer.start()
-        root_logger = logging.getLogger()
-        if not any(isinstance(h, AdminObserverLogHandler) for h in root_logger.handlers):
-            _obs_log_handler = AdminObserverLogHandler(admin_observer)
-            root_logger.addHandler(_obs_log_handler)
-    except Exception:
-        pass
     if bot_context.db_engine is None:
         bot_context.db_engine = engine
     if getattr(bot_context, "state_hub", None) is None:
@@ -578,13 +566,14 @@ def create_app() -> FastAPI:
         if getattr(settings, "API_RATE_LIMIT_ENABLED", True):
             req_path = request.url.path or ""
             method = request.method.upper()
-            if "/api/v1/" in req_path:
+            if "/api/v1/" in req_path or req_path.startswith("/api/billing/") or req_path == "/obwak/billing/result":
                 from web.auth import api_post_rate_limiter, get_rate_limit_bucket_key, onboarding_rate_limiter
                 is_onb = (
                     "/account/register" in req_path
                     or "/onboarding/" in req_path
                     or "/account/connect/" in req_path
                     or "/demo/" in req_path
+                    or req_path == "/api/billing/checkout"
                 )
                 if is_onb:
                     base_lim = int(getattr(settings, "API_ONBOARDING_RATE_LIMIT_PER_MIN", 15) or 15)

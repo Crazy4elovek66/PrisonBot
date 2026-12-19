@@ -1312,9 +1312,17 @@ async def create_live_stream_ticket(request: Request = None) -> Dict[str, Any]:
     principal = getattr(request.state, "principal", None) if request is not None else None
     effective_acc_id = int(principal.account_id) if (principal and principal.account_id is not None) else 1
     is_sup = bool(principal.is_superadmin) if principal is not None else True
+    is_demo = bool(getattr(principal, "is_demo", False)) if principal is not None else False
+    tg_id = getattr(principal, "tg_id", None) if principal is not None else None
     return {
         "ok": True,
-        "ticket": issue_live_ticket(ttl_sec=60.0, account_id=effective_acc_id, is_superadmin=is_sup),
+        "ticket": issue_live_ticket(
+            ttl_sec=60.0,
+            account_id=effective_acc_id,
+            is_superadmin=is_sup,
+            is_demo=is_demo,
+            tg_id=tg_id,
+        ),
         "ttl_sec": 60,
         "account_id": effective_acc_id,
     }

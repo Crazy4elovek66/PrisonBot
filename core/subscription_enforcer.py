@@ -106,6 +106,9 @@ async def _send_subscription_expired_notification(
         try:
             from bot.handlers import bot_context
             eff_bot = getattr(bot_context, "bot", None)
+            if eff_bot is None:
+                notifier = getattr(bot_context, "notifier", None)
+                eff_bot = getattr(notifier, "bot", None) if notifier is not None else None
         except Exception:
             eff_bot = None
 
@@ -157,12 +160,17 @@ async def pause_account_for_paid_subscription(
             logger.warning("[BILLING_ENFORCER] Ошибка pause_account(%s): %s", acc_id, exc)
 
     changed = False
+    now_utc = datetime.now(timezone.utc)
     async with get_session(eng) as session:
         acc = (await session.execute(select(Account).where(Account.id == acc_id))).scalar_one_or_none()
         cfg = (await session.execute(select(BotConfig).where(BotConfig.account_id == acc_id))).scalar_one_or_none()
-        if acc is not None and str(acc.status or "").lower() == "active":
-            acc.status = "paused"
-            changed = True
+        if acc is not None:
+            if str(acc.status or "").lower() == "active":
+                acc.status = "paused"
+                changed = True
+            if getattr(acc, "paid_sub_paused_at", None) is None:
+                acc.paid_sub_paused_at = now_utc
+                changed = True
         if cfg is not None and not bool(getattr(cfg, "is_paused", False)):
             cfg.is_paused = True
             changed = True
@@ -260,15 +268,27 @@ async def clear_paid_subscription_pause(
     telegram_id: int,
     *,
     db_engine: Optional[AsyncEngine] = None,
+    lifecycle_manager: Optional[Any] = None,
 ) -> int:
-    """Снимает флаг паузы по подписке и сбрасывает антиспам-метку после оплаты или выдачи подписки."""
+    """
+    Снимает персистентную паузу по платной подписке (accounts.paid_sub_paused_at IS NOT NULL),
+    освобождает от контроля канала (subscription_paused_at = None) и запускает аккаунт через lifecycle_manager.
+    Работает корректно даже после рестарта сервиса.
+    """
     tg_id = int(telegram_id or 0)
     if tg_id <= 0:
         return 0
     _notified_expired_tg_ids.discard(tg_id)
 
     eng = db_engine or get_engine()
-    cleared = 0
+    if lifecycle_manager is None:
+        try:
+            from core.runtime_registry import get_lifecycle_manager
+            lifecycle_manager = get_lifecycle_manager()
+        except Exception:
+            lifecycle_manager = None
+
+    cleared_ids: list[int] = []
     async with get_session(eng) as session:
         rows = (
             await session.execute(
@@ -277,9 +297,16 @@ async def clear_paid_subscription_pause(
         ).scalars().all()
         for acc in rows:
             acc_id = int(acc.id)
-            if acc_id in _paused_for_paid_sub_account_ids:
-                _paused_for_paid_sub_account_ids.discard(acc_id)
-                if str(acc.status or "").lower() == "paused" and acc.subscription_paused_at is None:
+            was_paid_paused = (
+                getattr(acc, "paid_sub_paused_at", None) is not None
+                or acc_id in _paused_for_paid_sub_account_ids
+            )
+            _paused_for_paid_sub_account_ids.discard(acc_id)
+            if was_paid_paused:
+                acc.paid_sub_paused_at = None
+                acc.subscription_paused_at = None
+                acc.subscription_notified_at = None
+                if str(acc.status or "").lower() == "paused":
                     acc.status = "active"
                 cfg = (
                     await session.execute(
@@ -288,10 +315,21 @@ async def clear_paid_subscription_pause(
                 ).scalar_one_or_none()
                 if cfg is not None and bool(getattr(cfg, "is_paused", False)):
                     cfg.is_paused = False
-                cleared += 1
-        if cleared:
+                cleared_ids.append(acc_id)
+        if cleared_ids:
             await session.commit()
-    return cleared
+
+    for acc_id in cleared_ids:
+        if lifecycle_manager is not None:
+            try:
+                resumed = False
+                if hasattr(lifecycle_manager, "resume_account"):
+                    resumed = bool(await lifecycle_manager.resume_account(acc_id))
+                if not resumed and hasattr(lifecycle_manager, "start_account"):
+                    await lifecycle_manager.start_account(acc_id)
+            except Exception as exc:
+                logger.warning("[BILLING_ENFORCER] Ошибка запуска аккаунта %s после снятия паузы: %s", acc_id, exc)
+    return len(cleared_ids)
 
 
 async def run_subscription_enforcement_cycle(

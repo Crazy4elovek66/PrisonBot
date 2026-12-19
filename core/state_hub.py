@@ -217,11 +217,14 @@ class LiveStateHub:
             self._subscriber_wakeup_events.pop(account_id, None)
 
     def clear_account(self, account_id: int) -> None:
-        """Полностью удаляет кэш аккаунта и закрывает его активные SSE-подписки."""
+        """Полностью удаляет кэш аккаунта, его локи/колбэки и закрывает активные SSE-подписки."""
         acc_id = int(account_id)
         self.clear(acc_id)
         for k in [key for key in self._slice_versions if key[0] == acc_id]:
             self._slice_versions.pop(k, None)
+        for k in [key for key in self._domain_locks if key[0] == acc_id]:
+            self._domain_locks.pop(k, None)
+        self._wakeup_callbacks_by_account.pop(acc_id, None)
         subs = self._subscribers.pop(acc_id, None) or set()
         for q in list(subs):
             for item in ({"event": "account_deleted", "data": {"account_id": acc_id}}, None):

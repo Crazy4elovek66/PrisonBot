@@ -865,7 +865,7 @@ async def record_system_metrics_tick(
     from core.models import BotConfig, SystemMetricsHistory
 
     target_engine = engine or get_engine()
-    os_m = _collect_os_process_metrics()
+    os_m = await asyncio.to_thread(_collect_os_process_metrics)
     proc = os_m.get("process") or {}
     sys_m = os_m.get("system") or {}
     other_srvs = (os_m.get("other_services") or {}).get("services") or []

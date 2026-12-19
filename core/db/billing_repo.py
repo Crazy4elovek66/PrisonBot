@@ -8,6 +8,7 @@ import logging
 from typing import Any, Dict, List, Optional
 
 from sqlalchemy import func, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from core.db.engine import get_engine, get_session
@@ -113,6 +114,7 @@ async def confirm_payment_and_extend_subscription(
     inv_id: int,
     received_out_sum: Decimal,
     provider_payload: Optional[Dict[str, Any]] = None,
+    expected_is_test: Optional[bool] = None,
     engine: Optional[AsyncEngine] = None,
     now_utc: Optional[datetime] = None,
 ) -> Dict[str, Any]:
@@ -150,6 +152,14 @@ async def confirm_payment_and_extend_subscription(
                 "status": str(payment.status),
             }
 
+        if expected_is_test is not None and bool(payment.is_test) != bool(expected_is_test):
+            return {
+                "result": "mode_mismatch",
+                "payment_id": int(payment.id),
+                "expected_is_test": bool(expected_is_test),
+                "payment_is_test": bool(payment.is_test),
+            }
+
         expected_amount = Decimal(str(payment.amount_rub)).quantize(Decimal("0.01"))
         try:
             got_amount = Decimal(str(received_out_sum)).quantize(Decimal("0.01"))
@@ -174,34 +184,40 @@ async def confirm_payment_and_extend_subscription(
         payment.updated_at = eff_now
         payment.provider_payload = clean_payload
 
+        # Атомарно гарантируем наличие строки подписки через ON CONFLICT DO NOTHING, затем блокируем FOR UPDATE
+        await session.execute(
+            pg_insert(Subscription)
+            .values(
+                telegram_id=int(payment.telegram_id),
+                plan_code=str(payment.plan_code),
+                status="pending",
+                started_at=eff_now,
+                expires_at=eff_now,
+                last_payment_id=None,
+                updated_at=eff_now,
+            )
+            .on_conflict_do_nothing(index_elements=["telegram_id"])
+        )
         sub_res = await session.execute(
             select(Subscription)
             .where(Subscription.telegram_id == int(payment.telegram_id))
             .with_for_update()
         )
-        existing_sub = sub_res.scalar_one_or_none()
-        if existing_sub is not None:
-            cur_exp = _to_aware_utc(existing_sub.expires_at)
-            base_dt = cur_exp if (cur_exp is not None and cur_exp > eff_now) else eff_now
-            new_expires_at = base_dt + timedelta(days=int(payment.duration_days))
-            existing_sub.plan_code = str(payment.plan_code)
-            existing_sub.status = "active"
-            existing_sub.expires_at = new_expires_at
-            existing_sub.last_payment_id = int(payment.id)
-            existing_sub.updated_at = eff_now
-        else:
-            new_expires_at = eff_now + timedelta(days=int(payment.duration_days))
-            session.add(
-                Subscription(
-                    telegram_id=int(payment.telegram_id),
-                    plan_code=str(payment.plan_code),
-                    status="active",
-                    started_at=eff_now,
-                    expires_at=new_expires_at,
-                    last_payment_id=int(payment.id),
-                    updated_at=eff_now,
-                )
-            )
+        existing_sub = sub_res.scalar_one()
+        cur_exp = _to_aware_utc(existing_sub.expires_at)
+        base_dt = (
+            cur_exp
+            if (str(existing_sub.status or "").lower() == "active" and cur_exp is not None and cur_exp > eff_now)
+            else eff_now
+        )
+        new_expires_at = base_dt + timedelta(days=int(payment.duration_days))
+        if str(existing_sub.status or "").lower() != "active":
+            existing_sub.started_at = eff_now
+        existing_sub.plan_code = str(payment.plan_code)
+        existing_sub.status = "active"
+        existing_sub.expires_at = new_expires_at
+        existing_sub.last_payment_id = int(payment.id)
+        existing_sub.updated_at = eff_now
 
         await session.commit()
         return {
@@ -502,36 +518,36 @@ async def grant_or_extend_subscription(
     eff_plan = str(plan_code or "manual").strip().lower() or "manual"
 
     async with get_session(eng) as session:
+        await session.execute(
+            pg_insert(Subscription)
+            .values(
+                telegram_id=tg_id,
+                plan_code=eff_plan,
+                status="pending",
+                started_at=eff_now,
+                expires_at=eff_now,
+                last_payment_id=None,
+                updated_at=eff_now,
+            )
+            .on_conflict_do_nothing(index_elements=["telegram_id"])
+        )
         sub_res = await session.execute(
             select(Subscription)
             .where(Subscription.telegram_id == tg_id)
             .with_for_update()
         )
-        existing = sub_res.scalar_one_or_none()
-        if existing is not None:
-            cur_exp = _to_aware_utc(existing.expires_at)
-            if str(existing.status or "").lower() == "active" and cur_exp is not None and cur_exp > eff_now:
-                new_expires_at = cur_exp + timedelta(days=delta_days)
-            else:
-                new_expires_at = eff_now + timedelta(days=delta_days)
-                existing.started_at = eff_now
-            existing.status = "active"
-            existing.plan_code = eff_plan
-            existing.expires_at = new_expires_at
-            existing.updated_at = eff_now
-            sub = existing
+        existing = sub_res.scalar_one()
+        cur_exp = _to_aware_utc(existing.expires_at)
+        if str(existing.status or "").lower() == "active" and cur_exp is not None and cur_exp > eff_now:
+            new_expires_at = cur_exp + timedelta(days=delta_days)
         else:
             new_expires_at = eff_now + timedelta(days=delta_days)
-            sub = Subscription(
-                telegram_id=tg_id,
-                plan_code=eff_plan,
-                status="active",
-                started_at=eff_now,
-                expires_at=new_expires_at,
-                last_payment_id=None,
-                updated_at=eff_now,
-            )
-            session.add(sub)
+            existing.started_at = eff_now
+        existing.status = "active"
+        existing.plan_code = eff_plan
+        existing.expires_at = new_expires_at
+        existing.updated_at = eff_now
+        sub = existing
         await session.commit()
         await session.refresh(sub)
         session.expunge(sub)
@@ -556,20 +572,9 @@ async def set_subscription_expiry(
     new_status = "active" if eff_exp > eff_now else "expired"
 
     async with get_session(eng) as session:
-        sub_res = await session.execute(
-            select(Subscription)
-            .where(Subscription.telegram_id == tg_id)
-            .with_for_update()
-        )
-        existing = sub_res.scalar_one_or_none()
-        if existing is not None:
-            existing.plan_code = eff_plan
-            existing.status = new_status
-            existing.expires_at = eff_exp
-            existing.updated_at = eff_now
-            sub = existing
-        else:
-            sub = Subscription(
+        await session.execute(
+            pg_insert(Subscription)
+            .values(
                 telegram_id=tg_id,
                 plan_code=eff_plan,
                 status=new_status,
@@ -578,7 +583,19 @@ async def set_subscription_expiry(
                 last_payment_id=None,
                 updated_at=eff_now,
             )
-            session.add(sub)
+            .on_conflict_do_nothing(index_elements=["telegram_id"])
+        )
+        sub_res = await session.execute(
+            select(Subscription)
+            .where(Subscription.telegram_id == tg_id)
+            .with_for_update()
+        )
+        existing = sub_res.scalar_one()
+        existing.plan_code = eff_plan
+        existing.status = new_status
+        existing.expires_at = eff_exp
+        existing.updated_at = eff_now
+        sub = existing
         await session.commit()
         await session.refresh(sub)
         session.expunge(sub)

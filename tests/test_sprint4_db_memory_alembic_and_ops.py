@@ -131,7 +131,7 @@ async def test_alembic_run_migrations_clean_and_existing_db():
         # Case A: Clean schema -> full upgrade head
         res_clean = await run_migrations(db_url=url, schema=clean_schema)
         assert res_clean["stamped_baseline"] is False
-        assert res_clean["current_rev"] == "0002_sprint4_idx_cleanup"
+        assert res_clean["current_rev"] == "0003_opt3_paid_sub_paused_at"
 
         # Case B: Existing schema created by init_db without alembic_version + JSON 'null' row
         exist_eng = create_async_engine(
@@ -156,7 +156,7 @@ async def test_alembic_run_migrations_clean_and_existing_db():
 
         res_exist = await run_migrations(db_url=url, schema=existing_schema)
         assert res_exist["stamped_baseline"] is True
-        assert res_exist["current_rev"] == "0002_sprint4_idx_cleanup"
+        assert res_exist["current_rev"] == "0003_opt3_paid_sub_paused_at"
 
         # Verify JSON 'null' was normalized to SQL NULL
         verify_eng = create_async_engine(
