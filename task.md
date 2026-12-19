@@ -1,129 +1,138 @@
-# ТЕХНИЧЕСКОЕ ЗАДАНИЕ: СПРИНТ 2.6 - РАСШИРЕНИЕ ИСТОЧНИКОВ PROXYPOOL, СТРОГИЙ ПОРОГ 350 МС, МЯГКАЯ ПЕРЕПРОВЕРКА И ДИАГНОСТИКА ЦИКЛА
+# ТЕХНИЧЕСКОЕ ЗАДАНИЕ: СПРИНТ 2.7 - СКРЫТАЯ ПУБЛИЧНАЯ ВИТРИНА, ОФЕРТА И ПОЛИТИКА ПДН ДЛЯ МОДЕРАЦИИ ROBOKASSA
 
-Ты выступаешь в роли Senior Python / AsyncIO / FastAPI Systems & Network Engineer. Твоя задача - многократно расширить базу свежих автообновляемых источников `http://` и `socks5://` прокси в `ProxyPool`, установить жесткий потолок задержки строго `<= 350` мс, сделать перепроверку уже работающих прокси устойчивой к разовым дневным скачкам и вывести в карточке `ProxyPool` в админ-панели компактную строку диагностики последнего цикла проверки.
+Ты выступаешь в роли Senior Python / FastAPI / Frontend Systems Engineer. Твоя задача - реализовать на домене `zvezdoed.space` изолированный публичный контур витрины и юридических документов для прохождения модерации Robokassa (самозанятый, НПД 4%, «Оказание услуг») так, чтобы текущие пользователи Mini App и Telegram-бота вообще не видели изменений до завершения модерации и включения боевой оплаты.
 
 ---
 
 ## 1. ЦЕЛЬ И БИЗНЕС-ТРЕБОВАНИЯ
 
-- **Причины опустения пула днем (`0 / 8`, `Карантин: 318`):**
-  1. Единственный подключенный источник (`proxifly/free-proxy-list` по 13 странам) дает всего ~320 кандидатов - за 2 цикла все адреса уходят в 30-минутный карантин, и чекеру некого проверять.
-  2. Порог `200` мс днем слишком строг для публичных прокси; при этом пользователь требует **жесткий верхний предел `350` мс** (ни миллисекундой выше, никаких медленных прокси).
-  3. При 3-минутной перепроверке уже работающих прокси в `run_check_cycle()` единичный таймаут или скачок сразу выкидывает живой прокси в 30-минутный карантин.
-  4. В UI админки не видно, на каком именно этапе отсеиваются кандидаты (сколько загружено, сколько прошло TCP, сколько прошло HTTPS).
-- **Результат проверки найденных пользователем репозиториев (не добавлять в `ProxyPool`):**
-  - `Barabama/FreeNodes` и `snakem982/proxypool` - это подписки VPN-узлов (`vless`, `vmess`, `trojan`, `ss`, `hysteria2` для Clash/V2Ray/Sing-box), а не `http`/`socks5` прокси.
-  - `wanghongenpin/proxypin` - десктопное/мобильное приложение для перехвата HTTP-трафика (аналог Charles/Fiddler), а не список прокси.
-- **Проверенные актуальные автообновляемые GitHub-источники `http` / `socks5` (обновляются от 1 раза в минуту до 1 раза в час):**
-  1. `proxifly/free-proxy-list` (уже подключен, с разбивкой по странам Европы `DE, NL, FI, PL, CZ, FR, GB, SE, EE, LV, LT, AT, CH`).
-  2. `monosans/proxy-list` (обновление каждый час, предварительная проверка реальным запросом, сортировка от самых быстрых):
-     - `https://raw.githubusercontent.com/monosans/proxy-list/main/proxies/all.txt` (формат `protocol://ip:port`)
-  3. `stormsia/proxy-list` (обновление каждые 60 секунд, Rust-чекер без мертвых узлов):
-     - `https://raw.githubusercontent.com/stormsia/proxy-list/main/http.txt` (`http://ip:port`)
-     - `https://raw.githubusercontent.com/stormsia/proxy-list/main/socks5.txt` (`socks5://ip:port`)
-  4. `proxygenerator1/ProxyGenerator` (автообновление, строгий тир `MostStable` без HTTPS-подмен):
-     - `https://raw.githubusercontent.com/proxygenerator1/ProxyGenerator/main/MostStable/socks5.txt` (голый `ip:port` -> схема `socks5`)
-     - `https://raw.githubusercontent.com/proxygenerator1/ProxyGenerator/main/MostStable/http.txt` (голый `ip:port` -> схема `http`)
-  5. `TheSpeedX/PROXY-List` (регулярное автообновление, крупная база):
-     - `https://raw.githubusercontent.com/TheSpeedX/PROXY-List/master/socks5.txt` (голый `ip:port` -> схема `socks5`)
-     - `https://raw.githubusercontent.com/TheSpeedX/PROXY-List/master/http.txt` (голый `ip:port` -> схема `http`)
-  6. `ErcinDedeoglu/proxies` (ежечасное автообновление через GitHub Actions):
-     - `https://raw.githubusercontent.com/ErcinDedeoglu/proxies/main/proxies/socks5.txt` (голый `ip:port` -> схема `socks5`)
-     - `https://raw.githubusercontent.com/ErcinDedeoglu/proxies/main/proxies/http.txt` (голый `ip:port` -> схема `http`)
-  7. `zloi-user/hideip.me` (обновление каждые 10 минут):
-     - `https://raw.githubusercontent.com/zloi-user/hideip.me/main/socks5.txt` (`ip:port` или `ip:port:CC` -> схема `socks5`)
-     - `https://raw.githubusercontent.com/zloi-user/hideip.me/main/http.txt` (`ip:port` или `ip:port:CC` -> схема `http`)
+- **Цель:** развернуть готовый к проверке модератором Robokassa публичный ресурс по адресу `https://zvezdoed.space/obwak` со всеми обязательными разделами: описание сервиса, реальная тарифная сетка в рублях, способы оплаты (СБП и банковские карты), порядок активации и возврата средств, Публичная оферта, Политика обработки персональных данных (152-ФЗ), страницы возврата (`Success` / `Fail`) и реквизиты исполнителя в подвале.
+- **Утвержденная тарифная сетка (полный доступ ко всем функциям сервиса):**
+  - **1 месяц** - `169 ₽` (`169 ₽/мес`, базовый тариф)
+  - **3 месяца** - `449 ₽` (`150 ₽/мес`, экономия `58 ₽` / `-11%`)
+  - **6 месяцев** - `799 ₽` (`133 ₽/мес`, экономия `215 ₽` / `-21%`, отметка «Популярный»)
+  - **12 месяцев** - `1 490 ₽` (`124 ₽/мес`, экономия `538 ₽` / `-27%`, отметка «Макс. выгода»)
+- **Требования скрытности (Stealth Deployment):**
+  - На всех страницах `/obwak*` обязательно добавить `<meta name="robots" content="noindex, nofollow">`.
+  - Запрещено добавлять любые ссылки на `/obwak*` в Mini App (`web/static/app.js`, `web/static/index.html`), Telegram-бот (`bot/handlers.py`) и админ-панель.
+  - Зарегистрировать в `core/feature_flags.py` флаг `subscriptions_billing` со стадией по умолчанию `beta` (подготовка к Шагу 3, текущие пользователи ничего не видят).
+- **Требования модерации Robokassa:**
+  - Все формулировки на витрине и в документах должны быть строго нейтральными и юридически корректными: **веб-сервис автоматизации рутинных действий, аналитики и Telegram-уведомлений «Общак Бот» (доступ к программному обеспечению по подписке)**. Запрещены слова про взлом, обход ограничений или упоминание сторонних товарных знаков в качестве официального партнера.
+  - ФИО исполнителя **не хардкодить** в Git-репозитории - читать из `.env` (`LEGAL_EXECUTOR_NAME`).
+  - Реквизиты по умолчанию из шаблона Robokassa: ИНН `344208863705`, телефон `+7 961 677-43-04`, e-mail `obwakbot@gmail.com`, адрес ресурса `https://zvezdoed.space/obwak`.
 - **Жесткие ограничения:**
-  - Потолок задержки строго **`PROXY_POOL_MAX_LATENCY_MS = 350`** мс (все, что `> 350` мс на Этапе 1 или Этапе 2 - отбрасывать).
-  - Не ломать существующую логику `ProxyPool` (`_BorrowedTransport`, дедупликацию IP, персистентность в PostgreSQL, инвариант тумблеров, `verify=True`, `fail-open` на `direct`).
-  - Не трогать `web/static/app.js` и `storage/`.
-  - **Ноль эмодзи** в админ-панели; в `RELEASE_NOTES.md` (`<!-- bump: patch -->`) строго запрещены слова: `"админ"`, `"admin"`, `"statusguard"`, `"мысль"`, `"cookie"`, `"телеметр"`, `"кэш"`, `"реестр"`, `"лог"`.
+  - **Не трогать** `web/static/app.js` и каталог `storage/`.
+  - **Ноль эмодзи** на страницах витрины, оферты, политики и в админ-панели (использовать чистую типографику и встроенные SVG-иконки).
+  - В `RELEASE_NOTES.md` (`<!-- bump: patch -->`) строго запрещены слова: `"админ"`, `"admin"`, `"statusguard"`, `"мысль"`, `"cookie"`, `"телеметр"`, `"кэш"`, `"реестр"`, `"лог"`.
 
 ---
 
 ## 2. КОНФИГУРАЦИЯ
 
-- Изменяемые файлы:
-  - `core/config.py` (`PROXY_POOL_MAX_LATENCY_MS=350`, `PROXY_POOL_TCP_TIMEOUT_SEC=0.38`, `PROXY_POOL_TCP_CONCURRENCY=50`, `PROXY_POOL_CANDIDATE_SAMPLE=240`, `PROXY_POOL_FEED_SOURCES` с дефолтным списком проверенных GitHub-источников и их схем)
-  - `core/proxy_pool.py` (расширение `parse_proxy_lines` на голый `host:port` + опциональный `:CC`, параллельная загрузка всех источников с fallback на `jsDelivr`, мягкая перепроверка активных с 1 ретраем и мягким карантином `240` с, сбор и персистентность `last_cycle_stats`)
-  - `web/templates/admin.html` (контейнер для короткой строки диагностики последнего цикла в карточке `ProxyPool`, если требуется разметка)
-  - `web/static/admin/admin.js` (рендер строки диагностики последнего цикла в `renderProxyPoolStatus`)
-  - `web/static/admin/admin.css` (аккуратный компактный стиль для `.proxy-pool-diag`)
-  - `tests/test_sprint2_2_proxy_pool.py` (тесты парсера форматов, порога `350` мс, мягкой перепроверки активных и `last_cycle_stats`)
+- Изменяемые и новые файлы:
+  - `core/config.py` и `.env.example` (настройки `LEGAL_EXECUTOR_NAME`, `LEGAL_EXECUTOR_INN`, `LEGAL_CONTACT_PHONE`, `LEGAL_CONTACT_EMAIL`, `LEGAL_CITY`, `PUBLIC_STOREFRONT_URL`, а также константа `BILLING_PLANS` с утвержденной сеткой `169 / 449 / 799 / 1490`)
+  - `core/feature_flags.py` (добавить флаг `subscriptions_billing` в `FEATURE_REGISTRY` со стадией по умолчанию `"beta"`)
+  - `web/routers/storefront.py` (новый публичный роутер FastAPI без `verify_admin`: `/obwak`, `/obwak/offer`, `/obwak/privacy`, `/obwak/billing/success`, `/obwak/billing/fail`)
+  - `web/app.py` (подключение `storefront_router` напрямую к FastAPI `app`, без авторизации)
+  - `web/templates/storefront/` (или `web/static/storefront/` + рендер HTML из Python/Jinja2):
+    - `index.html` (главная витрина `/obwak`)
+    - `offer.html` (Публичная оферта `/obwak/offer`)
+    - `privacy.html` (Политика обработки персональных данных `/obwak/privacy`)
+    - `payment_result.html` (страницы `/obwak/billing/success` и `/obwak/billing/fail`)
+    - `web/static/storefront/storefront.css` (единый темный стиль в палитре проекта «Бетон и Медь», адаптив под десктоп и мобильные, без внешних CDN-зависимостей)
+  - Тесты: `tests/test_storefront.py`
   - `RELEASE_NOTES.md` (`<!-- bump: patch -->`, нейтральный текст без запрещенных слов)
 
 ---
 
 ## 3. ЛОГИКА / АРХИТЕКТУРА
 
-### 3.1. Расширение парсера и мульти-источники (`core/proxy_pool.py`, `core/config.py`)
+### 3.1. Конфигурация реквизитов и тарифной сетки (`core/config.py`, `.env.example`)
 
-1. **Универсальный парсер `parse_proxy_lines(raw_text, *, country="", default_scheme=None)`:**
-   - Принимает 3 валидных формата строк (игнорируя пустые, `#`-комментарии, `socks4://`, строки с логином/паролем `@` и невалидные порты):
-     1. Полный URL: `http://host:port` или `socks5://host:port`.
-     2. Голый `host:port` (если передан `default_scheme` in `("http", "socks5")`).
-     3. Формат `host:port:CC` (как в `zloi-user/hideip.me`, где `CC` - 2-буквенный код страны, если `default_scheme` in `("http", "socks5")`).
-   - Возвращает дедуплицированный список `(norm_url, country_code_upper)`.
-2. **Параллельная загрузка источников в `_fetch_candidates()`:**
-   - Загружать параллельно (с общим таймаутом `5.0` с на источник и автоматическим fallback `raw.githubusercontent.com` -> `cdn.jsdelivr.net/gh/...` при ошибке):
-     - пользовательские `PROXY_POOL_SOURCES` (если заданы);
-     - страновые `proxifly/free-proxy-list` по `PROXY_POOL_COUNTRIES` (приоритетная Европа);
-     - все дефолтные автообновляемые фиды из `PROXY_POOL_FEED_SOURCES` (`monosans`, `stormsia`, `proxygenerator1`, `TheSpeedX`, `ErcinDedeoglu`, `zloi-user/hideip.me`).
-   - Сохранять дедуплицированный кэш в `_source_cache_items` на `PROXY_POOL_SOURCE_CACHE_SEC=600` с.
-   - При формировании выборки до `PROXY_POOL_CANDIDATE_SAMPLE=240` исключать активные (включая занятые IP-хосты) и карантинные адреса; приоритетно брать европейские/быстрые фиды (`proxifly`, `monosans`, `stormsia`, `proxygenerator1`), затем добирать из остальных со сбалансированным чередованием `socks5://` и `http://`.
+1. Добавить в `Settings` (`core/config.py`) и `.env.example`:
+   - `LEGAL_EXECUTOR_NAME: str = ""` (в `.env` на сервере задается полное ФИО со статусом плательщика НПД, например `"Иванов Иван Иванович (самозанятый, плательщик НПД)"`; если пусто - отображать fallback `"Самозанятый (плательщик НПД)"`).
+   - `LEGAL_EXECUTOR_INN: str = "344208863705"`
+   - `LEGAL_CONTACT_PHONE: str = "+7 961 677-43-04"`
+   - `LEGAL_CONTACT_EMAIL: str = "obwakbot@gmail.com"`
+   - `LEGAL_CITY: str = ""`
+   - `PUBLIC_STOREFRONT_URL: str = "https://zvezdoed.space/obwak"`
+2. Добавить каноническую структуру `BILLING_PLANS` в `core/config.py` (будет переиспользоваться на Шаге 3 в бэкенде Robokassa):
+   ```python
+   BILLING_PLANS = (
+       {"code": "plan_1m", "title": "1 месяц", "months": 1, "days": 30, "price_rub": 169, "per_month_rub": 169, "savings_rub": 0, "discount_pct": 0, "badge": ""},
+       {"code": "plan_3m", "title": "3 месяца", "months": 3, "days": 90, "price_rub": 449, "per_month_rub": 150, "savings_rub": 58, "discount_pct": 11, "badge": ""},
+       {"code": "plan_6m", "title": "6 месяцев", "months": 6, "days": 180, "price_rub": 799, "per_month_rub": 133, "savings_rub": 215, "discount_pct": 21, "badge": "Популярный"},
+       {"code": "plan_12m", "title": "12 месяцев", "months": 12, "days": 365, "price_rub": 1490, "per_month_rub": 124, "savings_rub": 538, "discount_pct": 27, "badge": "Макс. выгода"},
+   )
+   ```
 
-### 3.2. Строгий порог `350` мс и мягкая перепроверка активных (`core/proxy_pool.py`, `core/config.py`)
+### 3.2. Публичный роутер витрины (`web/routers/storefront.py`, `web/app.py`)
 
-1. **Жесткий потолок `350` мс:**
-   - В `core/config.py`: `PROXY_POOL_MAX_LATENCY_MS = 350`, `PROXY_POOL_TCP_TIMEOUT_SEC = 0.38`, `PROXY_POOL_TCP_CONCURRENCY = 50`, `PROXY_POOL_CANDIDATE_SAMPLE = 240`.
-   - Этап 1 (`_tcp_prefilter_candidate`): отсекает любой адрес, если TCP-соединение не установлено за `0.38` с или `tcp_ms > 350.0`.
-   - Этап 2 (`_probe_candidate`): отсекает любой адрес, если `warm_ms > 350.0` (или статус в `_BAD_PROXY_STATUSES`).
-   - В `report_success()`: рантайм-порог деградации остается `max(PROXY_POOL_RUNTIME_DEGRADE_MS, max_lat * 2.5)` (`>= 875` мс на 4 подряд запросах), чтобы не выкидывать быстрые прокси из-за времени ответа тяжелых игровых эндпоинтов.
-2. **Мягкая перепроверка уже активных прокси в `run_check_cycle()`:**
-   - При плановой перепроверке адреса из `_active_proxies`: если первая проверка `_bounded_https(u)` не прошла (разовый дневной лаг), делать **1 короткую повторную попытку** (пауза `0.2` с).
-   - Если и вторая попытка не прошла - выводить адрес из `_active_proxies`, но помещать его в **мягкий карантин** (`PROXY_POOL_SOFT_QUARANTINE_SEC = 240.0` с = 4 минуты) вместо 30-минутного жесткого карантина.
-   - Если прокси не прошел Stage 1 / Stage 2 при первичном отборе - стандартный жесткий карантин `PROXY_POOL_QUARANTINE_SEC` (`1800` с).
+1. Зарегистрировать публичные `GET`-эндпоинты (без `verify_admin`, `Cache-Control: no-cache`, с `Content-Type: text/html; charset=utf-8`):
+   - `GET /obwak` - главная витрина с описанием сервиса, 4 тарифами, условиями оплаты/активации/возврата и подвалом с реквизитами.
+   - `GET /obwak/offer` - страница Публичной оферты.
+   - `GET /obwak/privacy` - страница Политики обработки персональных данных.
+   - `GET /obwak/billing/success` - страница успешной оплаты (поддерживает query-параметры Robokassa `InvId`, `OutSum`, экранирует их, показывает подтверждение и кнопку перехода в Telegram-бота).
+   - `GET /obwak/billing/fail` - страница неуспешной/отмененной оплаты (кнопки «Выбрать тариф снова» -> `/obwak` и «Написать в поддержку» -> `mailto:obwakbot@gmail.com`).
+2. Подключить `storefront_router` в `web/app.py`. Статику `/static/storefront/storefront.css` отдавать через существующий mount `/static` (и убедиться, что пути к CSS корректно резолвятся при проксировании Nginx как с префиксом `/prison`, так и напрямую с `/obwak`: оптимально встроить компактный CSS или отдавать его по `/obwak/assets/storefront.css`, чтобы страница `/obwak` гарантированно загружала стили при одном правиле `location ^~ /obwak` в Nginx без зависимости от `/prison/static`).
 
-### 3.3. Короткая строка диагностики последнего цикла (`core/proxy_pool.py`, `web/static/admin/*`)
+### 3.3. Содержание страниц (требования модерации Robokassa)
 
-1. **Метрики цикла в `core/proxy_pool.py`:**
-   - В `ProxyPoolManager` хранить словарь `self.last_cycle_stats`:
-     ```python
-     {
-         "sources_total": 0,      # всего уникальных прокси в кэше источников
-         "sampled": 0,            # взято в проверку в этом цикле
-         "tcp_ok": 0,             # прошло Этап 1 (TCP <= 350 мс)
-         "https_ok": 0,           # прошло Этап 2 (HTTPS <= 350 мс) и добавлено/подтверждено
-         "rechecked_ok": 0,       # сколько уже активных подтверждено
-         "rechecked_total": 0,    # сколько уже активных перепроверялось
-         "duration_ms": 0.0,      # длительность цикла в мс
-     }
-     ```
-   - Заполнять `last_cycle_stats` в `run_check_cycle()`, сохранять/восстанавливать в `proxy_pool_state` (PostgreSQL) и отдавать в `get_status()["last_cycle_stats"]`.
-2. **Отображение в админке (`web/static/admin/admin.js`, `web/static/admin/admin.css`, `web/templates/admin.html`):**
-   - Под блоком метрик `#pp-metrics` в карточке `ProxyPool` выводить одну компактную приглушенную строку `#pp-cycle-diag` (без эмодзи, без длинных тире):
-     - пример: `Последний цикл: база 4 820 | выборка 240 | TCP ок: 31 | HTTPS ок: 6 | активных: 2/3 | 2.4 с`
-     - если циклов еще не было (`sampled == 0` и `rechecked_total == 0`) - скрывать строку или показывать `Последний цикл: ожидание первой проверки`.
-   - Учесть `last_cycle_stats` в diff-сигнатуре `renderProxyPoolStatus()`, чтобы строка всегда обновлялась вовремя.
+1. **Главная витрина (`/obwak`):**
+   - `<meta name="robots" content="noindex, nofollow">` в `<head>`.
+   - **Шапка:** название «Общак Бот», навигация по якорям (`Возможности`, `Тарифы`, `Оплата и возврат`) и прямые ссылки на `Оферту` (`/obwak/offer`) и `Политику ПДн` (`/obwak/privacy`).
+   - **Hero-блок:** четкое описание продукта - «Общак Бот - веб-сервис автоматизации рутинных действий, аналитики и Telegram-уведомлений. Полный доступ ко всем модулям сервиса 24/7 по подписке».
+   - **Блок возможностей (4-6 карточек):**
+     - Автоматизация регулярных задач и расписаний 24/7.
+     - Единый веб-интерфейс и панель управления в Telegram Mini App.
+     - Аналитика активности, статистика и лента событий в реальном времени.
+     - Мгновенные уведомления в Telegram и настройка персональных фильтров.
+   - **Блок тарифов (4 карточки из `BILLING_PLANS`):**
+     - Для каждой карточки: название периода, цена в рублях (`169 ₽`, `449 ₽`, `799 ₽`, `1 490 ₽`), пересчет на месяц, бейдж выгоды, список «Полный доступ ко всем функциям на N мес.» и кнопка «Оформить подписку».
+     - При клике на «Оформить подписку» открывается аккуратное модальное окно оформления заказа (чистый ванильный JS прямо в шаблоне, без тяжелых библиотек): отображает выбранный тариф и итоговую сумму, поле для ввода Telegram ID или `@username`, обязательный чекбокс «Я принимаю условия Публичной оферты и Политики обработки персональных данных» (со ссылками) и кнопку подтверждения (до подключения боевого API Robokassa на Шаге 3 - понятный переход/инструкция подключения через Telegram-бота с указанием выбранного тарифа, без битых ссылок и 404/500 ошибок).
+   - **Блок «Порядок оплаты, активации и возврата»:**
+     - Безналичная оплата в рублях РФ через платежный сервис Robokassa (СБП и банковские карты МИР, Visa, MasterCard).
+     - Автоматическая активация подписки сразу после подтверждения оплаты (обычно до 1 минуты).
+     - Электронный чек формируется и направляется покупателю в соответствии с 422-ФЗ (НПД).
+     - Порядок отказа и возврата: заказчик вправе отказаться от услуги и запросить возврат за неиспользованный период по e-mail `obwakbot@gmail.com` с указанием номера заказа/даты оплаты; рассмотрение и возврат на исходный способ оплаты в срок до 10 рабочих дней.
+   - **Подвал (Footer, общий для всех страниц `/obwak*`):**
+     - Наименование исполнителя (`LEGAL_EXECUTOR_NAME` или fallback «Самозанятый (плательщик НПД)»), `ИНН: 344208863705`, телефон `+7 961 677-43-04`, e-mail `obwakbot@gmail.com`.
+     - Прямые ссылки: «Публичная оферта» (`/obwak/offer`), «Политика конфиденциальности» (`/obwak/privacy`).
+2. **Публичная оферта (`/obwak/offer`):**
+   - Основана на официальном шаблоне Robokassa «Оказание услуг» (`oferta_344208863705.docx`):
+     - Исправить опечатку шаблона: `"оказываемых Заказчиком"` -> `"оказываемых Заказчику"`.
+     - Убрать пустую строку `ОГРН/ОГРНИП` (для самозанятых не применяется).
+     - В раздел «Предмет Договора» добавить конкретику: оказание услуг по предоставлению платного доступа к веб-сервису автоматизации и аналитики «Общак Бот» (`https://zvezdoed.space/obwak`) на выбранный период подписки (`1`, `3`, `6` или `12` месяцев); активация доступа происходит автоматически после поступления оплаты.
+     - В раздел «Цена и порядок расчетов» добавить: оплата производится в рублях РФ через платежный сервис Robokassa (банковские карты, СБП); фискальный чек формируется в порядке 422-ФЗ; возврат за неиспользованный период осуществляется по заявлению на `obwakbot@gmail.com` на исходные реквизиты в срок до 10 рабочих дней.
+     - В разделе «Реквизиты Исполнителя» подставлять `LEGAL_EXECUTOR_NAME`, `LEGAL_EXECUTOR_INN`, `LEGAL_CONTACT_PHONE`, `LEGAL_CONTACT_EMAIL`.
+3. **Политика обработки персональных данных (`/obwak/privacy`):**
+   - Компактный, грамотный документ по 152-ФЗ: оператор (`LEGAL_EXECUTOR_NAME`, ИНН `344208863705`), состав обрабатываемых данных (Telegram ID, username, e-mail для направления чека и поддержки, технические данные соединения), цели обработки (оказание услуг, выдача чеков, техподдержка), меры защиты, порядок отзыва согласия и удаления данных по запросу на `obwakbot@gmail.com`.
+
+### 3.4. Фича-флаг биллинга (`core/feature_flags.py`)
+
+- Добавить в `FEATURE_REGISTRY` запись `subscriptions_billing`:
+  - `label`: `"Подписки и оплата"`
+  - `description`: `"Отображение тарифов и оплаты подписки в интерфейсе Mini App"`
+  - `default_stage`: `"beta"`
 
 ---
 
 ## 4. ТЕСТИРОВАНИЕ
 
-Дополнить `tests/test_sprint2_2_proxy_pool.py`:
+Создать `tests/test_storefront.py` и проверить:
 
-1. **Парсер `parse_proxy_lines`:**
-   - Корректно парсит `http://1.2.3.4:8080`, `socks5://1.2.3.4:1080`, голый `1.2.3.4:1080` (с `default_scheme="socks5"`), `1.2.3.4:8080:DE` (с `default_scheme="http"`, извлекая страну `DE`).
-   - Отбрасывает `socks4://`, голый `1.2.3.4:8080` без `default_scheme`, строки с `@`, невалидные порты и комментарии.
-2. **Порог `350` мс:**
-   - Прокси с `warm_ms = 320` мс принимается, а с `warm_ms = 365` мс отклоняется и уходит в карантин.
-3. **Мягкая перепроверка активных:**
-   - Активный прокси, у которого 1-я попытка перепроверки вернула `None`, а 2-я вернула `180` мс, остается в `_active_proxies`.
-   - Активный прокси, проваливший обе попытки перепроверки, уходит в **мягкий** карантин (~`240` с), а не в 30-минутный.
-4. **Диагностика цикла (`last_cycle_stats`):**
-   - После `run_check_cycle()` в `get_status()["last_cycle_stats"]` присутствуют точные значения `sampled`, `tcp_ok`, `https_ok`, `rechecked_ok`, `rechecked_total`, `duration_ms`, и они сохраняются/восстанавливаются через `save_state_to_db()` / `load_from_db()`.
-5. **Регрессия и JS:**
-   - `node --check` по всем JS-файлам.
+1. **Доступность всех публичных маршрутов без авторизации (HTTP 200):**
+   - `GET /obwak`, `GET /obwak/offer`, `GET /obwak/privacy`, `GET /obwak/billing/success`, `GET /obwak/billing/fail`, `GET /obwak/assets/storefront.css`.
+2. **Скрытность и SEO-защита:**
+   - На всех HTML-страницах `/obwak*` присутствует `<meta name="robots" content="noindex, nofollow">`.
+3. **Тарифы и реквизиты:**
+   - На `/obwak` отображаются все 4 цены (`169`, `449`, `799`, `1 490`), ИНН `344208863705`, e-mail `obwakbot@gmail.com`, телефон `+7 961 677-43-04` и ссылки на `/obwak/offer` и `/obwak/privacy`.
+   - При подмене `settings.LEGAL_EXECUTOR_NAME` через `monkeypatch` новое ФИО корректно рендерится на `/obwak`, `/obwak/offer` и `/obwak/privacy` с HTML-экранированием (защита от XSS).
+   - На `/obwak/offer` отсутствует опечатка `"оказываемых Заказчиком"` и отсутствует пустой `ОГРН/ОГРНИП`.
+   - На `/obwak/billing/success?InvId=<script>alert(1)</script>` параметр безопасно экранируется.
+4. **Фича-флаг и отсутствие регрессий:**
+   - `subscriptions_billing` зарегистрирован в `core/feature_flags.py` со стадией `beta` по умолчанию (обычному пользователю не виден).
+   - На страницах витрины и в админке ноль эмодзи.
    - `test_release_notes_neutral_and_admin_zero_emoji` зеленый.
    - Полный параллельный прогон `python -m pytest -n auto -q tests/` зеленый (`0 failed, 0 skipped`).
 
@@ -131,11 +140,18 @@
 
 ## 5. ПОРЯДОК РЕАЛИЗАЦИИ ДЛЯ АГЕНТА
 
-- [ ] Обновить `core/config.py`: `PROXY_POOL_MAX_LATENCY_MS=350`, `PROXY_POOL_TCP_TIMEOUT_SEC=0.38`, `PROXY_POOL_TCP_CONCURRENCY=50`, `PROXY_POOL_CANDIDATE_SAMPLE=240`, добавить `PROXY_POOL_FEED_SOURCES` с проверенными GitHub-источниками (`monosans`, `stormsia`, `proxygenerator1`, `TheSpeedX`, `ErcinDedeoglu`, `zloi-user/hideip.me`).
-- [ ] Обновить `core/proxy_pool.py`: расширить `parse_proxy_lines()`, подключить параллельную загрузку `PROXY_POOL_FEED_SOURCES` (с jsDelivr fallback), внедрить 1 ретрай + мягкий карантин при перепроверке активных, добавить сбор и персистентность `last_cycle_stats`.
-- [ ] Добавить компактную строку диагностики `#pp-cycle-diag` в карточку `ProxyPool` (`web/templates/admin.html`, `web/static/admin/admin.js`, `web/static/admin/admin.css`, строго ноль эмодзи).
-- [ ] Дополнить `tests/test_sprint2_2_proxy_pool.py` и обновить `RELEASE_NOTES.md` (`<!-- bump: patch -->`, без запрещенных слов).
+- [ ] Изучить `web/app.py`, `core/config.py`, `core/feature_flags.py` и `.env.example`.
+- [ ] Добавить настройки `LEGAL_*`, `PUBLIC_STOREFRONT_URL` и `BILLING_PLANS` в `core/config.py` и `.env.example`.
+- [ ] Зарегистрировать флаг `subscriptions_billing` (`default_stage="beta"`) в `core/feature_flags.py`.
+- [ ] Реализовать `web/routers/storefront.py`, шаблоны витрины/оферты/политики/результатов оплаты и стили `web/static/storefront/storefront.css` (с отдачей CSS по `/obwak/assets/storefront.css`, строгий `noindex, nofollow`, ноль эмодзи).
+- [ ] Подключить `storefront_router` в `web/app.py` без требования `verify_admin`.
+- [ ] Написать `tests/test_storefront.py` и обновить `RELEASE_NOTES.md` (`<!-- bump: patch -->`, нейтральный текст без запрещенных слов).
 - [ ] Запустить проверки и полный прогон:
 
 ```bash
 node --check web/static/app.js web/static/admin/admin.js web/static/js/*.js
+python -m pytest tests/test_storefront.py tests/test_admin_panel.py tests/test_versioning.py -v
+python -m pytest -n auto -q tests/
+```
+
+- [ ] Очистить временные кэши (`.pytest_cache`, `__pycache__`), проверить `git status -s` (`web/static/app.js` и `storage/` не затронуты) и выдать финальный отчет строго по формату Verification Receipt из `AGENTS.md` (дополнительно привести готовый сниппет `location ^~ /obwak` для Nginx на VPS).
