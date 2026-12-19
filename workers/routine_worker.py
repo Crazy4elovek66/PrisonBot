@@ -125,8 +125,29 @@ class RoutineWorker:
         self._interaction_pool_cache: tuple = (0.0, [])
         self._last_menyala_check_ts: float = 0.0
         self._cycle_lock = asyncio.Lock()
+        self._podogrev_lock = asyncio.Lock()
+        self._katala_lock = asyncio.Lock()
+        self._interactions_lock = asyncio.Lock()
         self._podogrev_sent_day_msk: Optional[str] = None
+        self._tp_claimed_day_msk: Optional[str] = None
         self._next_business_collect_ts: float = 0.0
+
+    def _spawn_prison_wakeup(self) -> None:
+        if not self.prison_worker:
+            return
+        task = asyncio.create_task(self.prison_worker.run_cycle())
+
+        def _on_done(t: asyncio.Task) -> None:
+            if t.cancelled():
+                return
+            try:
+                exc = t.exception()
+            except Exception:
+                return
+            if exc is not None:
+                logger.debug("[Аккаунт %s] Фоновый запуск PrisonWorker завершился ошибкой: %s", self.account_id, exc)
+
+        task.add_done_callback(_on_done)
 
     async def _jitter(self) -> None:
         if self.enable_jitter:
@@ -157,6 +178,10 @@ class RoutineWorker:
 
     async def send_podogrev_if_ready(self, config: Optional[Any] = None) -> Dict[str, Any]:
         """Отправляет бесплатные подогревы всем доступным друзьям, если включен тумблер auto_podogrev_send."""
+        async with self._podogrev_lock:
+            return await self._send_podogrev_if_ready_locked(config=config)
+
+    async def _send_podogrev_if_ready_locked(self, config: Optional[Any] = None) -> Dict[str, Any]:
         if server_health_monitor.is_maintenance:
             return {"success": False, "sent": 0, "skipped": True, "reason": "maintenance"}
         if config is None and self.db_engine:
@@ -202,6 +227,10 @@ class RoutineWorker:
 
     async def play_katala_if_ready(self, config: Optional[Any] = None) -> Dict[str, Any]:
         """Запускает бесплатную партию у Каталы и перепланирует точный таймер следующего запуска."""
+        async with self._katala_lock:
+            return await self._play_katala_if_ready_locked(config=config)
+
+    async def _play_katala_if_ready_locked(self, config: Optional[Any] = None) -> Dict[str, Any]:
         if server_health_monitor.is_maintenance:
             return {"success": False, "status": "skipped", "reason": "maintenance"}
         if config is None and self.db_engine:
@@ -471,6 +500,14 @@ class RoutineWorker:
         Выполняет включенные ежедневные авто-взаимодействия (Качать бицуху, Плевать в баланду, Кидать дрожжи)
         по расширенному пулу целей до достижения суточного лимита сервера (с учетом MSK даты и правила 1 негативного действия на игрока).
         """
+        async with self._interactions_lock:
+            return await self._process_auto_interactions_locked(config=config, player_data=player_data)
+
+    async def _process_auto_interactions_locked(
+        self,
+        config: Optional[Any] = None,
+        player_data: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
         if config is None and self.db_engine is not None:
             config = await get_or_create_config(self.account_id, self.db_engine)
         if config is not None and not is_worker_active(config):
@@ -713,8 +750,10 @@ class RoutineWorker:
         }
 
         # 1. Синхронизация профиля (POST /api/player/init)
+        today_msk = datetime.now(MSK_TZ).strftime("%Y-%m-%d")
+        need_tp_force = bool(getattr(config, "auto_toilet_paper", False) and self._tp_claimed_day_msk != today_msk)
         try:
-            if getattr(config, "auto_toilet_paper", False):
+            if need_tp_force:
                 try:
                     player_data = await self.api.init_player(force=True)
                 except TypeError:
@@ -728,6 +767,8 @@ class RoutineWorker:
                 if player_data.get("canClaimToiletPaper") is not None
                 else p_nested.get("canClaimToiletPaper", False)
             )
+            if need_tp_force and not can_claim_paper:
+                self._tp_claimed_day_msk = today_msk
 
             _, snap_inserted = await save_player_snapshot(
                 self.db_engine,
@@ -758,6 +799,7 @@ class RoutineWorker:
             try:
                 paper_res = await self.api.claim_toilet_paper()
                 results["toilet_paper_claimed"] = True
+                self._tp_claimed_day_msk = today_msk
                 await self._log_action("claim_toilet_paper", "/api/daily/toilet-paper", 200, True, paper_res)
                 logger.info(f"Туалетная бумага успешно собрана! Новый баланс: {paper_res.get('balance')}")
                 try:
@@ -830,7 +872,8 @@ class RoutineWorker:
                             except Exception:
                                 pass
                         await self._log_action("collect_business", "/api/player/business/collect", 200, True, biz_res)
-                        logger.info(f"Прибыль с бизнесов собрана: {biz_res.get('rewards')}")
+                        logger.info("[Аккаунт %s] Прибыль с бизнесов собрана.", self.account_id)
+                        logger.debug("[Аккаунт %s] business rewards: %s", self.account_id, biz_res.get("rewards"))
                         try:
                             from core.state_hub import state_hub as _global_hub
                             hub = self.state_hub or _global_hub
@@ -1040,7 +1083,8 @@ class RoutineWorker:
                         state_hub=self.state_hub,
                         config=config,
                     )
-                    logger.info("Успешно набита наколка у Кольщика за %s: %s", currency, kolsik_res)
+                    logger.info("[Аккаунт %s] Успешно набита наколка у Кольщика (%s).", self.account_id, currency)
+                    logger.debug("[Аккаунт %s] kolsik_res: %s", self.account_id, kolsik_res)
                 except httpx.HTTPStatusError as err:
                     status_code = err.response.status_code
                     logger.warning("Кольщик отклонил покупку (HTTP %s): %s", status_code, err.response.text)
@@ -1071,11 +1115,14 @@ class RoutineWorker:
                     lines.append(f"⚡️ Подогревы от друзей: +{applied_energy} энергии{pod_progress}")
                 if kolsik_info:
                     lines.append("🎨 Набита новая татуировка у Кольщика")
-                await self.notifier.notify("\n".join(lines))
+                try:
+                    await self.notifier.notify("\n".join(lines))
+                except Exception as notify_err:
+                    logger.debug("[Аккаунт %s] RoutineWorker notifier error: %s", self.account_id, notify_err)
 
         # 8. Если получена энергия из подогревов или рулона - сразу триггерим PrisonWorker для мгновенного слива энергии
         if (results["toilet_paper_claimed"] or (results["podogrev_collected"] and "applied_energy" in locals() and applied_energy > 0)) and self.prison_worker:
-            asyncio.create_task(self.prison_worker.run_cycle())
+            self._spawn_prison_wakeup()
 
         logger.info(f"=== [Аккаунт {self.account_id}] Цикл рутинных задач завершен ===")
         return results
@@ -1292,7 +1339,8 @@ class RoutineWorker:
                 if c_res.get("success", True):
                     summary["tiers_claimed"] += 1
                     await self._log_action("monthly_claim", "/api/monthly/claim", 200, True, c_res)
-                    logger.info(f"Собран тир {tier} месячных делюг: {c_res}")
+                    logger.info("[Аккаунт %s] Собран тир %s месячных делюг.", self.account_id, tier)
+                    logger.debug("[Аккаунт %s] monthly tier %s res: %s", self.account_id, tier, c_res)
             except Exception as te:
                 logger.warning(f"Ошибка сбора тира {tier} месячных делюг: {te}")
                 summary["errors"].append(f"monthly_claim_{tier}: {te}")
@@ -1329,11 +1377,13 @@ class RoutineWorker:
                     else p_nested.get("canClaimToiletPaper", False)
                 )
                 if not can_claim:
+                    self._tp_claimed_day_msk = datetime.now(MSK_TZ).strftime("%Y-%m-%d")
                     return {"status": "already_claimed"}
 
                 paper_res = await self.api.claim_toilet_paper()
                 if not isinstance(paper_res, dict) or not paper_res.get("success", True):
                     return {"status": "rejected", "result": paper_res}
+                self._tp_claimed_day_msk = datetime.now(MSK_TZ).strftime("%Y-%m-%d")
 
                 await self._log_action("claim_toilet_paper", "/api/daily/toilet-paper", 200, True, paper_res)
                 try:
@@ -1361,7 +1411,7 @@ class RoutineWorker:
                 )
                 logger.info(f"[00:01 МСК] Туалетная бумага успешно собрана! Баланс: {paper_res.get('balance')}")
                 if self.prison_worker:
-                    asyncio.create_task(self.prison_worker.run_cycle())
+                    self._spawn_prison_wakeup()
                 return {"status": "claimed", "result": paper_res}
             except Exception as e:
                 logger.warning(f"Ошибка при плановом сборе туалетной бумаги: {e}")

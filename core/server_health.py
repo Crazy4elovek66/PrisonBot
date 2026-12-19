@@ -412,7 +412,7 @@ class ServerHealthMonitor:
         now_mono: float,
     ) -> bool:
         key = (str(proxy_key or "direct"), str(endpoint_group or "default"))
-        if len(self._scoped_states) >= 1024 and key not in self._scoped_states:
+        if len(self._scoped_states) >= 256 and key not in self._scoped_states:
             oldest_k = next(iter(self._scoped_states))
             self._scoped_states.pop(oldest_k, None)
         st = self._scoped_states.setdefault(

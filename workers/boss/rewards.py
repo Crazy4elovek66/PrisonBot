@@ -148,7 +148,7 @@ class BossRewardsMixin:
                 before_inv = await self._fetch_wardrobe_inventory_safe()
                 logger.info(f"Сбор награды за босса (claimId={cid})...")
                 claim_res = await self._claim_reward_with_retry(cid)
-                logger.info(f"Сырой ответ claim_reward (cid={cid}): {str(claim_res)[:500]}")
+                logger.debug("[Аккаунт %s] Сырой ответ claim_reward (cid=%s): %s", self.account_id, cid, str(claim_res)[:500])
                 if self._is_claim_not_ready(claim_res):
                     logger.info(f"Награда за босса (claimId={cid}) еще финализируется сервером (not_ready), повторим на следующем тике.")
                     continue
@@ -294,8 +294,19 @@ class BossRewardsMixin:
                     )
 
                 logger.info(
-                    f"Итог боя с боссом '{resolved_boss_name}': outcome={outcome}, "
-                    f"rewards={parsed.get('rewards')}, drops={parsed.get('drops')}"
+                    "[Аккаунт %s] Итог боя с боссом '%s': outcome=%s, rewards=%d, drops=%d",
+                    self.account_id,
+                    resolved_boss_name,
+                    outcome,
+                    len(parsed.get("rewards") or []),
+                    len(parsed.get("drops") or []),
+                )
+                logger.debug(
+                    "[Аккаунт %s] Детали наград '%s': rewards=%s, drops=%s",
+                    self.account_id,
+                    resolved_boss_name,
+                    parsed.get("rewards"),
+                    parsed.get("drops"),
                 )
                 await self._log_action("claim_boss_reward", "/api/boss/claim", 200, True, {
                     "outcome": outcome,

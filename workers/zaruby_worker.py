@@ -8,7 +8,8 @@ from __future__ import annotations
 import asyncio
 import inspect
 import logging
-from datetime import datetime, timezone
+import time
+from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, Optional
 
 from core.database import get_or_create_config, is_worker_active
@@ -40,6 +41,8 @@ class ZarubyWorker:
         self.on_wakeup_schedule = on_wakeup_schedule
         self.state_hub = state_hub
         self._lock = asyncio.Lock()
+        self._start_backoff_until: float = 0.0
+        self._start_backoff_tier: Optional[str] = None
 
     async def run_cycle(self, config: Optional[Any] = None) -> Dict[str, Any]:
         if server_health_monitor.is_maintenance:
@@ -105,19 +108,70 @@ class ZarubyWorker:
                     except Exception as ce:
                         logger.warning("Zaruby claim error: %s", ce)
 
-                # 2. Старт нового заруба, если активного нет (с автодобором reward_pending и 1 повтором)
+                def _extract_err_code(err_or_res: Any) -> str:
+                    if isinstance(err_or_res, dict):
+                        return f"{err_or_res.get('error') or ''} {err_or_res.get('code') or ''} {err_or_res.get('message') or ''}".lower()
+                    resp = getattr(err_or_res, "response", None)
+                    body = str(getattr(resp, "text", "") or "") if resp is not None else ""
+                    return f"{err_or_res} {body}".lower()
+
+                def _set_start_backoff(tier_name: str, err_txt: str) -> None:
+                    now_m = time.monotonic()
+                    self._start_backoff_tier = tier_name
+                    if any(k in err_txt for k in ("limit_reached", "daily_limit", "limit", "лимит")):
+                        msk_tz = timezone(timedelta(hours=3))
+                        now_msk = datetime.now(msk_tz)
+                        next_midnight = (now_msk + timedelta(days=1)).replace(hour=0, minute=0, second=5, microsecond=0)
+                        wait_s = max(300.0, (next_midnight - now_msk).total_seconds())
+                        self._start_backoff_until = now_m + wait_s
+                    else:
+                        self._start_backoff_until = now_m + 3600.0
+
+                # 2. Старт нового заруба, если активного нет (с автодобором reward_pending и backoff на 400)
                 if not parsed["active"]:
                     tier = str(getattr(config, "auto_zaruby_tier", "pacan") or "pacan")
-                    for _attempt in range(2):
+                    if self._start_backoff_tier is not None and self._start_backoff_tier != tier:
+                        self._start_backoff_until = 0.0
+                        self._start_backoff_tier = None
+
+                    # Проверка доступности режима и лимита до отправки POST
+                    skip_start = False
+                    if time.monotonic() < self._start_backoff_until:
+                        skip_start = True
+                    else:
+                        modes_list = parsed.get("modes")
+                        if isinstance(modes_list, list):
+                            for m_item in modes_list:
+                                if isinstance(m_item, dict) and str(m_item.get("tier") or m_item.get("id") or "").lower() == tier.lower():
+                                    if m_item.get("unlocked") is False or m_item.get("locked") is True:
+                                        _set_start_backoff(tier, "mode_locked")
+                                        logger.info("[Аккаунт %s] Zaruby режим '%s' заблокирован (mode_locked), backoff 60 мин.", self.account_id, tier)
+                                        skip_start = True
+                                        break
+                        limits_obj = parsed.get("limits")
+                        if not skip_start and isinstance(limits_obj, dict):
+                            rem_lim = limits_obj.get("remaining")
+                            if rem_lim is not None and int(rem_lim) <= 0:
+                                _set_start_backoff(tier, "limit_reached")
+                                logger.info("[Аккаунт %s] Zaruby суточный лимит исчерпан, backoff до 00:00 МСК.", self.account_id)
+                                skip_start = True
+
+                    for _attempt in range(0 if skip_start else 2):
                         try:
                             s_res = await self.zaruby_api.start_zarub(tier=tier)
-                            if isinstance(s_res, dict) and s_res.get("success") is False and _is_reward_pending_err(s_res):
-                                if _attempt == 0:
-                                    parsed = await _claim_and_refresh(parsed)
-                                    continue
-                                logger.warning("Zaruby start вернул reward_pending после сбора награды.")
+                            if isinstance(s_res, dict) and s_res.get("success") is False:
+                                if _is_reward_pending_err(s_res):
+                                    if _attempt == 0:
+                                        parsed = await _claim_and_refresh(parsed)
+                                        continue
+                                    logger.warning("[Аккаунт %s] Zaruby start вернул reward_pending после сбора награды.", self.account_id)
+                                    break
+                                err_txt = _extract_err_code(s_res)
+                                _set_start_backoff(tier, err_txt)
+                                logger.warning("[Аккаунт %s] Zaruby start отклонен (%s) - выставлен backoff.", self.account_id, err_txt[:120])
                                 break
                             started = True
+                            self._start_backoff_until = 0.0
                             raw_st = await self.zaruby_api.get_state()
                             parsed = parse_zaruby_state(raw_st, config=config)
                             break
@@ -125,17 +179,23 @@ class ZarubyWorker:
                             raise
                         except Exception as se:
                             if _is_reward_pending_err(se) and _attempt == 0:
-                                logger.info("Zaruby start вернул reward_pending - забираем награду и повторяем старт.")
+                                logger.info("[Аккаунт %s] Zaruby start вернул reward_pending - забираем награду и повторяем старт.", self.account_id)
                                 try:
                                     parsed = await _claim_and_refresh(parsed)
                                     continue
                                 except GameMaintenanceError:
                                     raise
                                 except Exception as ce:
-                                    logger.warning("Zaruby claim при reward_pending завершился ошибкой: %s", ce)
+                                    logger.warning("[Аккаунт %s] Zaruby claim при reward_pending завершился ошибкой: %s", self.account_id, ce)
                                     break
                             if _is_reward_pending_err(se):
-                                logger.warning("Zaruby start повторно вернул reward_pending после сбора награды - пропуск тика.")
+                                logger.warning("[Аккаунт %s] Zaruby start повторно вернул reward_pending - пропуск тика.", self.account_id)
+                                break
+                            sc = getattr(getattr(se, "response", None), "status_code", None)
+                            err_txt = _extract_err_code(se)
+                            if sc == 400 or any(k in err_txt for k in ("mode_locked", "limit_reached", "daily_limit")):
+                                _set_start_backoff(tier, err_txt)
+                                logger.warning("[Аккаунт %s] Zaruby start HTTP 400 (%s) - выставлен backoff.", self.account_id, err_txt[:120])
                                 break
                             raise
 

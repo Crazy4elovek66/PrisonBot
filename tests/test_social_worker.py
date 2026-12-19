@@ -61,21 +61,22 @@ async def test_social_worker_executes_when_enabled(social_setup):
 
     assert res["gifts_claimed"] == 1
     assert res["friends_accepted"] == 1
-    assert res["monthly_claimed"] is True
+    assert res["monthly_claimed"] is False
 
     mock_api.claim_gift.assert_awaited_once_with("gift_101")
     mock_api.accept_friend.assert_awaited_once_with(777)
-    mock_api.claim_monthly_reward.assert_awaited_once_with(4)
+    mock_api.get_monthly_state.assert_not_awaited()
+    mock_api.claim_monthly_reward.assert_not_awaited()
 
     # Проверка записей в ActionLog и Notification
     async with get_session(engine) as session:
         action_stmt = select(ActionLog)
         logs = (await session.execute(action_stmt)).scalars().all()
-        assert len(logs) >= 3
+        assert len(logs) >= 2
 
         notif_stmt = select(Notification)
         notifs = (await session.execute(notif_stmt)).scalars().all()
-        assert len(notifs) >= 2
+        assert len(notifs) >= 1
 
 
 @pytest.mark.asyncio

@@ -337,7 +337,8 @@ class BossSummonMixin:
             return None
 
         now_utc_dt = now_utc or datetime.now(timezone.utc)
-        now_msk = now_utc_dt + timedelta(hours=3)
+        now_utc_aware = now_utc_dt if now_utc_dt.tzinfo is not None else now_utc_dt.replace(tzinfo=timezone.utc)
+        now_msk = now_utc_aware.astimezone(MSK_TZ)
         today_msk = now_msk.strftime("%Y-%m-%d")
         hhmm_msk = now_msk.strftime("%H:%M")
 
@@ -377,6 +378,7 @@ class BossSummonMixin:
 
             target_preset.is_running = True
             target_preset.current_step_index = 0
+            target_preset.last_run_date_msk = today_msk
             target_preset.last_status = f"Запущен по расписанию ({hhmm_msk} МСК)"
             session.add(target_preset)
             await session.commit()
@@ -399,17 +401,19 @@ class BossSummonMixin:
                     p_row = await session.get(BossPreset, preset_id)
                     if p_row is not None:
                         p_row.is_running = False
+                        p_row.last_run_date_msk = None
                         p_row.last_status = "Прерван при выполнении (повтор разрешен)"
                         await session.commit()
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("[Аккаунт %s] Ошибка сброса пресета после исключения: %s", self.account_id, exc)
             raise
+        # Не сбрасываем is_running=False, если бой активен (многошаговый пресет продолжит _advance_preset_step)
         async with get_session(self.db_engine) as session:
             p_row = await session.get(BossPreset, preset_id)
-            if p_row is not None:
-                p_row.is_running = False
+            if p_row is not None and not p_row.is_running:
                 p_row.last_run_date_msk = today_msk
-                p_row.last_status = f"Выполнен по расписанию ({hhmm_msk} МСК)"
+                if not p_row.last_status or p_row.last_status.startswith("Запущен по расписанию"):
+                    p_row.last_status = f"Выполнен по расписанию ({hhmm_msk} МСК)"
                 await session.commit()
         if isinstance(res_cycle, dict):
             res_cycle["preset_id"] = preset_id
@@ -1497,6 +1501,13 @@ class BossSummonMixin:
                     )
                     continue
 
+                inv_cd_map = getattr(self, "_invalid_boss_mode_cooldowns", None)
+                if isinstance(inv_cd_map, dict):
+                    inv_until = inv_cd_map.get((b_id_int, b_mode_key), 0.0)
+                    if inv_until > time.monotonic():
+                        skip_reasons.append("invalid_boss_mode_cooldown")
+                        continue
+
                 if is_conveyor_transition:
                     await self._transition_pause()
 
@@ -1824,6 +1835,13 @@ class BossSummonMixin:
                     skip_reasons.append(str(reason))
                     continue
 
+                inv_cd_map = getattr(self, "_invalid_boss_mode_cooldowns", None)
+                if isinstance(inv_cd_map, dict):
+                    inv_until = inv_cd_map.get((b_id_int, b_mode_key), 0.0)
+                    if inv_until > time.monotonic():
+                        skip_reasons.append("invalid_boss_mode_cooldown")
+                        continue
+
                 if is_conveyor_transition:
                     await self._transition_pause()
 
@@ -1945,6 +1963,21 @@ class BossSummonMixin:
                         except Exception:
                             pass
                         continue
+                    if "invalid boss or mode" in err_msg_s.lower():
+                        inv_cd = getattr(self, "_invalid_boss_mode_cooldowns", None)
+                        if inv_cd is None:
+                            inv_cd = {}
+                            self._invalid_boss_mode_cooldowns = inv_cd
+                        inv_cd[(b_id_int, b_mode_key)] = time.monotonic() + 3600.0
+                        logger.warning(
+                            "[Аккаунт %s] Босс ID=%s (%s, mode=%s) отклонен как 'Invalid boss or mode' - кулдаун 60 мин.",
+                            self.account_id,
+                            b_id_int,
+                            b_name,
+                            b_mode,
+                        )
+                        skip_reasons.append("invalid_boss_or_mode")
+                        continue
                     await self._record_daily_buy_block(
                         config,
                         b_id_int,
@@ -1953,6 +1986,21 @@ class BossSummonMixin:
                     )
                 except Exception as err:
                     err_body_s = str(getattr(getattr(err, "response", None), "text", "") or "")
+                    if "invalid boss or mode" in f"{err} {err_body_s}".lower():
+                        inv_cd = getattr(self, "_invalid_boss_mode_cooldowns", None)
+                        if inv_cd is None:
+                            inv_cd = {}
+                            self._invalid_boss_mode_cooldowns = inv_cd
+                        inv_cd[(b_id_int, b_mode_key)] = time.monotonic() + 3600.0
+                        logger.warning(
+                            "[Аккаунт %s] Босс ID=%s (%s, mode=%s) отклонен сервером (Invalid boss or mode) - кулдаун 60 мин.",
+                            self.account_id,
+                            b_id_int,
+                            b_name,
+                            b_mode,
+                        )
+                        skip_reasons.append("invalid_boss_or_mode")
+                        continue
                     if self._is_session_already_active_error(err):
                         logger.info(
                             "Авто-призыв босса ID=%s (%s): бой уже активен (Session already active) - выход без блок-листа.",

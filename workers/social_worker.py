@@ -61,6 +61,7 @@ class SocialWorker:
         self._last_bg_guild_scan: float = 0.0
         self._last_idle_friend_req_check_mono: float = 0.0
         self._friend_req_lock: asyncio.Lock = asyncio.Lock()
+        self._cycle_lock: asyncio.Lock = asyncio.Lock()
         self._target_limit_cooldown: Dict[int, float] = {}
         self._own_limit_notified: Dict[int, float] = {}
 
@@ -97,6 +98,14 @@ class SocialWorker:
             logger.error("Ошибка сохранения ActionLog для социалки: %s", e)
 
     async def cleanup_inactive_friends(
+        self,
+        config: Optional[Any] = None,
+        max_removals: Optional[int] = None,
+    ) -> int:
+        async with self._cycle_lock:
+            return await self._cleanup_inactive_friends_locked(config=config, max_removals=max_removals)
+
+    async def _cleanup_inactive_friends_locked(
         self,
         config: Optional[Any] = None,
         max_removals: Optional[int] = None,
@@ -682,6 +691,10 @@ class SocialWorker:
 
     async def run_cycle(self) -> Dict[str, Any]:
         """Один цикл выполнения социальных активностей."""
+        async with self._cycle_lock:
+            return await self._run_cycle_locked()
+
+    async def _run_cycle_locked(self) -> Dict[str, Any]:
         if server_health_monitor.is_maintenance:
             if server_health_monitor.should_log_worker_skip():
                 logger.debug("Игровые сервера на техработах — SocialWorker на паузе.")
@@ -728,8 +741,8 @@ class SocialWorker:
         except Exception as e:
             logger.debug("get_all_friend_profiles error: %s", e)
 
-        # Всегда дополняем список ID друзей через get_all_friend_ids(), чтобы не терять новых друзей при неполной пагинации профилей
-        if hasattr(self.api, "get_all_friend_ids"):
+        # Fallback на get_all_friend_ids(), только если get_all_friend_profiles() не вернул ID друзей
+        if not current_friend_ids and hasattr(self.api, "get_all_friend_ids"):
             try:
                 ids_res = await self.api.get_all_friend_ids()
                 if isinstance(ids_res, (set, list)):
@@ -933,39 +946,7 @@ class SocialWorker:
         if fr_res.get("error"):
             results["errors"].append(f"friends: {fr_res['error']}")
 
-        # 4. Месячные делюги
-        if getattr(config, "auto_events", False):
-            try:
-                monthly = await self.api.get_monthly_state()
-                claimable_tiers = (
-                    monthly.get("user", {}).get("claimableTiers", [])
-                    if isinstance(monthly.get("user"), dict)
-                    else monthly.get("claimableTiers", [])
-                )
-                if not claimable_tiers:
-                    ready_tier = monthly.get("readyTier") or monthly.get("canClaimTier")
-                    if ready_tier is not None:
-                        claimable_tiers = [ready_tier]
-
-                for tier in claimable_tiers:
-                    try:
-                        m_res = await self.api.claim_monthly_reward(int(tier))
-                        results["monthly_claimed"] = True
-                        await self._log_action("claim_monthly", "/api/monthly/claim", 200, True, m_res)
-                        from bot.notifier import dispatch_notification
-                        await dispatch_notification(
-                            self.account_id,
-                            DropParser.parse_monthly_claim(m_res, tier),
-                            db_engine=self.db_engine,
-                            state_hub=self.state_hub,
-                            config=config,
-                        )
-                        await self._jitter()
-                    except Exception as me:
-                        logger.warning("Ошибка сбора награды месячных делюг: %s", me)
-            except Exception as e:
-                log_upstream_exception(logger, "Ошибка проверки месячных делюг: %s", e)
-                results["errors"].append(f"monthly: {e}")
+        # 4. Месячные делюги перенесены исключительно в RoutineWorker (без дублирования /api/monthly/state)
 
         # 5. Фоновый срез кандидатов и авто-набор друзей (auto_friend_outreach)
         if getattr(config, "auto_friend_outreach", False):
@@ -1023,7 +1004,10 @@ class SocialWorker:
                 lines.append(f"👥 Принято в друзья: <b>{results['friends_accepted']}</b>")
             if results.get("outreach_sent", 0) > 0:
                 lines.append(f"🚀 Отправлено авто-заявок: <b>{results['outreach_sent']}</b>")
-            await self.notifier.notify("\n".join(lines))
+            try:
+                await self.notifier.notify("\n".join(lines))
+            except Exception as notify_err:
+                logger.debug("[Аккаунт %s] SocialWorker notifier error: %s", self.account_id, notify_err)
 
         logger.info(
             "Цикл социалки завершен: подарков=%s, друзей=%s, календарь=%s, авто-заявок=%s",

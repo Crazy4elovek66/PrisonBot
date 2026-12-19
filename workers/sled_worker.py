@@ -63,6 +63,7 @@ class SledWorker:
         self._cached_run_id: Optional[int] = None
         self._last_race_summary: Optional[Dict[str, Any]] = None
         self._breath_anchor: Optional[Dict[str, Any]] = None
+        self._bad_request_backoff_until: float = 0.0
 
     SAFETY_SYNC_TTL_SEC = 2700.0  # 45 мин
 
@@ -538,6 +539,9 @@ class SledWorker:
             if not force and config is not None and not getattr(config, "auto_sled_enabled", False):
                 return {"status": "skipped", "reason": "disabled"}
 
+            if not force and time.monotonic() < getattr(self, "_bad_request_backoff_until", 0.0):
+                return {"status": "skipped", "reason": "backoff_400"}
+
             if not force:
                 pred = self._predict_stamina_from_anchor()
                 if pred is not None:
@@ -652,6 +656,21 @@ class SledWorker:
                         except Exception:
                             pass
                     return {"status": "rate_limited", "retry_after_sec": backoff_sec, "error": str(exc)}
+                if sc == 400:
+                    backoff_sec = 600
+                    self._bad_request_backoff_until = time.monotonic() + backoff_sec
+                    logger.warning(
+                        "[Аккаунт %s] SledWorker HTTP 400, backoff %ss: %s",
+                        self.account_id,
+                        backoff_sec,
+                        exc,
+                    )
+                    if self.on_wakeup_schedule is not None:
+                        try:
+                            self.on_wakeup_schedule("sled", datetime.now(timezone.utc) + timedelta(seconds=backoff_sec))
+                        except Exception:
+                            pass
+                    return {"status": "backoff", "retry_after_sec": backoff_sec, "error": str(exc)}
                 logger.warning("SledWorker error for account %s: %s", self.account_id, exc)
                 return {"status": "error", "error": str(exc)}
             except Exception as exc:

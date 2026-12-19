@@ -21,6 +21,16 @@ from client.api.fartovy import FartovyAPI, analyze_spin_bonuses, is_fartovy_goat
 logger = logging.getLogger(__name__)
 
 
+def _parse_iso_utc_safe(value: str) -> datetime:
+    raw = str(value or "").strip()
+    if raw.endswith("Z"):
+        raw = raw[:-1] + "+00:00"
+    dt = datetime.fromisoformat(raw)
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
 async def _fetch_rubles_safe(player_api: Any) -> Optional[int]:
     if not player_api or not hasattr(player_api, "init_player"):
         return None
@@ -280,14 +290,17 @@ class FartovyWorker:
         for _ in range(30):
                     raw_info = await self.fartovy_api.get_state()
                     st = parse_fartovy_state(raw_info)
-                    await notify_fartovy_goat_bonus_if_needed(
-                        self.account_id,
-                        raw_info,
-                        db_engine=self.db_engine,
-                        notifier=self.notifier,
-                        state_hub=self.state_hub,
-                        config=config,
-                    )
+                    try:
+                        await notify_fartovy_goat_bonus_if_needed(
+                            self.account_id,
+                            raw_info,
+                            db_engine=self.db_engine,
+                            notifier=self.notifier,
+                            state_hub=self.state_hub,
+                            config=config,
+                        )
+                    except Exception as notify_err:
+                        logger.debug("[Аккаунт %s] FartovyWorker goat notify error: %s", self.account_id, notify_err)
 
                     # 1. Активная бонус-игра «Козёл» (сначала все закрытые коробки boxId 1..4, затем superGame)
                     if st["bonus_active"] or st["bonus_boxes_remaining"] > 0:
@@ -323,6 +336,22 @@ class FartovyWorker:
                                 logger.debug("Фартовый: бонус-игра требует закрытия коробок (%s), завершение цикла.", err_txt[:120])
                                 break
                             if sc == 400:
+                                if any(
+                                    code in err_txt
+                                    for code in (
+                                        "no_active_bonus",
+                                        "bonus_not_active",
+                                        "bonus_already_finished",
+                                        "invalid_box",
+                                        "box_already_opened",
+                                        "not_found",
+                                    )
+                                ):
+                                    logger.debug(
+                                        "Фартовый: терминальный HTTP 400 в бонус-игре (%s), завершаем цикл.",
+                                        err_txt[:120],
+                                    )
+                                    break
                                 if target_box_id is not None:
                                     opened_box_ids.add(target_box_id)
                                     bonus_sync_retries += 1
@@ -338,13 +367,16 @@ class FartovyWorker:
                         b_data = (box_res.get("data") if isinstance(box_res, dict) else None) or box_res or {}
                         win_amt = int(b_data.get("win") or b_data.get("redWin") or 0)
                         if target_box_id is None:
-                            await self._notify_bonus(
-                                "Фартовый: бонус-игра «Козёл»!",
-                                f"Бонус пройден автоматически. Получено красных спичек: +{win_amt}",
-                                "fartovy_goat",
-                                box_res if isinstance(box_res, dict) else {},
-                                send_tg=False,
-                            )
+                            try:
+                                await self._notify_bonus(
+                                    "Фартовый: бонус-игра «Козёл»!",
+                                    f"Бонус пройден автоматически. Получено красных спичек: +{win_amt}",
+                                    "fartovy_goat",
+                                    box_res if isinstance(box_res, dict) else {},
+                                    send_tg=False,
+                                )
+                            except Exception as notify_err:
+                                logger.debug("[Аккаунт %s] FartovyWorker bonus notify error: %s", self.account_id, notify_err)
                         if self.enable_jitter:
                             await asyncio.sleep(random.uniform(0.6, 1.0))
                         continue
@@ -385,8 +417,8 @@ class FartovyWorker:
                                 )
                                 if self.on_wakeup_schedule is not None and st.get("next_green_match_at"):
                                     try:
-                                        wake_dt = datetime.fromisoformat(st["next_green_match_at"]) + timedelta(seconds=3)
-                                        self.on_wakeup_schedule("fartovy", wake_dt.astimezone(timezone.utc))
+                                        wake_dt = _parse_iso_utc_safe(st["next_green_match_at"]) + timedelta(seconds=3)
+                                        self.on_wakeup_schedule("fartovy", wake_dt)
                                     except Exception:
                                         pass
                                 break
@@ -400,22 +432,28 @@ class FartovyWorker:
 
                         bon = analyze_spin_bonuses(spin_res)
                         if bon["is_goat_bonus"]:
-                            await notify_fartovy_goat_bonus_if_needed(
-                                self.account_id,
-                                spin_res,
-                                db_engine=self.db_engine,
-                                notifier=self.notifier,
-                                state_hub=self.state_hub,
-                                config=config,
-                            )
+                            try:
+                                await notify_fartovy_goat_bonus_if_needed(
+                                    self.account_id,
+                                    spin_res,
+                                    db_engine=self.db_engine,
+                                    notifier=self.notifier,
+                                    state_hub=self.state_hub,
+                                    config=config,
+                                )
+                            except Exception as notify_err:
+                                logger.debug("[Аккаунт %s] FartovyWorker goat spin notify error: %s", self.account_id, notify_err)
                         if bon["is_stalin_jackpot"]:
                             bonuses_triggered += 1
-                            await self._notify_bonus(
-                                "Фартовый: выпал «Отец народов»!",
-                                f"Получено: +{bon['win_red'] or 1000} красных спичек",
-                                "fartovy_stalin",
-                                spin_res if isinstance(spin_res, dict) else {},
-                            )
+                            try:
+                                await self._notify_bonus(
+                                    "Фартовый: выпал «Отец народов»!",
+                                    f"Получено: +{bon['win_red'] or 1000} красных спичек",
+                                    "fartovy_stalin",
+                                    spin_res if isinstance(spin_res, dict) else {},
+                                )
+                            except Exception as notify_err:
+                                logger.debug("[Аккаунт %s] FartovyWorker stalin notify error: %s", self.account_id, notify_err)
                         if self.enable_jitter:
                             await asyncio.sleep(1.0)
                         continue
@@ -423,8 +461,8 @@ class FartovyWorker:
                     # Спички закончились -> ставим точный real-time wake-up
                     if self.on_wakeup_schedule is not None and st.get("next_green_match_at"):
                         try:
-                            wake_dt = datetime.fromisoformat(st["next_green_match_at"]) + timedelta(seconds=3)
-                            self.on_wakeup_schedule("fartovy", wake_dt.astimezone(timezone.utc))
+                            wake_dt = _parse_iso_utc_safe(st["next_green_match_at"]) + timedelta(seconds=3)
+                            self.on_wakeup_schedule("fartovy", wake_dt)
                         except Exception:
                             pass
                     break

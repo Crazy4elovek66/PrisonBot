@@ -659,7 +659,7 @@ async def collect_lifecycle_account_counts(
 
     if db_engine is None:
         try:
-            from core.context import bot_context
+            from bot.handlers import bot_context
             db_engine = getattr(bot_context, "db_engine", None)
         except Exception:
             db_engine = None

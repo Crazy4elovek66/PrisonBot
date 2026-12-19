@@ -119,8 +119,8 @@ class BossWatcherMixin:
                     if pre_cfg is not None and not is_worker_active(pre_cfg):
                         logger.debug("BattleWatcher: планировщик на паузе/в режиме сна - пропуск bootstrap.")
                         return {"active": False, "needs_action": False, "skipped": "paused"}
-                except Exception:
-                    pass
+                except Exception as cfg_err:
+                    logger.debug("[Аккаунт %s] BattleWatcher: ошибка чтения конфигурации: %s", self.account_id, cfg_err)
             try:
                 bootstrap = await self._fetch_bootstrap_ready()
             except GameMaintenanceError:

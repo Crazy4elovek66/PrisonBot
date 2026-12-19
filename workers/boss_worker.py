@@ -593,7 +593,10 @@ class BossWorker(BossAutoComboMixin, BossWatcherMixin, BossMeleeMixin, BossRewar
                         default_hits=len(results["hits_performed"]),
                     )
                     if tg_msg:
-                        await self.notifier.notify(tg_msg)
+                        try:
+                            await self.notifier.notify(tg_msg)
+                        except Exception as n_err:
+                            logger.warning("[Аккаунт %s] Ошибка отправки TG-уведомления босса: %s", self.account_id, n_err)
 
             logger.info(f"=== [Аккаунт {self.account_id}] Цикл проверки боссов завершен ===")
             return results

@@ -539,8 +539,8 @@ class BossMeleeMixin:
                                 results["claim_after_profile"] = after_prof
                                 results["claim_before_wardrobe"] = before_inv
                                 results["claim_after_wardrobe"] = after_inv
-                        except Exception:
-                            pass
+                        except Exception as claim_err:
+                            logger.debug("Ошибка сбора награды после авто-удара (claimId=%s): %s", hit_res.get("claimId"), claim_err)
                     self.on_boss_session_finished(None)
                     break
                 await self._jitter()
@@ -598,8 +598,8 @@ class BossMeleeMixin:
                                     available_weapons=[weapon_name],
                                 )
                                 parsed_cd = float(recomputed.get(weapon_name, 0.0))
-                        except Exception:
-                            pass
+                        except Exception as cd_err:
+                            logger.debug("Ошибка пересчёта КД оружия %s после отказа: %s", weapon_name, cd_err)
                     eff_backoff = max(msg_cd, parsed_cd, 300.0 if is_insufficient else 120.0)
                     self._melee_reject_session_key = current_session_key
                     self._melee_reject_until[weapon_name] = time.monotonic() + eff_backoff
