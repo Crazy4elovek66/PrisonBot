@@ -242,8 +242,13 @@ async def get_storefront_billing_success(
         if details_parts
         else ""
     )
-    bot_username = str(getattr(settings, "BOT_USERNAME", "") or "").strip().lstrip("@")
-    bot_url = f"https://t.me/{_esc(bot_username)}" if bot_username else "/obwak"
+    service_bot_username = str(getattr(settings, "SERVICE_BOT_USERNAME", "") or "").strip().lstrip("@").strip()
+    bot_url = f"https://t.me/{_esc(service_bot_username)}" if service_bot_username else "/obwak"
+    bot_btn_html = (
+        f'<a class="sf-btn sf-btn-primary" href="{bot_url}">Перейти в Telegram-бота</a>'
+        if service_bot_username
+        else ""
+    )
     ctx.update({
         "PAGE_TITLE": "Оплата подтверждена",
         "ICON_CLASS": "is-success",
@@ -252,7 +257,7 @@ async def get_storefront_billing_success(
         "DESCRIPTION": "Доступ к сервису «Общак Бот» активируется автоматически в течение минуты. Электронный чек сформирован согласно 422-ФЗ.",
         "DETAILS_HTML": details_html,
         "ACTIONS_HTML": (
-            f'<a class="sf-btn sf-btn-primary" href="{bot_url}">Перейти в Telegram-бота</a>'
+            f'{bot_btn_html}'
             '<a class="sf-btn sf-btn-secondary" href="/obwak">На главную</a>'
         ),
     })

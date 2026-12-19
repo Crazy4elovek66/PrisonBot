@@ -301,6 +301,7 @@ class Settings(BaseSettings):
     LEGAL_CONTACT_PHONE: str = ""
     LEGAL_CONTACT_EMAIL: str = "obwakbot@gmail.com"
     LEGAL_SUPPORT_TELEGRAM: str = "@wick_mode"
+    SERVICE_BOT_USERNAME: str = "obwak_bot"
     LEGAL_CITY: str = ""
     PUBLIC_STOREFRONT_URL: str = "https://zvezdoed.space/obwak"
 

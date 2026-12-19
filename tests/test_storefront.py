@@ -133,3 +133,28 @@ def test_subscriptions_billing_feature_flag_beta():
     assert "subscriptions_billing" in FEATURE_REGISTRY
     flag = FEATURE_REGISTRY["subscriptions_billing"]
     assert flag["default_stage"] == STAGE_BETA
+
+
+def test_storefront_service_bot_username_isolation_and_escaping(monkeypatch):
+    app = create_app()
+    client = TestClient(app)
+
+    monkeypatch.setattr(settings, "BOT_USERNAME", "true_prison_bot")
+    monkeypatch.setattr(settings, "SERVICE_BOT_USERNAME", "obwak_bot")
+
+    succ = client.get("/obwak/billing/success").text
+    assert "https://t.me/obwak_bot" in succ
+    assert "true_prison_bot" not in succ
+
+    for route in ("/obwak", "/obwak/offer", "/obwak/privacy", "/obwak/billing/fail"):
+        assert "true_prison_bot" not in client.get(route).text
+
+    monkeypatch.setattr(settings, "SERVICE_BOT_USERNAME", "@custom_obwak_bot")
+    succ_custom = client.get("/obwak/billing/success").text
+    assert "https://t.me/custom_obwak_bot" in succ_custom
+    assert "https://t.me/@" not in succ_custom
+
+    monkeypatch.setattr(settings, "SERVICE_BOT_USERNAME", '@bot<script>1</script>')
+    succ_xss = client.get("/obwak/billing/success").text
+    assert "<script>1</script>" not in succ_xss
+    assert "&lt;script&gt;1&lt;/script&gt;" in succ_xss
