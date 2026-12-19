@@ -35,6 +35,12 @@
     return Number.isNaN(d.getTime()) ? null : d;
   }
 
+  function formatSubDayMonth(iso) {
+    const d = _parseDate(iso);
+    if (!d) return "-";
+    return `${_pad2(d.getDate())}.${_pad2(d.getMonth() + 1)}`;
+  }
+
   function formatSubShort(iso) {
     const d = _parseDate(iso);
     if (!d) return "-";
@@ -146,22 +152,28 @@
     if (!enabled || !pill) return;
 
     const sub = (data && data.subscription) || {};
-    const textEl = pill.querySelector(".sub-pill-text");
+    const fullEl = pill.querySelector(".sub-pill-text-full");
+    const shortEl = pill.querySelector(".sub-pill-text-short");
     pill.classList.remove("is-active", "is-expiring", "is-inactive");
+
+    let fullText = "Подписка не активна";
+    let shortText = "Нет";
+    let tooltip = "Подписка не активна - нажмите, чтобы оформить";
 
     if (sub.is_active) {
       const daysLeft = Number(sub.days_left || 0);
-      const cls = daysLeft <= 3 ? "is-expiring" : "is-active";
-      pill.classList.add(cls);
-      if (textEl) {
-        textEl.textContent = `Подписка до: ${formatSubShort(sub.expires_at)}`;
-      }
+      pill.classList.add(daysLeft <= 3 ? "is-expiring" : "is-active");
+      fullText = `Подписка до: ${formatSubShort(sub.expires_at)}`;
+      shortText = formatSubDayMonth(sub.expires_at);
+      tooltip = `Подписка до: ${formatSubFull(sub.expires_at)}`;
     } else {
       pill.classList.add("is-inactive");
-      if (textEl) {
-        textEl.textContent = "Подписка не активна";
-      }
     }
+
+    if (fullEl) fullEl.textContent = fullText;
+    if (shortEl) shortEl.textContent = shortText;
+    pill.setAttribute("title", tooltip);
+    pill.setAttribute("aria-label", tooltip);
   }
 
   function renderBillingSection(data) {

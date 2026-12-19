@@ -7660,75 +7660,99 @@ input[type="search"].btn {
 /* ==========================================================================
    BILLING / SUBSCRIPTION INDICATOR & TAB
    ========================================================================== */
-.header-sub-pill {
+#header-sub-pill {
+  position: relative;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 3px 10px;
-  border-radius: 9999px;
+  justify-content: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 9px;
+  border-radius: 999px;
+  width: auto;
+  max-width: fit-content;
+  flex: 0 0 auto;
   font-size: 11px;
   font-weight: 600;
   white-space: nowrap;
-  flex-shrink: 0;
   cursor: pointer;
   background: rgba(239, 68, 68, 0.14);
   color: #f87171;
   border: 1px solid rgba(239, 68, 68, 0.36);
   transition: border-color 0.15s ease, background-color 0.15s ease;
 }
-.header-sub-pill[hidden] {
+#header-sub-pill:hover {
+  filter: brightness(1.08);
+}
+#header-sub-pill:active {
+  transform: scale(0.97);
+}
+#header-sub-pill[hidden] {
   display: none !important;
 }
-.header-sub-pill.is-active {
+#header-sub-pill .sub-pill-icon {
+  flex-shrink: 0;
+}
+#header-sub-pill.is-active {
   background: rgba(16, 185, 129, 0.14);
   color: #34d399;
   border-color: rgba(16, 185, 129, 0.36);
 }
-.header-sub-pill.is-expiring {
+#header-sub-pill.is-expiring {
   background: rgba(245, 158, 11, 0.14);
   color: #fbbf24;
   border-color: rgba(245, 158, 11, 0.38);
 }
-.header-sub-pill.is-inactive {
+#header-sub-pill.is-inactive {
   background: rgba(239, 68, 68, 0.14);
   color: #f87171;
   border-color: rgba(239, 68, 68, 0.36);
 }
-.header-sub-pill .sub-pill-arrow {
-  opacity: 0.8;
+
+/* По умолчанию: компактный чип (430px - 1099px) */
+#header-sub-pill .sub-pill-text-full { display: none; }
+#header-sub-pill .sub-pill-text-short { display: inline; }
+#header-sub-pill .sub-pill-dot { display: none; }
+
+/* Широкие экраны: полный текст */
+@media (min-width: 1100px) {
+  #header-sub-pill .sub-pill-text-full { display: inline; }
+  #header-sub-pill .sub-pill-text-short { display: none; }
 }
 
-@media (min-width: 960px) {
+/* Плотная строка на средних окнах (Telegram Desktop ~430-520px) */
+@media (max-width: 520px) {
   .hud-header {
-    gap: 10px;
+    gap: 4px;
+    padding: 0 8px;
   }
-  .header-sub-pill {
-    order: 2;
-  }
-  .hud-center {
-    order: 3;
-  }
+  .hud-left,
   .hud-right {
-    order: 4;
+    gap: 5px;
   }
 }
 
-@media (max-width: 959px) {
-  .hud-header {
-    flex-wrap: wrap;
-    height: auto;
-    min-height: 52px;
-    padding-top: 6px;
-    padding-bottom: 6px;
-    row-gap: 6px;
-  }
-  .header-sub-pill {
-    order: 10;
-    flex: 0 0 100%;
-    width: 100%;
+/* Узкие экраны: аккуратная квадратная иконка-кнопка со щитом и цветной точкой */
+@media (max-width: 429px) {
+  #header-sub-pill {
+    width: 30px;
     height: 30px;
-    justify-content: center;
-    border-radius: 8px;
+    padding: 0;
+    border-radius: 9px;
+  }
+  #header-sub-pill .sub-pill-text-full,
+  #header-sub-pill .sub-pill-text-short {
+    display: none;
+  }
+  #header-sub-pill .sub-pill-dot {
+    display: block;
+    position: absolute;
+    top: 4px;
+    right: 4px;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: currentColor;
   }
 }
 

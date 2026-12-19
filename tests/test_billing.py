@@ -332,6 +332,9 @@ def test_billing_miniapp_ui_wiring_and_zero_emoji():
     # Изолированное подключение и скрытое состояние по умолчанию
     assert 'src="js/billing.js' in index_html
     assert 'id="header-sub-pill" class="header-sub-pill is-inactive" hidden' in index_html
+    assert 'sub-pill-text-short' in index_html
+    assert 'sub-pill-text-full' in index_html
+    assert 'sub-pill-dot' in index_html
     assert 'id="drawer-item-billing" class="drawer-item" data-sec="billing" hidden' in index_html
     assert 'id="sec-billing"' in index_html
     assert 'id="billing-agree-checkbox"' in index_html
@@ -341,12 +344,88 @@ def test_billing_miniapp_ui_wiring_and_zero_emoji():
     assert len(app_js.splitlines()) < 1200
     assert 'billing: "Подписка"' in app_js
 
-    # Адаптивный CSS индикатора и ноль эмодзи
-    assert "@media (max-width: 959px)" in styles_css
-    assert ".header-sub-pill" in styles_css
+    # Компактный однострочный мини-чип (без полноширинной второй строки) и ноль эмодзи
+    css_start = styles_css.index("BILLING / SUBSCRIPTION INDICATOR")
+    billing_css = styles_css[css_start:]
+    assert "#header-sub-pill" in billing_css
+    assert "flex-basis: 100%" not in billing_css
+    assert "flex: 0 0 100%" not in billing_css
+    assert "width: 100%;" not in billing_css.split(".billing-test-badge")[0]
+    assert "@media (min-width: 1100px)" in billing_css
+    assert "@media (max-width: 429px)" in billing_css
+    assert 'pill.setAttribute("title", tooltip)' in billing_js
+    assert 'pill.setAttribute("aria-label", tooltip)' in billing_js
+    assert "formatSubDayMonth" in billing_js
     assert not emoji_re.search(billing_js)
     sec_start = index_html.index('id="sec-billing"')
     sec_end = index_html.index("</section>", sec_start)
     assert not emoji_re.search(index_html[sec_start:sec_end])
-    css_start = styles_css.index("BILLING / SUBSCRIPTION INDICATOR")
-    assert not emoji_re.search(styles_css[css_start:])
+    assert not emoji_re.search(billing_css)
+
+
+@pytest.mark.asyncio
+async def test_billing_info_and_warning_logs_without_secrets(monkeypatch, caplog):
+    import logging
+    from bot.handlers import bot_context
+    from services.billing import create_checkout, process_robokassa_result
+
+    eng = await create_test_pg_engine("billing_logs")
+    orig_engine = bot_context.db_engine
+    bot_context.db_engine = eng
+    monkeypatch.setattr(settings, "ROBOKASSA_MERCHANT_LOGIN", "obwakbot")
+    monkeypatch.setattr(settings, "ROBOKASSA_IS_TEST", True)
+    monkeypatch.setattr(settings, "ROBOKASSA_TEST_PASSWORD_1", "SUPER_SECRET_P1")
+    monkeypatch.setattr(settings, "ROBOKASSA_TEST_PASSWORD_2", "SUPER_SECRET_P2")
+
+    try:
+        await init_db(eng)
+        with caplog.at_level(logging.INFO, logger="services.billing"):
+            chk = await create_checkout(telegram_id=88001, plan_code="plan_1m", source="miniapp", engine=eng)
+            inv_id = chk["inv_id"]
+            assert any("[BILLING] Checkout created:" in r.message and f"inv_id={inv_id}" in r.message for r in caplog.records)
+
+            # amount_mismatch -> WARNING
+            sig_bad_amt = _make_result_sig("100.00", inv_id, "SUPER_SECRET_P2")
+            r_amt = await process_robokassa_result(
+                {"OutSum": "100.00", "InvId": str(inv_id), "SignatureValue": sig_bad_amt},
+                engine=eng,
+            )
+            assert r_amt["ok"] is False
+            assert any(
+                r.levelno == logging.WARNING and "[BILLING] Payment confirmation rejected:" in r.message and "amount_mismatch" in r.message
+                for r in caplog.records
+            )
+
+            # Успешная оплата -> INFO
+            sig_ok = _make_result_sig("169.00", inv_id, "SUPER_SECRET_P2")
+            r_ok = await process_robokassa_result(
+                {"OutSum": "169.00", "InvId": str(inv_id), "SignatureValue": sig_ok},
+                engine=eng,
+                bot=AsyncMock(),
+            )
+            assert r_ok["ok"] is True
+            assert any(
+                r.levelno == logging.INFO and "[BILLING] Payment confirmed:" in r.message and f"inv_id={inv_id}" in r.message
+                for r in caplog.records
+            )
+
+            # Повторный вебхук -> INFO already paid
+            r_dup = await process_robokassa_result(
+                {"OutSum": "169.00", "InvId": str(inv_id), "SignatureValue": sig_ok},
+                engine=eng,
+                bot=AsyncMock(),
+            )
+            assert r_dup["result"] == "already_paid"
+            assert any(
+                r.levelno == logging.INFO and "[BILLING] Duplicate ResultURL ignored (already paid):" in r.message
+                for r in caplog.records
+            )
+
+            joined = "\n".join(r.message for r in caplog.records)
+            assert "SUPER_SECRET_P1" not in joined
+            assert "SUPER_SECRET_P2" not in joined
+            assert sig_ok not in joined
+            assert sig_bad_amt not in joined
+    finally:
+        bot_context.db_engine = orig_engine
+        await dispose_test_pg_engine(eng)

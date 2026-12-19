@@ -200,6 +200,15 @@ async def create_checkout(
         shp_params=shp,
         cfg=cfg,
     )
+    logger.info(
+        "[BILLING] Checkout created: inv_id=%s telegram_id=%s plan=%s amount=%s is_test=%s source=%s",
+        int(payment.id),
+        int(telegram_id),
+        str(plan["code"]),
+        f"{amount_dec:.2f}",
+        is_test,
+        source,
+    )
     return {
         "inv_id": int(payment.id),
         "plan_code": str(plan["code"]),
@@ -333,6 +342,15 @@ async def process_robokassa_result(
     )
     status = tx_res.get("result")
     if status == "paid":
+        logger.info(
+            "[BILLING] Payment confirmed: inv_id=%s telegram_id=%s plan=%s amount=%s is_test=%s expires_at=%s",
+            inv_id,
+            tx_res.get("telegram_id"),
+            tx_res.get("plan_code"),
+            tx_res.get("amount_rub"),
+            tx_res.get("is_test"),
+            tx_res.get("expires_at"),
+        )
         try:
             await notify_subscription_extended(
                 telegram_id=int(tx_res["telegram_id"]),
@@ -344,11 +362,32 @@ async def process_robokassa_result(
             logger.warning("[BILLING] notify_subscription_extended failed for InvId=%s: %s", inv_id, exc)
         return {"ok": True, "inv_id": inv_id, "result": "paid", "status_code": 200}
     if status == "already_paid":
+        logger.info(
+            "[BILLING] Duplicate ResultURL ignored (already paid): inv_id=%s telegram_id=%s",
+            inv_id,
+            tx_res.get("telegram_id"),
+        )
         return {"ok": True, "inv_id": inv_id, "result": "already_paid", "status_code": 200}
     if status == "not_found":
-        logger.warning("[BILLING] Robokassa webhook for unknown InvId=%s", inv_id)
+        logger.warning(
+            "[BILLING] Payment confirmation rejected: reason=%s inv_id=%s out_sum=%s",
+            "not_found",
+            inv_id,
+            raw_out_sum,
+        )
         return {"ok": False, "reason": "not_found", "status_code": 404}
     if status == "amount_mismatch":
-        logger.warning("[BILLING] Robokassa amount mismatch for InvId=%s", inv_id)
+        logger.warning(
+            "[BILLING] Payment confirmation rejected: reason=%s inv_id=%s out_sum=%s",
+            "amount_mismatch",
+            inv_id,
+            raw_out_sum,
+        )
         return {"ok": False, "reason": "amount_mismatch", "status_code": 400}
+    logger.warning(
+        "[BILLING] Payment confirmation rejected: reason=%s inv_id=%s out_sum=%s",
+        str(status or "invalid_state"),
+        inv_id,
+        raw_out_sum,
+    )
     return {"ok": False, "reason": str(status or "invalid_state"), "status_code": 400}
