@@ -34,8 +34,11 @@
   }
 
   async function _billingFetch(path, opts) {
+    if (typeof adminFetch === "function") {
+      return adminFetch(`/billing${path}`, opts || {});
+    }
     const options = opts || {};
-    const url = `${_basePrefix()}/api/admin/billing${path}`;
+    const url = `${_basePrefix()}/api/v1/admin/billing${path}`;
     const headers = Object.assign({}, options.headers || {});
     if (options.body && !headers["Content-Type"]) {
       headers["Content-Type"] = "application/json";

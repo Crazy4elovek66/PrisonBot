@@ -650,8 +650,6 @@ def create_app() -> FastAPI:
             or req_path.endswith("/admin")
             or req_path.startswith("/api/v1/admin")
             or "/api/v1/admin/" in req_path
-            or req_path.startswith("/api/admin")
-            or "/api/admin/" in req_path
         )
         if is_admin_path:
             response.headers.setdefault("X-Frame-Options", "DENY")

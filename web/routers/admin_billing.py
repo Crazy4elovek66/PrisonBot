@@ -1,4 +1,4 @@
-"""Админ-API управления подписками и платежами (/api/admin/billing/*)."""
+"""Админ-API управления подписками и платежами (/api/v1/admin/billing/*)."""
 
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ from web.auth import get_admin_actor, require_admin
 logger = logging.getLogger(__name__)
 
 admin_billing_router = APIRouter(
-    prefix="/api/admin/billing",
+    prefix="/api/v1/admin/billing",
     tags=["admin-billing"],
     dependencies=[Depends(require_admin)],
 )

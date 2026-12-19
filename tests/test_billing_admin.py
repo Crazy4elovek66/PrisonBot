@@ -75,16 +75,35 @@ def test_subscriptions_enforcement_default_stage_off():
     assert get_effective_stage("subscriptions_enforcement") == STAGE_OFF
 
 
+def test_admin_billing_uses_canonical_prefix_and_no_legacy_path():
+    from pathlib import Path
+    from web.admin_routes import admin_router
+    from web.routers.admin_billing import admin_billing_router
+
+    assert admin_billing_router.prefix == f"{admin_router.prefix}/billing"
+    assert admin_billing_router.prefix == "/api/v1/admin/billing"
+
+    root = Path(__file__).resolve().parent.parent
+    router_src = (root / "web" / "routers" / "admin_billing.py").read_text(encoding="utf-8")
+    js_src = (root / "web" / "static" / "admin" / "admin_billing.js").read_text(encoding="utf-8")
+    html_src = (root / "web" / "static" / "admin" / "index.html").read_text(encoding="utf-8")
+
+    assert "/api/admin/billing" not in router_src
+    assert "/api/admin/billing" not in js_src
+    assert "adminFetch(" in js_src
+    assert "admin_billing.js?v=" in html_src
+
+
 @pytest.mark.asyncio
 async def test_admin_billing_requires_auth(billing_admin_env):
     c = billing_admin_env.client
     for method, url, body in [
-        ("GET", "/api/admin/billing/overview", None),
-        ("GET", "/api/admin/billing/subscriptions", None),
-        ("GET", "/api/admin/billing/payments", None),
-        ("POST", "/api/admin/billing/subscriptions/grant", {"telegram_id": 101, "days": 30}),
-        ("POST", "/api/admin/billing/subscriptions/set-expiry", {"telegram_id": 101, "expires_at": "2030-01-01T00:00:00Z"}),
-        ("POST", "/api/admin/billing/subscriptions/revoke", {"telegram_id": 101}),
+        ("GET", "/api/v1/admin/billing/overview", None),
+        ("GET", "/api/v1/admin/billing/subscriptions", None),
+        ("GET", "/api/v1/admin/billing/payments", None),
+        ("POST", "/api/v1/admin/billing/subscriptions/grant", {"telegram_id": 101, "days": 30}),
+        ("POST", "/api/v1/admin/billing/subscriptions/set-expiry", {"telegram_id": 101, "expires_at": "2030-01-01T00:00:00Z"}),
+        ("POST", "/api/v1/admin/billing/subscriptions/revoke", {"telegram_id": 101}),
     ]:
         resp = await c.request(method, url, json=body)
         assert resp.status_code in (401, 403), f"{method} {url} -> {resp.status_code}"
@@ -97,14 +116,14 @@ async def test_admin_grant_stacking_set_expiry_revoke_and_validation(billing_adm
     tg_id = 7001001
 
     # Validation bounds
-    bad_low = await c.post("/api/admin/billing/subscriptions/grant", headers=h, json={"telegram_id": tg_id, "days": 0})
+    bad_low = await c.post("/api/v1/admin/billing/subscriptions/grant", headers=h, json={"telegram_id": tg_id, "days": 0})
     assert bad_low.status_code == 422
-    bad_high = await c.post("/api/admin/billing/subscriptions/grant", headers=h, json={"telegram_id": tg_id, "days": 3651})
+    bad_high = await c.post("/api/v1/admin/billing/subscriptions/grant", headers=h, json={"telegram_id": tg_id, "days": 3651})
     assert bad_high.status_code == 422
 
     with caplog.at_level(logging.INFO):
         r1 = await c.post(
-            "/api/admin/billing/subscriptions/grant",
+            "/api/v1/admin/billing/subscriptions/grant",
             headers=h,
             json={"telegram_id": tg_id, "days": 10, "plan_code": "gift", "reason": "welcome"},
         )
@@ -116,7 +135,7 @@ async def test_admin_grant_stacking_set_expiry_revoke_and_validation(billing_adm
 
         # Stacking on active subscription
         r2 = await c.post(
-            "/api/admin/billing/subscriptions/grant",
+            "/api/v1/admin/billing/subscriptions/grant",
             headers=h,
             json={"telegram_id": tg_id, "days": 20, "plan_code": "promo", "reason": "bonus"},
         )
@@ -129,7 +148,7 @@ async def test_admin_grant_stacking_set_expiry_revoke_and_validation(billing_adm
         # Set future expiry -> active
         future_iso = (datetime.now(timezone.utc) + timedelta(days=45)).replace(microsecond=0).isoformat()
         r3 = await c.post(
-            "/api/admin/billing/subscriptions/set-expiry",
+            "/api/v1/admin/billing/subscriptions/set-expiry",
             headers=h,
             json={"telegram_id": tg_id, "expires_at": future_iso, "plan_code": "manual", "reason": "adjust"},
         )
@@ -139,7 +158,7 @@ async def test_admin_grant_stacking_set_expiry_revoke_and_validation(billing_adm
         # Set past expiry -> expired
         past_iso = (datetime.now(timezone.utc) - timedelta(days=2)).replace(microsecond=0).isoformat()
         r4 = await c.post(
-            "/api/admin/billing/subscriptions/set-expiry",
+            "/api/v1/admin/billing/subscriptions/set-expiry",
             headers=h,
             json={"telegram_id": tg_id, "expires_at": past_iso, "plan_code": "manual", "reason": "expire"},
         )
@@ -148,7 +167,7 @@ async def test_admin_grant_stacking_set_expiry_revoke_and_validation(billing_adm
 
         # Revoke -> canceled
         r5 = await c.post(
-            "/api/admin/billing/subscriptions/revoke",
+            "/api/v1/admin/billing/subscriptions/revoke",
             headers=h,
             json={"telegram_id": tg_id, "reason": "refund"},
         )
@@ -182,12 +201,12 @@ async def test_admin_overview_filters_and_revenue_separation(billing_admin_env):
         ])
         await session.commit()
 
-    await c.post("/api/admin/billing/subscriptions/grant", headers=h, json={"telegram_id": 1001, "days": 30, "plan_code": "plan_1m"})
-    await c.post("/api/admin/billing/subscriptions/grant", headers=h, json={"telegram_id": 1002, "days": 2, "plan_code": "plan_1m"})
+    await c.post("/api/v1/admin/billing/subscriptions/grant", headers=h, json={"telegram_id": 1001, "days": 30, "plan_code": "plan_1m"})
+    await c.post("/api/v1/admin/billing/subscriptions/grant", headers=h, json={"telegram_id": 1002, "days": 2, "plan_code": "plan_1m"})
     past_iso = (datetime.now(timezone.utc) - timedelta(days=5)).replace(microsecond=0).isoformat()
-    await c.post("/api/admin/billing/subscriptions/set-expiry", headers=h, json={"telegram_id": 1003, "expires_at": past_iso})
+    await c.post("/api/v1/admin/billing/subscriptions/set-expiry", headers=h, json={"telegram_id": 1003, "expires_at": past_iso})
 
-    ov = await c.get("/api/admin/billing/overview", headers=h)
+    ov = await c.get("/api/v1/admin/billing/overview", headers=h)
     assert ov.status_code == 200
     data = ov.json()
     assert data["active_count"] == 2
@@ -199,18 +218,18 @@ async def test_admin_overview_filters_and_revenue_separation(billing_admin_env):
     assert data["pending_count"] == 1
     assert data["flags"]["subscriptions_enforcement"] == "off"
 
-    assert (await c.get("/api/admin/billing/subscriptions?status=active", headers=h)).json()["total"] == 2
-    assert (await c.get("/api/admin/billing/subscriptions?status=expiring", headers=h)).json()["total"] == 1
-    assert (await c.get("/api/admin/billing/subscriptions?status=expired", headers=h)).json()["total"] == 1
-    assert (await c.get("/api/admin/billing/subscriptions?status=none", headers=h)).json()["total"] == 1
-    search_res = (await c.get("/api/admin/billing/subscriptions?search=1002", headers=h)).json()
+    assert (await c.get("/api/v1/admin/billing/subscriptions?status=active", headers=h)).json()["total"] == 2
+    assert (await c.get("/api/v1/admin/billing/subscriptions?status=expiring", headers=h)).json()["total"] == 1
+    assert (await c.get("/api/v1/admin/billing/subscriptions?status=expired", headers=h)).json()["total"] == 1
+    assert (await c.get("/api/v1/admin/billing/subscriptions?status=none", headers=h)).json()["total"] == 1
+    search_res = (await c.get("/api/v1/admin/billing/subscriptions?search=1002", headers=h)).json()
     assert search_res["total"] == 1
     assert search_res["items"][0]["telegram_id"] == 1002
 
-    pay_live = (await c.get("/api/admin/billing/payments?mode=live&status=paid", headers=h)).json()
+    pay_live = (await c.get("/api/v1/admin/billing/payments?mode=live&status=paid", headers=h)).json()
     assert pay_live["total"] == 1
     assert pay_live["items"][0]["amount_rub"] == "299.00"
-    pay_test = (await c.get("/api/admin/billing/payments?mode=test&status=paid", headers=h)).json()
+    pay_test = (await c.get("/api/v1/admin/billing/payments?mode=test&status=paid", headers=h)).json()
     assert pay_test["total"] == 1
     assert pay_test["items"][0]["is_test"] is True
 
@@ -274,7 +293,7 @@ async def test_enforcement_off_vs_beta_on_and_audit_cycle(billing_admin_env):
 
     # 3. Grant subscription via admin API -> access instantly restored & pause cleared
     r_grant = await c.post(
-        "/api/admin/billing/subscriptions/grant",
+        "/api/v1/admin/billing/subscriptions/grant",
         headers=h,
         json={"telegram_id": tg_id, "days": 30, "plan_code": "manual"},
     )
