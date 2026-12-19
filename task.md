@@ -1,138 +1,88 @@
-# ТЕХНИЧЕСКОЕ ЗАДАНИЕ: СПРИНТ 2.7 - СКРЫТАЯ ПУБЛИЧНАЯ ВИТРИНА, ОФЕРТА И ПОЛИТИКА ПДН ДЛЯ МОДЕРАЦИИ ROBOKASSA
+# ТЕХНИЧЕСКОЕ ЗАДАНИЕ: СПРИНТ 2.7.1 - ЗАМЕНА ТЕЛЕФОНА НА ПОДДЕРЖКУ В TELEGRAM И ПОДКЛЮЧЕНИЕ FAVICON НА ВИТРИНЕ /OBWAK
 
-Ты выступаешь в роли Senior Python / FastAPI / Frontend Systems Engineer. Твоя задача - реализовать на домене `zvezdoed.space` изолированный публичный контур витрины и юридических документов для прохождения модерации Robokassa (самозанятый, НПД 4%, «Оказание услуг») так, чтобы текущие пользователи Mini App и Telegram-бота вообще не видели изменений до завершения модерации и включения боевой оплаты.
+Ты выступаешь в роли Senior Python / FastAPI / Frontend Systems Engineer. Твоя задача - внести точечные правки в публичную витрину `/obwak` перед отправкой ресурса на модерацию Robokassa: полностью убрать личный номер телефона из кода и отображаемых страниц, добавить контакт поддержки в Telegram (`@wick_mode`) и подключить иконку вкладки `web/static/favicon.ico` на всех страницах `/obwak*`.
 
 ---
 
 ## 1. ЦЕЛЬ И БИЗНЕС-ТРЕБОВАНИЯ
 
-- **Цель:** развернуть готовый к проверке модератором Robokassa публичный ресурс по адресу `https://zvezdoed.space/obwak` со всеми обязательными разделами: описание сервиса, реальная тарифная сетка в рублях, способы оплаты (СБП и банковские карты), порядок активации и возврата средств, Публичная оферта, Политика обработки персональных данных (152-ФЗ), страницы возврата (`Success` / `Fail`) и реквизиты исполнителя в подвале.
-- **Утвержденная тарифная сетка (полный доступ ко всем функциям сервиса):**
-  - **1 месяц** - `169 ₽` (`169 ₽/мес`, базовый тариф)
-  - **3 месяца** - `449 ₽` (`150 ₽/мес`, экономия `58 ₽` / `-11%`)
-  - **6 месяцев** - `799 ₽` (`133 ₽/мес`, экономия `215 ₽` / `-21%`, отметка «Популярный»)
-  - **12 месяцев** - `1 490 ₽` (`124 ₽/мес`, экономия `538 ₽` / `-27%`, отметка «Макс. выгода»)
-- **Требования скрытности (Stealth Deployment):**
-  - На всех страницах `/obwak*` обязательно добавить `<meta name="robots" content="noindex, nofollow">`.
-  - Запрещено добавлять любые ссылки на `/obwak*` в Mini App (`web/static/app.js`, `web/static/index.html`), Telegram-бот (`bot/handlers.py`) и админ-панель.
-  - Зарегистрировать в `core/feature_flags.py` флаг `subscriptions_billing` со стадией по умолчанию `beta` (подготовка к Шагу 3, текущие пользователи ничего не видят).
-- **Требования модерации Robokassa:**
-  - Все формулировки на витрине и в документах должны быть строго нейтральными и юридически корректными: **веб-сервис автоматизации рутинных действий, аналитики и Telegram-уведомлений «Общак Бот» (доступ к программному обеспечению по подписке)**. Запрещены слова про взлом, обход ограничений или упоминание сторонних товарных знаков в качестве официального партнера.
-  - ФИО исполнителя **не хардкодить** в Git-репозитории - читать из `.env` (`LEGAL_EXECUTOR_NAME`).
-  - Реквизиты по умолчанию из шаблона Robokassa: ИНН `344208863705`, телефон `+7 961 677-43-04`, e-mail `obwakbot@gmail.com`, адрес ресурса `https://zvezdoed.space/obwak`.
+- **Удаление личного телефона:**
+  - Убрать захардкоженный номер `+7 961 677-43-04` из `core/config.py`, `.env.example`, шаблонов и тестов.
+  - Переменная `LEGAL_CONTACT_PHONE` должна остаться опциональной со значением по умолчанию `""` (пустая строка). Если она пустая - строка «Телефон» на страницах `/obwak`, `/obwak/offer`, `/obwak/privacy` и `/obwak/billing/*` **не рендерится вообще** (никаких пустых строк и двоеточий).
+- **Добавление контакта поддержки в Telegram:**
+  - Добавить настройку `LEGAL_SUPPORT_TELEGRAM` со значением по умолчанию `"@wick_mode"`.
+  - В подвале витрины (`/obwak`), в реквизитах Оферты (`/obwak/offer`), в контактах Политики ПДн (`/obwak/privacy`) и в блоке поддержки на `/obwak/billing/fail` отображать кликабельную ссылку на поддержку в Telegram (`https://t.me/wick_mode`, текст `@wick_mode`, с `target="_blank" rel="noopener noreferrer"`).
+- **Подключение иконки вкладки (`favicon.ico`):**
+  - Отдавать существующий файл `web/static/favicon.ico` по маршруту `GET /obwak/assets/favicon.ico` (чтобы браузер стабильно загружал иконку через уже настроенный в Nginx блок `location ^~ /obwak` без зависимости от корня `/`).
+  - Прописать `<link rel="icon" href="/obwak/assets/favicon.ico" type="image/x-icon">` в `<head>` всех HTML-шаблонов витрины.
 - **Жесткие ограничения:**
-  - **Не трогать** `web/static/app.js` и каталог `storage/`.
-  - **Ноль эмодзи** на страницах витрины, оферты, политики и в админ-панели (использовать чистую типографику и встроенные SVG-иконки).
-  - В `RELEASE_NOTES.md` (`<!-- bump: patch -->`) строго запрещены слова: `"админ"`, `"admin"`, `"statusguard"`, `"мысль"`, `"cookie"`, `"телеметр"`, `"кэш"`, `"реестр"`, `"лог"`.
+  - **Не трогать** `web/static/app.js`, `storage/` и существующую бизнес-логику бота/Mini App.
+  - **Ноль эмодзи** на всех страницах `/obwak*` и в админке.
+  - В `RELEASE_NOTES.md` (`<!-- bump: patch -->`) запрещены слова: `"админ"`, `"admin"`, `"statusguard"`, `"мысль"`, `"cookie"`, `"телеметр"`, `"кэш"`, `"реестр"`, `"лог"`.
 
 ---
 
 ## 2. КОНФИГУРАЦИЯ
 
-- Изменяемые и новые файлы:
-  - `core/config.py` и `.env.example` (настройки `LEGAL_EXECUTOR_NAME`, `LEGAL_EXECUTOR_INN`, `LEGAL_CONTACT_PHONE`, `LEGAL_CONTACT_EMAIL`, `LEGAL_CITY`, `PUBLIC_STOREFRONT_URL`, а также константа `BILLING_PLANS` с утвержденной сеткой `169 / 449 / 799 / 1490`)
-  - `core/feature_flags.py` (добавить флаг `subscriptions_billing` в `FEATURE_REGISTRY` со стадией по умолчанию `"beta"`)
-  - `web/routers/storefront.py` (новый публичный роутер FastAPI без `verify_admin`: `/obwak`, `/obwak/offer`, `/obwak/privacy`, `/obwak/billing/success`, `/obwak/billing/fail`)
-  - `web/app.py` (подключение `storefront_router` напрямую к FastAPI `app`, без авторизации)
-  - `web/templates/storefront/` (или `web/static/storefront/` + рендер HTML из Python/Jinja2):
-    - `index.html` (главная витрина `/obwak`)
-    - `offer.html` (Публичная оферта `/obwak/offer`)
-    - `privacy.html` (Политика обработки персональных данных `/obwak/privacy`)
-    - `payment_result.html` (страницы `/obwak/billing/success` и `/obwak/billing/fail`)
-    - `web/static/storefront/storefront.css` (единый темный стиль в палитре проекта «Бетон и Медь», адаптив под десктоп и мобильные, без внешних CDN-зависимостей)
-  - Тесты: `tests/test_storefront.py`
-  - `RELEASE_NOTES.md` (`<!-- bump: patch -->`, нейтральный текст без запрещенных слов)
+- Изменяемые файлы:
+  - `core/config.py` (`LEGAL_CONTACT_PHONE: str = ""`, новая переменная `LEGAL_SUPPORT_TELEGRAM: str = "@wick_mode"`)
+  - `.env.example` (очистить дефолтный телефон `LEGAL_CONTACT_PHONE=`, добавить `LEGAL_SUPPORT_TELEGRAM=@wick_mode`)
+  - `web/routers/storefront.py` (новый маршрут `GET /obwak/assets/favicon.ico`, условный рендер телефона и рендер ссылки на Telegram-поддержку в `_get_legal_context()`)
+  - `web/templates/storefront/index.html`
+  - `web/templates/storefront/offer.html`
+  - `web/templates/storefront/privacy.html`
+  - `web/templates/storefront/payment_result.html`
+  - `tests/test_storefront.py` (обновить проверки контактов и добавить тест `favicon.ico`)
+  - `RELEASE_NOTES.md` (`<!-- bump: patch -->`)
 
 ---
 
 ## 3. ЛОГИКА / АРХИТЕКТУРА
 
-### 3.1. Конфигурация реквизитов и тарифной сетки (`core/config.py`, `.env.example`)
+### 3.1. Конфигурация контактов (`core/config.py`, `.env.example`)
 
-1. Добавить в `Settings` (`core/config.py`) и `.env.example`:
-   - `LEGAL_EXECUTOR_NAME: str = ""` (в `.env` на сервере задается полное ФИО со статусом плательщика НПД, например `"Иванов Иван Иванович (самозанятый, плательщик НПД)"`; если пусто - отображать fallback `"Самозанятый (плательщик НПД)"`).
-   - `LEGAL_EXECUTOR_INN: str = "344208863705"`
-   - `LEGAL_CONTACT_PHONE: str = "+7 961 677-43-04"`
-   - `LEGAL_CONTACT_EMAIL: str = "obwakbot@gmail.com"`
-   - `LEGAL_CITY: str = ""`
-   - `PUBLIC_STOREFRONT_URL: str = "https://zvezdoed.space/obwak"`
-2. Добавить каноническую структуру `BILLING_PLANS` в `core/config.py` (будет переиспользоваться на Шаге 3 в бэкенде Robokassa):
-   ```python
-   BILLING_PLANS = (
-       {"code": "plan_1m", "title": "1 месяц", "months": 1, "days": 30, "price_rub": 169, "per_month_rub": 169, "savings_rub": 0, "discount_pct": 0, "badge": ""},
-       {"code": "plan_3m", "title": "3 месяца", "months": 3, "days": 90, "price_rub": 449, "per_month_rub": 150, "savings_rub": 58, "discount_pct": 11, "badge": ""},
-       {"code": "plan_6m", "title": "6 месяцев", "months": 6, "days": 180, "price_rub": 799, "per_month_rub": 133, "savings_rub": 215, "discount_pct": 21, "badge": "Популярный"},
-       {"code": "plan_12m", "title": "12 месяцев", "months": 12, "days": 365, "price_rub": 1490, "per_month_rub": 124, "savings_rub": 538, "discount_pct": 27, "badge": "Макс. выгода"},
-   )
+1. В `Settings` (`core/config.py`):
+   - Изменить `LEGAL_CONTACT_PHONE: str = ""` (убрать `+7 961 677-43-04` из кода полностью).
+   - Добавить `LEGAL_SUPPORT_TELEGRAM: str = "@wick_mode"`.
+2. В `.env.example`:
+   - Заменить строку `LEGAL_CONTACT_PHONE=...` на пустую `LEGAL_CONTACT_PHONE=`.
+   - Добавить `LEGAL_SUPPORT_TELEGRAM=@wick_mode`.
+
+### 3.2. Безопасный рендер контактов и раздача `favicon.ico` (`web/routers/storefront.py`)
+
+1. **Утилита нормализации Telegram-контакта:**
+   - Из `settings.LEGAL_SUPPORT_TELEGRAM` (если не пусто) убирать пробелы и ведущий `@` для формирования URL `https://t.me/<handle>`, а для отображения использовать `@<handle>` (с обязательным HTML-экранированием через `_esc()`).
+   - Если `settings.LEGAL_CONTACT_PHONE.strip()` не пусто - формировать готовый HTML-фрагмент строки телефона (для футера и карточек реквизитов). Если пусто - передавать пустую строку `""`, чтобы блок телефона полностью отсутствовал в DOM.
+   - Аналогично для `LEGAL_SUPPORT_TELEGRAM`: если задано - рендерить строку «Поддержка в Telegram: `<a href="https://t.me/wick_mode" target="_blank" rel="noopener noreferrer">@wick_mode</a>`» в подвале, в разделе «5. Реквизиты Исполнителя» Оферты и в разделе «6. Контакты Оператора» Политики ПДн.
+2. **Маршрут иконки `GET /obwak/assets/favicon.ico`:**
+   - Добавить публичный `GET /obwak/assets/favicon.ico` в `storefront_router`, возвращающий `FileResponse` для `web/static/favicon.ico` с `media_type="image/x-icon"` и заголовком `Cache-Control: public, max-age=86400`.
+   - Проверить корректное разрешение пути относительно корня проекта (аналогично тому, как резолвится `storefront.css`), чтобы маршрут не зависел от текущей рабочей директории.
+
+### 3.3. Обновление шаблонов (`web/templates/storefront/*.html`)
+
+1. Во все 4 шаблона (`index.html`, `offer.html`, `privacy.html`, `payment_result.html`) внутри `<head>` добавить:
+   ```html
+   <link rel="icon" href="/obwak/assets/favicon.ico" type="image/x-icon">
    ```
-
-### 3.2. Публичный роутер витрины (`web/routers/storefront.py`, `web/app.py`)
-
-1. Зарегистрировать публичные `GET`-эндпоинты (без `verify_admin`, `Cache-Control: no-cache`, с `Content-Type: text/html; charset=utf-8`):
-   - `GET /obwak` - главная витрина с описанием сервиса, 4 тарифами, условиями оплаты/активации/возврата и подвалом с реквизитами.
-   - `GET /obwak/offer` - страница Публичной оферты.
-   - `GET /obwak/privacy` - страница Политики обработки персональных данных.
-   - `GET /obwak/billing/success` - страница успешной оплаты (поддерживает query-параметры Robokassa `InvId`, `OutSum`, экранирует их, показывает подтверждение и кнопку перехода в Telegram-бота).
-   - `GET /obwak/billing/fail` - страница неуспешной/отмененной оплаты (кнопки «Выбрать тариф снова» -> `/obwak` и «Написать в поддержку» -> `mailto:obwakbot@gmail.com`).
-2. Подключить `storefront_router` в `web/app.py`. Статику `/static/storefront/storefront.css` отдавать через существующий mount `/static` (и убедиться, что пути к CSS корректно резолвятся при проксировании Nginx как с префиксом `/prison`, так и напрямую с `/obwak`: оптимально встроить компактный CSS или отдавать его по `/obwak/assets/storefront.css`, чтобы страница `/obwak` гарантированно загружала стили при одном правиле `location ^~ /obwak` в Nginx без зависимости от `/prison/static`).
-
-### 3.3. Содержание страниц (требования модерации Robokassa)
-
-1. **Главная витрина (`/obwak`):**
-   - `<meta name="robots" content="noindex, nofollow">` в `<head>`.
-   - **Шапка:** название «Общак Бот», навигация по якорям (`Возможности`, `Тарифы`, `Оплата и возврат`) и прямые ссылки на `Оферту` (`/obwak/offer`) и `Политику ПДн` (`/obwak/privacy`).
-   - **Hero-блок:** четкое описание продукта - «Общак Бот - веб-сервис автоматизации рутинных действий, аналитики и Telegram-уведомлений. Полный доступ ко всем модулям сервиса 24/7 по подписке».
-   - **Блок возможностей (4-6 карточек):**
-     - Автоматизация регулярных задач и расписаний 24/7.
-     - Единый веб-интерфейс и панель управления в Telegram Mini App.
-     - Аналитика активности, статистика и лента событий в реальном времени.
-     - Мгновенные уведомления в Telegram и настройка персональных фильтров.
-   - **Блок тарифов (4 карточки из `BILLING_PLANS`):**
-     - Для каждой карточки: название периода, цена в рублях (`169 ₽`, `449 ₽`, `799 ₽`, `1 490 ₽`), пересчет на месяц, бейдж выгоды, список «Полный доступ ко всем функциям на N мес.» и кнопка «Оформить подписку».
-     - При клике на «Оформить подписку» открывается аккуратное модальное окно оформления заказа (чистый ванильный JS прямо в шаблоне, без тяжелых библиотек): отображает выбранный тариф и итоговую сумму, поле для ввода Telegram ID или `@username`, обязательный чекбокс «Я принимаю условия Публичной оферты и Политики обработки персональных данных» (со ссылками) и кнопку подтверждения (до подключения боевого API Robokassa на Шаге 3 - понятный переход/инструкция подключения через Telegram-бота с указанием выбранного тарифа, без битых ссылок и 404/500 ошибок).
-   - **Блок «Порядок оплаты, активации и возврата»:**
-     - Безналичная оплата в рублях РФ через платежный сервис Robokassa (СБП и банковские карты МИР, Visa, MasterCard).
-     - Автоматическая активация подписки сразу после подтверждения оплаты (обычно до 1 минуты).
-     - Электронный чек формируется и направляется покупателю в соответствии с 422-ФЗ (НПД).
-     - Порядок отказа и возврата: заказчик вправе отказаться от услуги и запросить возврат за неиспользованный период по e-mail `obwakbot@gmail.com` с указанием номера заказа/даты оплаты; рассмотрение и возврат на исходный способ оплаты в срок до 10 рабочих дней.
-   - **Подвал (Footer, общий для всех страниц `/obwak*`):**
-     - Наименование исполнителя (`LEGAL_EXECUTOR_NAME` или fallback «Самозанятый (плательщик НПД)»), `ИНН: 344208863705`, телефон `+7 961 677-43-04`, e-mail `obwakbot@gmail.com`.
-     - Прямые ссылки: «Публичная оферта» (`/obwak/offer`), «Политика конфиденциальности» (`/obwak/privacy`).
-2. **Публичная оферта (`/obwak/offer`):**
-   - Основана на официальном шаблоне Robokassa «Оказание услуг» (`oferta_344208863705.docx`):
-     - Исправить опечатку шаблона: `"оказываемых Заказчиком"` -> `"оказываемых Заказчику"`.
-     - Убрать пустую строку `ОГРН/ОГРНИП` (для самозанятых не применяется).
-     - В раздел «Предмет Договора» добавить конкретику: оказание услуг по предоставлению платного доступа к веб-сервису автоматизации и аналитики «Общак Бот» (`https://zvezdoed.space/obwak`) на выбранный период подписки (`1`, `3`, `6` или `12` месяцев); активация доступа происходит автоматически после поступления оплаты.
-     - В раздел «Цена и порядок расчетов» добавить: оплата производится в рублях РФ через платежный сервис Robokassa (банковские карты, СБП); фискальный чек формируется в порядке 422-ФЗ; возврат за неиспользованный период осуществляется по заявлению на `obwakbot@gmail.com` на исходные реквизиты в срок до 10 рабочих дней.
-     - В разделе «Реквизиты Исполнителя» подставлять `LEGAL_EXECUTOR_NAME`, `LEGAL_EXECUTOR_INN`, `LEGAL_CONTACT_PHONE`, `LEGAL_CONTACT_EMAIL`.
-3. **Политика обработки персональных данных (`/obwak/privacy`):**
-   - Компактный, грамотный документ по 152-ФЗ: оператор (`LEGAL_EXECUTOR_NAME`, ИНН `344208863705`), состав обрабатываемых данных (Telegram ID, username, e-mail для направления чека и поддержки, технические данные соединения), цели обработки (оказание услуг, выдача чеков, техподдержка), меры защиты, порядок отзыва согласия и удаления данных по запросу на `obwakbot@gmail.com`.
-
-### 3.4. Фича-флаг биллинга (`core/feature_flags.py`)
-
-- Добавить в `FEATURE_REGISTRY` запись `subscriptions_billing`:
-  - `label`: `"Подписки и оплата"`
-  - `description`: `"Отображение тарифов и оплаты подписки в интерфейсе Mini App"`
-  - `default_stage`: `"beta"`
+2. Заменить жесткую разметку строки «Телефон: ...» на условный плейсхолдер из контекста и добавить плейсхолдер ссылки на поддержку в Telegram (`@wick_mode`).
+3. На странице неуспешной оплаты (`/obwak/billing/fail` в `payment_result.html`) убедиться, что пользователь может обратиться в поддержку как на `obwakbot@gmail.com`, так и в Telegram `@wick_mode`.
 
 ---
 
 ## 4. ТЕСТИРОВАНИЕ
 
-Создать `tests/test_storefront.py` и проверить:
+Обновить `tests/test_storefront.py` и проверить:
 
-1. **Доступность всех публичных маршрутов без авторизации (HTTP 200):**
-   - `GET /obwak`, `GET /obwak/offer`, `GET /obwak/privacy`, `GET /obwak/billing/success`, `GET /obwak/billing/fail`, `GET /obwak/assets/storefront.css`.
-2. **Скрытность и SEO-защита:**
-   - На всех HTML-страницах `/obwak*` присутствует `<meta name="robots" content="noindex, nofollow">`.
-3. **Тарифы и реквизиты:**
-   - На `/obwak` отображаются все 4 цены (`169`, `449`, `799`, `1 490`), ИНН `344208863705`, e-mail `obwakbot@gmail.com`, телефон `+7 961 677-43-04` и ссылки на `/obwak/offer` и `/obwak/privacy`.
-   - При подмене `settings.LEGAL_EXECUTOR_NAME` через `monkeypatch` новое ФИО корректно рендерится на `/obwak`, `/obwak/offer` и `/obwak/privacy` с HTML-экранированием (защита от XSS).
-   - На `/obwak/offer` отсутствует опечатка `"оказываемых Заказчиком"` и отсутствует пустой `ОГРН/ОГРНИП`.
-   - На `/obwak/billing/success?InvId=<script>alert(1)</script>` параметр безопасно экранируется.
-4. **Фича-флаг и отсутствие регрессий:**
-   - `subscriptions_billing` зарегистрирован в `core/feature_flags.py` со стадией `beta` по умолчанию (обычному пользователю не виден).
-   - На страницах витрины и в админке ноль эмодзи.
+1. **Отсутствие личного телефона по умолчанию:**
+   - При дефолтных настройках на `/obwak`, `/obwak/offer` и `/obwak/privacy` **не встречаются** строка `961 677-43-04` и слово `Телефон:`.
+   - При подмене `settings.LEGAL_CONTACT_PHONE` через `monkeypatch` строка телефона корректно появляется и HTML-экранируется.
+2. **Наличие контакта поддержки в Telegram:**
+   - На `/obwak`, `/obwak/offer` и `/obwak/privacy` присутствуют `@wick_mode` и ссылка `https://t.me/wick_mode`.
+   - При подмене `settings.LEGAL_SUPPORT_TELEGRAM` на значение со спецсимволами выполняется HTML-экранирование.
+3. **Доступность и подключение `favicon.ico`:**
+   - `GET /obwak/assets/favicon.ico` возвращает HTTP `200`, непустое тело и `content-type` `image/x-icon` (или `image/vnd.microsoft.icon`).
+   - Все 4 страницы (`/obwak`, `/obwak/offer`, `/obwak/privacy`, `/obwak/billing/success`, `/obwak/billing/fail`) содержат `<link rel="icon" href="/obwak/assets/favicon.ico"`.
+4. **Регрессии:**
    - `test_release_notes_neutral_and_admin_zero_emoji` зеленый.
    - Полный параллельный прогон `python -m pytest -n auto -q tests/` зеленый (`0 failed, 0 skipped`).
 
@@ -140,12 +90,11 @@
 
 ## 5. ПОРЯДОК РЕАЛИЗАЦИИ ДЛЯ АГЕНТА
 
-- [ ] Изучить `web/app.py`, `core/config.py`, `core/feature_flags.py` и `.env.example`.
-- [ ] Добавить настройки `LEGAL_*`, `PUBLIC_STOREFRONT_URL` и `BILLING_PLANS` в `core/config.py` и `.env.example`.
-- [ ] Зарегистрировать флаг `subscriptions_billing` (`default_stage="beta"`) в `core/feature_flags.py`.
-- [ ] Реализовать `web/routers/storefront.py`, шаблоны витрины/оферты/политики/результатов оплаты и стили `web/static/storefront/storefront.css` (с отдачей CSS по `/obwak/assets/storefront.css`, строгий `noindex, nofollow`, ноль эмодзи).
-- [ ] Подключить `storefront_router` в `web/app.py` без требования `verify_admin`.
-- [ ] Написать `tests/test_storefront.py` и обновить `RELEASE_NOTES.md` (`<!-- bump: patch -->`, нейтральный текст без запрещенных слов).
+- [ ] Изучить `core/config.py`, `.env.example`, `web/routers/storefront.py`, `web/templates/storefront/*.html` и `tests/test_storefront.py`.
+- [ ] Убрать дефолтный номер `+7 961 677-43-04` из `core/config.py` и `.env.example`, добавить `LEGAL_SUPPORT_TELEGRAM: str = "@wick_mode"`.
+- [ ] Обновить `web/routers/storefront.py`: добавить `GET /obwak/assets/favicon.ico`, условный рендер телефона и рендер ссылки на Telegram-поддержку с HTML-экранированием.
+- [ ] Обновить все шаблоны в `web/templates/storefront/`: добавить `<link rel="icon" href="/obwak/assets/favicon.ico" type="image/x-icon">`, убрать жесткий вывод телефона, вывести `@wick_mode`.
+- [ ] Обновить `tests/test_storefront.py` и `RELEASE_NOTES.md` (`<!-- bump: patch -->`, нейтральный текст без запрещенных слов).
 - [ ] Запустить проверки и полный прогон:
 
 ```bash
@@ -154,4 +103,4 @@ python -m pytest tests/test_storefront.py tests/test_admin_panel.py tests/test_v
 python -m pytest -n auto -q tests/
 ```
 
-- [ ] Очистить временные кэши (`.pytest_cache`, `__pycache__`), проверить `git status -s` (`web/static/app.js` и `storage/` не затронуты) и выдать финальный отчет строго по формату Verification Receipt из `AGENTS.md` (дополнительно привести готовый сниппет `location ^~ /obwak` для Nginx на VPS).
+- [ ] Очистить временные кэши (`.pytest_cache`, `__pycache__`), проверить `git status -s` (`web/static/app.js` и `storage/` не затронуты) и выдать финальный отчет строго по формату Verification Receipt из `AGENTS.md`.
