@@ -3,10 +3,11 @@
 
   const CHECKOUT_POLL_MS = 15000;
   const CHECKOUT_WATCH_WINDOW_MS = 3 * 60 * 1000;
-  const NORMAL_POLL_MS = 5 * 60 * 1000;
+  const NORMAL_POLL_MS = 60 * 1000;
   const FOCUS_DEBOUNCE_MS = 5000;
 
   let _billingState = null;
+  let _isSubscriptionBlocked = false;
   let _selectedPlanCode = null;
   let _checkoutInFlight = false;
   let _awaitingPaymentUntil = 0;
@@ -140,6 +141,48 @@
       btn.textContent = "Оплатить";
     }
     btn.disabled = !plan || !(cb && cb.checked);
+  }
+
+  function _notifySubscriptionRequired() {
+    const msg = "Требуется активная подписка";
+    if (typeof showToast === "function") {
+      showToast(msg, "warning");
+    } else {
+      _showNotice(msg, "error");
+    }
+    if (typeof switchSection === "function") {
+      switchSection("billing");
+    }
+  }
+
+  function syncBotToggleWithSubscription(blocked) {
+    _isSubscriptionBlocked = Boolean(blocked);
+    const sw = document.getElementById("hud-master-switch");
+    const masterText = document.getElementById("hud-master-text");
+    const wrap = sw ? sw.closest(".hud-master-toggle") : document.querySelector(".hud-master-toggle");
+    if (wrap) {
+      wrap.classList.toggle("is-sub-locked", _isSubscriptionBlocked);
+    }
+    if (_isSubscriptionBlocked) {
+      if (sw) sw.checked = false;
+      if (masterText) masterText.textContent = "БОТ: ВЫКЛ";
+    }
+  }
+
+  function _guardMasterToggleEvent(event) {
+    if (!_isSubscriptionBlocked) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (typeof event.stopImmediatePropagation === "function") {
+      event.stopImmediatePropagation();
+    }
+    const sw = document.getElementById("hud-master-switch");
+    const masterText = document.getElementById("hud-master-text");
+    if (sw) sw.checked = false;
+    if (masterText) masterText.textContent = "БОТ: ВЫКЛ";
+    if (event.type === "click") {
+      _notifySubscriptionRequired();
+    }
   }
 
   function renderHeaderPill(data) {
@@ -303,6 +346,9 @@
       const prevActive = _baselineIsActive;
 
       _billingState = data;
+      const subForLock = (data && data.subscription) || {};
+      const blocked = Boolean(data && data.enforcement_enabled && !subForLock.is_active);
+      syncBotToggleWithSubscription(blocked);
       renderHeaderPill(data);
       if (data && data.billing_enabled) {
         renderBillingSection(data);
@@ -381,6 +427,16 @@
           switchSection("billing");
         }
       });
+    }
+
+    const masterSwitch = document.getElementById("hud-master-switch");
+    const masterWrap = masterSwitch ? masterSwitch.closest(".hud-master-toggle") : document.querySelector(".hud-master-toggle");
+    if (masterSwitch) {
+      masterSwitch.addEventListener("click", _guardMasterToggleEvent, true);
+      masterSwitch.addEventListener("change", _guardMasterToggleEvent, true);
+    }
+    if (masterWrap) {
+      masterWrap.addEventListener("click", _guardMasterToggleEvent, true);
     }
 
     const cb = document.getElementById("billing-agree-checkbox");

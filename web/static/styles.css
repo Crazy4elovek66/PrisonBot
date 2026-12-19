@@ -7735,10 +7735,22 @@ input[type="search"].btn {
 /* Узкие экраны: аккуратная квадратная иконка-кнопка со щитом и цветной точкой */
 @media (max-width: 429px) {
   #header-sub-pill {
+    position: relative;
     width: 30px;
+    min-width: 30px;
+    max-width: 30px;
     height: 30px;
+    min-height: 30px;
     padding: 0;
+    gap: 0;
     border-radius: 9px;
+    flex: 0 0 30px;
+  }
+  #header-sub-pill .sub-pill-icon {
+    width: 14px;
+    height: 14px;
+    flex: 0 0 14px;
+    display: block;
   }
   #header-sub-pill .sub-pill-text-full,
   #header-sub-pill .sub-pill-text-short {
@@ -7747,13 +7759,18 @@ input[type="search"].btn {
   #header-sub-pill .sub-pill-dot {
     display: block;
     position: absolute;
-    top: 4px;
-    right: 4px;
+    top: 3px;
+    right: 3px;
     width: 6px;
     height: 6px;
     border-radius: 50%;
     background: currentColor;
+    box-shadow: 0 0 0 1.5px var(--bg-card, #0f141c);
   }
+}
+
+.hud-master-toggle.is-sub-locked {
+  opacity: 0.72;
 }
 
 .billing-test-badge {

@@ -137,6 +137,7 @@ async def pause_account_for_paid_subscription(
     db_engine: Optional[AsyncEngine] = None,
     lifecycle_manager: Optional[Any] = None,
     bot: Optional[Any] = None,
+    send_notification: bool = True,
 ) -> bool:
     """Безопасно ставит аккаунт на паузу без удаления сессий/настроек и шлет однократное уведомление."""
     acc_id = int(account_id)
@@ -183,7 +184,7 @@ async def pause_account_for_paid_subscription(
         pass
 
     _paused_for_paid_sub_account_ids.add(acc_id)
-    if telegram_id and int(telegram_id) > 0:
+    if send_notification and telegram_id and int(telegram_id) > 0:
         await _send_subscription_expired_notification(int(telegram_id), bot=bot)
 
     logger.info(
@@ -193,6 +194,66 @@ async def pause_account_for_paid_subscription(
         changed,
     )
     return changed
+
+
+async def pause_user_accounts_for_subscription(
+    telegram_id: int,
+    *,
+    db_engine: Optional[AsyncEngine] = None,
+    lifecycle_manager: Optional[Any] = None,
+    bot: Optional[Any] = None,
+    notify: bool = True,
+) -> int:
+    """
+    Единая функция мгновенной паузы всех активных аккаунтов пользователя по telegram_id,
+    если для них включен флаг subscriptions_enforcement (с учетом owner_username и tg_id).
+    Возвращает число реально остановленных аккаунтов.
+    """
+    tg_id = int(telegram_id or 0)
+    if tg_id <= 0:
+        return 0
+    eng = db_engine or get_engine()
+    await load_feature_flags_config(eng)
+    if get_effective_stage("subscriptions_enforcement") == "off":
+        return 0
+
+    async with get_session(eng) as session:
+        active_accs = (
+            await session.execute(
+                select(Account).where(
+                    Account.owner_tg_id == tg_id,
+                    Account.status == "active",
+                )
+            )
+        ).scalars().all()
+
+    paused_count = 0
+    for acc in active_accs:
+        tg_username = getattr(acc, "owner_username", None)
+        if not is_feature_enabled(
+            "subscriptions_enforcement",
+            tg_username=tg_username,
+            tg_id=tg_id,
+        ):
+            continue
+        allowed, _reason = await check_user_subscription_allowed(
+            tg_id,
+            tg_username=tg_username,
+            engine=eng,
+        )
+        if allowed:
+            continue
+        did_pause = await pause_account_for_paid_subscription(
+            int(acc.id),
+            tg_id,
+            db_engine=eng,
+            lifecycle_manager=lifecycle_manager,
+            bot=bot,
+            send_notification=notify,
+        )
+        if did_pause:
+            paused_count += 1
+    return paused_count
 
 
 async def clear_paid_subscription_pause(

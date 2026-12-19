@@ -578,35 +578,14 @@ async def admin_revoke_subscription(
 ) -> Dict[str, Any]:
     tg_id = int(telegram_id)
     sub = await revoke_subscription(telegram_id=tg_id, engine=engine)
-    paused_accounts = 0
 
-    from core.subscription_enforcer import (
-        check_user_subscription_allowed,
-        pause_account_for_paid_subscription,
+    from core.subscription_enforcer import pause_user_accounts_for_subscription
+    paused_accounts = await pause_user_accounts_for_subscription(
+        tg_id,
+        db_engine=engine,
+        lifecycle_manager=lifecycle_manager,
+        notify=True,
     )
-    allowed, _check_reason = await check_user_subscription_allowed(tg_id, engine=engine)
-    if not allowed:
-        from core.db.engine import get_engine, get_session
-        from core.models import Account
-        from sqlalchemy import select
-        eng = engine or get_engine()
-        async with get_session(eng) as session:
-            active_accs = (
-                await session.execute(
-                    select(Account.id).where(
-                        Account.owner_tg_id == tg_id,
-                        Account.status == "active",
-                    )
-                )
-            ).all()
-        for (acc_id,) in active_accs:
-            if await pause_account_for_paid_subscription(
-                int(acc_id),
-                tg_id,
-                db_engine=eng,
-                lifecycle_manager=lifecycle_manager,
-            ):
-                paused_accounts += 1
 
     data = _serialize_subscription(sub)
     logger.info(

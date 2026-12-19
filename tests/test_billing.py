@@ -429,3 +429,69 @@ async def test_billing_info_and_warning_logs_without_secrets(monkeypatch, caplog
     finally:
         bot_context.db_engine = orig_engine
         await dispose_test_pg_engine(eng)
+
+
+def test_sprint52_billing_toggle_lock_and_square_pill_css():
+    from pathlib import Path
+    root = Path(__file__).resolve().parent.parent
+    js_src = (root / "web" / "static" / "js" / "billing.js").read_text(encoding="utf-8")
+    css_src = (root / "web" / "static" / "styles.css").read_text(encoding="utf-8")
+    html_src = (root / "web" / "static" / "index.html").read_text(encoding="utf-8")
+
+    # Capture-phase blocking & auto-off sync in billing.js
+    assert "syncBotToggleWithSubscription" in js_src
+    assert 'addEventListener("click", _guardMasterToggleEvent, true)' in js_src
+    assert 'addEventListener("change", _guardMasterToggleEvent, true)' in js_src
+    assert "enforcement_enabled" in js_src
+    assert "js/billing.js?v=20261219_03" in html_src
+
+    # Square proportions & top-right dot without overlapping shield
+    assert "min-width: 30px;" in css_src
+    assert "flex: 0 0 30px;" in css_src
+    assert "top: 3px;" in css_src
+    assert "right: 3px;" in css_src
+    assert "box-shadow: 0 0 0 1.5px" in css_src
+
+
+@pytest.mark.asyncio
+async def test_billing_status_exposes_enforcement_enabled(monkeypatch):
+    from bot.handlers import bot_context
+    from core.feature_flags import STAGE_BETA, STAGE_OFF, STAGE_PUBLIC, set_beta_testers, set_feature_override
+    from web.auth import AuthPrincipal
+
+    eng = await create_test_pg_engine("billing_enf_flag")
+    await init_db(eng)
+    orig_engine = getattr(bot_context, "db_engine", None)
+    bot_context.db_engine = eng
+    invalidate_feature_flags_cache()
+
+    fake_principal = SimpleNamespace(
+        account_id=1,
+        tg_id=555777,
+        tg_username="beta_sub_user",
+        is_superadmin=False,
+    )
+    monkeypatch.setattr("web.routers.billing.resolve_auth_principal", AsyncMock(return_value=fake_principal))
+
+    try:
+        app = create_app()
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            await set_feature_override("subscriptions_enforcement", STAGE_OFF, engine=eng)
+            r_off = await client.get("/api/billing/status")
+            assert r_off.status_code == 200
+            assert r_off.json()["enforcement_enabled"] is False
+
+            await set_beta_testers(["beta_sub_user"], engine=eng)
+            await set_feature_override("subscriptions_enforcement", STAGE_BETA, engine=eng)
+            r_beta = await client.get("/api/billing/status")
+            assert r_beta.status_code == 200
+            assert r_beta.json()["enforcement_enabled"] is True
+
+            await set_feature_override("subscriptions_enforcement", STAGE_PUBLIC, engine=eng)
+            r_pub = await client.get("/api/billing/status")
+            assert r_pub.status_code == 200
+            assert r_pub.json()["enforcement_enabled"] is True
+    finally:
+        invalidate_feature_flags_cache()
+        bot_context.db_engine = orig_engine
+        await dispose_test_pg_engine(eng)

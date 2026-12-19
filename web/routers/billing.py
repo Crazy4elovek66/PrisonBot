@@ -95,6 +95,13 @@ async def get_billing_status(request: Request) -> Dict[str, Any]:
             tg_id=principal.tg_id,
         )
     )
+    enforcement_enabled = bool(
+        is_feature_enabled(
+            "subscriptions_enforcement",
+            tg_username=principal.tg_username,
+            tg_id=principal.tg_id,
+        )
+    )
     tg_id = int(principal.tg_id or 0)
     sub_status = (
         await get_subscription_status_dict(tg_id, engine=eng)
@@ -109,6 +116,7 @@ async def get_billing_status(request: Request) -> Dict[str, Any]:
     )
     return {
         "billing_enabled": billing_enabled,
+        "enforcement_enabled": enforcement_enabled,
         "is_test": bool(getattr(settings, "ROBOKASSA_IS_TEST", True)),
         "subscription": sub_status,
         "plans": list_public_billing_plans(),

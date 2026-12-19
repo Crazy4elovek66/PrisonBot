@@ -309,3 +309,57 @@ async def test_enforcement_off_vs_beta_on_and_audit_cycle(billing_admin_env):
     await set_feature_override("subscriptions_enforcement", STAGE_PUBLIC, engine=eng)
     ok_other, reason_other = await check_user_subscription_allowed(9999999, engine=eng)
     assert (ok_other, reason_other) == (False, "subscription_required")
+
+
+@pytest.mark.asyncio
+async def test_revoke_pauses_immediately_for_beta_username(billing_admin_env):
+    """Регрессионный тест: revoke мгновенно ставит аккаунт на паузу (paused_accounts>=1), когда beta задан по username."""
+    eng = billing_admin_env.engine
+    c = billing_admin_env.client
+    h = billing_admin_env.headers
+    tg_id = 888444
+
+    async with get_session(eng) as session:
+        acc = Account(
+            phone="+79998884444",
+            owner_tg_id=tg_id,
+            owner_username="username_only_tester",
+            nickname="BetaTester",
+            status="active",
+            is_active=True,
+        )
+        session.add(acc)
+        await session.flush()
+        session.add(BotConfig(account_id=acc.id, is_paused=False))
+        await session.commit()
+        acc_id = acc.id
+
+    await set_beta_testers(["username_only_tester"], engine=eng)
+    await set_feature_override("subscriptions_enforcement", STAGE_BETA, engine=eng)
+
+    # Сначала выдаем подписку
+    r_grant = await c.post(
+        "/api/v1/admin/billing/subscriptions/grant",
+        headers=h,
+        json={"telegram_id": tg_id, "days": 30, "plan_code": "manual"},
+    )
+    assert r_grant.status_code == 200
+
+    # Снимаем подписку -> аккаунт должен быть остановлен МГНОВЕННО в этом же запросе
+    r_revoke = await c.post(
+        "/api/v1/admin/billing/subscriptions/revoke",
+        headers=h,
+        json={"telegram_id": tg_id, "reason": "instant_pause_check"},
+    )
+    assert r_revoke.status_code == 200
+    body = r_revoke.json()
+    assert body["revoked"] is True
+    assert body["paused_accounts"] >= 1
+
+    async with get_session(eng) as session:
+        acc_db = await session.get(Account, acc_id)
+        cfg_db = (await session.execute(
+            __import__("sqlalchemy").select(BotConfig).where(BotConfig.account_id == acc_id)
+        )).scalar_one()
+        assert acc_db.status == "paused"
+        assert cfg_db.is_paused is True
