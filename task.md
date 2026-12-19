@@ -1,131 +1,160 @@
-# ТЕХНИЧЕСКОЕ ЗАДАНИЕ: СПРИНТ ОПТ-1 - ДИАГНОСТИКА И ПОЛНОЕ ИСПРАВЛЕНИЕ АВТО-КОМБО И КНОПКИ «ДОБИТЬ КОМБО»
+# ТЕХНИЧЕСКОЕ ЗАДАНИЕ: СПРИНТ ОПТ-2 - АНТИ-429, АНТИ-403 WAF, СТАБИЛЬНОСТЬ HTTP/2, PROXYPOOL И ОПТИМИЗАЦИЯ FARTOVYWORKER
 
-Ты выступаешь в роли Senior Backend & Game Automation Engineer (Python / FastAPI / Asyncio / PostgreSQL 18 / Vanilla JS). Твоя задача - найти и устранить корневые причины сбоев в модуле авто-комбо и ручной кнопке «Добить комбо», подтвержденные на боевых аккаунтах пользователей, а также покрыть критические сценарии надежными автотестами без регрессий в остальной логике боссов.
+Ты выступаешь в роли Senior Python / Asyncio / Network Systems Engineer. Твоя задача - устранить корневые причины сетевых сбоев, подтвержденные аудитом и живым слепком VPS (`384` из `407` ошибок `429` на `POST /api/player/init (proxy=direct)`, всплески HTML `403 Forbidden` от WAF, `httpx.LocalProtocolError` HTTP 500, залипание `ProxyPool` в `warming 0/8` и `RuntimeWarning` при shutdown) без добавления внешней инфраструктуры и без регрессий в игровой логике.
 
 ---
 
 ## 1. ЦЕЛЬ И БИЗНЕС-ТРЕБОВАНИЯ
 
-- **Боевые симптомы, которые необходимо воспроизвести в коде и полностью устранить:**
-  1. **Авто-комбо не запускается при активном бое и включенных настройках (кейс пользователя):**
-     - У пользователя включен тумблер «Авто-комбо», задана квота на босса и режим (например, Пресс Авторитетный `1/7` или `7/7`, Циклоп Пацанский `7/7`), включен автодокуп оружия, разгаданная комбинация есть в базе.
-     - В автоматическом режиме комбо не пробивается (`Выполнено сегодня: 0/7`), при этом авто-рукопашка наносит удары по боссу и уводит рукопашные кнопки в КД.
-     - При ручном нажатии кнопки «Пробить комбо» в Mini App комбинация срабатывает.
-  2. **Авто-комбо обрывается посередине серии и не добивается ни автоматически, ни кнопкой «Добить комбо» (кейс `obwak_bot`, Пресс Авторитетный):**
-     - Из 25 ударов комбинации пробито ровно 6 (`1. В грудь`, `2. Финка`, `3. В пах`, `4. Самопал`, `5. В ухо`, `6. Яд`), после чего выполнение остановилось перед шагом `7. В ухо` (повторный рукопашный удар, уже использованный на шаге 5).
-     - В течение следующих 5+ минут `BossWorker` / `auto_combo` не продолжил и не добил оставшиеся 19 ударов.
-     - Ручное нажатие кнопки **«Добить комбо»** (`POST /api/v1/combo/execute`) также не продолжило серию (при этом в самой игре пользователь вручную добил оставшиеся 19 ударов без ограничений).
-  3. **Необработанный `HTTP 500` на `POST /api/v1/combo/execute`:**
-     - При сетевом/протокольном сбое (`httpx.LocalProtocolError` / `RemoteProtocolError` / `TimeoutException`) во время пробития комбо эндпоинт отдает необработанный `HTTP 500` вместо безопасной обработки и возврата понятного статуса прогресса.
-- **Бизнес-требования к исправленной логике:**
-  - **Приоритет авто-комбо над авто-рукопашкой:** если для активного боя есть подходящая цель авто-комбо (квота не выбрана, комбинация разгадана, ресурсов/автодокупа хватает), авто-комбо **обязано** выполняться **до** `trigger_auto_melee`, либо авто-рукопашка не должна мешать/блокировать удары, входящие в комбо.
-  - **Надежное продолжение (resume) незавершенного комбо:** если комбо уже начато (например, `6/25` шагов выполнено), и `auto_combo`, и кнопка «Добить комбо» обязаны корректно определять текущий прогресс по фактическому состоянию боя с сервера игры (не застревая из-за устаревшего локального кэша, флага «уже пытались в этой сессии» или ложной проверки КД рукопашки) и гарантированно добивать оставшиеся шаги (`7..25`).
-  - **Корректная работа с повторными рукопашными ударами в комбо:** проверить механику рукопашных ударов (`punchChest`, `kickBalls`, `pokeEyes`, `kneeEar`) внутри комбо-серии (с учетом реального КД/задержки игры между одинаковыми ударами в комбо vs 8-часового КД в обычном бою) - исключить ситуацию, когда локальный трекер КД рукопашки или `auto_combo` ошибочно прерывает серию на повторном ударе.
-  - **Прозрачная диагностика и защита от лишних вызовов:**
-    - Логировать точные причины пропуска или прерывания комбо с `account_id`, `boss_id`, `session_id`, `step_index/total_steps`, `weapon_key`, `reason`.
-    - Убрать лишние дублирующие вызовы `get_weapons()` между `auto_combo` и `trigger_auto_melee` (пробрасывать свежие данные оружия после комбо).
-    - Обеспечить корректный инкремент счетчика «Выполнено сегодня» после успешного завершения автоматического комбо (именно `25/25`, без двойного счета и без потери инкремента при допробитии).
+- **Устранение штормов `API 429 (proxy=direct)` и временных WAF-блокировок `403 Forbidden`:**
+  - Убрать двойное троттлирование: запросы, уходящие через `ProxyPool`, не должны предварительно тратить квоту и ждать кулдаун `direct`-координатора (`client/http_client.py`).
+  - Согласовать имена групп эндпоинтов между `classify_endpoint_group` и `_should_use_proxy_pool`, чтобы трафик `routine` / `social` реально маршрутизировался через `ProxyPool`.
+  - Увеличить пул соединений `direct`-транспорта с `30` до `max_connections=100, max_keepalive_connections=40`.
+  - Устранить эффект «громового стада» (Thundering Herd) при `429`: добавить случайный джиттер, корректный цикл ожидания и скоупинг кулдауна по группам эндпоинтов (`endpoint_cooldowns[grp]`), а также убрать дублирующий `sleep` перед `continue`.
+  - Добавить мягкий backoff (15-30 с с джиттером) на HTML-ответы `403 Forbidden` (WAF-блок вида `<html>`), чтобы аккаунты не долбили WAF залпом.
+- **Устранение штормов ретраев и защита валюты игроков:**
+  - Убрать мультипликативные ретраи (9x-12x) в `client/api/social.py`, `client/api/raids.py`, `client/api/player.py` (передавать `max_retries=0` в обертках со своим циклом и не ретраить `AuthError`, `GameMaintenanceError`, `GameClientClosedError`).
+  - Отключить автоматический повтор неидемпотентных мутирующих `POST`-запросов с тратой валюты (`allow_retry_on_ambiguous=False` по умолчанию для `GameHttpClient.post()` с явным `allow_retry_on_ambiguous=True` только для безопасных read-like POST вроде `/api/player/init`).
+  - Исправить повтор после `401` в `GameHttpClient`, чтобы он проходил через штатную обработку `429`/`5xx` и `ServerHealthMonitor`.
+- **Стабилизация `AuthProvider` и устранение `LocalProtocolError` (HTTP 500):**
+  - Запретить вызов `proxy_coordinator.reset_transport()` для общего `proxy_key == "direct"` в `AuthProvider._post_with_h2_recovery` (главная причина обрыва HTTP/2 соединений у соседних аккаунтов).
+  - Устранить гонку двойного обновления токена на `401` (`failed_token` в `refresh_or_relogin`).
+  - Добавить RAM-кэш JWT (`_cached_access_token`, `_cached_access_exp`) с lock-free fast-path пока `access_exp - now > 300`, чтобы не дергать PostgreSQL на каждый HTTP-запрос.
+  - Исправить утечку `_PROXY_COORDINATORS` (эвикция не-`direct` координаторов с вызовом `await coord.aclose()`).
+- **Нормализация `ProxyPoolManager` и чистый shutdown:**
+  - Убрать залипание медленных прокси и перегрузку цикла проверки: перейти с 240 одновременных задач и `asyncio.as_completed` (с ранним `break`, вызывающим `RuntimeWarning: coroutine '_wait_for_one' was never awaited`) на фиксированный пул воркеров (`asyncio.Queue`) или `asyncio.wait`.
+  - Ужесточить порог деградации прокси (`degrade_limit = max(250.0, max_lat * 1.5)` / выгон по EWMA), выбирать прокси из top-K самых быстрых вместо слепого round-robin, увеличить кэширование списков фидов (или добавить `ETag`) до `1800-3600` с.
+  - Исправить порядок `shutdown()`: сначала отмена и ожидание `_checker_task`, затем сохранение состояния в БД; хранить фоновые задачи `_evict_transport` в `set` с `add_done_callback`.
+- **Снятие холостой нагрузки `FartovyWorker`:**
+  - Убрать безусловный двойной `POST /api/player/init(force=True)` на каждом пустом 4-минутном тике `FartovyWorker` (`workers/fartovy_worker.py`) - запрашивать баланс рублей лениво только перед реальным действием (`spin()` / `open_bonus_box()`).
 - **Жесткие ограничения:**
-  - **Не трогать** `web/static/app.js` (в файле ровно `1199` строк при бюджетном тесте `< 1200`).
-  - **Не трогать** `web/routers/storefront.py`, `services/billing.py`, `core/db/billing_repo.py` и `web/routers/admin_billing.py`.
-  - **Ноль эмодзи** во всем измененном HTML/CSS/JS админки и новых пользовательских строках UI.
+  - **Не трогать** `web/static/app.js`, `web/routers/storefront.py`, `services/billing.py`, `core/db/billing_repo.py` и `web/routers/admin_billing.py`.
+  - **Не ослаблять** лимит задержки прокси (`<= 150 ms` по конфигу) и сохранение состояния `ProxyPool` между рестартами.
   - В `RELEASE_NOTES.md` (`<!-- bump: patch -->`) запрещены слова: `"админ"`, `"admin"`, `"statusguard"`, `"мысль"`, `"cookie"`, `"телеметр"`, `"кэш"`, `"реестр"`, `"лог"`.
 
 ---
 
 ## 2. КОНФИГУРАЦИЯ
 
-- Файлы для обязательного глубокого анализа перед внесением правок:
-  - `workers/boss/auto_combo.py` (триггер, проверка квот/режима/брони, трекинг попыток по `session_id`, обработка ошибок, взаимодействие с `melee`)
-  - `workers/combo_worker.py` (пошаговое выполнение комбинации, определение `start_step` / «Добить комбо», проверка наличия оружия/автодокупа, обработка рукопашных ударов и их КД, обработка ответов игры и 400/429/сетевых ошибок)
-  - `workers/boss/melee.py` и `workers/boss_worker.py` (порядок вызова `auto_combo` vs `trigger_auto_melee`, проброс `weapons`, поведение в активном бою на последующих тиках)
-  - `web/routers/combo.py` (эндпоинт `POST /api/v1/combo/execute`, передача параметров `resume`/прогресса, обработка исключений `httpx`)
-  - `web/static/js/combo.js` (логика кнопки «Добить комбо» / «Пробить комбо», отображение счетчика и ошибок)
-  - `core/db/` (репозиторий квот/прогресса комбо, если есть)
+- Файлы для предварительного анализа:
+  - `client/http_client.py` (`L249-L269`, `L372-L375`, `L460-L615`)
+  - `client/proxy_coordinator.py` (`L44-L235`)
+  - `client/auth_provider.py` (`L90-L165`)
+  - `client/api/social.py`, `client/api/raids.py`, `client/api/player.py`, `client/api/boss.py`, `client/api/menyala.py`, `client/api/fartovy.py`, `client/api/poker.py`, `client/api/katala.py`, `client/api/wheel.py`
+  - `core/proxy_pool.py` (`L420-L875`)
+  - `workers/fartovy_worker.py` (`L24-L40`, `L258-L280`, `L425-L440`)
 - Изменяемые и создаваемые файлы:
-  - `workers/boss/auto_combo.py`
-  - `workers/combo_worker.py`
-  - `workers/boss/melee.py` и/или `workers/boss_worker.py` (при необходимости выравнивания порядка вызовов и проброса `weapons`)
-  - `web/routers/combo.py` (обработка сетевых/протокольных ошибок и корректный resume в `POST /api/v1/combo/execute`)
-  - `web/static/js/combo.js` (только если выявлен дефект на стороне клиента при вызове «Добить комбо» или отображении ошибки; при правке обновить `?v=...` в `web/static/index.html`)
-  - `tests/test_combo_execution_and_auto_combo.py` (новый комплексный набор тестов на все сценарии `auto_combo` и `combo_worker`)
+  - `client/http_client.py`
+  - `client/proxy_coordinator.py`
+  - `client/auth_provider.py`
+  - `client/api/social.py`, `client/api/raids.py`, `client/api/player.py` (и при необходимости явные флаги `allow_retry_on_ambiguous` у других `client/api/*.py`)
+  - `core/proxy_pool.py`
+  - `workers/fartovy_worker.py`
+  - `tests/test_network_resilience_opt2.py` (новый комплексный набор тестов на все исправления Спринта ОПТ-2)
   - `RELEASE_NOTES.md` (`<!-- bump: patch -->`)
 
 ---
 
 ## 3. ЛОГИКА / АРХИТЕКТУРА
 
-### 3.1. Обязательная фаза расследования (Root Cause Analysis)
+### 3.1. `client/http_client.py` и `client/proxy_coordinator.py`
 
-Перед написанием кода проверить в исходниках 6 конкретных гипотез и зафиксировать в Verification Receipt, какие именно подтвердились:
+1. **Убрать двойной `acquire(direct)` перед `ProxyPool`:**
+   - В `GameHttpClient._execute_request` выполнять `await self.proxy_coordinator.acquire(...)` строго в ветке `if response is None:` (когда запрос реально идет через `self._get_client()`, а не через динамический прокси из `ProxyPool`).
+   - Привести имена групп в `classify_endpoint_group` и `_should_use_proxy_pool` к единому словарю, чтобы `ProxyPool` реально принимал на себя фоновые запросы (`routine`, `social`, `raids` и т.д.).
+2. **Расширить пул `direct` и починить `429` / HTML `403` WAF:**
+   - В `ProxyTransportCoordinator` увеличить `httpx.Limits` для `direct` до `max_connections=100, max_keepalive_connections=40`.
+   - В `wait_if_cooldown`: использовать цикл `while True:` до фактического окончания `until` (с ограничением разового шага сна) и добавлять случайный джиттер `+ random.uniform(0.15, 1.5)` для разрыва синхронных волн.
+   - В `record_429`: применять кулдаун к `self.endpoint_cooldowns[grp]`, а глобальный `self.cooldown_until_ts` выставлять только при явном глобальном `Retry-After` (либо коротком капе, не замораживающем несвязанные группы).
+   - В `_execute_request`: убрать дублирующий `sleep(min(wait_429, 3.0))` перед `continue`, так как `acquire()` на следующей итерации уже ждет кулдаун.
+   - При ответе `403 Forbidden`, тело которого начинается с HTML (`<html` / `<!doctype`, признак WAF-блока, а не JSON-ошибки игры), фиксировать короткий кулдаун (`15-30` с с джиттером) на текущем транспорте/группе, не сбрасывая авторизацию и не устраивая бесконечный цикл ретраев.
+3. **Защита от повтора траты валюты и корректный повтор после `401`:**
+   - В `GameHttpClient.post()` сменить значение по умолчанию на `allow_retry_on_ambiguous: bool = False`.
+   - Для безопасных идемпотентных `POST` (в частности `/api/player/init` в `client/api/player.py`) при необходимости явно передавать `allow_retry_on_ambiguous=True` (проверить существующие тесты `tests/test_http_client*.py`).
+   - В ветке `401` в `_execute_request`: использовать флаг `auth_retried = False`, обновлять заголовок `Authorization` и делать `continue` в основном цикле `while True`, чтобы повторный ответ проходил через штатную обработку `429` / `5xx` и `ServerHealthMonitor`.
+4. **Устранить утечку `_PROXY_COORDINATORS`:**
+   - При достижении `_MAX_COORDINATORS` находить первый ключ `evict_key = next((k for k in _PROXY_COORDINATORS if k != "direct"), None)`, удалять его и безопасно закрывать `coord.aclose()` (в фоновой отслеживаемой задаче или `await`, если метод асинхронный).
 
-1. **Почему авто-комбо не стартует у пользователя при включенной квоте и разгаданном комбо:**
-   - Проверить сопоставление `mode` (режим активного боя `pacansky`/`blotnoy`/`avtoritetny` vs режим в настройках квоты авто-комбо vs режим в таблице разгаданных комбо).
-   - Проверить, не блокируется ли авто-комбо проверкой `auto_combo_executed_sessions` / `attempted_sessions`, статусом автоатаки/пресета, проверкой `auto_buy_weapons` или лимита рублей `max_rubles_per_combo` (`None` / `0` = «Без лимита»).
-   - Проверить порядок вызова `auto_combo` и `trigger_auto_melee` в `workers/boss_worker.py` и `workers/boss/auto_combo.py`: не успевает ли `melee` ударить раньше или заблокировать рукопашные шаги комбо.
-2. **Почему серия оборвалась на `6/25` перед повторным `7. В ухо` (`kneeEar`):**
-   - Проверить в `workers/combo_worker.py`, как выполняются рукопашные удары (`punchChest`, `kickBalls`, `pokeEyes`, `kneeEar`): проверяется ли их КД из `get_weapons()` / `active_boss`, какая задержка стоит между шагами, что возвращает игра при повторном рукопашном ударе и как `combo_worker` реагирует на это.
-   - Проверить, не прерывает ли `combo_worker` всю серию при временной ошибке (`429`, `timeout`, короткий КД удара), вместо аккуратного ожидания и продолжения со следующего шага.
-3. **Почему за 5+ минут авто-комбо не добило `6/25 -> 25/25`:**
-   - Проверить, не помечает ли `auto_combo.py` текущую `session_id` как «уже обработанную» (`processed`/`attempted`) сразу после первой неудачной или частично завершенной попытки, навсегда запрещая допробитие в этом бою.
-4. **Почему не сработала ручная кнопка «Добить комбо» (`POST /api/v1/combo/execute`):**
-   - Проверить, откуда `combo_worker` / `web/routers/combo.py` берет текущий прогресс (`completed_steps` / `combo_progress` из ответа игры vs локальный БД/кэш), как валидирует уже сделанные шаги `1..6`, и почему при `6/25` кнопка «Добить комбо» могла молча завершиться или упасть с ошибкой.
-5. **Безопасность траты ресурсов (инвариант):**
-   - При допробитии (`resume`) нельзя повторять уже засчитанные игрой шаги (`1..6`) и нельзя повторно докупать уже купленное оружие.
-   - При нехватке оружия и выключенном автодокупе (или превышении `max_rubles_per_combo`) комбо должно останавливаться предсказуемо и не списывать лишние рубли.
-6. **Устойчивость `POST /api/v1/combo/execute` к сетевым сбоям:**
-   - Перехватывать `httpx.ProtocolError` (`LocalProtocolError`, `RemoteProtocolError`), `httpx.TimeoutException` и сетевые ошибки `GameHttpClient` в `web/routers/combo.py`, возвращая структурированный JSON-ответ с понятным сообщением и числом реально выполненных шагов (`completed_steps`), без необработанного `HTTP 500`.
+### 3.2. `client/auth_provider.py`
 
-### 3.2. Требования к фиксам
+1. **RAM-кэш JWT с lock-free fast-path:**
+   - Добавить поля `self._cached_access_token: Optional[str] = None` и `self._cached_access_exp: float = 0.0`.
+   - В `get_valid_token()`: если `self._cached_access_token` задан и `(self._cached_access_exp - time.time()) > 300`, возвращать токен сразу без `asyncio.Lock` и без запроса в PostgreSQL.
+   - Обновлять кэш в `_save_session()` и при успешном чтении из БД; сбрасывать при явной инвалидации/закрытии.
+2. **Устранить гонку двойного рефреша на `401`:**
+   - Добавить опциональный параметр `failed_token: Optional[str] = None` в `refresh_or_relogin(self, force: bool = False, failed_token: Optional[str] = None)`.
+   - В `_refresh_or_relogin_locked`: если `failed_token` передан и актуальный `access_token` уже отличается от `failed_token` и `(access_exp - now) > 60` -> сразу вернуть свежий `access_token` без повторного `/api/auth/refresh`.
+   - Передавать `failed_token=token` из `GameHttpClient._execute_request` при `401`.
+3. **Запретить сброс общего `direct`-транспорта:**
+   - В `_post_with_h2_recovery`: вызывать `self.proxy_coordinator.reset_transport()` только если `self.proxy_coordinator.proxy_key != "direct"`.
 
-1. **Единый надежный механизм `execute_combo` / `resume` в `workers/combo_worker.py`:**
-   - Синхронизировать текущий индекс шага с реальным состоянием комбо активного боя из API игры перед началом и при восстановлении после временного сбоя.
-   - Корректно обрабатывать повторные рукопашные удары внутри комбо-серии (если сервер возвращает короткий КД/rate-limit на шаг - подождать требуемую паузу в разумных пределах и повторить безопасный шаг; не отбрасывать шаг из-за ложного 8-часового КД обычной рукопашки, если сервер в режиме комбо его принимает).
-   - Четко различать статус результата: `completed` (все шаги пробиты), `partial` (часть шагов пробита, требуется допробитие), `blocked_resources` (не хватает ресурсов/лимит рублей), `skipped` (нет цели/квота закрыта).
-2. **Надежный повтор допробития в `workers/boss/auto_combo.py`:**
-   - Не блокировать `session_id` навсегда при статусе `partial` или временном сетевом сбое: допускать ограниченное число безопасных повторных попыток допробития с адекватным backoff (например, до 3 попыток с интервалом 30-60 с в рамках текущей боевой сессии), пока прогресс двигается вперед или бой активен.
-   - Гарантировать запуск `auto_combo` строго до `trigger_auto_melee` на активном бое, и передавать уже загруженный `weapons` в `trigger_auto_melee`, чтобы убрать лишний дублирующий запрос `get_weapons()`.
-   - Засчитывать квоту (`Выполнено сегодня`) ровно один раз при фактическом завершении комбо в данной `session_id`.
-3. **Защита ручного `POST /api/v1/combo/execute` (`web/routers/combo.py`):**
-   - Исключить гонку между фоновым `auto_combo` и ручным «Добить комбо» через общий per-account lock (чтобы ручной клик и воркер не били один и тот же шаг одновременно).
-   - Исключить необработанный `HTTP 500` при `httpx.LocalProtocolError` / `TimeoutException`.
+### 3.3. `client/api/*.py` (устранение 9x-12x штормов ретраев)
+
+1. В `client/api/social.py` (`L766-L787`, `L967-L1002`, `L1091-L1102`), `client/api/raids.py` (`L374-L410`) и `client/api/player.py` (`L406-L431`):
+   - Передавать `max_retries=0` во внутренний вызов `http_client`, если метод сам реализует цикл повторных попыток.
+   - В `social.py:L997-L1001` явно пробрасывать `(AuthError, GameMaintenanceError, GameClientClosedError)` без повторных попыток.
+
+### 3.4. `core/proxy_pool.py`
+
+1. **Оптимизация цикла проверки и отсутствие `RuntimeWarning`:**
+   - Заменить массовое создание 240 задач + ранний `break` из `asyncio.as_completed(...)` на фиксированный пул воркеров поверх `asyncio.Queue` (например, `concurrency` из конфига) с корректным завершением и отменой всех незавершенных задач.
+   - Поднять интервал повторного скачивания удаленных списков фидов до `1800-3600` с (или добавить поддержку `If-None-Match` / `ETag` при наличии).
+2. **Качество отбора прокси и порядок `shutdown()`:**
+   - Ужесточить `degrade_limit` (например, `max(250.0, max_lat * 1.5)` в привязке к настроенному `PROXY_POOL_MAX_LATENCY_MS`) и учитывать EWMA-задержку, чтобы медленные прокси не залипали в пуле.
+   - В `acquire_proxy()`: выбирать из top-K самых быстрых живых прокси (например, `min(5, len(active))` по `ewma_latency_ms`) вместо равномерного round-robin по всем.
+   - В `shutdown()`: сначала отменить и дождаться `_checker_task` (`try/except asyncio.CancelledError`), затем сохранить состояние пула в БД и закрыть транспорты.
+   - Все фоновые задачи `_evict_transport` хранить в `self._bg_tasks: set[asyncio.Task]` с `task.add_done_callback(self._bg_tasks.discard)`.
+
+### 3.5. `workers/fartovy_worker.py`
+
+1. В `_run_cycle_locked()`:
+   - Не вызывать `_fetch_rubles_safe(self.player_api)` (`init_player(force=True)`) в начале пустого тика.
+   - Запрашивать `rubles_before` лениво только перед первым реальным `spin()` / `open_bonus_box()` в цикле.
+   - Вызывать `rubles_after` в конце цикла только если в текущем тике реально было выполнено хотя бы одно действие (`spins_done > 0 or free_spins_done > 0 or bonuses_triggered > 0`).
 
 ---
 
 ## 4. ТЕСТИРОВАНИЕ
 
-Создать `tests/test_combo_execution_and_auto_combo.py` и покрыть:
+Создать `tests/test_network_resilience_opt2.py` и покрыть:
 
-1. **Кейс Александра (авто-запуск + приоритет над авто-рукопашкой):**
-   - При активном бое, включенном авто-комбо, заданной квоте (`1/7` и `7/7`), `max_rubles_per_combo = None` («Без лимита»), включенном автодокупе и наличии комбинации в базе - `auto_combo` гарантированно запускается **до** `trigger_auto_melee`, пробивает все шаги и увеличивает суточный счетчик на `1`.
-   - Повторный тик в той же `session_id` после полного пробития (`completed`) не бьет комбо повторно и не удваивает счетчик.
-2. **Кейс `obwak_bot` (повторная рукопашка на шаге 7 и допробитие с `6/25`):**
-   - Серия из 25 шагов, где один и тот же рукопашный удар (`kneeEar`) встречается на шаге 5 и шаге 7 (и далее по серии), проходит полностью `25/25` без обрыва на шаге 7.
-   - Если выполнение прервалось на `6/25` (временная ошибка/таймаут), последующий тик `auto_combo` **автоматически добивает** шаги `7..25` без повторения шагов `1..6`.
-   - Ручной вызов `POST /api/v1/combo/execute` («Добить комбо») при текущем прогрессе `6/25` корректно добивает ровно шаги `7..25` и возвращает успешный результат.
-3. **Обработка `LocalProtocolError` и защита от гонок:**
-   - При `httpx.LocalProtocolError` внутри `POST /api/v1/combo/execute` эндпоинт не возвращает `500`, а отдает предсказуемый ответ с фактическим прогрессом.
-   - Недостаток ресурсов при выключенном автодокупе корректно возвращает `blocked_resources` без списания валюты и без бесконечного спама.
-4. **Регрессии и проверки качества:**
-   - `node --check web/static/app.js web/static/admin/*.js web/static/js/*.js` -> `exit code 0`.
-   - Все существующие тесты боссов/комбо (`tests/*boss*`, `tests/*combo*`), `tests/test_versioning.py`, `tests/test_phase2d_frontend_modules.py` зеленые.
+1. **Изоляция `ProxyPool` от `direct` и 429/WAF:**
+   - Запрос, ушедший через `ProxyPool`, **не** вызывает `direct_coordinator.acquire()`.
+   - `wait_if_cooldown` применяет джиттер и дожидается окончания кулдауна без синхронного пробуждения.
+   - HTML-ответ `403 Forbidden` ставит мягкий backoff без сброса токена.
+   - `GameHttpClient.post()` по умолчанию имеет `allow_retry_on_ambiguous=False` и не повторяет мутирующий запрос после `ReadTimeout`.
+   - Повтор после `401` проходит через обработку `429`/`5xx` (не возвращает `429` в обход backoff).
+2. **`AuthProvider` и `_PROXY_COORDINATORS`:**
+   - Lock-free RAM-кэш `get_valid_token()` при валидном токене (`exp - now > 300`) делает `0` запросов к БД на повторных вызовах.
+   - 5 параллельных `refresh_or_relogin(force=True, failed_token="old_jwt")` выполняют ровно `1` HTTP-запрос `/api/auth/refresh`.
+   - `_post_with_h2_recovery` при `LocalProtocolError` **не** вызывает `reset_transport()` для `proxy_key == "direct"`.
+   - При переполнении `_PROXY_COORDINATORS` вытесняется не-`direct` координатор, `"direct"` остается на месте, у вытесненного вызывается закрытие.
+3. **Устранение 9x-12x ретраев и `FartovyWorker`:**
+   - Обертки в `social.py` / `raids.py` передают `max_retries=0` и пробрасывают `AuthError` без повторов.
+   - Пустой тик `FartovyWorker` (нет спинов и бонусов) делает `0` вызовов `init_player(force=True)`.
+4. **`ProxyPoolManager`:**
+   - `shutdown()` сначала останавливает `_checker_task`, затем сохраняет состояние в БД и не порождает `RuntimeWarning: coroutine was never awaited`.
+   - `acquire_proxy()` отдает предпочтение быстрым прокси (top-K по EWMA), а медленные вытесняются по порогу деградации.
+5. **Регрессии и полный прогон:**
+   - Все существующие тесты `tests/test_http_client*.py`, `tests/test_proxy*.py`, `tests/test_auth*.py`, `tests/test_fartovy*.py`, `tests/test_versioning.py`, `tests/test_phase2d_frontend_modules.py` зеленые.
    - Полный параллельный прогон `python -m pytest -n auto -q tests/` зеленый (`0 failed, 0 skipped`).
 
 ---
 
 ## 5. ПОРЯДОК РЕАЛИЗАЦИИ ДЛЯ АГЕНТА
 
-- [ ] Провести глубокий анализ `workers/boss/auto_combo.py`, `workers/combo_worker.py`, `workers/boss/melee.py`, `workers/boss_worker.py`, `web/routers/combo.py` и `web/static/js/combo.js`; точно установить корневые причины каждого из 3 боевых симптомов.
-- [ ] Исправить пошаговое выполнение, работу с повторными рукопашными ударами и надежное допробитие (`resume` с `6/25`) в `workers/combo_worker.py`.
-- [ ] Исправить триггер, квоты, повторное допробитие при `partial`, приоритет над `trigger_auto_melee` и проброс `weapons` в `workers/boss/auto_combo.py` (и `workers/boss/melee.py` / `workers/boss_worker.py`).
-- [ ] Защитить `POST /api/v1/combo/execute` в `web/routers/combo.py` общим локом против гонки с `auto_combo` и обработкой `httpx.ProtocolError` / `TimeoutException` (без `HTTP 500`); при необходимости поправить `web/static/js/combo.js` и его `?v=...` в `web/static/index.html` (не трогая `web/static/app.js`).
-- [ ] Написать `tests/test_combo_execution_and_auto_combo.py` на все 3 боевых сценария и граничные случаи; обновить `RELEASE_NOTES.md` (`<!-- bump: patch -->`, нейтральный текст без запрещенных слов).
+- [ ] Изучить `client/http_client.py`, `client/proxy_coordinator.py`, `client/auth_provider.py`, `client/api/social.py`, `client/api/raids.py`, `client/api/player.py`, `core/proxy_pool.py` и `workers/fartovy_worker.py`.
+- [ ] Исправить `client/http_client.py` и `client/proxy_coordinator.py` (перенос `acquire(direct)` в ветку `if response is None:`, пул `100/40`, джиттер и групповой скоуп `429`, HTML `403` WAF backoff, `allow_retry_on_ambiguous=False` для `post()`, `continue` после `401`, эвикция `_PROXY_COORDINATORS`).
+- [ ] Исправить `client/auth_provider.py` (RAM-кэш JWT, `failed_token` в `refresh_or_relogin`, запрет `reset_transport()` для `direct`).
+- [ ] Убрать мультипликативные ретраи в `client/api/social.py`, `client/api/raids.py`, `client/api/player.py` и пробросить критические исключения.
+- [ ] Оптимизировать `core/proxy_pool.py` (фиксированный воркер-пул вместо 240 задач и `as_completed`, top-K выбор, строгий `degrade_limit` / EWMA, кэш фидов, корректный порядок `shutdown()` и трекинг `_evict_transport`).
+- [ ] Перевести `_fetch_rubles_safe` в `workers/fartovy_worker.py` в ленивый режим (ноль `init_player(force=True)` на пустом тике).
+- [ ] Написать `tests/test_network_resilience_opt2.py` и обновить `RELEASE_NOTES.md` (`<!-- bump: patch -->`, нейтральный текст без запрещенных слов).
 - [ ] Выполнить проверки и полный прогон тестов:
 
 ```bash
-node --check web/static/app.js web/static/admin/*.js web/static/js/*.js
-python -m pytest tests/test_combo_execution_and_auto_combo.py tests/test_versioning.py tests/test_phase2d_frontend_modules.py -v
+python -m pytest tests/test_network_resilience_opt2.py tests/test_versioning.py tests/test_phase2d_frontend_modules.py -v
 python -m pytest -n auto -q tests/
 ```
 
-- [ ] Очистить временные кэши (`.pytest_cache`, `__pycache__`), проверить `git status -s` (`web/static/app.js`, `web/routers/storefront.py`, `services/billing.py` не затронуты) и выдать финальный отчет строго по формату Verification Receipt из `AGENTS.md` с явным перечнем найденных корневых причин по каждому из 3 симптомов.
+- [ ] Очистить временные кэши (`.pytest_cache`, `__pycache__`), проверить `git status -s` (`web/static/app.js`, `web/routers/storefront.py`, `services/billing.py`, `core/db/billing_repo.py` не затронуты) и выдать финальный отчет строго по формату Verification Receipt из `AGENTS.md`.
