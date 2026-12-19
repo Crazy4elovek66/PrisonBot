@@ -17,6 +17,7 @@ storefront_router = APIRouter(tags=["storefront"])
 _WEB_DIR = Path(__file__).resolve().parent.parent
 _TEMPLATES_DIR = _WEB_DIR / "templates" / "storefront"
 _CSS_PATH = _WEB_DIR / "static" / "storefront" / "storefront.css"
+_FAVICON_PATH = _WEB_DIR / "static" / "favicon.ico"
 
 _CHECK_SVG = (
     '<svg class="sf-check" width="15" height="15" viewBox="0 0 24 24" fill="none" '
@@ -45,15 +46,44 @@ def _format_rub(amount: int) -> str:
     return f"{int(amount):,}".replace(",", " ")
 
 
+def _normalize_telegram_support(raw: object) -> tuple[str, str]:
+    handle = str(raw if raw is not None else "").strip().lstrip("@").strip()
+    if not handle:
+        return "", ""
+    return f"https://t.me/{_esc(handle)}", f"@{_esc(handle)}"
+
+
 def _get_legal_context() -> Dict[str, str]:
     exec_name_raw = str(getattr(settings, "LEGAL_EXECUTOR_NAME", "") or "").strip()
     exec_name = exec_name_raw if exec_name_raw else "Самозанятый (плательщик НПД)"
     inn = str(getattr(settings, "LEGAL_EXECUTOR_INN", "344208863705") or "344208863705").strip()
-    phone = str(getattr(settings, "LEGAL_CONTACT_PHONE", "+7 961 677-43-04") or "+7 961 677-43-04").strip()
+    phone = str(getattr(settings, "LEGAL_CONTACT_PHONE", "") or "").strip()
     phone_raw = re.sub(r"[^\d+]", "", phone)
     email = str(getattr(settings, "LEGAL_CONTACT_EMAIL", "obwakbot@gmail.com") or "obwakbot@gmail.com").strip()
+    tg_url, tg_label = _normalize_telegram_support(getattr(settings, "LEGAL_SUPPORT_TELEGRAM", "@wick_mode"))
     city = str(getattr(settings, "LEGAL_CITY", "") or "").strip()
     storefront_url = str(getattr(settings, "PUBLIC_STOREFRONT_URL", "https://zvezdoed.space/obwak") or "https://zvezdoed.space/obwak").strip()
+
+    phone_footer_html = (
+        f'<div>Телефон: <a href="tel:{_esc(phone_raw)}">{_esc(phone)}</a></div>'
+        if phone
+        else ""
+    )
+    phone_box_html = (
+        f'<div><strong>Телефон:</strong> <a href="tel:{_esc(phone_raw)}">{_esc(phone)}</a></div>'
+        if phone
+        else ""
+    )
+    tg_footer_html = (
+        f'<div>Поддержка в Telegram: <a href="{tg_url}" target="_blank" rel="noopener noreferrer">{tg_label}</a></div>'
+        if tg_url
+        else ""
+    )
+    tg_box_html = (
+        f'<div><strong>Поддержка в Telegram:</strong> <a href="{tg_url}" target="_blank" rel="noopener noreferrer">{tg_label}</a></div>'
+        if tg_url
+        else ""
+    )
 
     city_suffix = f", г. {_esc(city)}" if city else ""
     footer_html = (
@@ -62,8 +92,9 @@ def _get_legal_context() -> Dict[str, str]:
         '<div>'
         f'<div><strong>{_esc(exec_name)}</strong></div>'
         f'<div>ИНН: {_esc(inn)}</div>'
-        f'<div>Телефон: <a href="tel:{_esc(phone_raw)}">{_esc(phone)}</a></div>'
+        f'{phone_footer_html}'
         f'<div>E-mail: <a href="mailto:{_esc(email)}">{_esc(email)}</a></div>'
+        f'{tg_footer_html}'
         '</div>'
         '<div class="sf-footer-links">'
         '<a href="/obwak/offer">Публичная оферта</a>'
@@ -77,7 +108,11 @@ def _get_legal_context() -> Dict[str, str]:
         "EXECUTOR_INN": _esc(inn),
         "CONTACT_PHONE": _esc(phone),
         "CONTACT_PHONE_RAW": _esc(phone_raw),
+        "PHONE_ROW_HTML": phone_box_html,
         "CONTACT_EMAIL": _esc(email),
+        "TELEGRAM_URL": tg_url,
+        "TELEGRAM_LABEL": tg_label,
+        "TELEGRAM_ROW_HTML": tg_box_html,
         "CITY_SUFFIX": city_suffix,
         "STOREFRONT_URL": _esc(storefront_url),
         "FOOTER_HTML": footer_html,
@@ -112,7 +147,8 @@ def _build_plans_html() -> str:
             f'{savings_html}'
             '<ul class="sf-plan-list">'
             f'<li>{_CHECK_SVG}<span>Полный доступ ко всем функциям на {months} мес.</span></li>'
-            f'<li>{_CHECK_SVG}<span>Автоматизация и уведомления 24/7</span></li>'
+            f'<li>{_CHECK_SVG}<span>Фоновая автоматизация и уведомления в Telegram</span></li>'
+            f'<li>{_CHECK_SVG}<span>1 Telegram-аккаунт = 1 игровой профиль</span></li>'
             f'<li>{_CHECK_SVG}<span>Электронный чек по 422-ФЗ (НПД)</span></li>'
             '</ul>'
             f'<button class="sf-btn {"sf-btn-primary" if is_popular else "sf-btn-secondary"}" '
@@ -137,6 +173,17 @@ async def get_storefront_css():
             _CSS_PATH,
             media_type="text/css; charset=utf-8",
             headers={"Cache-Control": "public, max-age=3600"},
+        )
+    return PlainTextResponse("", status_code=404)
+
+
+@storefront_router.get("/obwak/assets/favicon.ico")
+async def get_storefront_favicon():
+    if _FAVICON_PATH.is_file():
+        return FileResponse(
+            _FAVICON_PATH,
+            media_type="image/x-icon",
+            headers={"Cache-Control": "public, max-age=86400"},
         )
     return PlainTextResponse("", status_code=404)
 
@@ -215,6 +262,12 @@ async def get_storefront_billing_fail(
         if InvId
         else ""
     )
+    tg_btn = (
+        f'<a class="sf-btn sf-btn-secondary" href="{ctx["TELEGRAM_URL"]}" target="_blank" rel="noopener noreferrer">'
+        f'Поддержка в Telegram ({ctx["TELEGRAM_LABEL"]})</a>'
+        if ctx.get("TELEGRAM_URL")
+        else ""
+    )
     ctx.update({
         "PAGE_TITLE": "Оплата не завершена",
         "ICON_CLASS": "is-fail",
@@ -224,7 +277,8 @@ async def get_storefront_billing_fail(
         "DETAILS_HTML": details_html,
         "ACTIONS_HTML": (
             '<a class="sf-btn sf-btn-primary" href="/obwak#plans">Выбрать тариф снова</a>'
-            f'<a class="sf-btn sf-btn-secondary" href="mailto:{ctx["CONTACT_EMAIL"]}">Написать в поддержку</a>'
+            f'<a class="sf-btn sf-btn-secondary" href="mailto:{ctx["CONTACT_EMAIL"]}">Написать на e-mail</a>'
+            f'{tg_btn}'
         ),
     })
     return HTMLResponse(

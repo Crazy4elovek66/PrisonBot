@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="robots" content="noindex, nofollow">
   <title>Политика обработки персональных данных - Общак Бот</title>
+  <link rel="icon" href="/obwak/assets/favicon.ico" type="image/x-icon">
   <link rel="stylesheet" href="/obwak/assets/storefront.css">
 </head>
 <body>
@@ -46,6 +47,7 @@
       <p>Оператор может обрабатывать следующие данные пользователя:</p>
       <ul>
         <li>идентификатор Telegram (Telegram ID) и имя пользователя (@username);</li>
+        <li>идентификаторы и технические параметры подключаемых пользователем профилей, необходимые для работы выбранных модулей сервиса;</li>
         <li>адрес электронной почты (при обращении в поддержку или для направления электронного чека);</li>
         <li>технические данные соединения (IP-адрес, тип устройства/браузера, дата и время обращения).</li>
       </ul>
@@ -82,8 +84,9 @@
       <div class="sf-requisites-box">
         <div><strong>Оператор:</strong> {{EXECUTOR_NAME}}</div>
         <div><strong>ИНН:</strong> {{EXECUTOR_INN}}</div>
-        <div><strong>Телефон:</strong> <a href="tel:{{CONTACT_PHONE_RAW}}">{{CONTACT_PHONE}}</a></div>
+        {{PHONE_ROW_HTML}}
         <div><strong>E-mail:</strong> <a href="mailto:{{CONTACT_EMAIL}}">{{CONTACT_EMAIL}}</a></div>
+        {{TELEGRAM_ROW_HTML}}
       </div>
     </article>
   </main>

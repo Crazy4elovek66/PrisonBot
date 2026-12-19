@@ -22,7 +22,7 @@ _EMOJI_RE = re.compile(
 )
 
 
-def test_storefront_public_routes_noindex_and_zero_emoji():
+def test_storefront_public_routes_noindex_favicon_and_zero_emoji():
     app = create_app()
     client = TestClient(app)
 
@@ -38,45 +38,84 @@ def test_storefront_public_routes_noindex_and_zero_emoji():
         assert resp.status_code == 200, f"{route} returned {resp.status_code}"
         assert "text/html" in resp.headers.get("content-type", "")
         assert '<meta name="robots" content="noindex, nofollow">' in resp.text
+        assert '<link rel="icon" href="/obwak/assets/favicon.ico"' in resp.text
         assert not _EMOJI_RE.search(resp.text), f"Emoji found on {route}"
         assert "—" not in resp.text, f"Em dash found on {route}"
+        assert "961 677-43-04" not in resp.text
+        assert "Телефон:" not in resp.text
+        assert "тюряг" not in resp.text.lower()
 
     css_resp = client.get("/obwak/assets/storefront.css")
     assert css_resp.status_code == 200
     assert "text/css" in css_resp.headers.get("content-type", "")
     assert "--copper" in css_resp.text
 
+    fav_resp = client.get("/obwak/assets/favicon.ico")
+    assert fav_resp.status_code == 200
+    assert len(fav_resp.content) > 0
+    assert fav_resp.headers.get("content-type", "").split(";")[0].strip() in (
+        "image/x-icon",
+        "image/vnd.microsoft.icon",
+    )
 
-def test_storefront_plans_requisites_and_offer_clean():
+
+def test_storefront_plans_requisites_and_updated_legal_texts():
     app = create_app()
     client = TestClient(app)
 
     assert len(BILLING_PLANS) == 4
+    for route in ("/obwak", "/obwak/offer", "/obwak/privacy", "/obwak/billing/fail"):
+        body = client.get(route).text
+        assert "@wick_mode" in body
+        assert "https://t.me/wick_mode" in body
+        assert "obwakbot@gmail.com" in body
+        assert "344208863705" in body
+
     idx = client.get("/obwak").text
+    assert "24/7" not in idx
+    assert "игровых профилей" in idx
+    assert "1 Telegram-аккаунт = 1 игровой профиль" in idx
+    assert "1 аккаунта Telegram и 1 подключенного игрового профиля" in idx
     for price in ("169", "449", "799", "1 490"):
         assert price in idx
-    assert "344208863705" in idx
-    assert "obwakbot@gmail.com" in idx
-    assert "+7 961 677-43-04" in idx
     assert "/obwak/offer" in idx
     assert "/obwak/privacy" in idx
 
     offer = client.get("/obwak/offer").text
+    assert "24/7" not in offer
     assert "оказываемых Заказчиком" not in offer
-    assert "оказываемых Заказчику" in offer
     assert "ОГРН/ОГРНИП" not in offer
+    assert "as is" in offer
+    assert "один аккаунт Telegram и один" in offer
+    assert "подключенный игровой профиль" in offer
+    assert "полных неиспользованных календарных дней" in offer
+    assert "до момента" in offer and "оплаты ознакомился" in offer
+    assert "24 часов" in offer
+
+    privacy = client.get("/obwak/privacy").text
+    assert "идентификаторы и технические параметры подключаемых пользователем профилей" in privacy
 
 
-def test_storefront_dynamic_executor_and_xss_escaping(monkeypatch):
+def test_storefront_dynamic_contacts_and_xss_escaping(monkeypatch):
     app = create_app()
     client = TestClient(app)
 
     raw_name = 'Тестовый <script>alert("xss")</script> (НПД)'
+    raw_phone = '+7 900 <script>1</script>'
+    raw_tg = '@bad<script>x</script>'
     monkeypatch.setattr(settings, "LEGAL_EXECUTOR_NAME", raw_name)
+    monkeypatch.setattr(settings, "LEGAL_CONTACT_PHONE", raw_phone)
+    monkeypatch.setattr(settings, "LEGAL_SUPPORT_TELEGRAM", raw_tg)
+
     for route in ("/obwak", "/obwak/offer", "/obwak/privacy"):
         body = client.get(route).text
         assert "<script>alert(" not in body
         assert "&lt;script&gt;alert(&quot;xss&quot;)&lt;/script&gt;" in body
+        assert "Телефон:" in body
+        assert "<script>1</script>" not in body
+        assert "&lt;script&gt;1&lt;/script&gt;" in body
+        assert "<script>x</script>" not in body
+        assert "&lt;script&gt;x&lt;/script&gt;" in body
 
     succ = client.get("/obwak/billing/success", params={"InvId": "<script>alert(1)</script>", "OutSum": "169"}).text
     assert "<script>alert(1)</script>" not in succ

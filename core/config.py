@@ -298,8 +298,9 @@ class Settings(BaseSettings):
     # Legal & Public Storefront (Robokassa moderation)
     LEGAL_EXECUTOR_NAME: str = ""
     LEGAL_EXECUTOR_INN: str = "344208863705"
-    LEGAL_CONTACT_PHONE: str = "+7 961 677-43-04"
+    LEGAL_CONTACT_PHONE: str = ""
     LEGAL_CONTACT_EMAIL: str = "obwakbot@gmail.com"
+    LEGAL_SUPPORT_TELEGRAM: str = "@wick_mode"
     LEGAL_CITY: str = ""
     PUBLIC_STOREFRONT_URL: str = "https://zvezdoed.space/obwak"
 
