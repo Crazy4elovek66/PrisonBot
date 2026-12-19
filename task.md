@@ -1,209 +1,172 @@
-# ТЕХНИЧЕСКОЕ ЗАДАНИЕ: СПРИНТ 4.2 - МИНИ-ЧИП ПОДПИСКИ В ШАПКЕ И INFO-ЛОГИРОВАНИЕ ПЛАТЕЖЕЙ
+# ТЕХНИЧЕСКОЕ ЗАДАНИЕ: СПРИНТ 5.1 - ПОЛНЫЙ КОНТРОЛЬ ПОДПИСОК В АДМИНКЕ И КОНТУР ПРИНУДИТЕЛЬНОЙ ПРОВЕРКИ ПОДПИСКИ В ВОРКЕРАХ
 
-Ты выступаешь в роли Senior Full-Stack (FastAPI + Vanilla JS/CSS + Telegram Mini App) Engineer. Твоя задача - заменить растянутую на всю ширину вторую полосу индикатора подписки под шапкой Mini App на компактный стильный мини-чип прямо в первой строке шапки (без второй строки, наложений и горизонтального скролла на любых размерах экрана), а также добавить безопасное `[INFO]`-логирование ключевых этапов оплаты в `services/billing.py` для прозрачной диагностики в `journalctl`.
+Ты выступаешь в роли Senior Full-Stack (Python / FastAPI / PostgreSQL / Vanilla JS) Systems Engineer. Твоя задача - реализовать полноценный центр управления подписками и платежами в админ-панели (метрики, поиск, фильтрация, ручная выдача, продление, установка точной даты, аннулирование/снятие подписки, история платежей) и безопасный контур проверки активности подписки для игровых воркеров под отдельным feature-флагом `subscriptions_enforcement` (по умолчанию строго `off`, чтобы не отключить текущих пользователей до официального запуска продаж).
 
 ---
 
 ## 1. ЦЕЛЬ И БИЗНЕС-ТРЕБОВАНИЯ
 
-- **Компактный мини-чип `#header-sub-pill` в первой строке шапки:**
-  - Полностью убрать поведение полноширинной второй строки (баннера от края до края) под шапкой на экранах `< 960px` (включая окно Telegram Desktop шириной ~420-520px).
-  - Разместить `#header-sub-pill` строго в основной (первой) строке верхней панели в единой визуальной стилистике с существующими капсулами `BETA` и пинга (`50 мс`): высота `24-28px`, тонкая цветная рамка, темный полупрозрачный фон с легким оттенком статуса, без стрелки `>` справа.
-  - Клик по чипу по-прежнему сразу открывает вкладку `#sec-billing` («Подписка») с полной датой, временем и тарифами.
-  - Адаптивное сжатие по ширине окна (без переноса на вторую строку, без перекрытий и без обрезки тумблера `БОТ: ВКЛ`, бейджа `Активен`, `BETA`, пинга и кнопок справа):
-    - широкие экраны (`>= 1100px`): иконка щита + полный текст (`Подписка до: DD.MM HH:MM` или `Подписка не активна`);
-    - средние экраны (`430px - 1099px`): компактный чип с иконкой щита + коротким текстом (`DD.MM` при активной подписке, `Нет` при неактивной);
-    - узкие экраны (`< 430px`, либо если в шапке одновременно отображаются `Активен` и `BETA` и строка становится тесной): иконка-кнопка (`28x28px` / `30x30px`, в стиле кнопок меню и колокольчика) со щитом и маленькой цветной точкой-индикатором, без текстового спана.
-  - Цветовые состояния сохраняются:
-    - активна (`days_left > 3`): зеленый акцент (`.is-active`);
-    - скоро истекает (`days_left <= 3`): янтарный/оранжевый акцент (`.is-expiring`);
-    - не активна / истекла: приглушенный красный акцент (`.is-inactive`).
-  - Атрибуты `title` и `aria-label` на `#header-sub-pill` всегда содержат полный текст статуса (`Подписка до: DD.MM.YYYY HH:MM` или `Подписка не активна`) для доступности и всплывающей подсказки на ПК.
-- **Прозрачное `[INFO]`-логирование платежного цикла (`services/billing.py`):**
-  - Сейчас в `journalctl` попадают только `WARNING` (неверная подпись) и `ERROR` (ошибка конфигурации), а успешные операции не видны.
-  - Добавить информативные `[INFO]`-записи с префиксом `[BILLING]` при создании checkout-заказа, первом успешном подтверждении оплаты и продлении подписки, повторном идемпотентном вызове `ResultURL` (`already_paid`), а также понятные `WARNING`-записи при отклонении (`not_found`, `invalid_state`, `amount_mismatch`).
-  - **Безопасность логов:** категорически запрещено логировать пароли Robokassa, `SignatureValue`, токены и сырые дампы `provider_payload`.
+- **Полный контроль подписочной базы в админ-панели:**
+  - Новый раздел **«Подписки»** в существующей админ-панели (`web/static/admin/`) с единым стилем интерфейса и **строго без эмодзи** (только текст и векторные SVG-иконки).
+  - **Сводные KPI-карточки вверху раздела (автообновляемые):**
+    - Активных подписок (`active`, `expires_at > NOW()`).
+    - Истекают в ближайшие 3 дня (`days_left <= 3`).
+    - Истекших / снятых подписок.
+    - Всего оплаченных боевых платежей и сумма выручки в рублях (`status = 'paid' AND is_test = FALSE`), отдельно счетчик тестовых платежей (`is_test = TRUE`), чтобы тестовые оплаты не искажали реальную выручку.
+  - **Таблица пользователей и подписок:**
+    - Отображает всех пользователей/аккаунты с привязкой `telegram_id`, именем/ником, количеством/статусом игровых профилей, статусом подписки (`active`, `expiring`, `expired`, `canceled`, `none`), кодом тарифа (`plan_code`), точной датой окончания (`expires_at`), остатком дней (`days_left`).
+    - Поиск по `telegram_id` / нику и фильтры по статусу: `Все`, `Активные`, `Истекают (<= 3д)`, `Истекшие / снятые`, `Без подписки`.
+  - **Полное ручное управление подписками (кнопки в строке + форма выдачи по произвольному `telegram_id`):**
+    - **Выдать / Продлить (+N дней):** быстрые пресеты `+7 дн.`, `+30 дн.`, `+90 дн.`, `+180 дн.`, `+365 дн.` и произвольное число дней (`1..3650`), выбор метки тарифа (`manual`, `gift`, `promo`, `plan_1m`, `plan_3m`, `plan_6m`, `plan_12m`) и опциональный комментарий/причина. Если подписка уже активна (`expires_at > NOW()`), дни прибавляются к текущему `expires_at`; если нет - от текущего `UTC`-времени.
+    - **Установить точную дату окончания (`set_expires_at`):** позволяет задать конкретные дату и время окончания подписки (как продлить, так и сократить срок).
+    - **Снять / Аннулировать подписку (`revoke`):** мгновенно переводит подписку в статус `canceled` и выставляет `expires_at = NOW()` (с подтверждением действия в UI). При включенном `subscriptions_enforcement` воркеры аккаунта останавливаются.
+    - **История платежей:** вкладка/блок ниже таблицы подписок со списком последних записей из `payments` (`id`, `telegram_id`, `plan_code`, `amount_rub`, `status`, `is_test`, `source`, `created_at`, `paid_at`) с фильтром по статусу (`all`, `paid`, `pending`, `failed`) и режиму (`all`, `live`, `test`).
+    - Все ручные операции администратора логируются в `[INFO]` с префиксом `[BILLING_ADMIN]` (`admin_id`, `action`, `telegram_id`, `delta_days`/`expires_at`, `reason`) и, если в проекте есть таблица аудита админ-действий, фиксируются и в ней.
+- **Безопасный контур проверки подписки в воркерах (`subscriptions_enforcement`):**
+  - Добавить новый feature-флаг **`subscriptions_enforcement`** (по умолчанию **`off`** в конфиге/БД, поддерживает режимы `off` / `beta` / `on`, как и `subscriptions_billing`).
+  - Пока `subscriptions_enforcement` выключен для пользователя - **ни один воркер не останавливается** и запуск бота не блокируется (нулевой риск регрессий для текущих пользователей).
+  - Когда `subscriptions_enforcement` активен для пользователя (`is_feature_enabled("subscriptions_enforcement", telegram_id) == True`):
+    - **Бизнес-правило:** `1 подписка = 1 Telegram-аккаунт = 1 игровой профиль`.
+    - Если подписка не активна (`expires_at <= NOW()` или `status != 'active'` или записи нет):
+      - Периодический аудит подписок автоматически останавливает/ставит на паузу запущенные воркеры данного пользователя (переиспользовать существующий безопасный механизм паузы аккаунтов по аналогии с `core/channel_subscription.py`, не удаляя игровые сессии и настройки) и отправляет однократное уведомление в Telegram (внутри `try/except`, без спама на каждом тике).
+      - Попытка включить бота/запустить воркер через API Mini App отклоняется с понятным кодом (`HTTP 403`) и сообщением «Требуется активная подписка. Оформите или продлите доступ в разделе "Подписка"».
+    - При последующей оплате через Robokassa или ручной выдаче/продлении подписки в админке блокировка снимается сразу (пользователь может свободно включить бота; если аккаунт был автоматически поставлен на паузу именно из-за истечения подписки - корректно снимать флаг паузы по подписке).
 - **Жесткие ограничения:**
-  - **Не трогать** `web/static/app.js` (в файле ровно `1199` строк при бюджетном тесте `< 1200`), `core/`, `storage/`, `workers/` и `web/routers/storefront.py`.
-  - Сохранить скрытие `#header-sub-pill`, `#drawer-item-billing` и `#sec-billing` при `billing_enabled === false`.
-  - **Ноль эмодзи** во всем измененном HTML/CSS/JS и админке.
-  - В `RELEASE_NOTES.md` (`<!-- bump: patch -->`) запрещены слова: `"админ"`, `"admin"`, `"statusguard"`, `"мысль"`, `"cookie"`, `"телеметр"`, `"кэш"`, `"реестр"`, `"лог"` (не писать ни `"лог"`, ни `"логирование"` в тексте заметок о релизе).
+  - **Не трогать** `web/static/app.js` (в файле ровно `1199` строк при бюджетном тесте `< 1200`).
+  - **Не трогать** `web/routers/storefront.py` и публичную витрину `/obwak*`.
+  - **Ноль эмодзи** во всей админ-панели (HTML/CSS/JS) и новых сообщениях UI.
+  - В `RELEASE_NOTES.md` (`<!-- bump: minor -->`) запрещены слова: `"админ"`, `"admin"`, `"statusguard"`, `"мысль"`, `"cookie"`, `"телеметр"`, `"кэш"`, `"реестр"`, `"лог"`.
 
 ---
 
 ## 2. КОНФИГУРАЦИЯ
 
-- Изменяемые файлы:
-  - `web/static/index.html` (при необходимости добавить внутренние спаны `.sub-pill-text-full` / `.sub-pill-text-short` и `.sub-pill-dot` внутри `#header-sub-pill`, убрать лишний chevron SVG `>`, обновить cache-busting параметр у `styles.css` и `billing.js` по конвенции проекта)
-  - `web/static/styles.css` (заменить полноширинные sub-bar стили `#header-sub-pill` на компактный однострочный мини-чип с брейкпоинтами `>= 1100px`, `430px - 1099px` и `< 430px`)
-  - `web/static/js/billing.js` (обновить `renderHeaderPill` для заполнения полного/короткого текста, `title` и `aria-label` без переполнения)
-  - `services/billing.py` (добавить `[INFO]` и `[WARNING]` записи с префиксом `[BILLING]`; при необходимости сверить вызовы в `web/routers/billing.py`, чтобы не дублировать записи)
-  - `tests/test_billing.py` (добавить тесты на отсутствие sub-bar правил/наличие мини-чипа и проверку `[INFO]`-логов через `caplog`)
-  - `RELEASE_NOTES.md` (`<!-- bump: patch -->`)
+- Предварительно изучить:
+  - `core/feature_flags.py` (механизм регистрации и проверки флагов, аналогично `subscriptions_billing`)
+  - `core/channel_subscription.py` (существующий паттерн периодического аудита, паузы/возобновления аккаунтов и антиспам-уведомлений)
+  - `core/db/billing_repo.py` и `services/billing.py`
+  - Существующие роутеры админки (`web/routers/admin*.py`) и фронтенд админки (`web/static/admin/`)
+  - Точки включения/запуска воркеров аккаунта (API toggle бота и менеджер воркеров)
+- Изменяемые и создаваемые файлы:
+  - `core/feature_flags.py` (зарегистрировать `subscriptions_enforcement`, по умолчанию `off`)
+  - `core/db/billing_repo.py` (методы админ-аналитики, списка пользователей+подписок, списка платежей, ручной выдачи/продления `grant_or_extend_subscription`, установки даты `set_subscription_expiry`, аннулирования `revoke_subscription`, выборки просроченных подписок)
+  - `services/billing.py` (бизнес-методы для админ-управления с валидацией и `[BILLING_ADMIN]` логами + хелпер `has_active_subscription_access(telegram_id)` с учетом `subscriptions_enforcement`)
+  - `core/subscription_enforcer.py` (новый изолированный модуль периодического аудита платных подписок и паузы воркеров при истечении, по образцу `core/channel_subscription.py`, подключенный к жизненному циклу приложения)
+  - Роутер админки (`web/routers/admin_billing.py` или расширение существующего админ-роутера, подключенного в `web/app.py`): эндпоинты `/api/admin/billing/*` строго под существующей админ-авторизацией
+  - Точка включения бота/воркеров (проверка `has_active_subscription_access` при включенном `subscriptions_enforcement`)
+  - Фронтенд админки (`web/static/admin/index.html` или аналогичный шаблон, `web/static/admin/admin.js`, `web/static/admin/admin.css` - либо отдельный модуль `web/static/admin/admin_billing.js`, подключенный в HTML админки)
+  - `tests/test_billing_admin.py` (новый комплексный набор тестов на админ-API, ручное управление, KPI и enforcement под флагом)
+  - `RELEASE_NOTES.md` (`<!-- bump: minor -->`)
 
 ---
 
 ## 3. ЛОГИКА / АРХИТЕКТУРА
 
-### 3.1. Разметка мини-чипа (`web/static/index.html`)
+### 3.1. Репозиторий (`core/db/billing_repo.py`)
 
-1. Проверить текущую разметку шапки и `#header-sub-pill` в `web/static/index.html`.
-2. Убрать стрелку-chevron (`>`) из `#header-sub-pill`, оставив элемент максимально компактным и скрытым по умолчанию (`hidden`):
-   - иконка щита `svg` (`13x13` или `14x14`, `flex-shrink: 0`);
-   - короткий текст `<span class="sub-pill-text sub-pill-text-short"></span>` (например, `17.06` или `Нет`);
-   - полный текст `<span class="sub-pill-text sub-pill-text-full"></span>` (например, `Подписка до: 17.06 16:16` или `Подписка не активна`);
-   - компактная точка-индикатор `<span class="sub-pill-dot" aria-hidden="true"></span>` (показывается только в icon-only режиме на узких экранах).
-3. Проверить порядок DOM внутри шапки, чтобы мини-чип стоял в той же flex-линии, что и `BETA`, тумблер `БОТ: ВКЛ` и чип пинга (не нарушая позиционирование `left` / `center` / `right` групп шапки).
-4. При наличии версионного query-параметра (`?v=...`) у подключений `styles.css` и `billing.js` в `web/static/index.html` аккуратно актуализировать его (чтобы Telegram WebView не отдавал старый CSS со второй строкой).
+Добавить атомарные методы для работы с PostgreSQL:
 
-### 3.2. Адаптивные стили (`web/static/styles.css`)
+1. `get_billing_summary() -> dict`:
+   - Возвращает агрегаты: `active_count`, `expiring_3d_count`, `expired_or_canceled_count`, `live_paid_count`, `live_revenue_rub` (строка с 2 знаками), `test_paid_count`, `pending_count`.
+2. `list_subscriptions_admin(*, search: str = "", status_filter: str = "all", limit: int = 100, offset: int = 0) -> dict`:
+   - Объединяет (`LEFT JOIN` / `FULL OUTER JOIN`) таблицу пользователей/аккаунтов и `subscriptions` по `telegram_id`, чтобы видеть как пользователей с подпиской, так и пользователей без подписки (`status = 'none'`).
+   - Поддерживает поиск по `telegram_id` (точное или подстрока) и имени/нику, а также фильтры `all`, `active`, `expiring`, `expired`, `none`.
+   - Возвращает `items` и `total`.
+3. `list_payments_admin(*, status_filter: str = "all", mode_filter: str = "all", telegram_id: int | None = None, limit: int = 50, offset: int = 0) -> dict`:
+   - Возвращает последние записи из `payments` (`mode_filter`: `all` / `live` (`is_test=False`) / `test` (`is_test=True`)).
+4. `grant_or_extend_subscription(*, telegram_id: int, days: int, plan_code: str = "manual") -> Subscription`:
+   - В транзакции с `SELECT ... FOR UPDATE`:
+     - Если у пользователя есть запись с `status == 'active'` и `expires_at > now_utc`, то `new_expires_at = existing.expires_at + timedelta(days=days)`.
+     - Иначе `new_expires_at = now_utc + timedelta(days=days)`, `started_at = now_utc`.
+     - Устанавливает `status = 'active'`, `plan_code = plan_code`, `updated_at = now_utc`.
+5. `set_subscription_expiry(*, telegram_id: int, expires_at: datetime, plan_code: str = "manual") -> Subscription`:
+   - В транзакции с `SELECT ... FOR UPDATE` выставляет точную дату окончания (`UTC`).
+   - Статус вычисляется корректно: `'active'` если `expires_at > now_utc`, иначе `'expired'`.
+6. `revoke_subscription(*, telegram_id: int) -> Subscription | None`:
+   - В транзакции с `SELECT ... FOR UPDATE` переводит запись в `status = 'canceled'`, `expires_at = now_utc`, `updated_at = now_utc`. Если записи не было - возвращает `None` (или создает `canceled` запись, задокументировать и обработать предсказуемо).
 
-1. Удалить старые правила для `#header-sub-pill`, которые задавали `flex-basis: 100%`, `width: 100%`, `order: ...` и растягивали индикатор на всю ширину под шапкой.
-2. Задать базовые стили компактного мини-чипа в стиле `BETA` и `50 мс`:
-   - `display: inline-flex; align-items: center; justify-content: center; gap: 5px;`
-   - `height: 28px; padding: 0 9px; border-radius: 999px;`
-   - `width: auto; max-width: fit-content; flex: 0 0 auto; white-space: nowrap;`
-   - спокойный полупрозрачный темный фон и тонкая рамка (`1px solid ...`) с цветами состояний `.is-active` (зеленый), `.is-expiring` (янтарный), `.is-inactive` (приглушенный красный), аккуратный `:hover` / `:active`.
-   - обязательно сохранить `#[id][hidden] { display: none !important; }` (либо существующее правило `.hidden` / `[hidden]`), чтобы при `billing_enabled === false` элемент не занимал ни пикселя.
-3. Адаптивные брейкпоинты (проверить, что сама строка шапки не получает горизонтальный скролл и не сжимает тумблер/пинг/иконки):
-   ```css
-   /* По умолчанию: компактный чип (430px - 1099px) */
-   #header-sub-pill .sub-pill-text-full { display: none; }
-   #header-sub-pill .sub-pill-text-short { display: inline; }
-   #header-sub-pill .sub-pill-dot { display: none; }
+### 3.2. Админ-API (`/api/admin/billing/*`)
 
-   /* Широкие экраны: полный текст */
-   @media (min-width: 1100px) {
-     #header-sub-pill .sub-pill-text-full { display: inline; }
-     #header-sub-pill .sub-pill-text-short { display: none; }
-   }
+Все маршруты защищены существующей проверкой админ-доступа (как и остальные `/api/admin/*`).
 
-   /* Узкие экраны: аккуратная квадратная иконка-кнопка со щитом и цветной точкой */
-   @media (max-width: 429px) {
-     #header-sub-pill {
-       position: relative;
-       width: 30px;
-       height: 30px;
-       padding: 0;
-       border-radius: 9px;
-     }
-     #header-sub-pill .sub-pill-text-full,
-     #header-sub-pill .sub-pill-text-short {
-       display: none;
-     }
-     #header-sub-pill .sub-pill-dot {
-       display: block;
-       position: absolute;
-       top: 4px;
-       right: 4px;
-       width: 6px;
-       height: 6px;
-       border-radius: 50%;
-       background: currentColor;
-     }
-   }
-   ```
-4. Дополнительно проверить поведение шапки на ширине `360px`, `430px` и `500px`, когда одновременно видны **оба** бейджа (`Активен` и `BETA`): при необходимости слегка поджать `gap` внутри `.header` на `max-width: 520px` или переключить `#header-sub-pill` в icon-only режим с `max-width: 520px`, если фактический суммарный width элементов первой строки превышает `500px`. Ориентир: на `320px - 1280px` **нет переноса шапки на вторую строку, нет наложений, нет обрезки и нет `overflow-x`**.
+1. `GET /api/admin/billing/overview` - KPI-сводка (`get_billing_summary`) + текущий статус флагов `subscriptions_billing`, `subscriptions_enforcement` и режима `ROBOKASSA_IS_TEST`.
+2. `GET /api/admin/billing/subscriptions?search=&status=all&limit=100&offset=0` - список пользователей и их подписок.
+3. `GET /api/admin/billing/payments?status=all&mode=all&telegram_id=&limit=50&offset=0` - история платежей.
+4. `POST /api/admin/billing/subscriptions/grant` - тело `{ "telegram_id": int, "days": int (1..3650), "plan_code": str = "manual", "reason": str = "" }`. Вызывает `grant_or_extend_subscription`, пишет `[BILLING_ADMIN]` `[INFO]` лог, при наличии паузы по подписке снимает ее, возвращает обновленную подписку.
+5. `POST /api/admin/billing/subscriptions/set-expiry` - тело `{ "telegram_id": int, "expires_at": str (ISO-8601), "plan_code": str = "manual", "reason": str = "" }`. Выставляет точную дату, пишет `[BILLING_ADMIN]` лог, возвращает обновленную подписку.
+6. `POST /api/admin/billing/subscriptions/revoke` - тело `{ "telegram_id": int, "reason": str = "" }`. Аннулирует подписку, пишет `[BILLING_ADMIN]` лог; если для этого пользователя активен `subscriptions_enforcement` - немедленно ставит на паузу его запущенные воркеры.
 
-### 3.3. Обновление рендера в `web/static/js/billing.js`
+### 3.3. Контур принудительной проверки подписки (`core/subscription_enforcer.py`)
 
-1. Добавить компактный форматтер даты `formatSubDayMonth(iso)` -> `DD.MM` (с ведущими нулями, локальное время устройства).
-2. В `renderHeaderPill(data)`:
-   - безопасно заполнять `.sub-pill-text-full` и `.sub-pill-text-short` через `textContent` (без `innerHTML`);
-   - для `sub.is_active === true`:
-     - `fullText = "Подписка до: " + formatSubShort(sub.expires_at)` (формат `DD.MM HH:MM`);
-     - `shortText = formatSubDayMonth(sub.expires_at)` (формат `DD.MM`);
-     - `tooltip = "Подписка до: " + formatSubFull(sub.expires_at)` (формат `DD.MM.YYYY HH:MM`);
-   - для `sub.is_active === false`:
-     - `fullText = "Подписка не активна"`;
-     - `shortText = "Нет"`;
-     - `tooltip = "Подписка не активна - нажмите, чтобы оформить"`;
-   - выставлять `pill.setAttribute("title", tooltip)` и `pill.setAttribute("aria-label", tooltip)`.
-   - при `billing_enabled === false` полностью скрывать `#header-sub-pill` и `#drawer-item-billing`.
+1. **Функция `check_user_subscription_allowed(telegram_id: int) -> tuple[bool, str]`:**
+   - Если `is_feature_enabled("subscriptions_enforcement", telegram_id)` возвращает `False` -> всегда `(True, "enforcement_disabled")`.
+   - Иначе проверяет таблицу `subscriptions`: если `status == 'active'` и `expires_at > now_utc` -> `(True, "active")`, иначе `(False, "subscription_required")`.
+2. **Блокировка ручного старта воркеров:**
+   - В API-обработчике включения бота/воркера (проверить, где обрабатывается тумблер `БОТ: ВКЛ` на бэкенде) добавить вызов `check_user_subscription_allowed(telegram_id)`.
+   - Если `(False, "subscription_required")` -> вернуть `HTTP 403` с понятным JSON-сообщением (без краша и без влияния на других пользователей).
+3. **Периодический аудит (`run_subscription_enforcement_cycle`):**
+   - Запускается фоновой задачей раз в `300` секунд (5 минут) аналогично `core/channel_subscription.py` (с защитой от падений через `try/except` и корректной отменой при остановке сервера).
+   - Для каждого активного аккаунта проверяет `check_user_subscription_allowed(account.telegram_id)`.
+   - Если доступ запрещен -> останавливает/ставит на паузу воркеры этого аккаунта, выставляет признак паузы по подписке (чтобы не слать повторные уведомления каждые 5 минут) и однократно отправляет пользователю в Telegram сервисное сообщение с предложением продлить доступ в Mini App.
+   - При наличии `ROBOKASSA_IS_TEST` или `subscriptions_enforcement=off` аудит корректно завершается в no-op режиме (`paused=0`).
 
-### 3.4. Безопасное `[INFO]`-логирование (`services/billing.py`)
+### 3.4. Интерфейс админ-панели (`web/static/admin/`)
 
-1. Проверить текущие функции создания checkout и подтверждения оплаты в `services/billing.py` (и вызывающие обработчики в `web/routers/billing.py`, чтобы не было дублирования).
-2. Добавить логирование через существующий `logger = logging.getLogger(__name__)`:
-   - При создании заказа `pending`:
-     ```python
-     logger.info(
-         "[BILLING] Checkout created: inv_id=%s telegram_id=%s plan=%s amount=%s is_test=%s source=%s",
-         inv_id,
-         telegram_id,
-         plan_code,
-         amount_rub,
-         is_test,
-         source,
-     )
-     ```
-   - При успешной оплате (`status == "paid"`, первый переход):
-     ```python
-     logger.info(
-         "[BILLING] Payment confirmed: inv_id=%s telegram_id=%s plan=%s amount=%s is_test=%s expires_at=%s",
-         inv_id,
-         telegram_id,
-         plan_code,
-         amount_rub,
-         is_test,
-         expires_at,
-     )
-     ```
-   - При повторном идемпотентном вебхуке (`status == "already_paid"`):
-     ```python
-     logger.info(
-         "[BILLING] Duplicate ResultURL ignored (already paid): inv_id=%s telegram_id=%s",
-         inv_id,
-         telegram_id,
-     )
-     ```
-   - При отклонении подтверждения (`not_found`, `invalid_state`, `amount_mismatch`):
-     ```python
-     logger.warning(
-         "[BILLING] Payment confirmation rejected: reason=%s inv_id=%s out_sum=%s",
-         reason,
-         inv_id,
-         raw_out_sum,
-     )
-     ```
-   - Проверить, что в лог **никогда** не попадают `password_1`, `password_2`, `SignatureValue` или секреты из `.env`.
+1. Добавить пункт навигации **«Подписки»** в боковое/верхнее меню админки (без эмодзи, с чистой SVG-иконкой).
+2. В разделе «Подписки» реализовать:
+   - **Панель статуса системы:** бейджи режима Robokassa (`TEST` / `LIVE`), флагов `subscriptions_billing` и `subscriptions_enforcement`.
+   - **4 KPI-карточки:** Активные, Истекают (<= 3 дн.), Истекшие/снятые, Выручка (боевые оплаты + отдельная подпись по тестовым).
+   - **Форма быстрой выдачи по `telegram_id`:** поле `Telegram ID`, быстрые кнопки `+7д`, `+30д`, `+90д`, `+180д`, `+365д`, поле произвольных дней, выбор `plan_code`, комментарий, кнопка «Выдать / Продлить».
+   - **Таблица пользователей и подписок:** строка поиска, фильтры статуса (`Все`, `Активные`, `Истекают`, `Истекшие`, `Без подписки`), колонки `Telegram ID`, `Пользователь`, `Статус`, `Тариф`, `Действует до`, `Осталось`, и компактные кнопки действий в каждой строке: `+30д`, `Изменить` (модалка/инлайн-форма: добавить дни или задать точную дату `datetime-local`), `Снять` (с диалогом подтверждения).
+   - **Блок «История платежей»:** переключатель `Все / Боевые / Тестовые`, фильтр статуса и таблица последних транзакций из `payments`.
+   - Все пользовательские данные вставлять безопасно через `textContent` / экранирование (защита от XSS).
+   - **Ноль эмодзи** во всем HTML/JS/CSS админки (проверить тестом `test_release_notes_neutral_and_admin_zero_emoji`).
 
 ---
 
 ## 4. ТЕСТИРОВАНИЕ
 
-1. **Синтаксис JS:**
-   - `node --check web/static/app.js web/static/admin/admin.js web/static/js/*.js` -> `exit code 0`.
-2. **Автотесты (`tests/test_billing.py`):**
-   - Проверить HTML/CSS/JS на:
-     - отсутствие правил `flex-basis: 100%` / `width: 100%` для `#header-sub-pill` в `web/static/styles.css`;
-     - наличие `.sub-pill-text-short`, `.sub-pill-text-full` и `.sub-pill-dot` в `web/static/index.html` и логики `title` / `aria-label` в `web/static/js/billing.js`;
-     - отсутствие эмодзи в `web/static/js/billing.js` и измененных блоках `index.html` / `styles.css`.
-   - Проверить через `pytest` `caplog` (уровень `INFO`):
-     - при создании checkout пишется `[BILLING] Checkout created` с `inv_id`, `plan`, `is_test`;
-     - при успешном `POST /obwak/billing/result` пишется `[BILLING] Payment confirmed` (и в тексте лога нет тестовых паролей и `SignatureValue`);
-     - при повторном `POST /obwak/billing/result` пишется `[BILLING] Duplicate ResultURL ignored (already paid)`.
-     - при `amount_mismatch` пишется `[BILLING] Payment confirmation rejected`.
-3. **Регрессии:**
-   - `tests/test_billing.py`, `tests/test_storefront.py`, `tests/test_admin_panel.py`, `tests/test_versioning.py`, `tests/test_phase2d_frontend_modules.py` зеленые (включая проверку бюджета строк `web/static/app.js` < `1200`).
+Создать `tests/test_billing_admin.py` и покрыть:
+
+1. **Авторизация и изоляция:**
+   - Все `/api/admin/billing/*` без админ-сессии возвращают `401`/`403`.
+   - Флаг `subscriptions_enforcement` по умолчанию имеет режим `off`.
+2. **Ручное управление подписками (через API и БД):**
+   - `POST /api/admin/billing/subscriptions/grant` создает подписку новому пользователю на `N` дней; повторный вызов суммирует дни к `expires_at` (stacking); в `caplog` фиксируется `[BILLING_ADMIN]`.
+   - `POST /api/admin/billing/subscriptions/set-expiry` точно устанавливает будущую дату (`status='active'`) и прошедшую дату (`status='expired'`).
+   - `POST /api/admin/billing/subscriptions/revoke` переводит подписку в `status='canceled'` и `expires_at <= now`.
+   - Валидация границ: `days <= 0` или `days > 3650` -> `422`.
+3. **Аналитика и списки:**
+   - `GET /api/admin/billing/overview` корректно разделяет боевую выручку (`is_test=False`) и тестовые платежи (`is_test=True`).
+   - `GET /api/admin/billing/subscriptions` корректно фильтрует по `active`, `expiring`, `expired`, `none` и ищет по `telegram_id`.
+   - `GET /api/admin/billing/payments` фильтрует по `mode=live` / `mode=test` и `status=paid`.
+4. **Контур enforcement (`subscriptions_enforcement`):**
+   - При `subscriptions_enforcement = off` пользователь без подписки проходит проверку `check_user_subscription_allowed` -> `(True, "enforcement_disabled")` и может включать бота.
+   - При `subscriptions_enforcement = on` (или `beta` для конкретного пользователя):
+     - без подписки или с истекшей/снятой подпиской `check_user_subscription_allowed` -> `(False, "subscription_required")`, попытка включить бота отклоняется (`403`), а `run_subscription_enforcement_cycle` ставит активный аккаунт на паузу (и не шлет дубли уведомлений при повторном тике);
+     - после выдачи подписки через админ-API (`grant`) доступ мгновенно восстанавливается -> `(True, "active")`.
+5. **Регрессии и проверки качества:**
+   - `node --check web/static/app.js web/static/admin/admin.js web/static/admin/*.js web/static/js/*.js` -> `exit code 0`.
+   - `tests/test_billing_admin.py`, `tests/test_billing.py`, `tests/test_admin_panel.py`, `tests/test_versioning.py` (включая `test_release_notes_neutral_and_admin_zero_emoji`), `tests/test_phase2d_frontend_modules.py` зеленые.
    - Полный параллельный прогон `python -m pytest -n auto -q tests/` зеленый (`0 failed, 0 skipped`).
 
 ---
 
 ## 5. ПОРЯДОК РЕАЛИЗАЦИИ ДЛЯ АГЕНТА
 
-- [ ] Изучить текущую разметку шапки и `#header-sub-pill` в `web/static/index.html`, стили `#header-sub-pill` и `.header` в `web/static/styles.css`, `renderHeaderPill` в `web/static/js/billing.js` и функции checkout/confirm в `services/billing.py` (и `web/routers/billing.py`).
-- [ ] Обновить разметку `#header-sub-pill` в `web/static/index.html` (убрать chevron, добавить `.sub-pill-text-short`, `.sub-pill-text-full`, `.sub-pill-dot` и при необходимости обновить cache-busting версию ассетов).
-- [ ] Заменить в `web/static/styles.css` полноширинный sub-bar на компактный однострочный мини-чип с брейкпоинтами для широких, средних и узких экранов (с учетом одновременного показа `Активен` и `BETA`, без переноса на вторую строку и без наложений).
-- [ ] Обновить `renderHeaderPill` в `web/static/js/billing.js` (`formatSubDayMonth`, `title`, `aria-label`, `textContent` без `innerHTML`).
-- [ ] Добавить безопасное `[INFO]` / `[WARNING]`-логирование с префиксом `[BILLING]` в `services/billing.py` без паролей и подписей.
-- [ ] Расширить `tests/test_billing.py` проверками мини-чипа и `caplog`-проверками логов, обновить `RELEASE_NOTES.md` (`<!-- bump: patch -->`, нейтральный текст без запрещенных слов, включая `"лог"`).
+- [ ] Изучить `core/feature_flags.py`, `core/channel_subscription.py`, `core/db/billing_repo.py`, `services/billing.py`, существующие админ-роутеры, точку включения воркеров аккаунта и структуру `web/static/admin/`.
+- [ ] Добавить feature-флаг `subscriptions_enforcement` (по умолчанию `off`) в `core/feature_flags.py`.
+- [ ] Расширить `core/db/billing_repo.py` и `services/billing.py` методами сводки, списков подписок/платежей, ручной выдачи/продления, установки даты окончания, снятия подписки и безопасного `[BILLING_ADMIN]` логирования.
+- [ ] Реализовать `core/subscription_enforcer.py` (проверка доступа, периодический аудит паузы воркеров по образцу `core/channel_subscription.py`, однократное уведомление) и интегрировать проверку в обработчик включения бота/воркеров и жизненный цикл приложения.
+- [ ] Добавить админ-эндпоинты `/api/admin/billing/*` под существующей админ-авторизацией и подключить роутер в `web/app.py`.
+- [ ] Реализовать раздел «Подписки» в `web/static/admin/` (KPI-карточки, быстрая выдача, таблица подписок с поиском/фильтрами и кнопками `+30д` / `Изменить` / `Снять`, история платежей; строго без эмодзи и без правок `web/static/app.js`).
+- [ ] Написать `tests/test_billing_admin.py` и обновить `RELEASE_NOTES.md` (`<!-- bump: minor -->`, нейтральный текст без запрещенных слов).
 - [ ] Выполнить проверки и полный прогон тестов:
 
 ```bash
-node --check web/static/app.js web/static/admin/admin.js web/static/js/*.js
-python -m pytest tests/test_billing.py tests/test_storefront.py tests/test_admin_panel.py tests/test_versioning.py tests/test_phase2d_frontend_modules.py -v
+node --check web/static/app.js web/static/admin/*.js web/static/js/*.js
+python -m pytest tests/test_billing_admin.py tests/test_billing.py tests/test_admin_panel.py tests/test_versioning.py tests/test_phase2d_frontend_modules.py -v
 python -m pytest -n auto -q tests/
 ```
 
-- [ ] Очистить временные кэши (`.pytest_cache`, `__pycache__`), проверить `git status -s` (`web/static/app.js`, `core/`, `storage/`, `workers/` не затронуты) и выдать финальный отчет строго по формату Verification Receipt из `AGENTS.md`.
+- [ ] Очистить временные кэши (`.pytest_cache`, `__pycache__`), проверить `git status -s` (`web/static/app.js` и `web/routers/storefront.py` не затронуты) и выдать финальный отчет строго по формату Verification Receipt из `AGENTS.md`.
