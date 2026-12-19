@@ -1,35 +1,31 @@
-# ТЕХНИЧЕСКОЕ ЗАДАНИЕ: СПРИНТ ОПТ-3 - НАДЕЖНОСТЬ ПОДПИСОК, LIFECYCLE, ПАМЯТЬ VPS И УВЕДОМЛЕНИЯ
+# ТЕХНИЧЕСКОЕ ЗАДАНИЕ: СПРИНТ ОПТ-4 - ФИКСЫ ИГРОВЫХ ВОРКЕРОВ, УСТРАНЕНИЕ ДУБЛЕЙ ЗАПРОСОВ И ЧИСТКА ЛОГОВ
 
-Ты выступаешь в роли Senior Python / FastAPI / Asyncio / PostgreSQL 18 Systems Engineer. Твоя задача - закрыть критичные проблемы надежности контура подписок, жизненного цикла аккаунтов, утечек RAM/Swap и доставки уведомлений, выявленные аудитом и живым слепком VPS (`603 MB RSS` + `648-1463 MB Swap`, `bot_context.bot = None`, потеря паузы платной подписки после рестарта, конфликт с `channel_subscription`, фризы event loop от `psutil` и уязвимости конкурентных оплат), без добавления внешней инфраструктуры и без регрессий в игровой логике.
+Ты выступаешь в роли Senior Python / Asyncio / Game Automation Engineer. Твоя задача - устранить баги и неэффективности в игровых воркерах (`workers/`), подтвержденные аудитом и живым слепком VPS (`109` спам-ошибок `Invalid boss or mode` за час в `BossWorker`, досрочный обрыв многошаговых `BossPreset`, `400`-спам в `ZarubyWorker` и `SledWorker`, гонки в `SocialWorker`/`RoutineWorker`, дубли запросов `monthly`/`friends`/`toilet_paper`, баг таймзоны в `FartovyWorker`, падения циклов из-за `notifier` и гигантские сырые JSON-дампы на уровне `INFO`), без изменения контрактов Web API и без регрессий в игровой логике.
 
 ---
 
 ## 1. ЦЕЛЬ И БИЗНЕС-ТРЕБОВАНИЯ
 
-- **Четкое разграничение платной подписки и подписки на Telegram-канал (утвержденная бизнес-логика):**
-  - **Вход (онбординг) не меняется:** без обязательной подписки на Telegram-канал пользователь по-прежнему не может впервые войти в бота.
-  - **Иммунитет активной платной подписки:** если у пользователя активирована действующая платная подписка (`subscriptions.status == "active"` и `expires_at > now_utc`), фоновый модуль контроля подписки на канал (`ChannelSubscriptionService`) **не следит за ним** и не ставит его аккаунты на паузу при отписке от канала.
-  - **Защита от обхода платной подписки через канал:** если аккаунт поставлен на паузу из-за отсутствия/истечения платной подписки (`paid_sub_paused_at IS NOT NULL`), переподписка на Telegram-канал (`resume_account_after_subscription`) **не имеет права** переводить аккаунт в `"active"` и запускать его воркеры.
-  - **Устойчивость к рестартам VPS:** признак паузы по платной подписке должен храниться в PostgreSQL (`accounts.paid_sub_paused_at`), а не только в RAM. После оплаты или ручной выдачи подписки (`clear_paid_subscription_pause`) пауза должна сниматься (включая `paid_sub_paused_at = None` и `subscription_paused_at = None`, так как платный пользователь освобождается от контроля канала), а аккаунт гарантированно запускаться через `lifecycle_manager` - даже если между паузой и оплатой сервис перезапускался.
-  - *Примечание по скоупу:* 7-дневный пробный период для новых и существующих пользователей будет реализован отдельным предрелизным спринтом до перевода `subscriptions_enforcement` в `public` и в текущий спринт ОПТ-3 не входит.
-- **Восстановление доставки уведомлений и экономия TLS-соединений:**
-  - Инициализировать `bot_context.bot = bot` в `main.py` (плюс фоллбэк `getattr(bot_context.notifier, "bot", None)`), чтобы уведомления об истечении платной подписки реально доходили до пользователей, а `ChannelSubscriptionService` не создавал новый `httpx.AsyncClient` с новым TCP+TLS хендшейком на каждый `getChatMember` / `sendMessage`.
-  - В `ChannelSubscriptionService` при работе через фоллбэк `public_bot_token` переиспользовать один постоянный `httpx.AsyncClient` с корректным `aclose()` при остановке.
-  - В `core/event_lifecycle.py` заменить сломанный импорт несуществующего `enqueue_admin_alert` на рабочий `emit_admin_event` из `core.admin_observer`.
-- **Устранение утечек RAM/Swap и фризов Event Loop на 1 vCPU VPS:**
-  - Исправить опечатку в `core/lifecycle_manager.py`: вызывать `self.state_hub.clear_account(acc_id)` вместо несуществующего `invalidate_account`, а внутри `LiveStateHub.clear_account()` дополнительно очищать `_domain_locks` и `_wakeup_callbacks_by_account` (и чистить `_locks` в `lifecycle_manager` при удалении аккаунта).
-  - Вынести синхронный `_collect_os_process_metrics()` в `core/admin_telemetry.py` (`record_system_metrics_tick`) в `await asyncio.to_thread(_collect_os_process_metrics)`, чтобы убрать 2-минутные фризы главного event loop.
-  - Оптимизировать `LiveStateHub.set_domain_data()` в `core/state_hub.py` (избегать избыточного `copy.deepcopy` на горячих тиках при неизменившихся данных или неизменяемых структурах без нарушения изоляции ссылок).
-  - Устранить утечку стартовых объектов и неиспользованных корутин в `main.py` (не создавать лишний `once_mode`-стек в daemon-режиме; в `_run_startup_workers` передавать фабрики корутин вместо заранее созданных объектов корутин) и удалить дублирующий блок инициализации `AdminObserverLogHandler` в `web/app.py`.
-- **Надежность биллинга, `catalog_sync`, демо-SSE и бэкапов:**
-  - В `core/catalog_sync.py` исключить приостановленные аккаунты (`rt.is_paused()`) из `_iter_active_http_clients()` и добавить перебор резервных клиентов `clients[1:]` при `401`/`403`.
-  - В `core/db/billing_repo.py` защитить первичное создание подписки от гонки (`IntegrityError / UniqueViolation`) через PostgreSQL `INSERT ... ON CONFLICT (telegram_id) DO UPDATE`.
-  - В `services/billing.py` / `core/db/billing_repo.py` сверять режим платежа `payment.is_test == ROBOKASSA_IS_TEST` при обработке вебхука `process_robokassa_result`.
-  - В `web/app.py` добавить префиксы `"/api/billing/"` и `"/obwak/billing/result"` в `api_rate_limit_middleware` (защита от флуда `pending`-заказами).
-  - В `web/auth.py` сохранять `(is_demo, tg_id)` в `_LIVE_TICKETS`, чтобы 15-секундный watchdog отзыва демо-доступа в `web/routers/system.py` реально срабатывал.
-  - Проверить `scripts/backup_pg_to_s3.py` и `.github/workflows/deploy.yml` на зависимость `boto3` (добавить `boto3` в `requirements.txt`, если скрипт бэкапа в S3 используется на VPS/CI).
+- **Устранение спама `Invalid boss or mode` и починка плановых `BossPreset` (`workers/boss/`):**
+  - Разобраться, почему `POST /api/boss/start-attack` дает `229` ошибок `4xx` из `294` запросов (78% брака, из них `109` раз `{"success":false,"message":"Invalid boss or mode"}` за час): валидировать допустимость `(boss_id, mode)` по актуальному списку боссов до отправки `start-attack` и ставить per-account кулдаун (например, 30-60 мин или до изменения настроек) на конкретную пару `(boss_id, mode)` при получении `Invalid boss or mode`, чтобы воркер не долбил сломанную цель каждую минуту.
+  - Исправить баг досрочного завершения плановых многошаговых `BossPreset`: `check_scheduled_presets()` не должен сбрасывать `is_running = False` сразу после запуска 1-го шага - завершение пресета должно происходить штатно в `_advance_preset_step` / `on_boss_fight_finished` после прохождения всех шагов `1..N`.
+- **Корректный backoff в `ZarubyWorker`, `SledWorker` и фикс таймзоны в `FartovyWorker`:**
+  - В `workers/zaruby_worker.py`: перед `start` проверять доступность режима/лимита по `parsed["modes"]` / `parsed["limits"]`; явно проверять `s_res.get("success") is False` (не считать проваленный старт успешным); при `mode_locked` / `limit_reached` выставлять per-account backoff (до 00:00 МСК для лимита или на 60 мин для `mode_locked`, со сбросом при смене настроек).
+  - В `workers/sled_worker.py`: при получении `HTTP 400` выставлять backoff на 5-15 минут, чтобы 4-минутный цикл не спамил сломанный/закрытый ивент.
+  - В `workers/fartovy_worker.py`: исправить парсинг наивного `datetime.fromisoformat(...)` (использовать `parse_iso_utc(...)` / явный UTC, чтобы пробуждение не сдвигалось на +3 часа локальной таймзоны ОС), а также делать ранний `break` при терминальных кодах `HTTP 400`.
+- **Исключение гонок и дублирующих игровых запросов в `SocialWorker` и `RoutineWorker`:**
+  - Добавить `self._cycle_lock = asyncio.Lock()` в `SocialWorker` (защита `run_cycle()` и `cleanup_inactive_friends()` от наложения).
+  - Добавить локальные блокировки (`_podogrev_lock`, `_katala_lock`, `_interactions_lock`) в `RoutineWorker`, чтобы автономные крон-триггеры в 00:00 МСК и `run_cycle()` не отправляли дублирующие запросы.
+  - Убрать дублирующий поллинг `/api/monthly/state` и сбор тиров из `SocialWorker` (оставить только в `RoutineWorker`).
+  - В `SocialWorker` переиспользовать ID друзей, уже полученные из `get_all_friend_profiles()`, вместо повторной пагинации через `get_all_friend_ids()`.
+  - В `RoutineWorker` кэшировать `_tp_claimed_day_msk`, чтобы при включенной туалетной бумаге не слать `init_player(force=True)` на каждом тике после того, как бумага за сегодня уже собрана.
+- **Устойчивость к сбоям Telegram `notifier` и чистка логов:**
+  - Обернуть вызовы `notifier.notify` / `dispatch_notification` в `workers/boss_worker.py`, `workers/routine_worker.py`, `workers/social_worker.py`, `workers/fartovy_worker.py` в `try/except Exception` с `logger.warning`, чтобы временный сбой Telegram API не обрывал цикл воркера и постобработку (запуск `PrisonWorker`, проверку `rubles_after`); повесить done-callback на фоновую задачу запуска `PrisonWorker`.
+  - Перевести гигантские сырые JSON-дампы (`claim_reward`, `rewards`/`drops`, `kolsik_res`, `c_res` и др.) с `logger.info` на `logger.debug`, оставив на `INFO` компактную сводку с префиксом `[Аккаунт %s]`.
+  - Заменить тихие `except Exception: pass` в `workers/boss/melee.py`, `workers/boss/watcher.py` (и в остальных изменяемых файлах воркеров) на `logger.debug(...)` с контекстом; убедиться в надежности очистки зависшего live-battle снапшота в `watcher.py`.
+  - Закрыть мелкую гигиену: заменить ручной `+ timedelta(hours=3)` в `workers/boss/summon.py` на `.astimezone(MSK_TZ)`, ограничить `ServerHealthMonitor._scoped_states` (макс. 256 записей) и поправить мертвый импорт `core.context` в `core/admin_observer.py:L668` на `bot.handlers`.
 - **Жесткие ограничения:**
-  - **Не трогать** `web/static/app.js` (`1199 < 1200` строк), `web/routers/storefront.py` и игровые воркеры (`workers/`).
+  - **Не трогать** `web/static/app.js`, `web/routers/storefront.py`, `services/billing.py`, `core/db/billing_repo.py`, `web/routers/admin_billing.py`, `core/subscription_enforcer.py` и `core/channel_subscription.py`.
   - **Ноль эмодзи** во всем измененном коде админки.
   - В `RELEASE_NOTES.md` (`<!-- bump: patch -->`) запрещены слова: `"админ"`, `"admin"`, `"statusguard"`, `"мысль"`, `"cookie"`, `"телеметр"`, `"кэш"`, `"реестр"`, `"лог"`.
 
@@ -38,131 +34,109 @@
 ## 2. КОНФИГУРАЦИЯ
 
 - Файлы для предварительного анализа:
-  - `core/models.py` (модель `Account`, колонка `subscription_paused_at`) и `alembic/versions/` (последняя ревизия миграций)
-  - `core/db/engine.py` (проверить `init_db` / `_migrate_*` для совместимости с тестами)
-  - `core/subscription_enforcer.py` (`L30-L350`)
-  - `core/channel_subscription.py` (`L340-L700`, `L920-L1000`)
-  - `main.py` (`L85-L275`, `L355-L405`)
-  - `core/event_lifecycle.py` (`L145-L175`)
-  - `core/lifecycle_manager.py` (`L75-L95`, `L345-L440`)
-  - `core/state_hub.py` (`L140-L245`)
-  - `core/admin_telemetry.py` (`L850-L875`)
-  - `core/catalog_sync.py` (`L95-L245`)
-  - `core/db/billing_repo.py` (`L165-L215`, `L485-L535`) и `services/billing.py` (`L250-L315`)
-  - `web/app.py` (`L80-L140`, `L545-L575`), `web/auth.py` (`L290-L335`, `L905-L930`), `web/routers/system.py` (`L1385-L1420`)
-  - `scripts/backup_pg_to_s3.py`, `requirements.txt`, `.github/workflows/deploy.yml`
+  - `workers/boss/summon.py` (`L1-L430`, логика выбора босса/режима, `start-attack` и `check_scheduled_presets`)
+  - `workers/boss_worker.py` (`L540-L610`)
+  - `workers/boss/rewards.py` (`L140-L315`), `workers/boss/melee.py` (`L530-L560`), `workers/boss/watcher.py` (`L110-L330`)
+  - `workers/zaruby_worker.py` (`L1-L210`)
+  - `workers/sled_worker.py` (`L620-L680`)
+  - `workers/fartovy_worker.py` (`L165-L200`, `L285-L435`)
+  - `workers/social_worker.py` (`L55-L230`, `L680-L1045`)
+  - `workers/routine_worker.py` (`L145-L245`, `L460-L520`, `L705-L745`, `L820-L1375`)
+  - `workers/poker_worker.py` (`L100-L140`), `workers/prison_worker.py` (`L230-L360`, `L595-L620`)
+  - `core/server_health.py` (`L240-L265`, `L375-L410`) и `core/admin_observer.py` (`L655-L680`)
 - Изменяемые и создаваемые файлы:
-  - `core/models.py` + новая Alembic-миграция в `alembic/versions/` (+ безопасная идемпотентная проверка колонки `paid_sub_paused_at` в `core/db/engine.py`, если тесты поднимают схему через `init_db`)
-  - `core/subscription_enforcer.py`
-  - `core/channel_subscription.py`
-  - `main.py`
-  - `core/event_lifecycle.py`
-  - `core/lifecycle_manager.py`
-  - `core/state_hub.py`
-  - `core/admin_telemetry.py`
-  - `core/catalog_sync.py`
-  - `core/db/billing_repo.py` и `services/billing.py`
-  - `web/app.py` и `web/auth.py`
-  - `requirements.txt` (при подтверждении использования `boto3` в продакшен-бэкапе)
-  - `tests/test_lifecycle_subscriptions_opt3.py` (новый комплексный набор тестов на все исправления Спринта ОПТ-3)
+  - `workers/boss/summon.py`, `workers/boss_worker.py`, `workers/boss/rewards.py`, `workers/boss/melee.py`, `workers/boss/watcher.py`
+  - `workers/zaruby_worker.py`, `workers/sled_worker.py`, `workers/fartovy_worker.py`
+  - `workers/social_worker.py`, `workers/routine_worker.py`, `workers/poker_worker.py`, `workers/prison_worker.py`
+  - `core/server_health.py`, `core/admin_observer.py`
+  - `tests/test_workers_normalization_opt4.py` (новый комплексный набор тестов на все исправления Спринта ОПТ-4)
   - `RELEASE_NOTES.md` (`<!-- bump: patch -->`)
 
 ---
 
 ## 3. ЛОГИКА / АРХИТЕКТУРА
 
-### 3.1. Постоянная пауза платной подписки и развязка с `channel_subscription`
+### 3.1. `workers/boss/summon.py` и `workers/boss_worker.py`
 
-1. **Схема БД (`core/models.py` + Alembic):**
-   - Добавить в `Account` поле `paid_sub_paused_at = Column(DateTime(timezone=True), nullable=True, index=True)`.
-   - Создать Alembic-миграцию (проверить `down_revision` по текущей голове `alembic/versions/`), добавляющую колонку `paid_sub_paused_at` и индекс на нее. Обеспечить идемпотентность в `init_db` (если используется в тестовом окружении).
-2. **`core/subscription_enforcer.py`:**
-   - В `pause_account_for_paid_subscription(...)`: при переводе `acc.status = "paused"` записывать `acc.paid_sub_paused_at = datetime.now(timezone.utc)` в PostgreSQL (сохранив `changed=True` и остановку рантайма через `lifecycle_manager`).
-   - В `clear_paid_subscription_pause(telegram_id, ...)`:
-     - Искать аккаунты пользователя в БД по условию `Account.paid_sub_paused_at.is_not(None)` (а не по in-memory множеству `_paused_for_paid_sub_account_ids`), чтобы восстановление работало после любого рестарта сервера.
-     - Сбрасывать `acc.paid_sub_paused_at = None` и `acc.subscription_paused_at = None`, переводить `acc.status = "active"`, сохранять в БД и запускать/возобновлять аккаунт через `lifecycle_manager` (если передан или доступен через `bot_context`).
-     - Удалить/минимизировать зависимость от RAM-множества `_paused_for_paid_sub_account_ids`.
-3. **`core/channel_subscription.py`:**
-   - **Не трогать** проверку подписки на канал при первичном онбординге (вход нового пользователя).
-   - В фоновом аудите подписки на канал (`audit_all_accounts` / проверка конкретного аккаунта): предварительно загружать множество `telegram_id` с действующей платной подпиской (`Subscription.status == "active"` и `Subscription.expires_at > now_utc`) одним SQL-запросом и **пропускать** их (активная платная подписка освобождает от контроля канала).
-   - В `resume_account_after_subscription(...)`: если у аккаунта `acc.paid_sub_paused_at is not None`, очищать только `acc.subscription_paused_at = None`, но **не** переводить `acc.status` в `"active"` и **не** запускать воркеры (возвращать `resumed=False, reason="paid_subscription_required"`).
-   - В логике автоудаления аккаунтов через 72ч после паузы по каналу: гарантировать, что аккаунты с `paid_sub_paused_at IS NOT NULL` и `subscription_paused_at IS NULL` никогда не попадают под автоудаление за отписку от канала.
+1. **Устранение спама `Invalid boss or mode`:**
+   - Проверить, какие пары `(boss_id, mode)` и при каких условиях попадают в `POST /api/boss/start-attack` и вызывают `Invalid boss or mode` (например, неподдерживаемый режим для босса, ивентовый/закрытый босс или невалидный `mode` из очереди/настроек).
+   - Перед вызовом `start_attack(boss_id, mode)` валидировать доступность режима по данным `boss_list` / метаданным босса (если сервер явно отдает доступные режимы/статус открытости).
+   - Добавить per-instance словарь кулдаунов `self._invalid_boss_mode_cooldowns: dict[tuple[int, str], float]` (например, на 3600 с с очисткой при изменении настроек или смене суток МСК): если `start_attack` вернул `400` с `Invalid boss or mode`, записать пару `(boss_id, mode)` в кулдаун, залогировать одно понятное сообщение и пропустить эту цель в следующих минутных тиках вместо спама.
+2. **Исправление плановых многошаговых `BossPreset` (`check_scheduled_presets`):**
+   - В `workers/boss/summon.py:L378-L415`: при срабатывании расписания выставлять `preset.is_running = True`, `preset.current_step_index = 0` (или стартовый шаг по контракту), `preset.last_run_date_msk = today_msk`, запускать `await self.run_cycle()`, но **не** сбрасывать `preset.is_running = False` и не перезаписывать `last_status = "Выполнен по расписанию"` сразу после первого `run_cycle()` (если пресет не завершился на самом деле в рамках этого цикла). Завершение пресета должно происходить только по факту прохождения всех шагов через `_advance_preset_step` / `on_boss_fight_finished`.
+   - Заменить ручное `+ timedelta(hours=3)` в `workers/boss/summon.py` на `.astimezone(MSK_TZ)`.
 
-### 3.2. `main.py`, `core/event_lifecycle.py` и `ChannelSubscriptionService` HTTP-клиент
+### 3.2. `workers/zaruby_worker.py`, `workers/sled_worker.py`, `workers/fartovy_worker.py`
 
-1. В `main.py`:
-   - Присвоить `bot_context.bot = bot` сразу после создания `bot` (рядом с `bot_context.notifier = notifier`).
-   - В `core/subscription_enforcer.py` и `core/channel_subscription.py` добавить фоллбэк: если `bot_context.bot is None`, пробовать `getattr(bot_context.notifier, "bot", None)`.
-   - В `ChannelSubscriptionService`: хранить переиспользуемый `self._http_client: Optional[httpx.AsyncClient]` для запросов к Telegram Bot API (с `aclose()` при `stop()`), вместо создания нового клиента на каждый `getChatMember` / `sendMessage`.
-   - В `main.py`: создавать `once_mode` клиент/воркеры строго внутри ветки `if once_mode:` (убрать создание и перезапись лишних объектов в daemon-режиме); в `_run_startup_workers` передавать список `(name, lambda_or_fn)` вместо заранее созданных корутин, чтобы при раннем `break` не возникало `RuntimeWarning: coroutine was never awaited`.
-2. В `core/event_lifecycle.py`:
-   - Заменить сломанный импорт `enqueue_admin_alert` на `emit_admin_event` из `core.admin_observer` с корректной сигнатурой.
+1. **`workers/zaruby_worker.py`:**
+   - Перед вызовом `start` проверять доступность выбранного режима и остаток лимита по `parsed["modes"]` / `parsed["limits"]`.
+   - Явно проверять `if isinstance(s_res, dict) and s_res.get("success") is False:` (не проваливаться в ветку успешного старта).
+   - Добавить per-instance backoff `_start_backoff_until` (до 00:00 МСК при `limit_reached` или на 3600 с при `mode_locked`), сбрасывать его при изменении выбранного режима/настроек.
+2. **`workers/sled_worker.py`:**
+   - При получении `HTTP 400` в рабочем цикле выставлять backoff на `300-900` с (например, `600` с), чтобы воркер не долбил закрытый/ошибочный ивент каждые 4 минуты.
+3. **`workers/fartovy_worker.py`:**
+   - Исправить разбор ISO-даты пробуждения: использовать `parse_iso_utc(...)` (или при `dt.tzinfo is None` принудительно выставлять `tzinfo=timezone.utc`) вместо `.astimezone(timezone.utc)` на наивном `datetime`.
+   - При терминальных кодах `HTTP 400` (например, нет спинов / бонус недоступен / недостаточно средств) делать ранний `break` из цикла спинов, не продолжая бессмысленные попытки.
 
-### 3.3. Память VPS и Event Loop (`lifecycle_manager`, `state_hub`, `admin_telemetry`, `web/app.py`)
+### 3.3. `workers/social_worker.py` и `workers/routine_worker.py`
 
-1. `core/lifecycle_manager.py` и `core/state_hub.py`:
-   - В `_stop_account_locked()` заменить `invalidate_account` на `self.state_hub.clear_account(acc_id)`.
-   - В `LiveStateHub.clear_account(account_id)`: дополнительно удалять все ключи `(account_id, ...)` из `self._domain_locks` и ключ `account_id` из `self._wakeup_callbacks_by_account`.
-   - В `AccountLifecycleManager`: при полном удалении/выгрузке аккаунта удалять его `acc_id` из `self._locks` (если лок не занят).
-   - В `LiveStateHub.set_domain_data()`: если сериализованный/текущий payload эквивалентен предыдущему (`current == data`), пропускать лишний `copy.deepcopy` и лишний broadcast (сохранив корректное обновление `updated_at` и контракты существующих тестов `LiveStateHub`).
-2. `core/admin_telemetry.py`:
-   - В `record_system_metrics_tick()` заменить синхронный вызов `os_m = _collect_os_process_metrics()` на `os_m = await asyncio.to_thread(_collect_os_process_metrics)`.
-3. `web/app.py`:
-   - Удалить дублирующийся блок инициализации `AdminObserverLogHandler` (`L123-L133`), чтобы хендлер корректно снимался при shutdown.
+1. **Блокировки от гонок:**
+   - В `SocialWorker.__init__`: добавить `self._cycle_lock = asyncio.Lock()` и оборачивать им тело `run_cycle()` и `cleanup_inactive_friends()` (или пропускать тик, если лок уже занят, чтобы избежать наложения).
+   - В `RoutineWorker.__init__`: добавить `self._podogrev_lock`, `self._katala_lock`, `self._interactions_lock` и защитить ими `send_podogrev_if_ready`, `play_katala_if_ready`, `process_auto_interactions`.
+2. **Устранение дублей запросов:**
+   - Удалить дублирующий вызов `get_monthly_state()` и клейм `claimable_tiers` из `workers/social_worker.py` (оставив единую точку обработки в `workers/routine_worker.py`).
+   - В `workers/social_worker.py`: извлекать множество `friend_ids` напрямую из результата `get_all_friend_profiles()`, не вызывая следом `get_all_friend_ids()` (если профили уже успешно загружены).
+   - В `workers/routine_worker.py`: добавить `self._tp_claimed_day_msk: Optional[str] = None`; если туалетная бумага за текущую дату МСК уже собрана, пропускать лишний `init_player(force=True)` в блоке проверки бумаги.
 
-### 3.4. `core/catalog_sync.py`, биллинг (`ON CONFLICT`, `is_test`, rate-limit) и демо-SSE
+### 3.4. Безопасный `notifier`, чистка шумных логов и гигиена
 
-1. `core/catalog_sync.py`:
-   - В `_iter_active_http_clients()` пропускать рантаймы, у которых `rt.is_paused()` возвращает `True` (или статус аккаунта не `"active"`).
-   - В `sync_catalog()`: при получении `401`/`403` от `clients[0]` перебирать резервные клиенты `clients[1:]` вместо мгновенного отказа.
-2. `core/db/billing_repo.py` и `services/billing.py`:
-   - В `grant_or_extend_subscription` / `set_subscription_expiry`: для безопасного конкурентного создания новой строки `Subscription` использовать PostgreSQL `INSERT ... ON CONFLICT (telegram_id) DO UPDATE` (или перехват/upsert в транзакции), чтобы два параллельных вебхука/выдачи для нового `telegram_id` никогда не падали с `UniqueViolation`.
-   - В `process_robokassa_result`: проверять соответствие `bool(payment.is_test) == bool(expected_is_test)` (текущий `settings.ROBOKASSA_IS_TEST`), отклоняя несовпадающий режим с четким логом.
-3. `web/app.py` и `web/auth.py`:
-   - В `api_rate_limit_middleware` (`web/app.py`) добавить проверку для путей, начинающихся с `"/api/billing/"` и `"/obwak/billing/result"`.
-   - В `web/auth.py` (`issue_live_ticket` / `consume_live_ticket`): сохранять в `_LIVE_TICKETS` метаданные `is_demo` и `tg_id`, чтобы watchdog отзыва демо-доступа в `web/routers/system.py` корректно закрывал SSE-поток отозванного демо-пользователя.
-4. `scripts/backup_pg_to_s3.py` и `requirements.txt`:
-   - Проверить импорты `scripts/backup_pg_to_s3.py` и шаги `.github/workflows/deploy.yml`; если `boto3` требуется для продакшен-бэкапов на VPS и отсутствует в `requirements.txt`, добавить его.
+1. **Безопасная отправка уведомлений:**
+   - В `workers/boss_worker.py`, `workers/routine_worker.py`, `workers/social_worker.py`, `workers/fartovy_worker.py` обернуть вызовы `notifier.notify(...)` / `dispatch_notification(...)` в `try/except Exception as e: logger.warning(...)`, чтобы сбой Telegram API не ронял цикл воркера и не прерывал постобработку.
+   - На фоновый `asyncio.create_task(self.prison_worker.run_cycle())` в `RoutineWorker` повесить трекинг/done-callback с логированием исключений.
+2. **Понижение шумных JSON-дампов до `DEBUG` и замена `except Exception: pass`:**
+   - В `workers/boss/rewards.py`, `workers/routine_worker.py`, `workers/zaruby_worker.py`, `workers/poker_worker.py`, `workers/prison_worker.py` перевести логирование полных сырых словарей (`claim_reward`, `rewards`/`drops`, `kolsik_res`, `c_res`) в `logger.debug(...)`; на уровне `INFO` оставлять лаконичную сводку с `[Аккаунт %s]`.
+   - В `workers/boss/melee.py` (`L542-L543`), `workers/boss/watcher.py` (`L122-L123`, `L271-L320`) и остальных изменяемых воркерах заменить `except Exception: pass` на `logger.debug(...)`; в `watcher.py` гарантировать очистку устаревшего live-battle снапшота при завершении/ошибке.
+3. **Мелкая гигиена (`core/server_health.py`, `core/admin_observer.py`):**
+   - В `ServerHealthMonitor._scoped_states`: ограничить размер словаря до `256` записей (эвикция самого старого ключа при переполнении).
+   - В `core/admin_observer.py:L668`: исправить мертвый импорт `core.context` на актуальный `bot.handlers` (проверить, где живет `bot_context`).
 
 ---
 
 ## 4. ТЕСТИРОВАНИЕ
 
-Создать `tests/test_lifecycle_subscriptions_opt3.py` и покрыть:
+Создать `tests/test_workers_normalization_opt4.py` и покрыть:
 
-1. **Постоянная пауза платной подписки и развязка с `channel_subscription`:**
-   - `pause_account_for_paid_subscription` записывает `accounts.paid_sub_paused_at` в PostgreSQL; после очистки RAM-множеств (симуляция рестарта) `clear_paid_subscription_pause` находит аккаунт по БД, сбрасывает `paid_sub_paused_at`, переводит в `"active"` и вызывает запуск через `lifecycle_manager`.
-   - `ChannelSubscriptionService.audit` пропускает пользователя с активной платной подпиской (не ставит на паузу даже при отписке от канала).
-   - `ChannelSubscriptionService.resume_account_after_subscription` **не** переводит аккаунт в `"active"`, если `paid_sub_paused_at IS NOT NULL` (нельзя обойти платную подписку переподпиской на канал).
-2. **`bot_context.bot`, `LiveStateHub`, `psutil` и `catalog_sync`:**
-   - При остановке аккаунта `AccountLifecycleManager` вызывает `state_hub.clear_account(acc_id)`, очищая снапшоты, `_domain_locks` и `_wakeup_callbacks_by_account`.
-   - `record_system_metrics_tick` вызывает `_collect_os_process_metrics` через `asyncio.to_thread`.
-   - `catalog_sync` пропускает приостановленный (`is_paused() == True`) рантайм и переходит к следующему живому клиенту при `401`/`403`.
-   - `core/event_lifecycle.py` корректно импортирует и вызывает `emit_admin_event` (без `ImportError`).
-3. **Биллинг и демо-SSE:**
-   - Параллельные вызовы `grant_or_extend_subscription` для нового `telegram_id` не падают с `UniqueViolation` и корректно суммируют срок.
-   - `process_robokassa_result` отклоняет платеж с несовпадающим `is_test` vs `ROBOKASSA_IS_TEST`.
-   - `issue_live_ticket` + `consume_live_ticket` сохраняют и возвращают `is_demo` и `tg_id`.
-   - `/api/billing/checkout` попадает под `api_rate_limit_middleware`.
+1. **`BossWorker` (`Invalid boss or mode` и `BossPreset`):**
+   - При получении `HTTP 400 Invalid boss or mode` на `start_attack(boss_id, mode)` эта пара ставится на кулдаун и на следующем тике `start_attack` для нее не вызывается.
+   - Плановый многошаговый `BossPreset` (2+ шага) после срабатывания `check_scheduled_presets()` и призыва 1-го босса **остается** в состоянии `is_running=True` и корректно продолжает к шагу 2 после завершения 1-го боя.
+2. **`ZarubyWorker`, `SledWorker`, `FartovyWorker`:**
+   - `ZarubyWorker` при `{"success": False, "error": "mode_locked"}` (и при HTTP 400 `mode_locked` / `limit_reached`) не считает зарубу запущенной и ставит backoff (следующий тик не шлет `POST /api/zaruba/start`).
+   - `SledWorker` при `HTTP 400` ставит backoff и пропускает следующий тик.
+   - `FartovyWorker` корректно парсит наивный ISO-timestamp как UTC (без 3-часового сдвига).
+3. **`SocialWorker`, `RoutineWorker` и `notifier`:**
+   - `SocialWorker` не вызывает `get_monthly_state()` и не делает повторную пагинацию `get_all_friend_ids()`, если `get_all_friend_profiles()` уже вернул список друзей.
+   - `RoutineWorker` при уже собранной за сегодня МСК туалетной бумаге не вызывает `init_player(force=True)` на повторном тике.
+   - Исключение внутри `notifier.notify()` не прерывает выполнение цикла `RoutineWorker` / `FartovyWorker` / `BossWorker` / `SocialWorker`.
+   - `ServerHealthMonitor._scoped_states` не превышает `256` записей.
 4. **Регрессии и полный прогон:**
-   - `python -m pytest tests/test_lifecycle_subscriptions_opt3.py tests/test_billing.py tests/test_billing_admin.py tests/test_channel_subscription.py tests/test_versioning.py tests/test_phase2d_frontend_modules.py -v` -> все зеленые.
+   - `python -m pytest tests/test_workers_normalization_opt4.py tests/test_versioning.py tests/test_phase2d_frontend_modules.py -v` -> все зеленые.
    - Полный параллельный прогон `python -m pytest -n auto -q tests/` -> `0 failed, 0 skipped`.
 
 ---
 
 ## 5. ПОРЯДОК РЕАЛИЗАЦИИ ДЛЯ АГЕНТА
 
-- [ ] Изучить `core/models.py`, `alembic/versions/`, `core/subscription_enforcer.py`, `core/channel_subscription.py`, `main.py`, `core/event_lifecycle.py`, `core/lifecycle_manager.py`, `core/state_hub.py`, `core/admin_telemetry.py`, `core/catalog_sync.py`, `core/db/billing_repo.py`, `services/billing.py`, `web/app.py`, `web/auth.py` и `scripts/backup_pg_to_s3.py`.
-- [ ] Добавить колонку `accounts.paid_sub_paused_at` (модель + Alembic-миграция + идемпотентный fallback в `init_db`) и реализовать персистентную паузу/возобновление в `core/subscription_enforcer.py` + иммунитет платных подписчиков и запрет обхода в `core/channel_subscription.py`.
-- [ ] Присвоить `bot_context.bot = bot` и убрать лишнюю инициализацию `once_mode` / заранее созданные корутины в `main.py`; переиспользовать `httpx.AsyncClient` в `ChannelSubscriptionService`; починить `emit_admin_event` в `core/event_lifecycle.py`.
-- [ ] Починить утечку `LiveStateHub.clear_account` в `core/lifecycle_manager.py` и `core/state_hub.py`, вынести `_collect_os_process_metrics` в `asyncio.to_thread` в `core/admin_telemetry.py`, удалить дубль `AdminObserverLogHandler` в `web/app.py`.
-- [ ] Починить `core/catalog_sync.py` (исключение `is_paused()` + фоллбэк на `clients[1:]`), добавить `ON CONFLICT` и проверку `is_test` в биллинг, добавить `/api/billing/` и `/obwak/billing/result` в `api_rate_limit_middleware`, сохранить `(is_demo, tg_id)` в `_LIVE_TICKETS` и проверить `boto3` в `requirements.txt`.
-- [ ] Написать `tests/test_lifecycle_subscriptions_opt3.py` и обновить `RELEASE_NOTES.md` (`<!-- bump: patch -->`, нейтральный текст без запрещенных слов).
+- [ ] Изучить `workers/boss/summon.py`, `workers/boss_worker.py`, `workers/boss/rewards.py`, `workers/boss/melee.py`, `workers/boss/watcher.py`, `workers/zaruby_worker.py`, `workers/sled_worker.py`, `workers/fartovy_worker.py`, `workers/social_worker.py`, `workers/routine_worker.py`, `workers/poker_worker.py`, `workers/prison_worker.py`, `core/server_health.py`, `core/admin_observer.py`.
+- [ ] Исправить `Invalid boss or mode` кулдаун/валидацию, многошаговые плановые `BossPreset` и `.astimezone(MSK_TZ)` в `workers/boss/summon.py` и `workers/boss_worker.py`.
+- [ ] Добавить backoff и проверки в `workers/zaruby_worker.py` и `workers/sled_worker.py`, исправить таймзону UTC и терминальные 400 в `workers/fartovy_worker.py`.
+- [ ] Добавить per-account локи в `SocialWorker` и `RoutineWorker`, убрать дубль `monthly` и `get_all_friend_ids()` из `SocialWorker`, закэшировать `_tp_claimed_day_msk` в `RoutineWorker`.
+- [ ] Обернуть вызовы `notifier` в `try/except`, понизить сырые JSON-дампы до `DEBUG`, заменить `except Exception: pass` в изменяемых воркерах на `logger.debug`, ограничить `ServerHealthMonitor._scoped_states` (256) и поправить импорт в `core/admin_observer.py`.
+- [ ] Написать `tests/test_workers_normalization_opt4.py` и обновить `RELEASE_NOTES.md` (`<!-- bump: patch -->`, нейтральный текст без запрещенных слов).
 - [ ] Выполнить проверки и полный прогон тестов:
 
 ```bash
-python -m pytest tests/test_lifecycle_subscriptions_opt3.py tests/test_billing.py tests/test_billing_admin.py tests/test_versioning.py tests/test_phase2d_frontend_modules.py -v
+python -m pytest tests/test_workers_normalization_opt4.py tests/test_versioning.py tests/test_phase2d_frontend_modules.py -v
 python -m pytest -n auto -q tests/
 ```
 
-- [ ] Очистить временные кэши (`.pytest_cache`, `__pycache__`), проверить `git status -s` (`web/static/app.js`, `web/routers/storefront.py` и `workers/` не затронуты) и выдать финальный отчет строго по формату Verification Receipt из `AGENTS.md`.
+- [ ] Очистить временные кэши (`.pytest_cache`, `__pycache__`), проверить `git status -s` (`web/static/app.js`, `web/routers/storefront.py`, `services/billing.py`, `core/db/billing_repo.py`, `core/subscription_enforcer.py`, `core/channel_subscription.py` не затронуты) и выдать финальный отчет строго по формату Verification Receipt из `AGENTS.md`.
