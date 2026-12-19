@@ -17,8 +17,15 @@ from core.config import BILLING_PLANS, settings
 from core.db.billing_repo import (
     confirm_payment_and_extend_subscription,
     create_pending_payment,
+    get_billing_summary,
     get_subscription_by_telegram_id,
+    grant_or_extend_subscription,
+    list_payments_admin,
+    list_subscriptions_admin,
+    revoke_subscription,
+    set_subscription_expiry,
 )
+from core.feature_flags import get_effective_stage, load_feature_flags_config
 
 logger = logging.getLogger(__name__)
 
@@ -352,6 +359,11 @@ async def process_robokassa_result(
             tx_res.get("expires_at"),
         )
         try:
+            from core.subscription_enforcer import clear_paid_subscription_pause
+            await clear_paid_subscription_pause(int(tx_res["telegram_id"]), db_engine=engine)
+        except Exception as exc:
+            logger.warning("[BILLING] clear_paid_subscription_pause failed for InvId=%s: %s", inv_id, exc)
+        try:
             await notify_subscription_extended(
                 telegram_id=int(tx_res["telegram_id"]),
                 plan_code=str(tx_res["plan_code"]),
@@ -391,3 +403,222 @@ async def process_robokassa_result(
         raw_out_sum,
     )
     return {"ok": False, "reason": str(status or "invalid_state"), "status_code": 400}
+
+
+def _serialize_subscription(sub: Any) -> Dict[str, Any]:
+    if sub is None:
+        return {
+            "telegram_id": None,
+            "plan_code": None,
+            "status": "none",
+            "is_active": False,
+            "expires_at": None,
+            "days_left": 0,
+        }
+    now_utc = datetime.now(timezone.utc)
+    exp = sub.expires_at
+    if exp is not None and exp.tzinfo is None:
+        exp = exp.replace(tzinfo=timezone.utc)
+    raw_st = str(sub.status or "").strip().lower()
+    is_active = raw_st == "active" and exp is not None and exp > now_utc
+    days_left = 0
+    if is_active and exp is not None:
+        sec_left = max(0.0, (exp - now_utc).total_seconds())
+        days_left = int((sec_left + 86399) // 86400)
+    return {
+        "telegram_id": int(sub.telegram_id),
+        "plan_code": str(sub.plan_code),
+        "status": raw_st,
+        "is_active": is_active,
+        "started_at": sub.started_at.isoformat() if sub.started_at else None,
+        "expires_at": exp.isoformat() if exp else None,
+        "days_left": days_left,
+        "last_payment_id": int(sub.last_payment_id) if sub.last_payment_id is not None else None,
+        "updated_at": sub.updated_at.isoformat() if sub.updated_at else None,
+    }
+
+
+async def has_active_subscription_access(
+    telegram_id: Optional[int],
+    *,
+    tg_username: Optional[str] = None,
+    engine: Optional[AsyncEngine] = None,
+) -> Tuple[bool, str]:
+    """Тонкая обертка над check_user_subscription_allowed для использования из сервисов."""
+    from core.subscription_enforcer import check_user_subscription_allowed
+    return await check_user_subscription_allowed(
+        telegram_id,
+        tg_username=tg_username,
+        engine=engine,
+    )
+
+
+async def get_admin_billing_overview(
+    *,
+    engine: Optional[AsyncEngine] = None,
+) -> Dict[str, Any]:
+    """KPI-сводка биллинга + текущие режимы флагов и шлюза для админ-панели."""
+    await load_feature_flags_config(engine)
+    summary = await get_billing_summary(engine=engine)
+    return {
+        **summary,
+        "robokassa_is_test": bool(getattr(settings, "ROBOKASSA_IS_TEST", True)),
+        "flags": {
+            "subscriptions_billing": get_effective_stage("subscriptions_billing"),
+            "subscriptions_enforcement": get_effective_stage("subscriptions_enforcement"),
+        },
+    }
+
+
+async def list_admin_subscriptions(
+    *,
+    search: str = "",
+    status_filter: str = "all",
+    limit: int = 100,
+    offset: int = 0,
+    engine: Optional[AsyncEngine] = None,
+) -> Dict[str, Any]:
+    return await list_subscriptions_admin(
+        search=search,
+        status_filter=status_filter,
+        limit=limit,
+        offset=offset,
+        engine=engine,
+    )
+
+
+async def list_admin_payments(
+    *,
+    status_filter: str = "all",
+    mode_filter: str = "all",
+    telegram_id: Optional[int] = None,
+    limit: int = 50,
+    offset: int = 0,
+    engine: Optional[AsyncEngine] = None,
+) -> Dict[str, Any]:
+    return await list_payments_admin(
+        status_filter=status_filter,
+        mode_filter=mode_filter,
+        telegram_id=telegram_id,
+        limit=limit,
+        offset=offset,
+        engine=engine,
+    )
+
+
+async def admin_grant_subscription(
+    *,
+    telegram_id: int,
+    days: int,
+    plan_code: str = "manual",
+    reason: str = "",
+    admin_id: str = "admin",
+    engine: Optional[AsyncEngine] = None,
+) -> Dict[str, Any]:
+    sub = await grant_or_extend_subscription(
+        telegram_id=int(telegram_id),
+        days=int(days),
+        plan_code=str(plan_code or "manual"),
+        engine=engine,
+    )
+    from core.subscription_enforcer import clear_paid_subscription_pause
+    cleared = await clear_paid_subscription_pause(int(telegram_id), db_engine=engine)
+    data = _serialize_subscription(sub)
+    logger.info(
+        "[BILLING_ADMIN] admin_id=%s action=grant telegram_id=%s delta_days=%s plan_code=%s expires_at=%s cleared_pauses=%s reason=%s",
+        admin_id,
+        int(telegram_id),
+        int(days),
+        data["plan_code"],
+        data["expires_at"],
+        cleared,
+        str(reason or "").strip()[:200],
+    )
+    return data
+
+
+async def admin_set_subscription_expiry(
+    *,
+    telegram_id: int,
+    expires_at: datetime,
+    plan_code: str = "manual",
+    reason: str = "",
+    admin_id: str = "admin",
+    engine: Optional[AsyncEngine] = None,
+) -> Dict[str, Any]:
+    sub = await set_subscription_expiry(
+        telegram_id=int(telegram_id),
+        expires_at=expires_at,
+        plan_code=str(plan_code or "manual"),
+        engine=engine,
+    )
+    data = _serialize_subscription(sub)
+    if data.get("is_active"):
+        from core.subscription_enforcer import clear_paid_subscription_pause
+        await clear_paid_subscription_pause(int(telegram_id), db_engine=engine)
+    logger.info(
+        "[BILLING_ADMIN] admin_id=%s action=set_expiry telegram_id=%s plan_code=%s expires_at=%s status=%s reason=%s",
+        admin_id,
+        int(telegram_id),
+        data["plan_code"],
+        data["expires_at"],
+        data["status"],
+        str(reason or "").strip()[:200],
+    )
+    return data
+
+
+async def admin_revoke_subscription(
+    *,
+    telegram_id: int,
+    reason: str = "",
+    admin_id: str = "admin",
+    engine: Optional[AsyncEngine] = None,
+    lifecycle_manager: Optional[Any] = None,
+) -> Dict[str, Any]:
+    tg_id = int(telegram_id)
+    sub = await revoke_subscription(telegram_id=tg_id, engine=engine)
+    paused_accounts = 0
+
+    from core.subscription_enforcer import (
+        check_user_subscription_allowed,
+        pause_account_for_paid_subscription,
+    )
+    allowed, _check_reason = await check_user_subscription_allowed(tg_id, engine=engine)
+    if not allowed:
+        from core.db.engine import get_engine, get_session
+        from core.models import Account
+        from sqlalchemy import select
+        eng = engine or get_engine()
+        async with get_session(eng) as session:
+            active_accs = (
+                await session.execute(
+                    select(Account.id).where(
+                        Account.owner_tg_id == tg_id,
+                        Account.status == "active",
+                    )
+                )
+            ).all()
+        for (acc_id,) in active_accs:
+            if await pause_account_for_paid_subscription(
+                int(acc_id),
+                tg_id,
+                db_engine=eng,
+                lifecycle_manager=lifecycle_manager,
+            ):
+                paused_accounts += 1
+
+    data = _serialize_subscription(sub)
+    logger.info(
+        "[BILLING_ADMIN] admin_id=%s action=revoke telegram_id=%s existed=%s paused_accounts=%s reason=%s",
+        admin_id,
+        tg_id,
+        sub is not None,
+        paused_accounts,
+        str(reason or "").strip()[:200],
+    )
+    return {
+        "revoked": sub is not None,
+        "paused_accounts": paused_accounts,
+        "subscription": data,
+    }

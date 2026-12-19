@@ -969,3 +969,92 @@ svg.ui-svg-icon {
   overflow-x: auto;
   margin-top: 12px;
 }
+
+/* Вкладка: Подписки (Sprint 5.1) */
+.billing-grant-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.billing-grant-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: flex-end;
+}
+
+.billing-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--muted);
+  min-width: 140px;
+}
+
+.billing-field-sm {
+  min-width: 100px;
+  max-width: 120px;
+}
+
+.billing-field-md {
+  min-width: 120px;
+  max-width: 150px;
+}
+
+.billing-field-grow {
+  flex: 1 1 200px;
+}
+
+.billing-preset-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.billing-preset-label {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.billing-search-input {
+  min-width: 180px;
+  max-width: 240px;
+}
+
+.billing-actions-cell {
+  display: flex;
+  gap: 4px;
+  flex-wrap: nowrap;
+  white-space: nowrap;
+}
+
+.billing-status-pill {
+  white-space: nowrap;
+}
+
+.billing-edit-modal-card {
+  max-width: 440px;
+}
+
+.billing-modal-section {
+  margin-bottom: 10px;
+}
+
+.billing-modal-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.billing-modal-row .admin-input {
+  flex: 1 1 auto;
+}
+
+.admin-kpi-sub {
+  margin-top: 4px;
+  font-size: 11px;
+  color: var(--muted);
+}

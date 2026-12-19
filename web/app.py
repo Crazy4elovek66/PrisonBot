@@ -22,6 +22,7 @@ from core.state_hub import state_hub
 from web.routes import api_router, public_router, proxy_game_asset, close_asset_client
 from web.auth import is_trusted_proxy_ip
 from web.admin_routes import admin_auth_router, admin_router
+from web.routers.admin_billing import admin_billing_router
 from web.routers.billing import billing_router
 from web.routers.storefront import storefront_router
 
@@ -269,8 +270,18 @@ async def lifespan(app: FastAPI):
                 authorized_accounts=auth_cnt,
                 active_accounts=act_cnt,
             )
+            try:
+                from core.subscription_enforcer import start_subscription_enforcer_loop
+                start_subscription_enforcer_loop(db_engine=engine)
+            except Exception as enf_err:
+                logger.warning("Could not start subscription enforcer loop: %s", enf_err)
         yield
     finally:
+        try:
+            from core.subscription_enforcer import stop_subscription_enforcer_loop
+            await stop_subscription_enforcer_loop()
+        except Exception:
+            pass
         if not os.environ.get("PYTEST_CURRENT_TEST"):
             from core.runtime_registry import runtime_registry
             from core.version import get_running_app_version
@@ -639,6 +650,8 @@ def create_app() -> FastAPI:
             or req_path.endswith("/admin")
             or req_path.startswith("/api/v1/admin")
             or "/api/v1/admin/" in req_path
+            or req_path.startswith("/api/admin")
+            or "/api/admin/" in req_path
         )
         if is_admin_path:
             response.headers.setdefault("X-Frame-Options", "DENY")
@@ -751,6 +764,7 @@ def create_app() -> FastAPI:
     app.include_router(api_router)
     app.include_router(admin_auth_router)
     app.include_router(admin_router)
+    app.include_router(admin_billing_router)
     app.include_router(storefront_router)
     app.include_router(billing_router)
 
@@ -873,11 +887,14 @@ def create_app() -> FastAPI:
             return HTMLResponse("Admin panel not found", status_code=404)
         admin_css = static_dir / "admin" / "admin.css"
         admin_js = static_dir / "admin" / "admin.js"
+        admin_billing_js = static_dir / "admin" / "admin_billing.js"
         mtimes = [admin_index.stat().st_mtime]
         if admin_css.exists():
             mtimes.append(admin_css.stat().st_mtime)
         if admin_js.exists():
             mtimes.append(admin_js.stat().st_mtime)
+        if admin_billing_js.exists():
+            mtimes.append(admin_billing_js.stat().st_mtime)
         max_mtime = max(mtimes)
         v_tag = str(int(max_mtime))
         if _admin_html_cache.get("mtime") == max_mtime and _admin_html_cache.get("content"):
@@ -886,6 +903,7 @@ def create_app() -> FastAPI:
             raw_content = admin_index.read_text(encoding="utf-8")
             raw_content = re.sub(r'admin\.css(?:\?v=[^"\'\s>]+)?', f'admin.css?v={v_tag}', raw_content)
             raw_content = re.sub(r'admin\.js(?:\?v=[^"\'\s>]+)?', f'admin.js?v={v_tag}', raw_content)
+            raw_content = re.sub(r'admin_billing\.js(?:\?v=[^"\'\s>]+)?', f'admin_billing.js?v={v_tag}', raw_content)
             _admin_html_cache["mtime"] = max_mtime
             _admin_html_cache["content"] = raw_content
             base_content = raw_content

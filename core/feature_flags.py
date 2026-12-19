@@ -47,6 +47,12 @@ FEATURE_REGISTRY: Dict[str, Dict[str, str]] = {
         "description": "Отображение тарифов и оплаты подписки в интерфейсе Mini App",
         "default_stage": STAGE_BETA,
     },
+    "subscriptions_enforcement": {
+        "key": "subscriptions_enforcement",
+        "title": "Контроль платной подписки",
+        "description": "Ограничивает запуск воркеров и ставит аккаунты на паузу при отсутствии активной подписки.",
+        "default_stage": STAGE_OFF,
+    },
 }
 
 _CACHE_TTL_SEC = 60.0

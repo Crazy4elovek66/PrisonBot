@@ -910,6 +910,30 @@ async def update_config(payload: Dict[str, Any] = Body(...), account_id: int = 1
 
     from core.database import normalize_boss_targets, normalize_energy_target_flags
 
+    # Проверка активности платной подписки при попытке включить бота (под флагом subscriptions_enforcement)
+    if updates.get("is_paused") is False:
+        from core.models import Account as _Account
+        from core.subscription_enforcer import (
+            SUBSCRIPTION_REQUIRED_MESSAGE,
+            check_user_subscription_allowed,
+        )
+        async with get_session(engine) as _sub_sess:
+            _acc_row = (
+                await _sub_sess.execute(select(_Account).where(_Account.id == account_id))
+            ).scalar_one_or_none()
+        _owner_tg_id = getattr(_acc_row, "owner_tg_id", None) if _acc_row is not None else None
+        _owner_username = getattr(_acc_row, "owner_username", None) if _acc_row is not None else None
+        _allowed, _sub_reason = await check_user_subscription_allowed(
+            _owner_tg_id,
+            tg_username=_owner_username,
+            engine=engine,
+        )
+        if not _allowed:
+            raise HTTPException(
+                status_code=403,
+                detail=SUBSCRIPTION_REQUIRED_MESSAGE,
+            )
+
     disabled_conflict_target: Optional[str] = None
     async with get_session(engine) as session:
         stmt = select(BotConfig).where(BotConfig.account_id == account_id)

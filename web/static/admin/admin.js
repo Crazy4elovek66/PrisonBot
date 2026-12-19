@@ -99,6 +99,8 @@ async function refreshActiveAdminTab({ silent = true } = {}) {
       tasks.push(loadAdminTelemetry());
     } else if (_activeAdminTab === "audit") {
       tasks.push(_activeAuditSubtab === "users" ? loadUserActionsAudit() : loadAuditLogs());
+    } else if (_activeAdminTab === "billing" && typeof window.refreshAdminBillingTab === "function") {
+      tasks.push(window.refreshAdminBillingTab());
     }
     if (tasks.length) {
       await Promise.allSettled(tasks);
@@ -800,6 +802,9 @@ function initAdminUi() {
       if (target === "status-guard") loadStatusGuardSummary();
       if (target === "stats") loadAdminStats();
       if (target === "users") loadAdminAccounts();
+      if (target === "billing" && typeof window.refreshAdminBillingTab === "function") {
+        window.refreshAdminBillingTab();
+      }
       if (target === "system") {
         loadAdminTelemetry();
       }
